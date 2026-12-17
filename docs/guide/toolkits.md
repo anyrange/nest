@@ -5,7 +5,7 @@ with Nest:
 
 - `orchestration`: start, message, wait for, read and cancel other agents' threads
   ([orchestration](orchestration.md)). For a client (an MCP client), the same toolkit is the
-  tools [`@anyrange/nest/mcp`](mcp.md) serves.
+  tools [`@anyrange/nest/mcp`](../integrations/mcp.md) serves.
 - `schedules`: schedule runs of an agent's own thread or of threads it started, and, where the
   host says so, of other agents ([below](#schedules)).
 

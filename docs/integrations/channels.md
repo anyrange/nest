@@ -105,4 +105,4 @@ curl -X POST http://127.0.0.1:4317/channels/github \
   --data-binary @issue.json
 ```
 
-Adapted from [Flue](https://github.com/withastro/flue) (Apache 2.0, see [NOTICE](../NOTICE)).
+Adapted from [Flue](https://github.com/withastro/flue) (Apache 2.0).

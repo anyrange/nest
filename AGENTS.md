@@ -1,6 +1,6 @@
 # Nest
 
-A small framework for server-side agents, in Effect 4. Read `README.md` and `docs/design.md`
+A small framework for server-side agents, in Effect 4. Read `README.md` and `docs/internals/design.md`
 first.
 
 ## Layout
@@ -20,7 +20,7 @@ A Vite+ workspace (pnpm). Run commands from the root.
     `Events`, `Workspace`, `ToolHost`, `Nest` with the modules it is split into, `Http`), both
     stores (`storage/memory.ts`, `storage/sqlite.ts`), the JSON-lines child process harnesses
     share (`JsonLines`), and both entries (`index.ts` with `adapter.ts`, and `effect.ts`). It
-    depends on no other package here. `docs/design.md` lists its modules.
+    depends on no other package here. `docs/internals/design.md` lists its modules.
   - `provider-acp` and `provider-pi`: the harnesses, named as t3code names its own.
   - `channel-github`: the GitHub webhook channel.
 - A private package exports its modules by path, with no barrel beyond `index.ts`:
@@ -79,7 +79,7 @@ anything in `.repos/`.
   with the private packages inside; the examples depend on it under the alias `nest`. The
   private packages are its devDependencies, and the build fails if `dist/` still imports one:
   give a value whose inferred type names another package an explicit type. A change users will notice needs a changeset
-  (`pnpm changeset`); `docs/releasing.md` has the release flow.
+  (`pnpm changeset`); `docs/internals/releasing.md` has the release flow.
 - No build step to develop. Node runs the TypeScript itself, so use only erasable syntax (no enums,
   namespaces or parameter properties) and import relative files with their `.ts` extension.
 - Before you finish: `pnpm typecheck`, `pnpm check` and `pnpm test` pass.

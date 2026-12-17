@@ -1,4 +1,4 @@
-// The example in docs/testing.md, run: the triage example on a scripted harness.
+// The example in docs/integrations/testing.md, run: the triage example on a scripted harness.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

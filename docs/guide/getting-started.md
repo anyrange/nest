@@ -107,8 +107,8 @@ try {
 
 By default the store is in memory (`@anyrange/nest/storage/memory`). Pass `storage: sqlite(".nest/nest.db")` from `@anyrange/nest/storage/sqlite` to keep threads and runs in a file, which other processes can share: one of them runs the runs, the others are its clients ([runs-and-threads.md](runs-and-threads.md#storage-workers-and-clients)).
 
-See [`examples/headless`](../examples/headless) for a complete runnable version with a tool and
-test, and [`examples/product`](../examples/product) for a product with no agents: the catalog as
+See [`examples/headless`](../../examples/headless) for a complete runnable version with a tool and
+test, and [`examples/product`](../../examples/product) for a product with no agents: the catalog as
 a model picker, a chosen model and effort, and a streamed reply.
 
 ## Project and CLI
@@ -158,7 +158,7 @@ import { loadProject } from "@anyrange/nest/project";
 const nest = await createNest(await loadProject("."));
 ```
 
-See [`examples/triage`](../examples/triage) for a full project with tools, HTTP routes, and GitHub webhooks.
+See [`examples/triage`](../../examples/triage) for a full project with tools, HTTP routes, and GitHub webhooks.
 
 ## Next steps
 
@@ -167,6 +167,6 @@ See [`examples/triage`](../examples/triage) for a full project with tools, HTTP 
 - [Tools](tools.md) — defining tools for agents
 - [Runs and threads](runs-and-threads.md) — threads and keys, events, requests, workers and clients, recovery
 - [Workspaces](workspaces.md) — the current checkout, a directory, or a worktree per thread
-- [HTTP routes](http.md) — built-in endpoints and custom routes
-- [Projects and CLI](cli.md) — all CLI commands
-- [Effect API](effect.md) — using `@anyrange/nest/effect`
+- [HTTP routes](../integrations/http.md) — built-in endpoints and custom routes
+- [Projects and CLI](../integrations/cli.md) — all CLI commands
+- [Effect API](../integrations/effect.md) — using `@anyrange/nest/effect`

@@ -1,20 +1,25 @@
 # Nest docs
 
-## Core
+New to Nest? Start with [Getting started](./guide/getting-started.md).
 
-[Getting started](./getting-started.md) · [Agents](./agents.md) · [Tools](./tools.md) · [Runs and threads](./runs-and-threads.md) · [Orchestration](./orchestration.md) · [Toolkits](./toolkits.md) · [HTTP routes](./http.md)
+## Guide
 
-## Runtime and workspaces
+- [Agents](./guide/agents.md) · [Tools](./guide/tools.md) · [Toolkits](./guide/toolkits.md)
+- [Runs and threads](./guide/runs-and-threads.md) · [Orchestration](./guide/orchestration.md)
+- [Harnesses](./guide/harnesses.md) · [Models and failover](./guide/models.md) · [Workspaces](./guide/workspaces.md)
 
-[Harnesses](./harnesses.md) · [Models and failover](./models.md) · [Workspaces](./workspaces.md)
+## Integrations
 
-## Integrations and tooling
-
-[Projects and CLI](./cli.md) · [MCP server](./mcp.md) · [Channels](./channels.md) · [Effect API](./effect.md) · [Testing](./testing.md)
+- [Projects and CLI](./integrations/cli.md) · [HTTP routes](./integrations/http.md) · [MCP server](./integrations/mcp.md) · [Channels](./integrations/channels.md)
+- [Effect API](./integrations/effect.md) · [Testing](./integrations/testing.md)
 
 ## Examples
 
-[`examples/headless`](../examples/headless) · [`examples/product`](../examples/product) · [`examples/review`](../examples/review) · [`examples/triage`](../examples/triage)
+- [`headless`](../examples/headless) · [`product`](../examples/product) · [`review`](../examples/review) · [`triage`](../examples/triage)
+
+## Internals
+
+- [Architecture](./internals/design.md) · [Releasing](./internals/releasing.md)
 
 ## Entry points
 
@@ -35,7 +40,3 @@ Importing `@anyrange/nest` loads the core and lazy built-in harness definitions;
 | `@anyrange/nest/project`        | `defineConfig()`, `loadProject()`, `load()`, `loadApp()`, `loadAgents()`, `loadConfig()`                            |
 | `@anyrange/nest/testing`        | `scripted()`, `HarnessFailure`, `scriptedEffect()`, `layer()`, `projectLayer()`                                     |
 | `@anyrange/nest/schemas`        | `Run`, `Thread`, `Request`, `Schedule`, `Steer`, `FeedEvent`, `Event`, `PlanUsage`, ... (browser-safe, no Node)     |
-
-## Internals
-
-[Architecture](./design.md) · [Releasing](./releasing.md)

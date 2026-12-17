@@ -54,7 +54,7 @@ In `@anyrange/nest/effect`, `load(root)` and `loadApp(root)` are Effects failing
 ## Workers and clients
 
 The commands that run agents (`run`, `serve`, `mcp`) are `role: "auto"`: the store's worker when no
-other process is, and otherwise clients of the one that is ([runs-and-threads.md](runs-and-threads.md#storage-workers-and-clients)).
+other process is, and otherwise clients of the one that is ([runs-and-threads.md](../guide/runs-and-threads.md#storage-workers-and-clients)).
 A `nest run` beside a `nest serve` queues its run for the server, prints
 `(run by the store's worker)`, and follows the run's stored events, without its deltas. The other
 commands are clients: they read and write the store and never run anything.
@@ -129,7 +129,7 @@ Answers are kept for five minutes; `--refresh` asks each harness again.
 
 ### `nest model`
 
-The [saved default](models.md#the-saved-default): the model a run goes to when nothing else names
+The [saved default](../guide/models.md#the-saved-default): the model a run goes to when nothing else names
 one. It is in the project's store.
 
 ```sh
@@ -199,7 +199,7 @@ nest steer [--attach <path|url>] [--idempotency-key <key>] <run> <message...>
 
 `nest thread show` prints the request ids. Each records the actor `{ kind: "user", id: "cli" }`.
 `nest steer` waits for what came of the message: `steered`, or `queued as run <id>`
-([runs-and-threads.md](runs-and-threads.md#steering)). It fails, exit code 1, when the run was
+([runs-and-threads.md](../guide/runs-and-threads.md#steering)). It fails, exit code 1, when the run was
 cancelled first, or when it is not known whether the turn took it. With an `--idempotency-key`, the
 same command again sends nothing twice.
 
@@ -223,11 +223,11 @@ nest workspace ls [--json]
 nest workspace rm [--force] <id...>
 ```
 
-See [workspaces.md](workspaces.md#listing-and-removing-worktrees).
+See [workspaces.md](../guide/workspaces.md#listing-and-removing-worktrees).
 
 ### `nest schedule`
 
-List, add, change, run and remove [schedules](runs-and-threads.md#schedules), as a client of the store: the
+List, add, change, run and remove [schedules](../guide/runs-and-threads.md#schedules), as a client of the store: the
 worker (`nest serve`, or any process that is the worker) fires them.
 
 ```sh

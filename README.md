@@ -3,7 +3,7 @@
 An orchestration layer to build on, over the native harnesses of Claude Code, Codex and Pi, or any [ACP](https://agentclientprotocol.com) agent.
 
 [![npm version](https://img.shields.io/npm/v/@anyrange/nest)](https://www.npmjs.com/package/@anyrange/nest)
-[![CI](https://github.com/anyrange/nest/actions/workflows/ci.yml/badge.svg)](https://github.com/anyrange/nest/actions/workflows/ci.yml)
+[![CI](https://github.com/anyrange/nest/actions/workflows/release.yml/badge.svg)](https://github.com/anyrange/nest/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 > [!WARNING]
@@ -72,7 +72,7 @@ To not name it every time, [save a default model](#nestdefaultmodel).
 
 ### `createNest(options?)`
 
-Starts Nest with lazy built-in harnesses (`claude`, `codex`, `pi`) and an in-memory store. Pass `harnesses` to add, override, or disable (`false`) harnesses, `agents` to register, or `storage` (such as `sqlite(file)`) for persistence across processes. All options: [docs/harnesses.md](docs/harnesses.md) and [docs/runs-and-threads.md](docs/runs-and-threads.md).
+Starts Nest with lazy built-in harnesses (`claude`, `codex`, `pi`) and an in-memory store. Pass `harnesses` to add, override, or disable (`false`) harnesses, `agents` to register, or `storage` (such as `sqlite(file)`) for persistence across processes. All options: [docs/guide/harnesses.md](docs/guide/harnesses.md) and [docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md).
 
 ```ts
 import { createNest } from "@anyrange/nest";
@@ -87,11 +87,11 @@ const nest = await createNest({
 
 ### `nest.catalog(options?)`
 
-Inspects each configured harness without a model turn: installation, sign-in state, models, efforts, and access support. Cached for 5 minutes; pass `{ refresh: true }` to re-check. Never throws. ([docs/harnesses.md](docs/harnesses.md))
+Inspects each configured harness without a model turn: installation, sign-in state, models, efforts, and access support. Cached for 5 minutes; pass `{ refresh: true }` to re-check. Never throws. ([docs/guide/harnesses.md](docs/guide/harnesses.md))
 
 ### `nest.defaultModel`
 
-The model a dispatch runs on when neither it, its agent nor `createNest({ models })` names one. `set` checks it against the catalog and keeps it in the store, so use `sqlite(file)` to have it the next time. With none saved, the first available harness's own default is used. ([docs/models.md](docs/models.md#the-saved-default))
+The model a dispatch runs on when neither it, its agent nor `createNest({ models })` names one. `set` checks it against the catalog and keeps it in the store, so use `sqlite(file)` to have it the next time. With none saved, the first available harness's own default is used. ([docs/guide/models.md](docs/guide/models.md#the-saved-default))
 
 ```ts
 await nest.defaultModel.set("claude/claude-opus-5-5", { effort: "medium" });
@@ -101,7 +101,7 @@ await nest.defaultModel.clear();
 
 ### `nest.dispatch([agent,] options)`
 
-Queues a run on Nest's `default` agent or a registered `agent` and returns a `Run` handle. Pass `message` and optionally `thread` or `key` for a conversation, `model` (with `options: { effort }`), or `access`. All options: [docs/runs-and-threads.md](docs/runs-and-threads.md).
+Queues a run on Nest's `default` agent or a registered `agent` and returns a `Run` handle. Pass `message` and optionally `thread` or `key` for a conversation, `model` (with `options: { effort }`), or `access`. All options: [docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md).
 
 ### `run.wait(options?)`
 
@@ -113,11 +113,11 @@ Returns an async iterator of stored events and live deltas until the run settles
 
 ### `run.steer(text, options?)`
 
-Injects a message into a turn in progress, or queues it as the thread's next message if no turn can take it. Pass `{ idempotencyKey }` to make retries safe. ([docs/runs-and-threads.md](docs/runs-and-threads.md#steering))
+Injects a message into a turn in progress, or queues it as the thread's next message if no turn can take it. Pass `{ idempotencyKey }` to make retries safe. ([docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md#steering))
 
 ### `defineAgent(options)` and `defineTool(options)`
 
-`defineAgent` bundles `instructions`, `tools`, `models`, and an optional Standard Schema `result` (validated and retried) into a reusable agent. `defineTool` defines an async function with a schema-checked input that runs in your Node process. All options: [docs/agents.md](docs/agents.md) and [docs/tools.md](docs/tools.md).
+`defineAgent` bundles `instructions`, `tools`, `models`, and an optional Standard Schema `result` (validated and retried) into a reusable agent. `defineTool` defines an async function with a schema-checked input that runs in your Node process. All options: [docs/guide/agents.md](docs/guide/agents.md) and [docs/guide/tools.md](docs/guide/tools.md).
 
 ```ts
 import { createNest, defineAgent, defineTool } from "@anyrange/nest";
@@ -147,11 +147,11 @@ if (settled.status === "succeeded") {
 
 ### `nest.schedules`
 
-Creates and manages scheduled dispatches firing once (`at`), on an interval (`every`), or by `cron` in an IANA `timezone`. All methods and policies: [docs/runs-and-threads.md](docs/runs-and-threads.md#schedules).
+Creates and manages scheduled dispatches firing once (`at`), on an interval (`every`), or by `cron` in an IANA `timezone`. All methods and policies: [docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md#schedules).
 
 ### `nest.fetch(request)`
 
-Standard Web Fetch handler for Nest's HTTP API behind the `http` option's token, host, and origin checks ([docs/http.md](docs/http.md)).
+Standard Web Fetch handler for Nest's HTTP API behind the `http` option's token, host, and origin checks ([docs/integrations/http.md](docs/integrations/http.md)).
 
 ### `nest.close()`
 
@@ -195,11 +195,11 @@ pnpm nest serve --port 4317
 pnpm nest mcp
 ```
 
-All commands and flags: [docs/cli.md](docs/cli.md).
+All commands and flags: [docs/integrations/cli.md](docs/integrations/cli.md).
 
 ## Documentation
 
-[Getting started](docs/getting-started.md) · [Harnesses](docs/harnesses.md) · [Runs and threads](docs/runs-and-threads.md) · [Agents](docs/agents.md) · [Tools](docs/tools.md) · [Effect API](docs/effect.md)
+[Getting started](docs/guide/getting-started.md) · [Harnesses](docs/guide/harnesses.md) · [Runs and threads](docs/guide/runs-and-threads.md) · [Agents](docs/guide/agents.md) · [Tools](docs/guide/tools.md) · [Effect API](docs/integrations/effect.md)
 
 [All docs](docs/README.md) has the full list.
 

@@ -227,13 +227,13 @@ The catalog gathers this for every harness Nest has, with its capabilities and i
 
 It is on every surface:
 
-| Where                   | How                                                                 |
-| ----------------------- | ------------------------------------------------------------------- |
-| `@anyrange/nest`        | `await nest.catalog({ refresh? })`: `CatalogEntry[]`                |
-| `@anyrange/nest/effect` | `nest.catalog({ refresh? })` on the `Nest` service                  |
-| HTTP                    | `GET /catalog?refresh=1` ([http.md](http.md))                       |
-| MCP                     | the `list_harnesses` tool ([mcp.md](mcp.md))                        |
-| CLI                     | `nest catalog [--refresh] [--json]` ([cli.md](cli.md#nest-catalog)) |
+| Where                   | How                                                                                 |
+| ----------------------- | ----------------------------------------------------------------------------------- |
+| `@anyrange/nest`        | `await nest.catalog({ refresh? })`: `CatalogEntry[]`                                |
+| `@anyrange/nest/effect` | `nest.catalog({ refresh? })` on the `Nest` service                                  |
+| HTTP                    | `GET /catalog?refresh=1` ([http.md](../integrations/http.md))                       |
+| MCP                     | the `list_harnesses` tool ([mcp.md](../integrations/mcp.md))                        |
+| CLI                     | `nest catalog [--refresh] [--json]` ([cli.md](../integrations/cli.md#nest-catalog)) |
 
 A dispatch checks its models against it: a harness Nest lacks, or a model the catalog lists its harness's models without, fails at dispatch with what there is; where the catalog lists no models for a harness, the model is passed through.
 

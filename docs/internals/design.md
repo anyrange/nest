@@ -217,8 +217,8 @@ Nest's own tools for agents and clients are toolkits (`Toolkit.ts`): named tool 
 with an audience, an effect and an `enabled` rule, served against a `CallerScope`. An agent's
 toolkits are mounted with its own tools when its session opens, and each call reads the scope
 again from the store (the session outlives the run). `@anyrange/nest/mcp` serves the client tools of every
-toolkit, which is all it does. See [toolkits.md](toolkits.md) and
-[orchestration.md](orchestration.md).
+toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
+[orchestration.md](../guide/orchestration.md).
 
 ## Tool hosting and isolation
 
@@ -232,15 +232,15 @@ toolkit, which is all it does. See [toolkits.md](toolkits.md) and
   message, attachments as lines of text.
 - **Access**: what an agent may do is its harness's own sandbox and tool list, set from the
   agent's `access`, `permissions`, `network` and `shell`
-  ([agents.md](agents.md#access-and-permissions)). Nest runs no command for an agent.
+  ([agents.md](../guide/agents.md#access-and-permissions)). Nest runs no command for an agent.
 - **Subagents**: off below `full` unless the agent's `subagents` allows them, and then held to its
-  access ([agents.md](agents.md#subagents)). The Claude adapter reports them as sessions of their
+  access ([agents.md](../guide/agents.md#subagents)). The Claude adapter reports them as sessions of their
   own only to a client that says it takes them, which also changes when a prompt is answered; so
   a session with subagents is on a second adapter process, and every other is as it was.
 - **Child environment**: harness processes and `workspace.exec` commands inherit Nest's
   environment less `NEST_TOKEN`, `NEST_MCP_TOKEN`, `NEST_MCP_URL` and `NEST_MCP_HEADERS`.
 - **Workspaces**: harness processes run on the host, with their own logins, with `cwd` the run's
-  workspace ([workspaces.md](workspaces.md)). A worktree keeps the agent's edits out of your
+  workspace ([workspaces.md](../guide/workspaces.md)). A worktree keeps the agent's edits out of your
   checkout; it is not isolation.
 
 ## Decisions, and why

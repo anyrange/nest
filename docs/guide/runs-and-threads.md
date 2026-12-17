@@ -202,7 +202,7 @@ A client that reconnects with the last `gseq` it has goes on without repeats or 
 the store's: a stored event comes after every stored event before it. A live delta is not in that
 order; it can arrive after a stored event that followed it.
 
-The `GET /events` route serves the feed as server-sent events ([http.md](http.md)), and MCP's
+The `GET /events` route serves the feed as server-sent events ([http.md](../integrations/http.md)), and MCP's
 `list_events` pages through it.
 
 ## Steering
@@ -378,8 +378,8 @@ await nest.schedules.history(nightly.id, { limit: 20 }); // its executions, the 
 await nest.schedules.remove(nightly.id); // with its history
 ```
 
-The same is in `nest schedule` ([cli.md](cli.md#nest-schedule)), over HTTP ([http.md](http.md)), over
-MCP ([mcp.md](mcp.md)), and for an agent in the `schedules` [toolkit](toolkits.md#schedules).
+The same is in `nest schedule` ([cli.md](../integrations/cli.md#nest-schedule)), over HTTP ([http.md](../integrations/http.md)), over
+MCP ([mcp.md](../integrations/mcp.md)), and for an agent in the `schedules` [toolkit](toolkits.md#schedules).
 
 ### When it fires
 
@@ -413,7 +413,8 @@ An agent with a `data` schema needs a thread that is there, as a schedule has no
 run is dispatched, not when the schedule is made. `timeout` is how long each run may take in all,
 from when it starts to work: waiting in the queue does not count, waiting for children or a usage
 limit does. A run past it is cancelled (reason `timeout`) and its execution failed. It is also the
-limit of each of its turns, instead of `turnTimeout`.
+limit of its turns, instead of `turnTimeout`: they get 5 seconds more, so a run that is late is
+stopped and never goes on to its next model.
 
 ### Executions
 

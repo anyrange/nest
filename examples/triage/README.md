@@ -87,7 +87,7 @@ curl -N 'http://127.0.0.1:4317/events?types=run.succeeded'
 ## From GitHub
 
 Set `GITHUB_WEBHOOK_SECRET` to also mount the GitHub channel at `/channels/github`
-(`channels/github.ts`, and [docs/channels.md](../../docs/channels.md)). Each opened issue starts
+(`channels/github.ts`, and [docs/integrations/channels.md](../../docs/integrations/channels.md)). Each opened issue starts
 a thread, keyed by the issue, whose creation data is the issue, so the agent also gets `comment_on_issue`
 (`tools/comment.ts`), bound to that issue. With `GITHUB_TOKEN` set the comment is posted;
 without it, it is appended to `examples/triage/.nest/outbox.jsonl`.

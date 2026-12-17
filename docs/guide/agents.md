@@ -29,7 +29,7 @@ export const triage = defineAgent({
 });
 ```
 
-In a `@anyrange/nest/project` directory, place `instructions.md` and an optional `agent.ts` under `agents/<name>/`. The folder name sets `name`, and `instructions.md` overrides `instructions` in `agent.ts`. See [cli.md](cli.md).
+In a `@anyrange/nest/project` directory, place `instructions.md` and an optional `agent.ts` under `agents/<name>/`. The folder name sets `name`, and `instructions.md` overrides `instructions` in `agent.ts`. See [cli.md](../integrations/cli.md).
 
 ## Nest's own agent
 
