@@ -11,13 +11,16 @@ A TypeScript framework for running server-side agents on coding-agent harnesses:
 
 ## Install
 
-Nest needs Node.js 22.18+. Install `@anyrange/nest` under the `nest` alias (used throughout these docs) alongside its peer dependencies, `effect` and `@effect/platform-node` (shared with your app's own Effect code), and a [Standard Schema](https://standardschema.dev) library such as Zod 4:
-
 ```sh
 pnpm add nest@npm:@anyrange/nest effect @effect/platform-node zod
 ```
 
-Sign in to whichever harness CLI you use (`claude`, `codex`, or `pi`). Nest finds them automatically; no config file is required to start.
+- `nest@npm:@anyrange/nest` installs the package under the name `nest`, which these docs import from.
+- `effect` and `@effect/platform-node` are peer dependencies, so your app and Nest share one copy.
+- `zod` is optional: any [Standard Schema](https://standardschema.dev) library works for tool inputs and results.
+- Requires Node.js 22.18 or later.
+
+Then sign in to the harness CLI you use (`claude`, `codex` or `pi`). Nest finds it on its own; there is nothing to configure.
 
 ## Quick start
 
