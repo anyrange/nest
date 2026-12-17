@@ -14,7 +14,7 @@
     "build": "vp run -r build",
     "changeset": "changeset",
     "version": "changeset version && pnpm install --lockfile-only && vp fmt",
-    "release": "changeset publish"
+    "release": "node scripts/release.ts"
   },
   "devDependencies": {
     "@changesets/cli": "catalog:",
