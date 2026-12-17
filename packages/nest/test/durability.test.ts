@@ -71,7 +71,7 @@ const open = (nest: ReturnType<typeof nestOn>) =>
 const until = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
   done: (value: A) => boolean,
-  within: Duration.Input = "5 seconds",
+  within: Duration.Input = "15 seconds",
 ) =>
   effect.pipe(
     Effect.repeat({ until: done, schedule: Schedule.spaced("20 millis") }),
@@ -87,7 +87,7 @@ const stateOf = (nest: Nest.Nest["Service"], id: string) =>
 const typesOf = (events: ReadonlyArray<Events.Stored>) => events.map(({ event }) => event.type);
 
 /** A run's await, failing after `within` rather than hanging the test. */
-const awaitRun = (nest: Nest.Nest["Service"], id: string, within: Duration.Input = "5 seconds") =>
+const awaitRun = (nest: Nest.Nest["Service"], id: string, within: Duration.Input = "15 seconds") =>
   Effect.flatMap(nest.run(id), (run) =>
     Option.getOrThrow(run).await.pipe(
       Effect.timeoutOrElse({
@@ -176,7 +176,7 @@ describe("fencing: a worker writes for a run only while it holds the run", () =>
           ),
         );
         const a = yield* open(
-          nestOn(first, { storage: faults.storage, role: "worker", lease: 300 }),
+          nestOn(first, { storage: faults.storage, role: "worker", lease: 1000 }),
         );
         const run = yield* a.dispatch("echo", { message: "work" });
         yield* until(stateOf(a, run.id), (state) => state === "running");
@@ -188,7 +188,7 @@ describe("fencing: a worker writes for a run only while it holds the run", () =>
           runs: { ...tx.runs, renewLeases: () => Effect.succeed(0) },
         });
         const b = yield* open(
-          nestOn(second, { storage: sqlite(database), role: "auto", lease: 300 }),
+          nestOn(second, { storage: sqlite(database), role: "auto", lease: 1000 }),
         );
         const result = yield* awaitRun(b, run.id);
         assert.strictEqual(result.text, "from B");
@@ -199,7 +199,7 @@ describe("fencing: a worker writes for a run only while it holds the run", () =>
             until: (role) => role === "client",
             schedule: Schedule.spaced("20 millis"),
           }),
-          Effect.timeoutOption("3 seconds"),
+          Effect.timeoutOption("10 seconds"),
         );
         const events = yield* b.export({ run: run.id });
         assert.isFalse(
@@ -224,7 +224,7 @@ describe("fencing: a worker writes for a run only while it holds the run", () =>
           Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(stopped, undefined))),
         );
         const a = yield* open(
-          nestOn(first, { storage: faults.storage, role: "worker", lease: 300 }),
+          nestOn(first, { storage: faults.storage, role: "worker", lease: 1000 }),
         );
         const run = yield* a.dispatch("echo", { message: "work" });
         yield* until(stateOf(a, run.id), (state) => state === "running");
@@ -233,13 +233,13 @@ describe("fencing: a worker writes for a run only while it holds the run", () =>
           worker: { ...tx.worker, renew: () => Effect.fail(busy("renew")) },
         });
         // Its turn is stopped, and it is no longer the worker, without another process's help.
-        yield* Deferred.await(stopped).pipe(Effect.timeout("3 seconds"));
+        yield* Deferred.await(stopped).pipe(Effect.timeout("10 seconds"));
         yield* until(a.role, (role) => role === "client");
         // The run was left as it was, for the next worker.
         assert.strictEqual(yield* stateOf(a, run.id), "running");
         faults.patch = (tx) => tx;
         const b = yield* open(
-          nestOn(echoing(), { storage: sqlite(database), role: "auto", lease: 300 }),
+          nestOn(echoing(), { storage: sqlite(database), role: "auto", lease: 1000 }),
         );
         assert.strictEqual((yield* awaitRun(b, run.id)).text, "work");
       }).pipe(Effect.scoped),

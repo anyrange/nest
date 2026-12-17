@@ -8,6 +8,8 @@ The catalog lists Claude's models by the ids they run as (`claude/claude-opus-5-
 
 Fix a model named by a full version running as another one: `claude/claude-opus-5-5` was taken for `claude/claude-opus-5`, and `claude/claude-haiku-5-5` for Haiku 4.5.
 
+Fix a scheduled run past its `timeout` sometimes going on to its next model: the turn's own limit was the same, and could end it first.
+
 The README is shorter and starts from the catalog, and the docs import from `@anyrange/nest`.
 
 **Upgrade all processes sharing a SQLite store together.** Opening the store migrates it to schema version 4. Older versions cannot reopen it.

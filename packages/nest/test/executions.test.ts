@@ -183,7 +183,7 @@ describe("what it is dispatched with", () => {
               instructions: "Be brief.",
               permissions: "ask",
               workspace: "worktree",
-              turnTimeout: 3_600_000,
+              turnTimeout: 3_605_000,
             });
             assert.deepStrictEqual(run.access, { level: "workspace", network: false });
             assert.deepStrictEqual(run.models, [{ model: "s/large", effort: "high" }]);

@@ -104,8 +104,9 @@ const prepare = Effect.fnUntraced(function* (
       ...(schedule.instructions === undefined ? {} : { instructions: schedule.instructions }),
       ...(schedule.workspace === undefined ? {} : { workspace: schedule.workspace }),
       ...(schedule.ref === undefined ? {} : { ref: schedule.ref }),
-      // Its turns are not cut shorter than the run they are of.
-      ...(schedule.timeout === undefined ? {} : { turnTimeout: schedule.timeout }),
+      // Its turns are not cut shorter than the run they are of. The schedule's timeout ends the
+      // run: a turn's, at the same moment, could end first and go on to the next model.
+      ...(schedule.timeout === undefined ? {} : { turnTimeout: schedule.timeout + TURN_GRACE }),
       ...capped,
     },
     ceiling,
@@ -150,6 +151,12 @@ const disable = (
     Effect.andThen(Effect.logWarning(`Nest: schedule ${schedule.id} was disabled: ${detail}`)),
     Effect.as("disabled" as const),
   );
+
+/**
+ * How much longer than its schedule's `timeout` a run's turn may go (milliseconds), so that the
+ * timeout, which the worker carries out, is what ends it.
+ */
+const TURN_GRACE = 5000;
 
 const iso = (millis: number) => new Date(millis).toISOString();
 

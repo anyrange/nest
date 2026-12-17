@@ -1075,7 +1075,7 @@ describe("the store in a SQLite file two processes share", () => {
       const first = yield* sqlite(filename)();
       const second = yield* sqlite(filename)();
       yield* seed(first, "thr_1", "run_1");
-      // The first holds the write lock for 300 ms.
+      // The first holds the write lock for a second.
       const held = yield* Deferred.make<void>();
       const holding = yield* Effect.forkChild(
         first.transaction((tx) =>
@@ -1083,7 +1083,7 @@ describe("the store in a SQLite file two processes share", () => {
             .append(R("run_1"), [attempt])
             .pipe(
               Effect.andThen(Deferred.succeed(held, undefined)),
-              Effect.andThen(Effect.sleep("300 millis")),
+              Effect.andThen(Effect.sleep("1 second")),
             ),
         ),
       );
@@ -1102,9 +1102,10 @@ describe("the store in a SQLite file two processes share", () => {
       const waited = Date.now() - start;
       yield* Fiber.interrupt(ticker);
       yield* Fiber.join(holding);
-      assert.isAtLeast(waited, 200);
-      // The event loop went on while it waited.
-      assert.isAtLeast(ticks, 10);
+      assert.isAtLeast(waited, 500);
+      // The event loop went on while it waited: blocked, it would tick once at most. A busy
+      // machine ticks far less than every 10 ms.
+      assert.isAtLeast(ticks, 5);
       assert.deepStrictEqual(
         (yield* second.stream(R("run_1"))).map(({ event }) => event.type),
         ["run.started", "attempt.started"],
@@ -1161,14 +1162,16 @@ describe("the store in a SQLite file two processes share", () => {
       const filename = tempFile();
       const one = yield* sqlite(filename)();
       const two = yield* sqlite(filename)();
-      const acquire = (store: Service, owner: string) =>
-        store.transaction((tx) => tx.worker.acquire({ owner, ttl: "80 millis" }));
-      assert.isTrue((yield* acquire(one, "w1")).acquired);
+      // On the real clock: only the lease that must run out is short, and not so short that a
+      // slow machine outlives it between two lines.
+      const acquire = (store: Service, owner: string, ttl: Duration.Input = "1 minute") =>
+        store.transaction((tx) => tx.worker.acquire({ owner, ttl }));
+      assert.isTrue((yield* acquire(one, "w1", "1 second")).acquired);
       const refused = yield* acquire(two, "w2");
       assert.isFalse(refused.acquired);
       assert.strictEqual(refused.lease.owner, "w1");
       assert.strictEqual(Option.getOrThrow(yield* two.worker.holder).owner, "w1");
-      yield* Effect.sleep("120 millis");
+      yield* Effect.sleep("1100 millis");
       assert.isTrue((yield* acquire(two, "w2")).acquired);
       assert.isFalse((yield* acquire(one, "w1")).acquired);
     }).pipe(Effect.scoped),

@@ -17,9 +17,9 @@ import { pi } from "@nest/provider-pi/Pi";
 import { scriptedEffect } from "../src/testing.ts";
 import { FAKE_ACP, FAKE_PI, FIXTURES } from "./helpers.ts";
 
-const HARNESSES_DOC = new URL("../../../docs/harnesses.md", import.meta.url);
+const HARNESSES_DOC = new URL("../../../docs/guide/harnesses.md", import.meta.url);
 
-/** The grid under `## Capabilities` in docs/harnesses.md: each row's cells by column. */
+/** The grid under `## Capabilities` in docs/guide/harnesses.md: each row's cells by column. */
 const documentedGrid = () => {
   const text = readFileSync(HARNESSES_DOC, "utf8");
   const section = text.slice(text.indexOf("## Capabilities"));
@@ -323,36 +323,38 @@ describe("the catalog", () => {
   });
 
   it.layer(NodeServices.layer, { excludeTestServices: true })((it) => {
-    it.effect("lists each built-in's capabilities, as docs/harnesses.md's grid has them", () =>
-      Effect.gen(function* () {
-        const command = { command: process.execPath, args: [FAKE_ACP] };
-        const builtins = {
-          "`claude()`": claude(command),
-          "`codex()`": codex(command),
-          "`acp()`": acp(command),
-          "`pi()`": pi({ command: process.execPath, args: [FAKE_PI] }),
-        };
-        const rows = [
-          "structuredOutput",
-          "nativeSkills",
-          "inProcessTools",
-          "subagents",
-          "resume",
-          "steer",
-          "attachments",
-        ] as const;
-        const grid: Record<string, Record<string, string>> = {};
-        for (const [column, definition] of Object.entries(builtins)) {
-          const harness = yield* build(definition);
-          const { capabilities } = Catalog.entryOf(column, harness, found, "");
-          for (const row of rows) {
-            const value = capabilities[row];
-            (grid[`\`${row}\``] ??= {})[column] =
-              value === undefined ? "its handshake" : value ? "yes" : "no";
+    it.effect(
+      "lists each built-in's capabilities, as docs/guide/harnesses.md's grid has them",
+      () =>
+        Effect.gen(function* () {
+          const command = { command: process.execPath, args: [FAKE_ACP] };
+          const builtins = {
+            "`claude()`": claude(command),
+            "`codex()`": codex(command),
+            "`acp()`": acp(command),
+            "`pi()`": pi({ command: process.execPath, args: [FAKE_PI] }),
+          };
+          const rows = [
+            "structuredOutput",
+            "nativeSkills",
+            "inProcessTools",
+            "subagents",
+            "resume",
+            "steer",
+            "attachments",
+          ] as const;
+          const grid: Record<string, Record<string, string>> = {};
+          for (const [column, definition] of Object.entries(builtins)) {
+            const harness = yield* build(definition);
+            const { capabilities } = Catalog.entryOf(column, harness, found, "");
+            for (const row of rows) {
+              const value = capabilities[row];
+              (grid[`\`${row}\``] ??= {})[column] =
+                value === undefined ? "its handshake" : value ? "yes" : "no";
+            }
           }
-        }
-        assert.deepStrictEqual(documentedGrid(), grid);
-      }).pipe(Effect.scoped),
+          assert.deepStrictEqual(documentedGrid(), grid);
+        }).pipe(Effect.scoped),
     );
   });
 
