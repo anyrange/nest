@@ -1,0 +1,507 @@
+// The agents Nest was given, each checked, named and with its skills read, and the built-in
+// default agent beside them. What a dispatch needs of an agent is here: which agent, which
+// models (named, or the default the catalog gives), whether a harness holds the access, what a
+// dispatch changes of it, the thread's creation data.
+import * as Effect from "effect/Effect";
+
+import * as Access from "./Access.ts";
+import * as Agent from "./Agent.ts";
+import type * as Catalog from "./Catalog.ts";
+import { defaultRef, findModel, knowsModels } from "./Catalog.ts";
+import { InvalidDispatch, InvalidOptions, UnknownAgent } from "./Errors.ts";
+import type * as Events from "./Events.ts";
+import type * as Harness from "./Harness.ts";
+import type * as Harnesses from "./Harnesses.ts";
+import * as Models from "./Models.ts";
+import { accessOf, holdingOf } from "./Policy.ts";
+import * as Skills from "./Skills.ts";
+import * as Workspace from "./Workspace.ts";
+
+/** An agent Nest was given, with its name, and its skills read. */
+export type Named = Agent.Spec & {
+  readonly name: string;
+  readonly skills: ReadonlyArray<Agent.Skill>;
+};
+
+/** An agent's problem, or the agent with its name (its skills not read yet). */
+const nameAgent = (
+  agent: Agent.Any,
+): Effect.Effect<Agent.Spec & { readonly name: string }, InvalidOptions> => {
+  if (!Agent.isAgent(agent)) {
+    return Effect.fail(new InvalidOptions({ reason: "not_an_agent" }));
+  }
+  const spec = Agent.specOf(agent);
+  const name = spec.name;
+  if (name === undefined) {
+    return Effect.fail(new InvalidOptions({ reason: "no_name" }));
+  }
+  if (!Agent.NAME.test(name)) {
+    return Effect.fail(new InvalidOptions({ reason: "bad_agent_name", agent: name }));
+  }
+  const problem = Agent.toolProblemOf(agent);
+  if (problem !== undefined) {
+    return Effect.fail(new InvalidOptions({ reason: "bad_tools", agent: name, problem }));
+  }
+  const workspace = spec.workspace;
+  if (
+    workspace !== undefined &&
+    typeof workspace !== "function" &&
+    !Workspace.isChoice(workspace)
+  ) {
+    return Effect.fail(new InvalidOptions({ reason: "bad_workspace", agent: name }));
+  }
+  return Effect.succeed({ ...spec, name, instructions: spec.instructions?.trim() ?? "" });
+};
+
+/**
+ * The name of the agent a dispatch that names none runs: Nest's own, with no instructions, or an
+ * agent given by this name, which takes its place.
+ */
+export const DEFAULT = "default";
+
+/**
+ * The built-in default agent: no instructions of its own (a dispatch gives them), `read`
+ * access, Nest's models or the first available harness's default.
+ */
+export const defaultAgent: Agent.Any = Agent.make({
+  name: DEFAULT,
+  description: "Nest's own agent: no instructions but the dispatch's.",
+});
+
+/**
+ * The agents by name, each checked and with its skills read (from `root`), and the default one
+ * unless an agent is given its name.
+ */
+export const check = Effect.fnUntraced(function* (given: ReadonlyArray<Agent.Any>, root: string) {
+  const agents = new Map<string, Named>();
+  const all = given.some((agent) => Agent.isAgent(agent) && agent.name === DEFAULT)
+    ? given
+    : [...given, defaultAgent];
+  for (const agent of all) {
+    const named = yield* nameAgent(agent);
+    if (agents.has(named.name)) {
+      return yield* new InvalidOptions({ reason: "duplicate_agent", agent: named.name });
+    }
+    const skills = yield* Skills.resolve(named.skills, root).pipe(
+      Effect.mapError(
+        (error) =>
+          new InvalidOptions({ reason: "bad_skill", agent: named.name, problem: error.message }),
+      ),
+    );
+    agents.set(named.name, { ...named, skills });
+  }
+  return agents;
+});
+
+/** The agent by its name, or by the value (or a copy of it); the default one for none. */
+export const resolve = (
+  agents: ReadonlyMap<string, Named>,
+  agentOrName: Agent.Any | string | undefined,
+): Effect.Effect<Named, UnknownAgent> => {
+  if (agentOrName === undefined) {
+    agentOrName = DEFAULT;
+  }
+  const found =
+    typeof agentOrName === "string"
+      ? agents.get(agentOrName)
+      : [...agents.values()].find(
+          (named) => Agent.identityOf(named) === Agent.identityOf(agentOrName),
+        );
+  return found === undefined
+    ? Effect.fail(
+        new UnknownAgent({
+          agent:
+            typeof agentOrName === "string"
+              ? agentOrName
+              : (agentOrName.name ?? "(an agent this Nest was not given)"),
+          known: [...agents.keys()],
+        }),
+      )
+    : Effect.succeed(found);
+};
+
+/** A list of models, each parsed; Nest may not have their harnesses. */
+export const parseModels = (
+  agent: string,
+  entries: ReadonlyArray<Models.Entry>,
+): Effect.Effect<ReadonlyArray<Models.ModelRef>, InvalidDispatch> =>
+  entries.length === 0
+    ? Effect.fail(new InvalidDispatch({ reason: "no_models", agent }))
+    : Effect.forEach(entries, (entry) =>
+        Models.parse(entry).pipe(
+          Effect.mapError(
+            (cause) =>
+              new InvalidDispatch({
+                reason: "invalid_model",
+                agent,
+                model: typeof entry === "string" ? entry : entry.model,
+                cause,
+              }),
+          ),
+        ),
+      );
+
+/** A dispatch's list of models, each parsed and on a harness Nest has now. */
+const modelsOn = Effect.fnUntraced(function* (
+  harnesses: Harnesses.Harnesses,
+  agent: string,
+  entries: ReadonlyArray<Models.Entry>,
+) {
+  const models = yield* parseModels(agent, entries);
+  for (const model of models) {
+    if (harnesses.current(model.harness) === undefined) {
+      return yield* new InvalidDispatch({
+        reason: "unknown_harness",
+        agent,
+        model: model.ref,
+        harness: model.harness,
+        issues: `Harnesses: ${harnesses.names().join(", ") || "none"}.`,
+      });
+    }
+  }
+  return models;
+});
+
+/** What a dispatch says of its models: one with its options, a failover list, or neither. */
+export interface ModelChoice {
+  readonly model?: string | undefined;
+  readonly options?: Models.Options | undefined;
+  readonly models?: ReadonlyArray<Models.Entry> | undefined;
+}
+
+/**
+ * The models a dispatch runs on, in order: its own (`model` with its `options`, or `models`),
+ * else its agent's, else Nest's, else the default model of the first harness the catalog finds
+ * available, in Nest's order. Each named model is checked against the catalog where it lists
+ * its harness's models; where it lists none, the model is passed through.
+ */
+export const modelsFor = Effect.fnUntraced(function* (
+  harnesses: Harnesses.Harnesses,
+  catalog: Catalog.Catalog["Service"],
+  agent: Named,
+  choice: ModelChoice,
+  nestModels: ReadonlyArray<Models.Entry> | undefined,
+) {
+  if (choice.model !== undefined && choice.models !== undefined) {
+    return yield* new InvalidDispatch({ reason: "model_and_models", agent: agent.name });
+  }
+  if (choice.options !== undefined && choice.models !== undefined) {
+    return yield* new InvalidDispatch({
+      reason: "invalid_model_options",
+      agent: agent.name,
+      issues: "options go with model; in a list of models, give each entry its effort.",
+    });
+  }
+  const effort = choice.options?.effort;
+  const withEffort = (entry: Models.Entry): Models.Entry => {
+    if (effort === undefined) {
+      return entry;
+    }
+    return typeof entry === "string"
+      ? { model: entry, effort }
+      : { model: entry.model, effort: entry.effort ?? effort };
+  };
+  const named =
+    choice.model !== undefined
+      ? [choice.model]
+      : [choice.models, agent.models, nestModels].find(
+          (list) => list !== undefined && list.length > 0,
+        );
+  if (named !== undefined) {
+    const models = yield* modelsOn(harnesses, agent.name, named.map(withEffort));
+    return yield* Effect.forEach(models, (model) => checkModel(catalog, agent.name, model));
+  }
+  const unavailable: Array<string> = [];
+  for (const name of harnesses.names()) {
+    const entry = yield* catalog.get(name);
+    if (entry === undefined) {
+      continue;
+    }
+    if (entry.available) {
+      const models = yield* modelsOn(harnesses, agent.name, [withEffort(defaultRef(entry))]);
+      return yield* Effect.forEach(models, (model) => checkModel(catalog, agent.name, model));
+    }
+    unavailable.push(
+      `  ${entry.name} (${entry.label}): ${entry.unavailable?.message ?? "unavailable"}`,
+    );
+  }
+  return yield* new InvalidDispatch({
+    reason: "no_harness",
+    agent: agent.name,
+    issues: unavailable.length === 0 ? "  Nest has no harness." : unavailable.join("\n"),
+  });
+});
+
+/**
+ * A model checked against its harness's catalog entry, where the entry lists models: that it
+ * has the model, and that its effort is one the model takes. A model named loosely (by its label,
+ * or some of its words) comes back by the catalog's id for it.
+ */
+const checkModel = Effect.fnUntraced(function* (
+  catalog: Catalog.Catalog["Service"],
+  agent: string,
+  model: Models.ModelRef,
+) {
+  if (model.model === undefined) {
+    return model;
+  }
+  const entry = yield* catalog.get(model.harness);
+  if (entry === undefined || !knowsModels(entry)) {
+    return model;
+  }
+  const info = findModel(entry, model.model);
+  if (info === undefined) {
+    return yield* new InvalidDispatch({
+      reason: "unknown_model",
+      agent,
+      model: model.model,
+      harness: entry.label,
+      issues: `Its models: ${entry.models.map((each) => `${entry.name}/${each.id}`).join(", ")}.`,
+    });
+  }
+  const setting = info.options.find((option) => option.id === "effort");
+  if (
+    model.effort !== undefined &&
+    setting !== undefined &&
+    setting.values.length > 0 &&
+    !setting.values.some((value) => value.id === model.effort)
+  ) {
+    return yield* new InvalidDispatch({
+      reason: "invalid_model_options",
+      agent,
+      model: model.ref,
+      issues: `effort ${model.effort} is not one it takes: ${setting.values.map((value) => value.id).join(", ")}.`,
+    });
+  }
+  return info.id === model.model
+    ? model
+    : { ...model, model: info.id, ref: `${model.harness}/${info.id}` };
+});
+
+/**
+ * The agent as a run has it: its instructions, then the dispatch's; the access the dispatch
+ * asked for over its own (a level given without the network or the shell takes their defaults
+ * for that level).
+ */
+export const effective = <A extends Agent.Spec>(
+  agent: A,
+  run: {
+    readonly instructions?: string | undefined;
+    readonly access?: Events.RunAccess | undefined;
+    readonly ceiling?: Events.Ceiling | undefined;
+  },
+): A => {
+  const access = run.access;
+  const instructions =
+    run.instructions === undefined || run.instructions.trim() === ""
+      ? agent.instructions
+      : [agent.instructions ?? "", run.instructions.trim()]
+          .filter((part) => part !== "")
+          .join("\n\n");
+  let named: A = instructions === agent.instructions ? agent : { ...agent, instructions };
+  if (access !== undefined) {
+    const level = access.level ?? agent.access;
+    const relevel = access.level !== undefined && access.level !== agent.access;
+    named = {
+      ...named,
+      access: level,
+      network: access.network ?? (relevel ? undefined : agent.network),
+      shell: access.shell ?? (relevel ? undefined : agent.shell),
+      enforce: access.enforce ?? agent.enforce,
+    };
+  }
+  return run.ceiling === undefined ? named : capped(named, run.ceiling);
+};
+
+/** The agent's access as a whole, with these permissions: the network and shell resolved. */
+export const settingsOf = (agent: Agent.Spec, permissions: Harness.Permissions): Access.Settings =>
+  Access.settings({
+    level: agent.access,
+    permissions,
+    network: agent.network,
+    shell: agent.shell,
+  });
+
+/** An agent held under a ceiling: never more access than it, nor a looser `enforce`. */
+export const capped = <A extends Agent.Spec>(agent: A, ceiling: Events.Ceiling): A => {
+  const own = settingsOf(agent, "auto");
+  const level = Access.lower(own.level, ceiling.level);
+  return {
+    ...agent,
+    access: level,
+    network: own.network && ceiling.network,
+    shell: level !== "none" && own.shell && ceiling.shell,
+    enforce: ceiling.enforce === "strict" ? "strict" : agent.enforce,
+  };
+};
+
+/**
+ * The most a run this one causes may do: its access, its approvals (`ask` stays `ask`), its
+ * `enforce`, and its toolkits by name.
+ */
+export const ceilingOf = (
+  agent: Named,
+  permissions: Harness.Permissions,
+  toolkits: Iterable<string>,
+): Events.Ceiling => {
+  const settings = settingsOf(agent, permissions);
+  return {
+    level: settings.level,
+    network: settings.network,
+    shell: settings.shell,
+    enforce: agent.enforce,
+    permissions,
+    toolkits: [...toolkits].toSorted(),
+  };
+};
+
+/** Two ceilings as one: the lower of each. */
+export const meet = (a: Events.Ceiling, b: Events.Ceiling): Events.Ceiling => ({
+  level: Access.lower(a.level, b.level),
+  network: a.network && b.network,
+  shell: a.shell && b.shell,
+  enforce: a.enforce === "strict" || b.enforce === "strict" ? "strict" : "best",
+  permissions: a.permissions === "ask" || b.permissions === "ask" ? "ask" : "auto",
+  toolkits: a.toolkits.filter((name) => b.toolkits.includes(name)),
+});
+
+/**
+ * Why a dispatch's access or permissions would let the agent do more than its own say, or
+ * nothing: a higher level, the network or a shell it lacks, `auto` where it asks, or `best`
+ * where it is `strict`.
+ */
+export const raisedBy = (
+  agent: Agent.Spec,
+  asked: {
+    readonly access?: Events.RunAccess | undefined;
+    readonly permissions?: Harness.Permissions | undefined;
+  },
+): string | undefined => {
+  const name = agent.name ?? "the agent";
+  const own = settingsOf(agent, agent.permissions);
+  const wanted = effective(agent, { access: asked.access });
+  const settings = settingsOf(wanted, asked.permissions ?? agent.permissions);
+  if (Access.exceeds(settings, own)) {
+    return `access ${Access.describe(settings)} is above ${name}'s own (${Access.describe(own)}).`;
+  }
+  if (Access.fewerApprovals(settings.permissions, own.permissions)) {
+    return `permissions auto would answer what ${name} asks a caller to approve.`;
+  }
+  if (wanted.enforce === "best" && agent.enforce === "strict") {
+    return `enforce best would run ${name} on a harness that cannot hold its access.`;
+  }
+  return undefined;
+};
+
+/** Why `model` cannot hold `access`, in words. */
+export const unheldReason = (
+  model: Models.ModelRef,
+  access: Harness.Access,
+  holding: Access.Holding,
+) =>
+  `${model.ref} cannot hold access ${Access.describe(access)}${holding.note === undefined ? "" : `: ${holding.note}`}`;
+
+/**
+ * Under `enforce: "strict"`, a dispatch that no harness of its models can hold is refused at
+ * once.
+ */
+export const checkAccess = Effect.fnUntraced(function* (
+  harnesses: Harnesses.Harnesses,
+  agent: Named,
+  models: ReadonlyArray<Models.ModelRef>,
+  permissions: Harness.Permissions,
+) {
+  if (agent.enforce !== "strict") {
+    return;
+  }
+  const access = accessOf(agent, permissions);
+  const holdings: Array<{ model: Models.ModelRef; holding: Access.Holding | undefined }> = [];
+  for (const model of models) {
+    holdings.push({
+      model,
+      // None for a harness removed since: the run says so, when it starts.
+      holding: yield* harnesses.use(model.harness).pipe(
+        Effect.map(({ harness }) => holdingOf(harness, access)),
+        Effect.scoped,
+        Effect.orElseSucceed(() => undefined),
+      ),
+    });
+  }
+  if (holdings.every(({ holding }) => holding !== undefined && !holding.held)) {
+    return yield* Effect.fail(
+      new InvalidDispatch({
+        reason: "access_not_held",
+        agent: agent.name,
+        issues: holdings
+          .map(({ model, holding }) =>
+            holding === undefined ? model.ref : unheldReason(model, access, holding),
+          )
+          .join("; "),
+      }),
+    );
+  }
+});
+
+/** The creation data as JSON, checked against the agent's schema, for a new thread. */
+export const dataFor = Effect.fnUntraced(function* (agent: Named, data: unknown, exists: boolean) {
+  const schema = agent.data;
+  if (schema === undefined) {
+    if (data !== undefined) {
+      return yield* new InvalidDispatch({ reason: "no_data_schema", agent: agent.name });
+    }
+    return undefined;
+  }
+  if (exists) {
+    return undefined;
+  }
+  return yield* schema
+    .toJson(data)
+    .pipe(
+      Effect.mapError(
+        (issues) => new InvalidDispatch({ reason: "invalid_data", agent: agent.name, issues }),
+      ),
+    );
+});
+
+/** The thread's creation data, decoded with the agent's schema. */
+export const decodeData = (
+  agent: Named,
+  thread: string,
+  stored: unknown,
+): Effect.Effect<unknown, InvalidDispatch> =>
+  agent.data === undefined
+    ? Effect.succeed(undefined)
+    : agent.data.decode(stored).pipe(
+        Effect.map((decoded) => decoded.value),
+        Effect.mapError(
+          (issues) =>
+            new InvalidDispatch({
+              reason: "invalid_stored_data",
+              agent: agent.name,
+              thread,
+              cause: new Error(issues),
+            }),
+        ),
+      );
+
+/** The agent's workspace for a thread with this creation data. */
+export const workspaceOf = (
+  agent: Named,
+  data: unknown,
+): Effect.Effect<Workspace.Choice, InvalidDispatch> => {
+  const choice = agent.workspace;
+  if (choice === undefined) {
+    return Effect.succeed("current");
+  }
+  return Effect.try({
+    try: () => (typeof choice === "function" ? choice(data) : choice),
+    catch: (cause) =>
+      new InvalidDispatch({ reason: "invalid_workspace", agent: agent.name, cause }),
+  }).pipe(
+    Effect.flatMap((given) =>
+      Workspace.isChoice(given)
+        ? Effect.succeed(given)
+        : Effect.fail(new InvalidDispatch({ reason: "invalid_workspace", agent: agent.name })),
+    ),
+  );
+};

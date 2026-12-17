@@ -1,0 +1,115 @@
+# Nest
+
+A small framework for server-side agents, in Effect 4. Read `README.md` and `docs/design.md`
+first.
+
+## Layout
+
+A Vite+ workspace (pnpm). Run commands from the root.
+
+- `packages/nest` is the one published package: the entries users import (`nest`, `nest/effect`,
+  `nest/core`, `nest/core/effect`, `nest/acp`, `nest/pi`, `nest/storage/memory`,
+  `nest/storage/sqlite`, `nest/github`, `nest/mcp`, `nest/project`, `nest/testing`,
+  `nest/schemas`, mapped in its `package.json`) and what composes the rest: the built-in
+  harnesses (`src/Builtins.ts`), the CLI (`src/cli.ts`, `src/bin.ts`), the MCP server, the project
+  convention and the testing harness. An entry whose code is in another package re-exports it.
+  The tests are in its `test/`.
+- The rest of the implementation is in private packages, `@nest/<directory>`, each with its own
+  `src/`:
+  - `core`: the contracts and the runtime (`Harness`, `Agent`, `Tool`, `Models`, `Store`,
+    `Events`, `Workspace`, `ToolHost`, `Nest` with the modules it is split into, `Http`), both
+    stores (`storage/memory.ts`, `storage/sqlite.ts`), the JSON-lines child process harnesses
+    share (`JsonLines`), and both entries (`index.ts` with `adapter.ts`, and `effect.ts`). It
+    depends on no other package here. `docs/design.md` lists its modules.
+  - `provider-acp` and `provider-pi`: the harnesses, named as t3code names its own.
+  - `channel-github`: the GitHub webhook channel.
+- A private package exports its modules by path, with no barrel beyond `index.ts`:
+  `import * as Harness from "@nest/core/Harness"`. It lists the packages it imports in its
+  `package.json`; pnpm links nothing else, so a harness cannot reach the CLI.
+- `examples/headless` uses the plain API from one file, with no harness named;
+  `examples/product` is a product's shape (the catalog, a chosen model and effort, a streamed
+  reply, no agents); `examples/review` is a reviewer in a worktree per run, without a shell;
+  `examples/triage` is a project in the file convention, run by the CLI. Each is a workspace
+  package that depends on `nest`.
+- The root holds the workspace config, the `vite.config.ts` for lint, format and tests, `docs/`
+  and `scripts/`. `packages/nest/vite.config.ts` has only how the package is bundled.
+- A package is a boundary the tooling holds, not a unit of publishing. Make one for a piece that
+  depends on the core through its contracts and that nothing in the core depends on (a harness,
+  a channel), once it is more than a file or two; smaller pieces are modules of
+  `core` or `nest`. What is published is decided apart from that: today one package, with the
+  private ones bundled into it.
+
+## Reference checkouts
+
+Run `pnpm sync:repos` once. It puts four checkouts under `.repos/`, which is gitignored:
+
+- `effect`, at the installed version. Read `.repos/effect/LLMS.md` before writing Effect code.
+- `t3code` (`main`), the product Nest should be able to sit under: look at how it does a thing
+  (a provider, a session, its orchestration tools) before inventing one.
+- `sandcastle` (`main`): one `run()` over a coding agent in a worktree or a container. Its
+  `README.md` and `src/` are the comparison for a small API.
+- `ai` (`main`), the AI SDK: `packages/harness` (`HarnessAgent`) and `packages/harness-*` are the
+  other library that runs many harnesses behind one contract.
+
+Take ideas from the last two, not shapes: Nest is the orchestration engine over many harnesses
+(threads, runs, a store, workspaces, access, child runs), which neither is. Never edit or import
+anything in `.repos/`.
+
+## Effect rules
+
+- Namespace imports from subpaths: `import * as Effect from "effect/Effect"`,
+  `import * as HttpRouter from "effect/http/HttpRouter"`.
+- A service module in this order: imports; errors and schemas; the `Context.Service` class;
+  a private `make`; the `layer`.
+- Errors are `Schema.TaggedError` classes. Values from outside (JSON from an agent, a file, a
+  request) are decoded with `Schema` at the boundary, not cast.
+- Reusable effectful functions are `Effect.fn("Service.operation")`, or `Effect.fnUntraced`
+  where a span would not help.
+- Resources live in scopes: a process, a session and a mounted tool set end when their scope
+  closes.
+- Effects are run (`runPromise`, `runFork`, a `ManagedRuntime`) only in `core/src/adapter.ts`,
+  which makes the plain API, and `nest/src/bin.ts`. The one exception is `Tool.plainWorkspace`
+  (`core/src/Tool.ts`), which runs a workspace's own `exec` (a closed Effect that needs no
+  service) for an async tool's or check's context. Effect tests run effects with
+  `@effect/vitest`; the plain API's tests import nothing from Effect.
+
+## Project rules
+
+- The package is published as `@anyrange/nest`, bundled into `dist/` by `prepack` (`vp pack`)
+  with the private packages inside; the examples depend on it under the alias `nest`. The
+  private packages are its devDependencies, and the build fails if `dist/` still imports one:
+  give a value whose inferred type names another package an explicit type. A change users will notice needs a changeset
+  (`pnpm changeset`); `docs/releasing.md` has the release flow.
+- No build step to develop. Node runs the TypeScript itself, so use only erasable syntax (no enums,
+  namespaces or parameter properties) and import relative files with their `.ts` extension.
+- Before you finish: `pnpm typecheck`, `pnpm check` and `pnpm test` pass.
+- Lint is `@cloudflare/oxlint-config`, type-aware, in `vite.config.ts`. Fix what it reports:
+  narrow with a guard (`Predicate.hasProperty`, `Schema.is`) or decode with `Schema` rather than
+  cast. Where TypeScript cannot follow a narrowing, disable the one line with its reason
+  (`// oxlint-disable-next-line <rule> -- <why>`). A rule kept off, or off for some files, has
+  its reason beside it in `vite.config.ts`.
+- Tests use the fake ACP agent, the fake Pi RPC process and `nest/testing`; they never need a
+  login or a network. Add a test with each change in behaviour.
+- Commits follow Conventional Commits: `feat(acp): ...`, `fix(pi): ...`, `docs: ...`.
+- Two shapes over one implementation: `nest` (`nest/src/index.ts` over `core/src/index.ts`) has
+  no Effect type in any signature; `nest/effect` (`nest/src/effect.ts` over `core/src/effect.ts`)
+  is complete for Effect users. A subpath that offers both shapes (`nest/github`, `nest/mcp`,
+  `nest/testing`) exports both from one module.
+- Nest works with nothing said: `createNest()` and `layer()` from `nest` and `nest/effect` have
+  Claude Code, Codex and Pi built in, by those names, and a dispatch needs no agent and no model.
+  An option overrides a default; it is never needed to start.
+- The core is headless: no config file, folder convention, CLI or harness. `nest` and
+  `nest/effect` add the built-in harnesses as definitions whose packages load the first time one
+  is built (`Builtins.ts`, by dynamic `import()`), so importing them loads modules of
+  `packages/core` and `Builtins.ts` alone: no harness package, `node:sqlite`, `JsonLines` or
+  project loader, and a Nest that runs on none of the built-ins never loads one. `nest/core` and
+  `nest/core/effect` are the core alone, for a host that assembles its harnesses itself.
+  `test/entry.test.ts` checks all of it. The convention lives in `nest/project`
+  (`nest/src/project/`), which only the CLI and `nest/testing` use.
+- The store is the record: state that must outlive a process, or be seen by another, is events
+  and projections in the `Store`, written in its transactions, never a file of its own. Only the
+  store's worker runs runs; any process may write a command (`Commands.ts`) or read
+  (`Queries.ts`).
+- On macOS's case-insensitive disk `Workspace.ts` and `workspace.ts` are one file: an entry whose
+  name a module already has lives in a directory (`nest/src/<entry>/index.ts`).
+- Keep the public API in the entry modules small, and document what changes in `docs/`.

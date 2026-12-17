@@ -1,0 +1,10 @@
+node_modules
+.nest
+*.log
+# read-only reference checkouts (Effect, t3code, Sandcastle, the AI SDK): `pnpm sync:repos` fetches them
+/.repos/
+.vitest/
+dist
+# copied from the root by prepack, for the published package
+/packages/nest/README.md
+/packages/nest/LICENSE

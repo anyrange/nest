@@ -1,0 +1,562 @@
+// How events change the thread, run, request and steer projections: one fold, run by every store backend
+// as it appends, and again by a rebuild. It reads only the event and what was folded before it,
+// never a clock, so a rebuild from the same events gives the same rows. A rule an event breaks is
+// a problem the backend turns into an error, and its transaction rolls back.
+import * as Events from "./Events.ts";
+import type { Request, Run, Steer, Thread, ThreadStatus } from "./Store.ts";
+
+/** What the fold reads and writes: the projections as the transaction sees them. */
+export interface View {
+  readonly thread: (id: string) => Thread | undefined;
+  readonly threadByKey: (project: string, agent: string, key: string) => Thread | undefined;
+  readonly putThread: (thread: Thread) => void;
+  readonly run: (id: string) => Run | undefined;
+  readonly putRun: (run: Run) => void;
+  /** The thread's earliest run that has not ended: the one holding its slot. */
+  readonly activeRun: (thread: string) => Run | undefined;
+  readonly request: (id: string) => Request | undefined;
+  readonly putRequest: (request: Request) => void;
+  readonly openRequests: (run: string) => ReadonlyArray<Request>;
+  readonly steer: (id: string) => Steer | undefined;
+  readonly steerByKey: (run: string, idempotencyKey: string) => Steer | undefined;
+  readonly putSteer: (steer: Steer) => void;
+}
+
+export type Problem =
+  | { readonly reason: "invalid"; readonly detail: string }
+  | {
+      readonly reason: "key_taken";
+      readonly project: string;
+      readonly agent: string;
+      readonly key: string;
+      readonly thread: string;
+    };
+
+const invalid = (detail: string): Problem => ({ reason: "invalid", detail });
+
+/** Whose an event is, for its envelope. */
+export interface Owner {
+  readonly project: string;
+  readonly thread: string;
+  readonly run?: string;
+}
+
+const RUN_TYPES =
+  /^(run|attempt|request|session|problem|turn|message|reasoning|tool|subagent|usage|context)\./;
+
+/**
+ * The thread and run an event belongs to, from its stream: a thread's first event and a run's
+ * name them, and every later one is its stream's.
+ */
+export const ownerOf = (
+  view: View,
+  stream: Events.StreamRef,
+  fields: Events.Fields,
+  event: Events.Event | undefined,
+  seq: number,
+): Owner | Problem => {
+  if (stream.kind === "thread") {
+    if (RUN_TYPES.test(fields.type) && !Events.THREAD_EVENTS.has(fields.type)) {
+      return invalid(`a ${fields.type} event belongs on a run's stream, not thread ${stream.id}'s`);
+    }
+    if (event?.type === "thread.created") {
+      if (event.thread !== stream.id) {
+        return invalid(`thread.created names ${event.thread} on the stream of ${stream.id}`);
+      }
+      if (seq !== 0) {
+        return invalid(`thread ${stream.id} already exists`);
+      }
+      return { project: event.project, thread: stream.id };
+    }
+    const thread = view.thread(stream.id);
+    return thread === undefined
+      ? invalid(`there is no thread ${stream.id}: its first event is thread.created`)
+      : { project: thread.project, thread: thread.id };
+  }
+  if (Events.THREAD_EVENTS.has(fields.type)) {
+    return invalid(`a ${fields.type} event belongs on a thread's stream, not run ${stream.id}'s`);
+  }
+  if (event?.type === "run.started") {
+    if (event.run !== stream.id) {
+      return invalid(`run.started names ${event.run} on the stream of ${stream.id}`);
+    }
+    if (seq !== 0) {
+      return invalid(`run ${stream.id} already exists`);
+    }
+    return { project: event.project, thread: event.thread, run: stream.id };
+  }
+  const run = view.run(stream.id);
+  if (run === undefined) {
+    return invalid(`there is no run ${stream.id}: its first event is run.started`);
+  }
+  // Nothing follows a run's end, of any type: a worker that lost the run writes nothing more.
+  if (Events.isSettled(run.state)) {
+    return invalid(`run ${run.id} has ended (${run.state}): ${fields.type} cannot follow`);
+  }
+  return { project: run.project, thread: run.thread, run: run.id };
+};
+
+export const isProblem = (value: Owner | Problem): value is Problem => "reason" in value;
+
+/** A thread's status: from the run holding its slot, or from its last run. */
+const statusOf = (view: View, thread: Thread): ThreadStatus => {
+  const active = view.activeRun(thread.id);
+  if (active !== undefined) {
+    switch (active.state) {
+      case "queued":
+        return "queued";
+      case "waiting_children":
+        return "waiting_children";
+      case "paused":
+        return "paused";
+      default: {
+        const open = view.openRequests(active.id);
+        if (open.some(({ kind }) => kind === "question")) {
+          return "waiting_question";
+        }
+        return open.length > 0 ? "waiting_approval" : "running";
+      }
+    }
+  }
+  const last = thread.lastRun === undefined ? undefined : view.run(thread.lastRun);
+  return last?.state === "failed" || last?.state === "interrupted" ? last.state : "idle";
+};
+
+const restatus = (view: View, id: string, at?: string): void => {
+  const thread = view.thread(id);
+  if (thread === undefined) {
+    return;
+  }
+  const status = statusOf(view, thread);
+  if (status !== thread.status || at !== undefined) {
+    view.putThread({ ...thread, status, ...(at === undefined ? {} : { updatedAt: at }) });
+  }
+};
+
+const SETTLES = {
+  "run.succeeded": "succeeded",
+  "run.failed": "failed",
+  "run.cancelled": "cancelled",
+  "run.interrupted": "interrupted",
+} as const satisfies Record<string, Events.SettledState>;
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+
+/** Folds a steer's event into it: `pending`, perhaps `delivering`, then settled, once. */
+const applySteer = (
+  view: View,
+  stored: Events.Stored,
+  event:
+    | typeof Events.SteerRequested.Type
+    | typeof Events.SteerDelivering.Type
+    | typeof Events.SteerSettled.Type,
+): Problem | undefined => {
+  const at = stored.at;
+  const steer = view.steer(event.steer);
+  if (event.type === "steer.requested") {
+    const run = view.run(event.run);
+    if (run === undefined || run.thread !== stored.thread) {
+      return invalid(`thread ${stored.thread} has no run ${event.run} to steer`);
+    }
+    if (steer !== undefined) {
+      return invalid(`steer ${event.steer} already exists`);
+    }
+    if (
+      event.idempotencyKey !== undefined &&
+      view.steerByKey(event.run, event.idempotencyKey) !== undefined
+    ) {
+      return invalid(`run ${event.run} has a steer with the key "${event.idempotencyKey}" already`);
+    }
+    view.putSteer({
+      id: event.steer,
+      gseq: stored.gseq,
+      run: run.id,
+      thread: run.thread,
+      project: run.project,
+      status: "pending",
+      input: event.input,
+      ...(event.idempotencyKey === undefined ? {} : { idempotencyKey: event.idempotencyKey }),
+      ...(event.by === undefined ? {} : { by: event.by }),
+      createdAt: at,
+    });
+    return undefined;
+  }
+  if (steer === undefined || steer.thread !== stored.thread) {
+    return invalid(`thread ${stored.thread} has no steer ${event.steer}`);
+  }
+  if (event.type === "steer.delivering") {
+    if (steer.status !== "pending") {
+      return invalid(`steer ${steer.id} is ${steer.status}: it is not handed over again`);
+    }
+    view.putSteer({ ...steer, status: "delivering", worker: event.worker, turn: event.turn });
+    return undefined;
+  }
+  if (steer.status !== "pending" && steer.status !== "delivering") {
+    return invalid(`steer ${steer.id} is already ${steer.status}`);
+  }
+  if ((event.outcome === "queued") !== (event.queuedRun !== undefined)) {
+    return invalid(`steer ${steer.id}: a queued steer, and no other, names its run`);
+  }
+  view.putSteer({
+    ...steer,
+    status: event.outcome,
+    ...(event.queuedRun === undefined ? {} : { queuedRun: event.queuedRun }),
+    ...(event.reason === undefined ? {} : { reason: event.reason }),
+    ...(event.detail === undefined ? {} : { detail: event.detail }),
+    settledAt: at,
+  });
+  return undefined;
+};
+
+const applyThread = (
+  view: View,
+  stored: Events.Stored,
+  event: Events.Event,
+): Problem | undefined => {
+  const at = stored.at;
+  if (event.type === "thread.created") {
+    if (event.key !== undefined) {
+      const holder = view.threadByKey(event.project, event.agent, event.key);
+      if (holder !== undefined) {
+        return {
+          reason: "key_taken",
+          project: event.project,
+          agent: event.agent,
+          key: event.key,
+          thread: holder.id,
+        };
+      }
+    }
+    view.putThread({
+      id: event.thread,
+      project: event.project,
+      agent: event.agent,
+      ...(event.key === undefined ? {} : { key: event.key }),
+      title: event.title,
+      ...(event.data === undefined ? {} : { data: event.data }),
+      origin: event.origin,
+      archived: false,
+      status: "idle",
+      runs: 0,
+      createdAt: at,
+      updatedAt: at,
+    });
+    return undefined;
+  }
+  const thread = view.thread(stored.thread);
+  if (thread === undefined) {
+    return invalid(`there is no thread ${stored.thread}`);
+  }
+  if (thread.deletedAt !== undefined) {
+    return invalid(`thread ${thread.id} was deleted`);
+  }
+  const next: Mutable<Thread> = { ...thread, updatedAt: at };
+  switch (event.type) {
+    case "thread.titled":
+      next.title = event.title;
+      break;
+    case "workspace.attached":
+      next.workspace = { id: event.id, kind: event.kind, path: event.path };
+      break;
+    case "thread.archived":
+      next.archived = true;
+      break;
+    case "thread.unarchived":
+      next.archived = false;
+      break;
+    case "thread.deleted":
+      next.deletedAt = at;
+      break;
+    case "steer.requested":
+    case "steer.delivering":
+    case "steer.settled": {
+      const problem = applySteer(view, stored, event);
+      if (problem !== undefined) {
+        return problem;
+      }
+      break;
+    }
+    default:
+      return undefined;
+  }
+  view.putThread(next);
+  return undefined;
+};
+
+const started = (
+  view: View,
+  stored: Events.Stored,
+  event: typeof Events.RunStarted.Type,
+): Problem | undefined => {
+  const thread = view.thread(event.thread);
+  if (thread === undefined) {
+    return invalid(`run ${event.run} names thread ${event.thread}, which does not exist`);
+  }
+  if (thread.deletedAt !== undefined) {
+    return invalid(`thread ${thread.id} was deleted`);
+  }
+  if (thread.project !== event.project || thread.agent !== event.agent) {
+    return invalid(
+      `run ${event.run} is for ${event.agent} in ${event.project}, but thread ${thread.id} is ${thread.agent}'s in ${thread.project}`,
+    );
+  }
+  if (view.run(event.run) !== undefined) {
+    return invalid(`run ${event.run} already exists`);
+  }
+  const origin = event.origin;
+  const tree =
+    origin.kind === "agent"
+      ? { parentRun: origin.parentRun, rootRun: origin.rootRun, depth: origin.depth }
+      : origin.kind !== "caller" && origin.rootRun !== undefined
+        ? { rootRun: origin.rootRun, depth: origin.depth ?? 0 }
+        : { rootRun: event.run, depth: 0 };
+  view.putRun({
+    id: event.run,
+    gseq: stored.gseq,
+    thread: event.thread,
+    project: event.project,
+    agent: event.agent,
+    state: "queued",
+    ...(event.previousRun === undefined ? {} : { previousRun: event.previousRun }),
+    origin,
+    ...tree,
+    input: event.input,
+    models: event.models,
+    permissions: event.permissions,
+    ...(event.idempotencyKey === undefined ? {} : { idempotencyKey: event.idempotencyKey }),
+    ...(event.supersede === undefined ? {} : { supersede: event.supersede }),
+    ...(event.cwd === undefined ? {} : { cwd: event.cwd }),
+    ...(event.workspace === undefined ? {} : { workspace: event.workspace }),
+    ...(event.ref === undefined ? {} : { ref: event.ref }),
+    ...(event.turnTimeout === undefined ? {} : { turnTimeout: event.turnTimeout }),
+    ...(event.idleTimeout === undefined ? {} : { idleTimeout: event.idleTimeout }),
+    ...(event.toolkits === undefined ? {} : { toolkits: event.toolkits }),
+    ...(event.limits === undefined ? {} : { limits: event.limits }),
+    ...(event.notify === true ? { notify: true } : {}),
+    ...(event.instructions === undefined ? {} : { instructions: event.instructions }),
+    ...(event.access === undefined ? {} : { access: event.access }),
+    ...(event.ceiling === undefined ? {} : { ceiling: event.ceiling }),
+    ...(event.tools === undefined ? {} : { tools: event.tools }),
+    attempts: 0,
+    problems: [],
+    openRequests: 0,
+    createdAt: stored.at,
+    updatedAt: stored.at,
+  });
+  view.putThread({ ...thread, runs: thread.runs + 1, lastRun: event.run, updatedAt: stored.at });
+  restatus(view, thread.id);
+  return undefined;
+};
+
+/** Ends a run's open requests with it: none outlives its run. */
+const cancelOpen = (view: View, run: string, at: string) => {
+  for (const request of view.openRequests(run)) {
+    view.putRequest({ ...request, status: "cancelled", reason: "run_ended", resolvedAt: at });
+  }
+};
+
+const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Problem | undefined => {
+  if (event.type === "run.started") {
+    return started(view, stored, event);
+  }
+  const run = view.run(stored.run ?? "");
+  if (run === undefined) {
+    return invalid(`there is no run ${stored.run ?? ""}`);
+  }
+  const at = stored.at;
+  const next: Mutable<Run> = { ...run, updatedAt: at };
+  const ended = Events.isSettled(run.state);
+  const lifecycle = (allowed?: ReadonlyArray<Events.RunState>): Problem | undefined =>
+    ended
+      ? invalid(`run ${run.id} has ended (${run.state}): ${event.type} cannot follow`)
+      : allowed !== undefined && !allowed.includes(run.state)
+        ? invalid(`run ${run.id} is ${run.state}: ${event.type} cannot follow`)
+        : undefined;
+  let settled = false;
+  switch (event.type) {
+    case "attempt.started": {
+      const problem = lifecycle(["queued", "running"]);
+      if (problem !== undefined) {
+        return problem;
+      }
+      next.state = "running";
+      next.attempts = run.attempts + 1;
+      next.model = event.model;
+      next.session = event.session;
+      delete next.settings;
+      break;
+    }
+    case "session.updated": {
+      // One with a model is the whole setting; one with only an effort changes the effort.
+      const effort = {
+        ...(event.effort === undefined ? {} : { effort: event.effort }),
+        ...(event.effortName === undefined ? {} : { effortName: event.effortName }),
+      };
+      if (event.model !== undefined) {
+        next.settings = {
+          model: event.model,
+          ...(event.modelName === undefined ? {} : { modelName: event.modelName }),
+          ...effort,
+        };
+      } else if (event.effort !== undefined) {
+        const { effort: _effort, effortName: _name, ...model } = run.settings ?? {};
+        next.settings = { ...model, ...effort };
+      }
+      break;
+    }
+    case "run.waiting": {
+      const problem = lifecycle(["running"]);
+      if (problem !== undefined) {
+        return problem;
+      }
+      next.state = "waiting_children";
+      next.waiting = { wait: event.wait, mode: event.mode, targets: event.targets };
+      break;
+    }
+    case "run.paused": {
+      const problem = lifecycle(["queued", "running"]);
+      if (problem !== undefined) {
+        return problem;
+      }
+      next.state = "paused";
+      if (event.until === undefined) {
+        delete next.pausedUntil;
+      } else {
+        next.pausedUntil = event.until;
+      }
+      break;
+    }
+    case "run.resumed": {
+      const problem = lifecycle();
+      if (problem !== undefined) {
+        return problem;
+      }
+      next.state = "running";
+      delete next.pausedUntil;
+      delete next.waiting;
+      if (event.input !== undefined) {
+        next.resumeInput = event.input;
+      }
+      break;
+    }
+    case "run.succeeded":
+    case "run.failed":
+    case "run.cancelled":
+    case "run.interrupted": {
+      const problem = lifecycle();
+      if (problem !== undefined) {
+        return problem;
+      }
+      settled = true;
+      next.state = SETTLES[event.type];
+      next.endedAt = at;
+      next.openRequests = 0;
+      if (event.type !== "run.interrupted" && event.worktree !== undefined) {
+        next.worktree = event.worktree;
+      }
+      delete next.pausedUntil;
+      delete next.waiting;
+      if (event.type === "run.succeeded") {
+        next.text = event.text;
+        next.model = event.model;
+        if (event.output !== undefined) {
+          next.output = event.output;
+        }
+        if (event.usage !== undefined) {
+          next.usage = event.usage;
+        }
+      } else if (event.type === "run.failed") {
+        next.error = event.error;
+      } else if (event.type === "run.cancelled") {
+        if (event.by !== undefined) {
+          next.cancelledBy = event.by;
+        }
+        if (event.reason !== undefined) {
+          next.cancelReason = event.reason;
+        }
+        if (event.supersededBy !== undefined) {
+          next.supersededBy = event.supersededBy;
+        }
+      }
+      cancelOpen(view, run.id, at);
+      break;
+    }
+    case "problem.reported":
+      next.problems = [
+        ...run.problems,
+        {
+          problem: event.problem,
+          ...(event.details === undefined ? {} : { details: event.details }),
+          at,
+        },
+      ];
+      break;
+    case "request.opened": {
+      if (ended) {
+        return invalid(`run ${run.id} has ended: it opens no request`);
+      }
+      if (view.request(event.request) !== undefined) {
+        return invalid(`request ${event.request} already exists`);
+      }
+      view.putRequest({
+        id: event.request,
+        run: run.id,
+        thread: run.thread,
+        project: run.project,
+        kind: event.kind,
+        status: "open",
+        payload: event.payload,
+        createdAt: at,
+      });
+      next.openRequests = run.openRequests + 1;
+      break;
+    }
+    case "request.resolved":
+    case "request.cancelled": {
+      const request = view.request(event.request);
+      if (request === undefined || request.run !== run.id) {
+        return invalid(`run ${run.id} has no request ${event.request}`);
+      }
+      if (request.status !== "open") {
+        return invalid(`request ${event.request} is already ${request.status}`);
+      }
+      view.putRequest(
+        event.type === "request.resolved"
+          ? {
+              ...request,
+              status: "resolved",
+              response: event.response,
+              ...(event.by === undefined ? {} : { resolvedBy: event.by }),
+              resolvedAt: at,
+            }
+          : {
+              ...request,
+              status: "cancelled",
+              ...(event.reason === undefined ? {} : { reason: event.reason }),
+              resolvedAt: at,
+            },
+      );
+      next.openRequests = Math.max(0, run.openRequests - 1);
+      break;
+    }
+    default:
+      break;
+  }
+  view.putRun(next);
+  restatus(view, run.thread, settled ? at : undefined);
+  return undefined;
+};
+
+/** Folds one stored event into the projections; an event of a type not folded changes nothing. */
+export const apply = (
+  view: View,
+  stored: Events.Stored,
+  event: Events.Event | undefined,
+): Problem | undefined => {
+  if (event === undefined) {
+    return undefined;
+  }
+  return stored.stream.kind === "thread"
+    ? applyThread(view, stored, event)
+    : applyRun(view, stored, event);
+};

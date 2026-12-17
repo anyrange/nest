@@ -1,0 +1,134 @@
+# Testing
+
+`nest/testing` provides a scripted harness so tests run without a model, login, or network. It is an in-process harness (`inProcessTools`): a script calls the agent's tools directly, as Nest gives them to a session, and no MCP server is opened. Nest's MCP server itself is tested with a real ACP or Pi harness, or `mcpClient`.
+
+## Plain API (`scripted`)
+
+A test gives Nest a scripted harness and names it in `models`, so that no built-in harness is
+asked. To test what Nest does with no model named, or with a built-in's name, replace the
+built-ins by name and turn off the others, so nothing real runs:
+
+```ts
+const nest = await createNest({
+  harnesses: { claude: harness.harness, codex: false, pi: false },
+});
+await nest.dispatch({ message: "hi" }); // runs on the script, as if it were Claude Code
+```
+
+`nest/core` (`createNest` with no built-in harness) is the other way to be sure.
+
+```ts
+import { assert, it } from "vitest";
+import { createNest } from "nest";
+import { scripted } from "nest/testing";
+import { cook } from "../main.ts";
+
+it("checks the pantry and returns a typed result", async () => {
+  const harness = scripted(async (turn) => {
+    const stock = await turn.callTool("check_pantry", { ingredients: ["flour", "milk"] });
+    assert.deepStrictEqual(JSON.parse(stock.text), { flour: 500, milk: 0 });
+    await turn.callTool("submit_result", { canCook: false, missing: ["milk"] });
+    return "No milk.";
+  });
+
+  const nest = await createNest({
+    harnesses: { s: harness.harness },
+    models: ["s"],
+    agents: [cook],
+  });
+
+  try {
+    const run = await nest.dispatch(cook, { message: "Can I make pancakes?" });
+    assert.deepInclude(await run.wait(), {
+      status: "succeeded",
+      output: { canCook: false, missing: ["milk"] },
+    });
+    assert.match(harness.opened[0]?.instructions ?? "", /submit_result/);
+  } finally {
+    await nest.close();
+  }
+});
+```
+
+### `scripted(script, options?)`
+
+- Options (`ScriptedOptions`): `{ resume?, structuredOutput?, nativeSkills?, subagents?, steer?, attachments?, planUsage?, discovery?, access? }`:
+  - `resume: false` simulates non-resumable sessions.
+  - `structuredOutput: true` passes `result` as a JSON Schema on `turn.output`.
+  - `subagents: false` has none to allow, so a run of an agent with `subagents: true` says so. By default a script reports them with `emit({ type: "subagent.updated", ... })` and events with an `agent`.
+  - `nativeSkills: true` takes skills itself, so Nest does not list them in the instructions.
+  - `steer` (default `true`): a turn takes `run.steer` while it runs, and `turn.steered()` gives it to the script; `"decline"` declares the capability but declines every steer; `"uncertain"` cannot say whether the turn took it; `false` has none. A steer it does not take is queued as the thread's next message.
+  - `attachments` (default `true`): `turn.attachments` has the dispatch's attachments; with `false`, Nest lists them in `turn.prompt` instead.
+  - `planUsage` is what `nest.planUsage` answers for it, `unsupported` without it.
+  - `discovery` is what it tells the catalog: installed, signed in, its models with their efforts, its default model. Without it the script is taken as there, with no models listed, and takes any model as given.
+  - `access` says whether, and by what, it holds each access (`(settings) => ({ held, by, note? })`); by default it holds every one by its tool list.
+- Inspect recorded calls via `harness.opened` (each session's `SessionOptions`, with its tool set), `harness.prompts` and `harness.steers`.
+- Return a string (final message) or `{ text, output }` to complete the turn.
+- Throw `new HarnessFailure(kind, message?, { resetsAt? })` to simulate failures:
+  - Failover kinds: `"usage_limit"`, `"auth"`, `"provider"`, `"timeout"` (`resetsAt` takes a `Date` or Unix seconds)
+  - Stop kind: `"cancelled"`
+  - Any other thrown error is treated as a defect.
+
+### `Turn` API
+
+| Member                        | Description                                                   |
+| ----------------------------- | ------------------------------------------------------------- |
+| `prompt`, `instructions`      | Current user prompt and system prompt                         |
+| `attachments`                 | The message's attachments (when the harness takes them)       |
+| `model`, `effort`, `cwd`      | Resolved model, effort, and working directory (the workspace) |
+| `session`, `resumed`, `index` | Session ID, whether resumed, and 0-based turn index           |
+| `output`                      | Result JSON Schema (when `structuredOutput: true`)            |
+| `signal`                      | `AbortSignal` aborted on cancel or timeout                    |
+| `tools()`                     | Lists the session's tools, as MCP would list them             |
+| `callTool(name, input)`       | Calls a tool directly, in-process, as an agent would          |
+| `steered()`                   | Waits for the next `run.steer` this turn takes                |
+| `ask(request)`                | Asks leave: answered by `access`, or opens a request (`ask`)  |
+| `say(text, kind?)`            | Emits `"message"` or `"reasoning"` text chunks                |
+| `emit(event)`                 | Emits any `SessionEvent`                                      |
+
+## Effect API (`scriptedEffect`)
+
+Use `scriptedEffect`, `layer`, and `projectLayer` with `@effect/vitest`:
+
+```ts
+import { assert, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Nest from "nest/effect";
+import { projectLayer, scriptedEffect } from "nest/testing";
+import triage from "../agents/triage/agent.ts";
+
+it.live("triage labels a crash as a bug", () => {
+  const harness = scriptedEffect((turn) =>
+    Effect.gen(function* () {
+      yield* turn.callTool("search_issues", { query: "crash root" });
+      yield* turn.callTool("submit_result", {
+        summary: "It crashes.",
+        labels: ["bug", "cli"],
+        priority: "high",
+        duplicateOf: 101,
+      });
+      return "Done.";
+    }),
+  );
+
+  return Effect.gen(function* () {
+    const { output } = yield* Nest.run(triage, { key: "t", message: "It crashes" });
+    assert.deepStrictEqual(output.labels, ["bug", "cli"]);
+  }).pipe(
+    Effect.provide(
+      projectLayer(".", { config: { harnesses: { s: harness.harness }, models: ["s"] } }),
+    ),
+  );
+});
+```
+
+- `layer(options)` provides `Nest.layer(options)` with `NodeServices.layer` and `FetchHttpClient.layer`.
+- A scripted turn calls any tool its session has, toolkits' included: `turn.callTool("start_thread",
+  { agent, message })`, then `turn.callTool("wait_children", { runs })` and end the turn; the
+  run's next turn (`turn.prompt`) has the children's outcomes. `turn.tools` lists what the agent
+  is offered. `packages/nest/test/orchestration.test.ts` scripts a tree of runs this way.
+- `projectLayer(root, { config, storage? })` loads a project with `config` replacing `nest.config.ts`, and its store in memory unless `storage` says otherwise.
+- Fail with `Harness.HarnessError` inside `scriptedEffect` to test failover; return `Effect.never` to wait for cancellation.
+- Use `it.live` for tests that spawn processes, touch the network/localhost MCP, or wait on real timers (`it.effect` uses Effect's `TestClock`).
+- To test a worker and its clients (a client's dispatch, cancel or answer; a takeover), give two Nests `sqlite(file)` of one file: the first is the worker, the second (`role: "auto"` or `"client"`) a client. A worker in a child process that is killed (`SIGKILL`) leaves its runs for the client to recover once its lease runs out; give both a short `lease`.
+- `nest.export({ run })` gives a run's stored events, to assert on what it did.

@@ -1,0 +1,34 @@
+import { defineConfig } from "vite-plus";
+
+// How the published package is built (`pnpm build`, and `prepack`). Lint, format and tests are
+// configured once, in the root `vite.config.ts`.
+export default defineConfig({
+  pack: {
+    entry: [
+      "src/index.ts",
+      "src/effect.ts",
+      "src/core/index.ts",
+      "src/core/effect.ts",
+      "src/acp.ts",
+      "src/pi.ts",
+      "src/storage/memory.ts",
+      "src/storage/sqlite.ts",
+      "src/github.ts",
+      "src/mcp.ts",
+      "src/project/index.ts",
+      "src/testing.ts",
+      "src/schemas.ts",
+      "src/bin.ts",
+    ],
+    dts: true,
+    // Declarations are emitted for the private packages' sources too, so the program has them.
+    tsconfig: "tsconfig.build.json",
+    // `.js` and `.d.ts`, the names `publishConfig` in `package.json` has.
+    fixedExtension: false,
+    // The private `@nest/*` packages are devDependencies: their code and types go into `dist/`.
+    // The dependencies and peer dependencies (Effect) stay imports.
+    deps: { alwaysBundle: [/^@nest\//] },
+    // The scripts the harnesses start as processes of their own, found beside the bundled code.
+    copy: ["../provider-acp/src/mcp-bridge.js", "../provider-pi/src/pi-extension.js"],
+  },
+});

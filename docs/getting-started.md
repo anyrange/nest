@@ -1,0 +1,158 @@
+# Getting started
+
+## Requirements
+
+- Node.js 22.18+ (runs `.ts` files directly, no build step required)
+- A signed-in coding agent CLI (`claude`, `codex`, or `pi`): Nest finds whichever is installed
+- A schema library supporting [Standard Schema](https://standardschema.dev) and Standard JSON Schema (Zod 4.2+, ArkType 2.1+, Valibot via `@valibot/to-json-schema`, or Effect Schema)
+
+## Install
+
+`@anyrange/nest` is published to npm. Install under the `nest` alias (used across these docs), with its peer dependencies `effect` and `@effect/platform-node`, which your app and Nest share:
+
+```sh
+pnpm add nest@npm:@anyrange/nest effect @effect/platform-node zod
+```
+
+To install without the alias, run `pnpm add @anyrange/nest effect @effect/platform-node zod` and replace `nest` with `@anyrange/nest` in imports.
+
+## A first run, with nothing configured
+
+From a shell, in any directory:
+
+```sh
+pnpm nest catalog
+pnpm nest run "What does this repository do?"
+```
+
+`nest catalog` lists the harnesses Nest has built in (Claude Code, Codex, Pi): whether each is
+installed and signed in, and why not, its version, its models with the efforts each takes, its
+default model, and the access it can hold. `nest run` sends the message to Nest's own agent,
+which has no instructions, on the default model of the first harness that is available. Name a
+model and effort with `--model claude/haiku --effort low`.
+
+From TypeScript, the same with no options:
+
+```ts
+// main.ts
+import { createNest } from "nest";
+
+const nest = await createNest();
+try {
+  const run = await nest.dispatch({ message: "Name three rivers." });
+  const settled = await run.wait();
+  console.log(settled.status === "succeeded" ? settled.text : settled);
+} finally {
+  await nest.close();
+}
+```
+
+```sh
+node main.ts
+```
+
+A dispatch may say more, each part optional: the model (`model: "claude/opus"`, with
+`options: { effort: "high" }`, or `models` for a failover list), `instructions` for this run,
+`access` (`"read"`, or `{ level: "read", shell: false }`), `tools` and `toolkits`.
+
+## An agent in one file
+
+An agent names what recurs: instructions, tools, a typed result, models. `createNest` takes
+agents as values; nothing is read from disk.
+
+```ts
+// main.ts
+import { createNest, defineAgent } from "nest";
+import { z } from "zod";
+
+const triage = defineAgent({
+  name: "triage",
+  instructions: "Label the issue report. Be brief.",
+  result: z.object({
+    labels: z.array(z.enum(["bug", "feature", "docs"])).min(1),
+  }),
+});
+
+const nest = await createNest({ agents: [triage] });
+
+try {
+  const run = await nest.dispatch(triage, {
+    key: "issue-42",
+    message: "It crashes on start",
+  });
+  const settled = await run.wait();
+  if (settled.status === "succeeded") {
+    console.log(settled.output.labels);
+  } else {
+    console.error(settled);
+  }
+} finally {
+  await nest.close();
+}
+```
+
+By default the store is in memory (`nest/storage/memory`). Pass `storage: sqlite(".nest/nest.db")` from `nest/storage/sqlite` to keep threads and runs in a file, which other processes can share: one of them runs the runs, the others are its clients ([runs-and-threads.md](runs-and-threads.md#storage-workers-and-clients)).
+
+See [`examples/headless`](../examples/headless) for a complete runnable version with a tool and
+test, and [`examples/product`](../examples/product) for a product with no agents: the catalog as
+a model picker, a chosen model and effort, and a streamed reply.
+
+## Project and CLI
+
+The CLI runs in any directory. Agents in files, and a config when there is something to say,
+make a project:
+
+```text
+my-bot/
+├── package.json              # "type": "module"
+├── nest.config.ts            # optional
+├── agents/
+│   └── triage/
+│       ├── instructions.md   # system prompt
+│       └── agent.ts          # optional: tools, result schema, options
+├── app.ts                    # optional: HTTP routes for `nest serve`
+└── .nest/nest.db             # the store, made on first use (gitignore .nest/)
+```
+
+```ts
+// nest.config.ts: only what differs from the defaults
+import { defineConfig } from "nest/project";
+
+export default defineConfig({
+  models: ["claude/sonnet", "claude/haiku"],
+});
+```
+
+```md
+<!-- agents/triage/instructions.md -->
+
+Label the issue report as bug, feature, or docs. Be brief.
+```
+
+Run the agent from the CLI:
+
+```sh
+pnpm nest run triage --key issue-42 "CLI crashes on missing --root"
+```
+
+Load the same project from TypeScript:
+
+```ts
+import { createNest } from "nest";
+import { loadProject } from "nest/project";
+
+const nest = await createNest(await loadProject("."));
+```
+
+See [`examples/triage`](../examples/triage) for a full project with tools, HTTP routes, and GitHub webhooks.
+
+## Next steps
+
+- [Agents](agents.md) — Nest's own agent, typed results, result checks, creation data, skills, access
+- [Harnesses](harnesses.md) and [Models](models.md) — the built-ins, the catalog, the model a run takes
+- [Tools](tools.md) — defining tools for agents
+- [Runs and threads](runs-and-threads.md) — threads and keys, events, requests, workers and clients, recovery
+- [Workspaces](workspaces.md) — the current checkout, a directory, or a worktree per thread
+- [HTTP routes](http.md) — built-in endpoints and custom routes
+- [Projects and CLI](cli.md) — all CLI commands
+- [Effect API](effect.md) — using `nest/effect`

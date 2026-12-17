@@ -1,0 +1,157 @@
+# Orchestration
+
+An agent can hand work to other agents: start a thread of one, give a thread it started its
+next message, wait for what they answer, read and cancel them. These are the tools of the
+`orchestration` [toolkit](toolkits.md), switched on per agent:
+
+```ts
+import { defineAgent } from "nest";
+
+const lead = defineAgent({
+  name: "lead",
+  instructions: "Split the review by package, and merge what the reviewers find.",
+  toolkits: {
+    orchestration: {
+      // The agents it may start; `data` makes a child thread's creation data from this one's.
+      agents: ["reviewer", { agent: "fixer", data: (parent) => ({ repo: parent.repo }) }],
+      maxDepth: 2, // how deep the tree of runs goes (default 2)
+      maxChildren: 8, // children per run (default 8)
+      maxRuns: 32, // runs in the whole tree, the root among them (default 32)
+    },
+  },
+});
+```
+
+Every agent it names must exist, and none may have more access than the agent that starts it:
+Nest refuses to start otherwise (`InvalidOptions`, `bad_toolkit`).
+
+## The tools an agent gets
+
+| Tool            | Input                                                                  | What it does                                                             |
+| --------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| `list_agents`   | `{}`                                                                   | The agents it may start, with their result and data schemas              |
+| `start_thread`  | `agent`, `message`, optional `title`, `notify`                         | Starts a thread of the agent, and returns its `run` and `thread` at once |
+| `send_message`  | `thread`, `message`, optional `notify`                                 | Gives a thread this run's thread started its next message                |
+| `wait_children` | `runs`, optional `mode`, `failFast`, `timeoutSeconds`, `inlineSeconds` | Waits for runs it started (below)                                        |
+| `read_run`      | `run`, optional `events`                                               | A run it started, or one of theirs: state, result, last events           |
+| `read_thread`   | `thread`                                                               | A thread it started, or one of theirs                                    |
+| `list_threads`  | optional `agent`, `archived`                                           | The threads it started, and theirs                                       |
+| `cancel_run`    | `run`, optional `reason`                                               | Cancels a run it started, or one of theirs, with the runs they started   |
+
+Nest appends a paragraph to the agent's instructions on what they are for and its limits.
+
+## What an agent inside a run may reach
+
+Each call is checked against the run as the store has it now (a session outlives its run), and
+refused, as a tool error that says the limit, when it does not hold:
+
+- It reaches only the threads its own thread started, and theirs: never its own thread, a
+  sibling, or anything a client started.
+- It never chooses a child's `data`, `models`, `workspace`, `permissions`, `access` or `project`.
+  The child thread's data is what the host's `data` function makes of the parent's; its
+  permissions are `ask` when the parent's are; its project is the parent's.
+- A child never has more access than its parent.
+
+## Runs another run caused
+
+A child, a run a schedule an agent made fires, and a notify's delivery are each caused by a run.
+None of them has more than its cause, on every path:
+
+- Its cause's access (level, network, shell), approvals (`ask` stays `ask`), `enforce` (`strict`
+  stays `strict`) and toolkits, by name, are recorded as the run's `ceiling` (on `run.started`,
+  and on an agent's schedule). The run's own agent may have less; it never gets more, even when
+  its agent was changed since: the ceiling is applied again when the run starts.
+- It is in its cause's tree: its origin carries the tree's `rootRun` and its `depth`, and it
+  counts against the tree's `maxRuns`. A schedule's firing past `maxRuns` disables the schedule;
+  a notify's delivery past it is dropped, with a warning in the log.
+- A schedule an agent makes fires at most every `minEverySeconds` (default 60, a `schedules`
+  toolkit option).
+- A schedule that stands on its own (`scope: "project"`, which a host opts in to) is the one
+  exception to the tree: its runs are roots, and go on when the run that made it is cancelled. They
+  keep a `ceiling` ([toolkits.md](toolkits.md#schedules)).
+- It never answers a request, steers or waits on a run with `wait_run`: those are a client's.
+- Its tools work only while its run is `running`: a call after the run ended, or between runs,
+  is refused.
+- `maxChildren`, `maxRuns` and `maxDepth` are checked in the transaction that writes the child.
+  A run at `maxDepth` is not offered `start_thread` or `send_message` at all. A child inherits the
+  tree's `maxDepth` and `maxRuns`, lowered by its own agent's options.
+
+## Waiting: the run suspends
+
+`wait_children({ runs, mode, failFast, timeoutSeconds, inlineSeconds })`:
+
+- `inlineSeconds` (default 0, at most 30) blocks the call that long: children that end in time
+  come back in the tool's answer, `{ status: "done", settled }`. The run keeps its place under
+  `maxConcurrentRuns` meanwhile: at a full limit a queued child starts only once the run suspends.
+- Otherwise the call records `run.wait_armed` and answers `{ status: "waiting" }`. The agent ends its turn.
+  At the turn's end, in one transaction: if the children have ended, the next turn starts at once
+  with their outcomes; if not, the run appends `run.waiting`, becomes `waiting_children`, and
+  gives up its session and its lease. It keeps its thread's slot: the thread's next message waits.
+- When a child ends, the transaction that settles it resumes the waiting run (an outbox row). The
+  worker appends `run.resumed` and starts the next turn with the children's outcomes as its
+  message, in the same session when the harness can resume it, or a new one that hears the run's
+  turns so far.
+- `mode: "all"` (the default) resumes when all have ended, `"any"` at the first, and `failFast`
+  as soon as one ends in anything but success. A failed child does not fail the parent.
+- `timeoutSeconds` resumes it with what has ended and what is still running.
+- While a wait is armed, `submit_result` is refused: a typed agent submits its result only at its
+  run's final end.
+
+A waiting run holds no process, and no place under `maxConcurrentRuns`
+([runs-and-threads.md](runs-and-threads.md#how-many-run-at-once)). A worker that dies does not lose it: recovery never interrupts a
+waiting run, and whichever process is the worker when the children end resumes it.
+
+If the worker stops after the tool acknowledged the wait but before the parent ends its turn,
+`onInterrupted: "resume"` takes up the same wait with its original deadline. A child that already
+ended counts. The parent gets the outcomes without repeating the turn that started the children.
+With `onInterrupted: "report"` the unfinished parent turn still ends as `interrupted`.
+A worker lost before it records the wait has no wait to recover.
+
+Cancelling a run cancels its unfinished descendants (by the actor `{ kind: "system" }`, reason
+`parent_cancelled`), down every cause: its children, the runs its schedules fired, the runs its
+notify delivered, and theirs, even below a run that has ended. It also disables every schedule
+that belongs to it or a descendant. A waiting run settles `cancelled` in the cancel's own transaction. A
+schedule of a tree whose root was cancelled does not fire again, and a notify is not delivered
+into it. A parent that ends otherwise leaves its children running and its schedules enabled.
+
+A run's children: `nest.runs.children(id)`, or `nest.runs.list({ parentRun })`; its whole tree:
+`nest.runs.list({ rootRun })`. Each run has `parentRun`, `rootRun` and `depth`.
+
+## notify: for a conversation
+
+For an agent whose answer is its last message (no `result` schema), `notify: true` on
+`start_thread` or `send_message` asks not to wait: when the child ends, a new run of the
+parent's thread starts with origin `child` and the child's outcome as its input, under the
+parent run's ceiling and in its tree (above). Children of one parent run that end while the
+parent's thread is busy are delivered in one run. Nothing is delivered when the
+parent run was cancelled or superseded, or its thread archived or deleted. A child started with
+`notify` cannot be waited for.
+
+## Examples of a run's log
+
+As the tests read them (`packages/nest/test/orchestration.test.ts`), a parent that waits for five
+children, one of which fails:
+
+```
+run.started
+turn.started message
+run.waiting all 5
+run.resumed children
+turn.started children
+run.succeeded
+```
+
+A parent whose model hit a usage limit when it resumed: it pauses, and resumes with the same
+children's outcomes.
+
+```
+run.started
+turn.started message
+run.waiting all 2
+run.resumed children
+turn.started children
+run.paused
+run.resumed limit_reset
+turn.started children
+run.succeeded
+```

@@ -1,0 +1,188 @@
+# Toolkits
+
+A toolkit is a named set of tools Nest serves, switched on per agent or per dispatch. Two ship
+with Nest:
+
+- `orchestration`: start, message, wait for, read and cancel other agents' threads
+  ([orchestration](orchestration.md)). For a client (an MCP client), the same toolkit is the
+  tools [`nest/mcp`](mcp.md) serves.
+- `schedules`: schedule runs of an agent's own thread or of threads it started, and, where the
+  host says so, of other agents ([below](#schedules)).
+
+A host adds its own (a preview browser, a device, a canvas) with the same contract.
+
+```ts
+const planner = defineAgent({
+  name: "planner",
+  instructions: "Plan the week.",
+  toolkits: { orchestration: { agents: ["writer"] }, schedules: { maxSchedules: 3 } },
+});
+
+// A dispatch switches one on (`true` for its defaults) or off (`false`), with JSON options.
+await nest.dispatch(planner, { message: "Plan.", toolkits: { schedules: false } });
+```
+
+## Each tool
+
+- `audience`: `"agent"` (an agent inside a run), `"client"` (a caller outside any run: an MCP
+  client, a host's code) or `"both"`.
+- `effect`: `"read"` or `"write"`; `readOnlyHint` follows it unless `annotations` say otherwise.
+- `enabled(scope, options)`: whether it is offered to this caller now. Default: always.
+- `annotations`: MCP's `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`,
+  `openWorldHint`.
+
+One check decides both what a caller is listed and what it may call: a tool not offered to the
+caller is refused when called.
+
+## Who calls: `CallerScope`
+
+```ts
+type CallerScope =
+  | {
+      kind: "agent";
+      project: string;
+      agent: string;
+      thread: string;
+      run: string;
+      turn: number;
+      data: unknown; // the thread's creation data
+      workspace: Workspace; // its `path`, and `exec`
+      access: { level: "none" | "read" | "workspace" | "full"; network: boolean };
+      rootRun: string;
+      depth: number;
+      limits: { maxDepth: number; maxRuns: number };
+      actor: Actor; // { kind: "agent", id: <run>, label: <agent> }
+    }
+  | { kind: "client"; actor: Actor; project?: string; raiseAccess?: boolean };
+```
+
+An agent's scope is read again from the store on every call: a session (and the token of its
+tool server) outlives the run it was opened for, and a call made when the session has no run
+running is refused.
+
+A client's `project` limits every tool to that project's threads, runs, requests and
+schedules. `raiseAccess: false` (what `/mcp` over HTTP has, unless the server allows it) refuses
+a `start_thread`, `schedule_run` or `update_schedule` that asks for more access than the agent's
+own, or for a schedule's runs to work in a directory or repository other than its own.
+
+## Schedules
+
+An agent has `schedule_run`, `list_schedules`, `update_schedule`, `pause_schedule`,
+`resume_schedule`, `trigger_schedule`, `schedule_history` and `cancel_schedule`. By default what it
+schedules is messages to its own thread and the threads it started, which belong to the run that
+made them and stop when that run is cancelled.
+
+`scope: "project"` lets it also make schedules that stand on their own:
+
+```ts
+const planner = defineAgent({
+  name: "planner",
+  instructions: "Plan the week.",
+  toolkits: {
+    schedules: {
+      scope: "project",
+      agents: ["upstream-sync", "reviewer"],
+      maxSchedules: 10,
+    },
+  },
+});
+```
+
+| Option            | Default    | What it is                                                                                                  |
+| ----------------- | ---------- | ----------------------------------------------------------------------------------------------------------- |
+| `scope`           | `"thread"` | `"project"` also allows schedules that outlive the run that makes them                                      |
+| `agents`          | none       | With `"project"`, required: the agents it may schedule so. It is one of them only when named                |
+| `maxSchedules`    | 10         | How many enabled schedules it may have, of both kinds                                                       |
+| `minEverySeconds` | 60         | How often one may fire at most, `cron` included, and how often it may trigger one                           |
+| `access`          | the run's  | With `"project"`: the most the runs of those schedules may do, instead of what the run that makes one could |
+| `permissions`     | the run's  | With `"project"`: `"ask"` or `"auto"`, the same way                                                         |
+| `toolkits`        | the run's  | With `"project"`: the toolkits those runs may have, by name, where their agent has them                     |
+
+- Such a schedule is on a new thread each time or on one of its own (`context`), or on a thread the
+  agent reaches. The agent may choose its model, effort, instructions and timeout, a worktree, and
+  access lower than the scheduled agent's own; never higher, nor another directory or repository.
+- Its runs have at most their own agent's access and at most the ceiling above, whichever is lower.
+  The ceiling includes toolkits: a scheduled agent that needs one the planner does not have needs it
+  named in `toolkits`. A run that was given less than its agent has (by its dispatch, or as a child)
+  passes on no more than it was given, whatever the host granted.
+- Each run is the root of its own tree. Cancelling the run that made the schedule does not stop it.
+- The agent manages those it made from any of its threads in the project. It may also read, pause and
+  cancel a schedule its host made on its thread, not change or start it, and it does not start again
+  one its host paused.
+- `notify` tells the agent's own thread by default, or one it started.
+
+## Defining one (plain API)
+
+```ts
+import { defineToolkit } from "nest";
+import { z } from "zod";
+
+const notes = defineToolkit<{ prefix: string }>({
+  name: "notes",
+  instructions: (scope, options) =>
+    `Keep notes with add_note; start each with "${options.prefix}".`,
+  // Checks an agent's options when Nest starts, and a dispatch's when it is made.
+  check: (options) =>
+    typeof options === "object" && options !== null && "prefix" in options
+      ? undefined
+      : "give it a prefix.",
+  release: async (scope) => {
+    // When a run that had it ends.
+  },
+  tools: [
+    {
+      name: "add_note",
+      description: "Adds a note.",
+      input: z.object({ text: z.string() }),
+      audience: "agent",
+      effect: "write",
+      run: async ({ text }, { scope, options, signal }) => {
+        if (scope.kind !== "agent") throw new Error("Only an agent takes notes.");
+        await save(scope.thread, `${options.prefix}${text}`);
+        return "Noted.";
+      },
+    },
+  ],
+});
+
+const nest = await createNest({ agents, harnesses, models, toolkits: [notes] });
+```
+
+`run` gets the decoded input and `{ scope, options, signal }`. What it returns is what the caller
+is told (a string as it is, anything else as JSON, or `structuredContent` with an `output`
+schema); what it throws is told as an error.
+
+## Defining one (`nest/effect`)
+
+```ts
+import { Toolkit } from "nest/effect";
+
+const browser = Toolkit.make<{ url: string }, Browser>({
+  name: "browser",
+  layer: Browser.layer, // built once when Nest starts, closed with it
+  tools: [
+    Toolkit.tool({
+      name: "open_page",
+      description: "Opens a page.",
+      input: Schema.Struct({ path: Schema.String }),
+      audience: "agent",
+      effect: "read",
+      run: ({ path }, { scope, options }) =>
+        Effect.flatMap(Browser, (b) => b.open(options.url + path)),
+    }),
+  ],
+});
+```
+
+## Rules
+
+- A toolkit's name is unique, and so is each tool's name per audience across the toolkits Nest
+  has; an agent's own tool cannot share a name with a toolkit's tool it has mounted.
+- An agent's toolkit options are checked when Nest starts: an unknown toolkit or options its
+  check refuses fail the start (`InvalidOptions`, `bad_toolkit`). A dispatch's are checked when it
+  is made (`InvalidDispatch`, `invalid_toolkits`), and must be JSON: they are recorded on the run.
+- A toolkit's instruction paragraph is appended to the agent's instructions when it is mounted.
+- `release` runs after every end of a run that had the toolkit: an answer, an error, a cancel
+  (also while it waited or was paused), an interruption. The run's end adds an outbox row, and
+  whichever process is the store's worker then runs it, with the run's scope; it is not waited
+  for by `run.wait()`. It runs at least once: write it so a second call is harmless.

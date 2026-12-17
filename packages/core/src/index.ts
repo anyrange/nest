@@ -1,0 +1,322 @@
+// `nest`: the plain API. Promises, AsyncIterables, AbortSignals, async tools and Standard Schema;
+// no Effect type in any signature. It runs the same implementation as `nest/effect`, whose agents
+// and tools are the same values, so a project can mix the two.
+//
+// ```ts
+// import { createNest, defineAgent } from "nest";
+// import { claude } from "nest/acp";
+//
+// const review = defineAgent({ name: "review", instructions: "Review the change.", result: Review });
+// const nest = await createNest({ harnesses: { claude: claude() }, models: ["claude/sonnet"], agents: [review] });
+// const run = await nest.dispatch(review, { key: "acme/app#42", message });
+// const settled = await run.wait();
+// if (settled.status === "succeeded") console.log(settled.output);
+// await nest.close();
+// ```
+import * as Effect from "effect/Effect";
+
+import * as Agent from "./Agent.ts";
+import type * as Harness from "./Harness.ts";
+import type * as Models from "./Models.ts";
+import type { StandardSchemaV1 } from "./Schemas.ts";
+import type * as Storages from "./Storage.ts";
+import * as Tool from "./Tool.ts";
+import * as Toolkit from "./Toolkit.ts";
+import type { WorkspaceChoice, WorktreeOptions } from "./adapter.ts";
+
+export { createNest, NestError } from "./adapter.ts";
+export type {
+  AccessChoice,
+  Actor,
+  Attachment,
+  CatalogEntry,
+  Attempt,
+  Decision,
+  DispatchOptions,
+  EventsOptions,
+  FailureReason,
+  FeedEvent,
+  GitCredential,
+  LiveEvent,
+  ModelEntry,
+  ModelOptions,
+  Nest,
+  NestOptions,
+  Origin,
+  PermissionRequest,
+  PlanUsage,
+  RequestInfo,
+  Run,
+  RunInfo,
+  RunState,
+  ScheduleChanges,
+  ScheduleExecutionInfo,
+  ScheduleInfo,
+  ScheduleOptions,
+  ScheduleSettings,
+  Settled,
+  SteerInfo,
+  SteerOptions,
+  SteerOutcome,
+  StoredEvent,
+  ThreadDetail,
+  ThreadInfo,
+  TranscriptEntry,
+  UsageTotals,
+  UsageWindow,
+  WorkspaceChoice,
+  WorkspaceInfo,
+  WorktreeOptions,
+  WorktreeReport,
+} from "./adapter.ts";
+export type {
+  CheckOutcome,
+  OrchestrationOptions,
+  SchedulesOptions,
+  Skill,
+  Toolkits,
+} from "./Agent.ts";
+export type {
+  Annotations as ToolAnnotations,
+  Audience as ToolAudience,
+  CheckContext as ToolkitCheckContext,
+  ClientCaller,
+  Handle as Toolkit,
+  PlainAgentCaller as AgentCaller,
+  PlainCallerScope as CallerScope,
+  PlainDefinition as ToolkitDefinition,
+  PlainToolDefinition as ToolkitTool,
+  ToolEffect,
+} from "./Toolkit.ts";
+
+/**
+ * Defines a toolkit: named tools Nest serves to an agent that switches it on (`toolkits: {
+ * [name]: options }`) and, for `audience: "client"` or `"both"`, to an MCP client. Each call is
+ * checked against who calls: `call.scope`, an agent inside a run (read again from the live run on
+ * every call) or a client.
+ */
+export const defineToolkit = <Options = unknown>(
+  definition: Toolkit.PlainDefinition<Options>,
+): Toolkit.Handle<Options> => Toolkit.define(definition);
+export type { ExecResult } from "./Workspace.ts";
+export type { StandardSchemaV1 } from "./Schemas.ts";
+export type { Agent } from "./Agent.ts";
+export type { Tool, CallContext as ToolContext, PlainWorkspace as Workspace } from "./Tool.ts";
+
+/** A harness, as `claude()`, `codex()` or `acp()` from `nest/acp` or `pi()` from `nest/pi` make one. */
+export type HarnessDefinition = Harness.Definition;
+/** Where the store is, as `memory()` from `nest/storage/memory` or `sqlite()` from `nest/storage/sqlite` make one. */
+export type Storage = Storages.Storage;
+
+/**
+ * A worktree with options, for an agent's or a dispatch's `workspace`: a git worktree of the
+ * thread's own, from `repository` (default: the one Nest runs in), kept for the thread or (`retain:
+ * "run"`) only for each run.
+ */
+export const worktree = (options: Omit<WorktreeOptions, "kind"> = {}): WorktreeOptions => ({
+  ...options,
+  kind: "worktree",
+});
+
+type Output<S> = [S] extends [undefined]
+  ? never
+  : S extends StandardSchemaV1
+    ? StandardSchemaV1.InferOutput<S>
+    : never;
+type Input<S> = [S] extends [undefined]
+  ? undefined
+  : S extends StandardSchemaV1
+    ? StandardSchemaV1.InferInput<S>
+    : never;
+type Data<S> = [S] extends [undefined] ? undefined : Output<S>;
+type Result<S> = [S] extends [undefined] ? string : Output<S>;
+
+/** What a result check knows besides the result. */
+export interface CheckContext<D = unknown> {
+  readonly agent: string;
+  readonly project: string;
+  readonly thread: string;
+  readonly run: string;
+  /** The thread's creation data. */
+  readonly data: D;
+  /** Which answer this is, from 1. */
+  readonly attempt: number;
+  /** Whether this is the last answer the run takes: a rejection now fails the run. */
+  readonly final: boolean;
+  /** The directory the agent worked in. */
+  readonly cwd: string;
+  /** Aborted when the run is cancelled. */
+  readonly signal: AbortSignal;
+  /** The run's workspace: its `path`, and `exec` to run a command there. */
+  readonly workspace: Tool.PlainWorkspace;
+}
+
+/** Accepts a result as it is, or as `value`, a corrected copy the run returns instead. */
+export const accept: <A = never>(value?: A) => Agent.CheckOutcome<A> = Agent.accept;
+/** Rejects a result: each failure is a line the agent is told, to fix and answer again. */
+export const reject: (failures: string | ReadonlyArray<string>) => Agent.CheckOutcome<never> =
+  Agent.reject;
+
+export interface AgentOptions<
+  R extends StandardSchemaV1 | undefined,
+  D extends StandardSchemaV1 | undefined,
+> {
+  /**
+   * Its name: lowercase letters, digits, `-` and `_`. What dispatches and routes call it by. An
+   * agent named `default` takes the place of Nest's own, which runs a dispatch that names none.
+   */
+  readonly name: string;
+  /** The system prompt. A dispatch's `instructions` come after it. */
+  readonly instructions?: string;
+  /** Shown where agents are listed. */
+  readonly description?: string;
+  /**
+   * The models to run on, as `harness/model` or `{ model, effort }`, in the order they are
+   * tried. Default: Nest's.
+   */
+  readonly models?: ReadonlyArray<Models.Entry>;
+  /**
+   * The result the agent must answer with, as a Standard Schema with JSON Schema (Zod, ArkType,
+   * Valibot through `@valibot/to-json-schema`, Effect Schema through `Schema.toStandardSchemaV1`).
+   * Left out, the result is its last message.
+   */
+  readonly result?: R;
+  /**
+   * Checks a result its schema accepted, in this process: return `accept()` (or a corrected
+   * value), or `reject(failures)`, which sends the failures to the agent to fix. On the `final`
+   * answer a rejection fails the run with `no_result`.
+   */
+  readonly check?: (
+    value: Result<R>,
+    context: CheckContext<Data<D>>,
+  ) => Agent.CheckOutcome<Result<R>> | Promise<Agent.CheckOutcome<Result<R>>>;
+  /** How many more answers a rejected result gets, by its schema or its check. Default 1. */
+  readonly resultRetries?: number;
+  /**
+   * Skills the agent may read: a skill's folder (with its `SKILL.md`), a directory of such
+   * folders, or `{ name, description, path }`. Relative paths are from Nest's `cwd`.
+   */
+  readonly skills?: ReadonlyArray<string | Agent.Skill>;
+  /** Whether it has the `report_problem` tool. Default true. */
+  readonly reportProblems?: boolean;
+  /**
+   * The threads' creation data: recorded from the dispatch that creates a thread, never chosen
+   * by the model, and given to `tools` and to each tool call's context.
+   */
+  readonly data?: D;
+  /** Its tools, or a function of the thread's creation data that gives them. */
+  readonly tools?: ReadonlyArray<Tool.Tool> | ((data: Data<D>) => ReadonlyArray<Tool.Tool>);
+  /**
+   * What its harness's own tools may do, held by the harness's sandbox and tool list: `none` (only
+   * Nest's tools), `read`, `workspace` (writes inside the workspace only) or `full`. Default
+   * `read`.
+   */
+  readonly access?: "none" | "read" | "workspace" | "full";
+  /** Whether its harness may reach the network. Default: open for `full`, closed below. */
+  readonly network?: boolean;
+  /**
+   * Whether its harness's own shell is there. Default: at every level but `none`. `false` keeps
+   * the level's file tools and takes the shell away: for an agent that reads untrusted code.
+   */
+  readonly shell?: boolean;
+  /**
+   * Whether its harness's agent may launch subagents of the harness's own (Claude Code's Agent
+   * tool). One has no more than its agent: the same access, and of Nest's tools only these
+   * `tools`. Default: off below `full`, as each costs a model's work; at `full`, as the harness
+   * is set up on the machine. With `access: "none"` there are none. Only a harness with the
+   * `subagents` capability (Claude Code) is held to this: for any other, `true` gives none, and
+   * the run says so, and Codex keeps its own whatever is said.
+   */
+  readonly subagents?: boolean;
+  /**
+   * What a dispatch whose access its harness cannot hold does: `strict` (the default) refuses it,
+   * `best` runs it on what the harness can do and records what it could not.
+   */
+  readonly enforce?: "strict" | "best";
+  /** `auto` answers at once by its access; `ask` waits for `run.requests`. Default `auto`. */
+  readonly permissions?: "auto" | "ask";
+  /**
+   * Where its runs work: `"current"` (Nest's `cwd`, the default), `{ path }`, `"worktree"` or
+   * `worktree({ ... })` (a git worktree of each thread's own), or a function of the thread's
+   * creation data that gives one.
+   */
+  readonly workspace?: WorkspaceChoice | ((data: Data<D>) => WorkspaceChoice);
+  /**
+   * What the next worker does with a run whose worker died while it ran: `resume` answers again,
+   * `report` settles it `interrupted`. Default `resume` for `none` and `read` access, `report`
+   * for `workspace` and `full`.
+   */
+  readonly onInterrupted?: "resume" | "report";
+  /**
+   * How long a turn may go without a word from its harness, in milliseconds, before the attempt
+   * fails (`idle`) and the next model is tried; 0 never. Default: Nest's (10 minutes).
+   */
+  readonly idleTimeout?: number;
+  /**
+   * The toolkits it has: `orchestration` (start, message and wait for other agents), `schedules`
+   * (schedule its own runs), and the host's own by name, each with its options.
+   */
+  readonly toolkits?: Agent.Toolkits<Data<D>>;
+}
+
+/** A plain check as the check Nest runs: its Promise as an Effect, its context's workspace plain. */
+const effectCheck =
+  (
+    check: (
+      value: unknown,
+      context: CheckContext,
+    ) => Agent.CheckOutcome<unknown> | Promise<Agent.CheckOutcome<unknown>>,
+  ): Agent.Check<unknown, unknown> =>
+  (value, context) =>
+    Effect.tryPromise({
+      try: async (signal) =>
+        check(value, {
+          ...context,
+          signal,
+          workspace: Tool.plainWorkspace(context.workspace, signal),
+        }),
+      catch: (error) => error,
+    });
+
+/* oxlint-disable typescript/no-unsafe-type-assertion -- `defineAgent` and `defineTool` are `Agent.make` and
+   `Tool.define`, typed by the Standard Schemas they are given, which TypeScript cannot relate to
+   the types of the functions they call. */
+
+/** Defines an agent. */
+export const defineAgent = <
+  R extends StandardSchemaV1 | undefined = undefined,
+  D extends StandardSchemaV1 | undefined = undefined,
+>(
+  options: AgentOptions<R, D>,
+): Agent.Agent<Result<R>, Data<D>, Input<D>> =>
+  Agent.make({
+    ...options,
+    check: options.check === undefined ? undefined : effectCheck(options.check as never),
+  } as never) as never;
+
+export interface ToolOptions<S extends StandardSchemaV1, O extends StandardSchemaV1 | undefined> {
+  /** snake_case: it is what the model calls. */
+  readonly name: string;
+  readonly description: string;
+  /** Shown to the agent as JSON Schema; the input is validated with it before `run` sees it. */
+  readonly input: S;
+  /** For a typed answer: the agent gets it as MCP's `structuredContent`, and as JSON text. */
+  readonly output?: O;
+  /**
+   * Answers a call. What it returns is what the agent is told: a string as it is, anything else
+   * as JSON. What it throws is told to the agent as an error it can correct.
+   */
+  readonly run: (
+    input: StandardSchemaV1.InferOutput<S>,
+    context: Tool.CallContext,
+  ) => Promise<O extends StandardSchemaV1 ? StandardSchemaV1.InferInput<O> : unknown>;
+}
+
+/** Defines a tool, which runs in this process when the agent calls it. */
+export const defineTool: <
+  S extends StandardSchemaV1,
+  O extends StandardSchemaV1 | undefined = undefined,
+>(
+  options: ToolOptions<S, O>,
+) => Tool.Tool<StandardSchemaV1.InferOutput<S>> = Tool.define as never;
+/* oxlint-enable typescript/no-unsafe-type-assertion */

@@ -1,0 +1,37 @@
+[
+  {
+    "id": 101,
+    "title": "CLI crashes when --root points to a missing directory",
+    "state": "open",
+    "labels": ["bug", "cli"],
+    "body": "Running `nest run triage --root ./nope` throws ENOENT with a stack trace instead of a message."
+  },
+  {
+    "id": 102,
+    "title": "Support Codex as a second model",
+    "state": "closed",
+    "labels": ["feature", "harness"],
+    "body": "Add the codex-acp adapter as a harness preset."
+  },
+  {
+    "id": 103,
+    "title": "Login expired error is reported as a provider failure",
+    "state": "open",
+    "labels": ["bug", "harness"],
+    "body": "When the Claude login expires, the run fails over without saying the login is the problem."
+  },
+  {
+    "id": 104,
+    "title": "Docs: explain access read vs write",
+    "state": "open",
+    "labels": ["docs"],
+    "body": "The README should say that access only answers permission prompts and is not a security boundary."
+  },
+  {
+    "id": 105,
+    "title": "Serve crashes on a malformed JSON body",
+    "state": "closed",
+    "labels": ["bug", "http"],
+    "body": "POST with an invalid body produced a 500 with an HTML page. Fixed by returning JSON errors."
+  }
+]

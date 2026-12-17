@@ -1,0 +1,64 @@
+packages:
+  - packages/*
+  - examples/*
+
+catalogMode: prefer
+
+catalog:
+  "@agentclientprotocol/claude-agent-acp": 0.115.0
+  "@agentclientprotocol/sdk": 2.12.1
+  "@changesets/cli": ^3.1.0
+  "@cloudflare/oxlint-config": ^0.2.0
+  "@effect/platform-node": 4.2.1
+  "@effect/vitest": 4.2.1
+  "@octokit/webhooks-types": 7.6.1
+  "@types/node": ^26.6.11
+  effect: 4.2.1
+  typescript: ^7.0.2
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
+  vite-plus: 1.10.0
+  vitest: 5.1.2
+  zod: 4.6.7
+
+overrides:
+  vite@*: "catalog:"
+  vitest@*: "catalog:"
+
+# @effect/vitest is patched to import vite-plus/test, the runner `vp test` uses.
+packageExtensions:
+  "@effect/vitest@*":
+    dependencies:
+      # the catalog's version: a package outside the workspace cannot say "catalog:"
+      vite-plus: 1.10.0
+
+minimumReleaseAgeExclude:
+  - "@effect/platform-node-shared@4.2.1"
+  - "@effect/platform-node@4.2.1"
+  - "@effect/vitest@4.2.1"
+  - effect@4.2.1
+  - "@voidzero-dev/vite-plus-core@8.4.2000"
+  - "@voidzero-dev/vite-plus-darwin-arm64@1.10.0"
+  - "@voidzero-dev/vite-plus-darwin-x64@1.10.0"
+  - "@voidzero-dev/vite-plus-linux-arm64-gnu@1.10.0"
+  - "@voidzero-dev/vite-plus-linux-arm64-musl@1.10.0"
+  - "@voidzero-dev/vite-plus-linux-x64-gnu@1.10.0"
+  - "@voidzero-dev/vite-plus-linux-x64-musl@1.10.0"
+  - "@voidzero-dev/vite-plus-win32-arm64-msvc@1.10.0"
+  - "@voidzero-dev/vite-plus-win32-x64-msvc@1.10.0"
+  - vite-plus@1.10.0
+
+patchedDependencies:
+  "@effect/vitest@4.2.1": patches/@effect__vitest@4.2.1.patch
+
+# The Claude Agent SDK's platform package holds a whole Claude Code binary
+# (~400 MB). Nest's Claude preset runs the `claude` already installed on the
+# machine instead (CLAUDE_CODE_EXECUTABLE), so the copy is not installed.
+ignoredOptionalDependencies:
+  - "@anthropic-ai/claude-agent-sdk-darwin-arm64"
+  - "@anthropic-ai/claude-agent-sdk-darwin-x64"
+  - "@anthropic-ai/claude-agent-sdk-linux-arm64"
+  - "@anthropic-ai/claude-agent-sdk-linux-x64"
+  - "@anthropic-ai/claude-agent-sdk-linux-arm64-musl"
+  - "@anthropic-ai/claude-agent-sdk-linux-x64-musl"
+  - "@anthropic-ai/claude-agent-sdk-win32-x64"
+  - "@anthropic-ai/claude-agent-sdk-win32-arm64"

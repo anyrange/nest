@@ -1,0 +1,104 @@
+// Schemas from either library, through either entry: an Effect Schema given to the plain API as a
+// Standard Schema, and a Zod schema given to the Effect API.
+import { randomUUID } from "node:crypto";
+
+import { assert, describe, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { z } from "zod";
+
+import { Agent, dispatch, Tool } from "@nest/core/effect";
+import { createNest, defineAgent, defineTool } from "@nest/core";
+import { layer, scripted, scriptedEffect } from "../src/testing.ts";
+
+const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
+
+describe("schemas across the entries", () => {
+  it.live("the plain API takes an Effect Schema as a Standard Schema, encoded as JSON", () =>
+    Effect.promise(async () => {
+      const Count = Schema.toStandardSchemaV1(
+        Schema.Struct({ at: Schema.Date, count: Schema.Int }),
+      );
+      const counter = defineAgent({
+        name: "counter",
+        instructions: "Count.",
+        result: Count,
+        tools: [
+          defineTool({
+            name: "double",
+            description: "Doubles a number.",
+            input: Schema.toStandardSchemaV1(Schema.Struct({ n: Schema.Number })),
+            run: async ({ n }) => String(n * 2),
+          }),
+        ],
+      });
+      const harness = scripted(async (turn) => {
+        const tools = await turn.tools();
+        const double = tools.find(({ name }) => name === "double");
+        assert.deepInclude(double?.inputSchema, { type: "object", required: ["n"] });
+        const doubled = await turn.callTool("double", { n: 21 });
+        await turn.callTool("submit_result", {
+          at: "2026-01-02T03:04:05.000Z",
+          count: Number(doubled.text),
+        });
+        return "Counted.";
+      });
+      const nest = await createNest({
+        harnesses: { s: harness.harness },
+        models: ["s"],
+        agents: [counter],
+      });
+      try {
+        const settled = await (
+          await nest.dispatch(counter, { key: randomUUID(), message: "count" })
+        ).wait();
+        assert.strictEqual(settled.status, "succeeded");
+        if (settled.status !== "succeeded") {
+          return;
+        }
+        // Decoded by the Effect Schema: the date is a Date.
+        assert.instanceOf(settled.output.at, Date);
+        assert.strictEqual(settled.output.count, 42);
+      } finally {
+        await nest.close();
+      }
+    }),
+  );
+
+  it.live("the Effect API takes a Zod schema for a result, creation data and a tool", () => {
+    const Labels = z.object({ labels: z.array(z.enum(["bug", "docs"])) });
+    const tag = Tool.make("tag", {
+      description: "Tags it.",
+      input: z.object({ tag: z.string() }),
+      run: ({ tag }) => Effect.succeed(`tagged ${tag}`),
+    });
+    const labeler = Agent.make({
+      name: "labeler",
+      instructions: "Label it.",
+      result: Labels,
+      data: z.object({ repo: z.string() }),
+      tools: ({ repo }) => (repo === "acme/app" ? [tag] : []),
+    });
+    const harness = scriptedEffect((turn) =>
+      Effect.gen(function* () {
+        const tagged = yield* turn.callTool("tag", { tag: lastLine(turn.prompt) });
+        assert.strictEqual(tagged.text, "tagged it");
+        yield* turn.callTool("submit_result", { labels: ["bug"] });
+        return "Labelled.";
+      }),
+    );
+    return Effect.gen(function* () {
+      const run = yield* dispatch(labeler, {
+        key: randomUUID(),
+        message: "it",
+        data: { repo: "acme/app" },
+      });
+      const { output } = yield* run.await;
+      assert.deepStrictEqual(output, { labels: ["bug"] });
+    }).pipe(
+      Effect.provide(
+        layer({ harnesses: { s: harness.harness }, models: ["s"], agents: [labeler] }),
+      ),
+    );
+  });
+});

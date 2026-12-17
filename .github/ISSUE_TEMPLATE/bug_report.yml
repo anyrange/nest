@@ -1,0 +1,62 @@
+name: Bug report
+description: Report broken behaviour, regressions or crashes.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nest is experimental. Search existing issues first and keep the report to one problem.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Dispatch, conversations or models
+        - Harness (ACP, Claude Code, Codex, T3 Code)
+        - Typed results or tools
+        - HTTP (app.ts, nest serve)
+        - GitHub channel
+        - CLI
+        - Docs
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest agent, config and command that show it.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behaviour
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Node version, OS, harness and model, commit.
+      placeholder: Node 24.4, macOS 15, claude/sonnet, main @ abc1234
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The relevant output only, e.g. with NEST_DEBUG=acp. Redact secrets.
+      render: shell

@@ -1,0 +1,200 @@
+// The harnesses Nest runs on, by the names models use. Each is built the first time something
+// needs it (a run on it, a dispatch that checks its access, the catalog), once, in Nest's scope,
+// and shared by all of them: a harness nothing asks for costs nothing, and the code of one that
+// loads lazily (the built-in ones `nest` gives) is not even loaded.
+//
+// They may change while Nest runs: one is added, replaced or removed (`set`, `remove`). Whatever
+// uses a harness holds it for a scope (`use`): a run for as long as it runs, a session until it
+// closes, the catalog while it asks. One that was replaced or removed is given to no one new, and
+// stops when the last to hold it lets go.
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Scope from "effect/Scope";
+
+import { InvalidOptions, UnknownHarness } from "./Errors.ts";
+import * as Harness from "./Harness.ts";
+
+/**
+ * The harnesses Nest was given, by name: a definition, or `false` for a built-in one turned off.
+ */
+export type Given = Readonly<Record<string, Harness.Definition | false>>;
+
+/** A harness as some scope holds it: it does not stop before that scope closes. */
+export interface Held {
+  readonly harness: Harness.Harness;
+  /** Which one it is: another one by the same name has another slot. */
+  readonly slot: Slot;
+  /** Holds it for another scope too, from within one that holds it. */
+  readonly keep: Effect.Effect<void, never, Scope.Scope>;
+}
+
+/** One harness by its name, from when it is set to when it is replaced or removed. */
+export interface Slot {
+  /** Holds it for the caller's scope, built on first use; fails once it has stopped. */
+  readonly use: Effect.Effect<Held, UnknownHarness, Scope.Scope>;
+  /** Whether it was replaced or removed. */
+  readonly retired: () => boolean;
+  /** Notes that a session of it was opened for a thread. */
+  readonly opened: (thread: string, session: string) => void;
+  /**
+   * Whether a thread's last session by its name may be gone on with on it. One that took the name
+   * over while Nest runs goes on only in those it opened itself: another command, or another
+   * account, may lack the other's, or take its ID for one of its own. One that had the name first
+   * may have any, from before Nest started too.
+   */
+  readonly owns: (thread: string, session: string) => boolean;
+}
+
+export interface Harnesses {
+  /**
+   * Their names now, in order: those the host gave, as it gave them, then the built-in ones it
+   * did not name. The order a dispatch with no model looks for one in.
+   */
+  readonly names: () => ReadonlyArray<string>;
+  /** The one of that name now. */
+  readonly current: (name: string) => Slot | undefined;
+  /** Holds the harness of that name, as it is now, for the caller's scope. */
+  readonly use: (name: string) => Effect.Effect<Held, UnknownHarness, Scope.Scope>;
+  /**
+   * Adds a harness after those the host gave, or replaces the one of its name in its place (a
+   * built-in one becomes the host's). Waits for the one it replaced to stop when no one holds it.
+   */
+  readonly set: (
+    name: string,
+    definition: Harness.Definition,
+  ) => Effect.Effect<void, InvalidOptions>;
+  /** Removes the harness of that name. Waits for it to stop when no one holds it. */
+  readonly remove: (name: string) => Effect.Effect<void, UnknownHarness>;
+}
+
+// The definitions the host did not give: `nest`'s built-in ones, which come after its own.
+const fallbacks = new WeakSet<Harness.Definition>();
+
+/** Marks a definition as one the host did not give: it comes after those it did. */
+export const fallback = (definition: Harness.Definition): Harness.Definition => {
+  fallbacks.add(definition);
+  return definition;
+};
+
+/** The definitions, checked, with those turned off (`false`) left out. */
+export const check = (
+  given: Given | undefined,
+): Effect.Effect<ReadonlyMap<string, Harness.Definition>, InvalidOptions> =>
+  Effect.gen(function* () {
+    const definitions = new Map<string, Harness.Definition>();
+    for (const [name, definition] of Object.entries(given ?? {})) {
+      if (definition === false) {
+        continue;
+      }
+      if (!Harness.isDefinition(definition)) {
+        return yield* new InvalidOptions({ reason: "not_a_harness", name });
+      }
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+        return yield* new InvalidOptions({ reason: "bad_harness_name", name });
+      }
+      definitions.set(name, definition);
+    }
+    return definitions;
+  });
+
+/**
+ * The harnesses of these definitions, each built when first asked for, in a scope of the
+ * caller's made now: a harness built late still closes in the place of `make`, after what was
+ * made after it (the worker's runs, which still use its processes as they stop).
+ */
+export const make = Effect.fnUntraced(function* (
+  definitions: ReadonlyMap<string, Harness.Definition>,
+) {
+  const scope = yield* Scope.fork(yield* Effect.scope);
+  const services = yield* Effect.context<Harness.Services>();
+
+  interface Entry extends Slot {
+    /** Takes it out of use: it stops now when no one holds it, else with the last who does. */
+    readonly retire: Effect.Effect<void>;
+  }
+  // The host's own, then the built-in ones it did not name.
+  const own = new Map<string, Entry>();
+  const builtin = new Map<string, Entry>();
+  /** Every name a harness has had here, removed ones too. */
+  const named = new Set<string>();
+  const names = () => [...own.keys(), ...builtin.keys()];
+  const current = (name: string) => own.get(name) ?? builtin.get(name);
+  const unknown = (name: string) => new UnknownHarness({ harness: name, known: names() });
+
+  const slotOf = Effect.fnUntraced(function* (name: string, definition: Harness.Definition) {
+    const slotScope = yield* Scope.fork(scope);
+    // The last session it opened for each thread, when another had its name before.
+    const sessions = named.has(name) ? new Map<string, string>() : undefined;
+    named.add(name);
+    const built = yield* Effect.cached(
+      // Its own scope inside: `services` holds the caller's scope too.
+      Harness.build(definition).pipe(Scope.provide(slotScope), Effect.provideContext(services)),
+    );
+    let users = 0;
+    let retired = false;
+    const stopIfUnused = Effect.suspend(() =>
+      retired && users === 0 ? Scope.close(slotScope, Exit.void) : Effect.void,
+    );
+    const keep = Effect.acquireRelease(
+      Effect.sync(() => {
+        users += 1;
+      }),
+      () =>
+        Effect.suspend(() => {
+          users -= 1;
+          return stopIfUnused;
+        }),
+    );
+    const entry: Entry = {
+      retired: () => retired,
+      opened: (thread, session) => {
+        sessions?.set(thread, session);
+      },
+      owns: (thread, session) => sessions === undefined || sessions.get(thread) === session,
+      use: Effect.suspend(() =>
+        retired && users === 0
+          ? Effect.fail(unknown(name))
+          : Effect.map(Effect.andThen(keep, built), (harness) => ({ harness, slot: entry, keep })),
+      ),
+      retire: Effect.suspend(() => {
+        retired = true;
+        return stopIfUnused;
+      }),
+    };
+    return entry;
+  });
+
+  for (const [name, definition] of definitions) {
+    (fallbacks.has(definition) ? builtin : own).set(name, yield* slotOf(name, definition));
+  }
+
+  const harnesses: Harnesses = {
+    names,
+    current,
+    use: (name) => Effect.suspend(() => current(name)?.use ?? Effect.fail(unknown(name))),
+    set: Effect.fnUntraced(function* (name: string, definition: Harness.Definition) {
+      if (!Harness.isDefinition(definition)) {
+        return yield* new InvalidOptions({ reason: "not_a_harness", name });
+      }
+      yield* check({ [name]: definition });
+      const entry = yield* slotOf(name, definition);
+      const replaced = current(name);
+      own.set(name, entry);
+      builtin.delete(name);
+      if (replaced !== undefined) {
+        yield* replaced.retire;
+      }
+    }, Effect.uninterruptible),
+    remove: (name) =>
+      Effect.suspend(() => {
+        const removed = current(name);
+        if (removed === undefined) {
+          return Effect.fail(unknown(name));
+        }
+        own.delete(name);
+        builtin.delete(name);
+        return removed.retire;
+      }).pipe(Effect.uninterruptible),
+  };
+  return harnesses;
+});

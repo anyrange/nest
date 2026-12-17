@@ -1,0 +1,782 @@
+// The facts the store keeps, as events: who did something and why, what a run was given, and the
+// events Nest's own projections fold (a thread's and a run's life, their requests). The harness's
+// events (turns, messages, tools, usage ticks) are stored beside these as they come and fold into
+// nothing here. Schemas only, and nothing of Node's: they load wherever the events are read.
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import * as Access from "./Access.ts";
+import * as Models from "./Models.ts";
+
+// --- identity ----------------------------------------------------------------------------------
+
+const ID_BYTES = 9;
+
+const base64url = (bytes: Uint8Array): string =>
+  btoa(String.fromCodePoint(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+
+/** A new id with a prefix: `thr_...`, `run_...`, `sch_...`. */
+export const makeId = (prefix: string): string =>
+  `${prefix}_${base64url(globalThis.crypto.getRandomValues(new Uint8Array(ID_BYTES)))}`;
+
+/** A thread's global id, `thr_<random>`, made by Nest. */
+export const ThreadId = Schema.String.check(Schema.isPattern(/^thr_[\w-]+$/));
+export const makeThreadId = (): string => makeId("thr");
+
+/** A run's id, `run_<random>`. */
+export const RunId = Schema.String.check(Schema.isPattern(/^run_[\w-]+$/));
+export const makeRunId = (): string => makeId("run");
+
+/** The scope above threads; lists, the event feed and schedules filter by it. */
+export const DEFAULT_PROJECT = "default";
+
+// --- who and why -------------------------------------------------------------------------------
+
+/** Who asked for something: a dispatch, a cancel, an answer, a change to a thread. */
+export const Actor = Schema.Struct({
+  kind: Schema.Literals(["user", "agent", "service", "system"]),
+  id: Schema.String,
+  label: Schema.optional(Schema.String),
+});
+export type Actor = typeof Actor.Type;
+
+/** Why a thread or a run began. */
+export const Origin = Schema.Union([
+  /** A caller dispatched it. */
+  Schema.Struct({ kind: Schema.Literal("caller"), actor: Schema.optional(Actor) }),
+  /** A run's tool started it: a child of `parentRun`, in the tree of `rootRun`. */
+  Schema.Struct({
+    kind: Schema.Literal("agent"),
+    parentRun: Schema.String,
+    parentThread: Schema.String,
+    rootRun: Schema.String,
+    depth: Schema.Int,
+  }),
+  /**
+   * A schedule fired, for the time it was due. One an agent's run made (`ownerRun`) fires in that
+   * run's tree (`rootRun`, `depth`).
+   */
+  Schema.Struct({
+    kind: Schema.Literal("schedule"),
+    schedule: Schema.String,
+    scheduledFor: Schema.String,
+    ownerRun: Schema.optional(Schema.String),
+    rootRun: Schema.optional(Schema.String),
+    depth: Schema.optional(Schema.Int),
+    /** The execution of the schedule the run is of (`nest.schedules.history`). */
+    execution: Schema.optional(Schema.String),
+    /** Set on a run that only tells a thread how an execution ended (the schedule's `notify`). */
+    notify: Schema.optional(Schema.Boolean),
+  }),
+  /**
+   * A child's end started this run on its parent's thread: the child `run`, started with notify
+   * by `parentRun`, in whose tree (`rootRun`, `depth`) this run is.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("child"),
+    run: Schema.String,
+    parentRun: Schema.optional(Schema.String),
+    rootRun: Schema.optional(Schema.String),
+    depth: Schema.optional(Schema.Int),
+  }),
+]);
+export type Origin = typeof Origin.Type;
+
+/** A file or a page a message refers to: a reference, never the bytes. */
+export const Attachment = Schema.Union([
+  Schema.Struct({
+    path: Schema.String,
+    mediaType: Schema.optional(Schema.String),
+    name: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    url: Schema.String,
+    mediaType: Schema.optional(Schema.String),
+    name: Schema.optional(Schema.String),
+  }),
+]);
+export type Attachment = typeof Attachment.Type;
+
+/**
+ * - `queued`: dispatched, not yet taken by the worker.
+ * - `running`: the worker runs a turn of it.
+ * - `waiting_children`: it waits for runs it started; it holds no session.
+ * - `paused`: it waits for a model's limit to reset; it holds no session.
+ * - `succeeded`, `failed`, `cancelled`, `interrupted`: it ended.
+ */
+export const RunState = Schema.Literals([
+  "queued",
+  "running",
+  "waiting_children",
+  "paused",
+  "succeeded",
+  "failed",
+  "cancelled",
+  "interrupted",
+]);
+export type RunState = typeof RunState.Type;
+
+export const SettledState = Schema.Literals(["succeeded", "failed", "cancelled", "interrupted"]);
+export type SettledState = typeof SettledState.Type;
+
+export const SETTLED_STATES: ReadonlyArray<SettledState> = SettledState.literals;
+
+export const isSettled = (state: RunState): state is SettledState =>
+  (SETTLED_STATES as ReadonlyArray<string>).includes(state);
+
+/** How a child ended, as its parent is told. */
+export const ChildOutcome = Schema.Struct({
+  run: Schema.String,
+  thread: Schema.String,
+  agent: Schema.String,
+  state: SettledState,
+  text: Schema.optional(Schema.String),
+  output: Schema.optional(Schema.Unknown),
+  error: Schema.optional(Schema.Unknown),
+});
+export type ChildOutcome = typeof ChildOutcome.Type;
+
+/** What a turn was given. The core renders it to text for a harness at the edge. */
+export const TurnInput = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("message"),
+    text: Schema.String,
+    attachments: Schema.optional(Schema.Array(Attachment)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("children"),
+    wait: Schema.String,
+    mode: Schema.Literals(["all", "any"]),
+    settled: Schema.Array(ChildOutcome),
+    running: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("schedule"),
+    schedule: Schema.String,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("steer"),
+    text: Schema.String,
+    attachments: Schema.optional(Schema.Array(Attachment)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("system"),
+    /** `result_retry`, `recovery`, ... */
+    reason: Schema.String,
+    text: Schema.String,
+  }),
+]);
+export type TurnInput = typeof TurnInput.Type;
+
+/** What a request asks: an approval (what harnesses raise today), or a question for the user. */
+export const RequestKind = Schema.Literals(["approval", "question"]);
+export type RequestKind = typeof RequestKind.Type;
+
+/** What a run used, summed over its turns: tokens and cost, as far as its harnesses report. */
+export const UsageTotals = Schema.Struct({
+  inputTokens: Schema.optional(Schema.Number),
+  outputTokens: Schema.optional(Schema.Number),
+  cachedReadTokens: Schema.optional(Schema.Number),
+  cachedWriteTokens: Schema.optional(Schema.Number),
+  reasoningTokens: Schema.optional(Schema.Number),
+  totalTokens: Schema.optional(Schema.Number),
+  cost: Schema.optional(Schema.Struct({ amount: Schema.Number, currency: Schema.String })),
+});
+export type UsageTotals = typeof UsageTotals.Type;
+
+/** What a session runs on, as its harness says in `session.updated`. */
+export const SessionSettings = Schema.Struct({
+  model: Schema.optional(Schema.String),
+  modelName: Schema.optional(Schema.String),
+  effort: Schema.optional(Schema.String),
+  effortName: Schema.optional(Schema.String),
+});
+export type SessionSettings = typeof SessionSettings.Type;
+
+/** A worktree's options, as a dispatch may give them: all of them JSON. */
+export const WorktreeOptions = Schema.Struct({
+  kind: Schema.Literal("worktree"),
+  /** A path, or a URL to clone. Default: the repository Nest runs in. */
+  repository: Schema.optional(Schema.String),
+  /** The commit, branch or tag a new worktree starts from. Default `HEAD`. */
+  base: Schema.optional(Schema.String),
+  /** `thread` (until it is removed) or `run` (removed when each run settles). */
+  retain: Schema.optional(Schema.Literals(["thread", "run"])),
+});
+export type WorktreeOptions = typeof WorktreeOptions.Type;
+
+/**
+ * Where a run works, as a dispatch records it:
+ *
+ * - `"current"`: Nest's own directory (its `cwd`); `{ path }` another directory.
+ * - `"worktree"` or `{ kind: "worktree", ... }`: a git worktree of the thread's own.
+ * - `{ worktree: id }`: a worktree Nest made before, continued.
+ */
+export const WorkspaceChoice = Schema.Union([
+  Schema.Literal("current"),
+  Schema.Struct({ path: Schema.String }),
+  Schema.Literal("worktree"),
+  WorktreeOptions,
+  Schema.Struct({ worktree: Schema.String }),
+]);
+export type WorkspaceChoice = typeof WorkspaceChoice.Type;
+
+// --- streams and the envelope ------------------------------------------------------------------
+
+/** A stream of events: a thread's own, or a run's. `seq` counts within it from 0. */
+export const StreamRef = Schema.Struct({
+  kind: Schema.Literals(["thread", "run"]),
+  id: Schema.String,
+});
+export type StreamRef = typeof StreamRef.Type;
+
+export const threadStream = (id: string): StreamRef => ({ kind: "thread", id });
+export const runStream = (id: string): StreamRef => ({ kind: "run", id });
+
+/**
+ * An event as it is appended and read: its type and its encoded fields. A reader keeps an event
+ * whose `type` it does not know, so an older Nest can still read a newer store.
+ */
+export const Fields = Schema.StructWithRest(Schema.Struct({ type: Schema.String }), [
+  Schema.Record(Schema.String, Schema.Unknown),
+]);
+export type Fields = typeof Fields.Type;
+
+/**
+ * An event as the store keeps it: `gseq` orders every event of the store, `(stream, seq)` names it
+ * within its stream; `project`, `thread` and `run` (for a run's stream) say whose it is.
+ */
+export const Stored = Schema.Struct({
+  gseq: Schema.Int,
+  stream: StreamRef,
+  seq: Schema.Int,
+  at: Schema.String,
+  project: Schema.String,
+  thread: Schema.String,
+  run: Schema.optional(Schema.String),
+  event: Fields,
+});
+export type Stored = typeof Stored.Type;
+
+// --- thread events -----------------------------------------------------------------------------
+
+/** Always its thread's first event. */
+export const ThreadCreated = Schema.Struct({
+  type: Schema.Literal("thread.created"),
+  thread: Schema.String,
+  project: Schema.String,
+  agent: Schema.String,
+  /** Unique per `(project, agent)` among threads not deleted. */
+  key: Schema.optional(Schema.String),
+  title: Schema.String,
+  /** The creation data, as JSON: recorded once, never changed. */
+  data: Schema.optional(Schema.Unknown),
+  origin: Origin,
+});
+
+export const ThreadTitled = Schema.Struct({
+  type: Schema.Literal("thread.titled"),
+  title: Schema.String,
+  by: Schema.optional(Actor),
+});
+
+/** The thread works in a workspace Nest keeps a record of: a worktree, by its `id`. */
+export const WorkspaceAttached = Schema.Struct({
+  type: Schema.Literal("workspace.attached"),
+  id: Schema.String,
+  kind: Schema.String,
+  /** The directory its agent works in. */
+  path: Schema.String,
+});
+
+export const ThreadArchived = Schema.Struct({
+  type: Schema.Literal("thread.archived"),
+  by: Schema.optional(Actor),
+});
+export const ThreadUnarchived = Schema.Struct({
+  type: Schema.Literal("thread.unarchived"),
+  by: Schema.optional(Actor),
+});
+/** Terminal: frees the thread's key. Its events stay. */
+export const ThreadDeleted = Schema.Struct({
+  type: Schema.Literal("thread.deleted"),
+  by: Schema.optional(Actor),
+});
+
+// --- run events --------------------------------------------------------------------------------
+
+/** The limits of a tree of runs, as a child inherits them from the run that started it. */
+export const TreeLimits = Schema.Struct({
+  /** How deep the tree goes: a run at this depth starts no child. */
+  maxDepth: Schema.Int,
+  /** How many runs the tree has at most, its root included. */
+  maxRuns: Schema.Int,
+});
+export type TreeLimits = typeof TreeLimits.Type;
+
+/** The dispatch was accepted: always its run's first event. The run is `queued`. */
+/**
+ * The access a dispatch asked for instead of its agent's, as far as it said: its level, the
+ * network, the shell, and what a harness that cannot hold it does.
+ */
+export const RunAccess = Schema.Struct({
+  level: Schema.optional(Access.Level),
+  network: Schema.optional(Schema.Boolean),
+  shell: Schema.optional(Schema.Boolean),
+  enforce: Schema.optional(Access.Enforce),
+});
+export type RunAccess = typeof RunAccess.Type;
+
+/**
+ * The access a dispatch asks for, the one shape every surface takes (plain, Effect, HTTP, MCP,
+ * the CLI's flags): a level, or `{ level?, network?, shell?, enforce? }`.
+ */
+export const AccessChoice = Schema.Union([Access.Level, RunAccess]);
+export type AccessChoice = typeof AccessChoice.Type;
+
+/** An access choice as a `RunAccess`: a level alone is `{ level }`. */
+export const runAccessOf = (choice: AccessChoice | undefined): RunAccess | undefined =>
+  typeof choice === "string" ? { level: choice } : choice;
+
+/**
+ * The most a run another run caused (a child, a scheduled run, a notify's delivery) may do: the
+ * access, approvals and toolkits of the run that caused it. Checked when it is dispatched and
+ * again when it starts, so an agent changed since cannot raise it either.
+ */
+export const Ceiling = Schema.Struct({
+  level: Access.Level,
+  network: Schema.Boolean,
+  shell: Schema.Boolean,
+  enforce: Access.Enforce,
+  permissions: Access.Permissions,
+  /** The toolkits it may have, by name: those its cause had. */
+  toolkits: Schema.Array(Schema.String),
+});
+export type Ceiling = typeof Ceiling.Type;
+
+/** Where a run another run caused sits in that run's tree, and the tree's limits. */
+export const Tree = Schema.Struct({
+  rootRun: Schema.String,
+  depth: Schema.Int,
+  limits: TreeLimits,
+});
+export type Tree = typeof Tree.Type;
+
+export const RunStarted = Schema.Struct({
+  type: Schema.Literal("run.started"),
+  run: Schema.String,
+  thread: Schema.String,
+  project: Schema.String,
+  agent: Schema.String,
+  /** The run before it on the thread. */
+  previousRun: Schema.optional(Schema.String),
+  origin: Origin,
+  input: TurnInput,
+  /** The models, as the list gave them: `harness/model`, or `{ model, effort }`. */
+  models: Schema.Array(Models.EntrySchema),
+  permissions: Schema.Literals(["auto", "ask"]),
+  idempotencyKey: Schema.optional(Schema.String),
+  /** A later dispatch with the same key cancels this run while it is unfinished. */
+  supersede: Schema.optional(Schema.String),
+  cwd: Schema.optional(Schema.String),
+  /** The workspace the dispatch chose; without one, the thread's, else the agent's. */
+  workspace: Schema.optional(WorkspaceChoice),
+  ref: Schema.optional(Schema.String),
+  /** How long each turn may take, in milliseconds, when the dispatch said. */
+  turnTimeout: Schema.optional(Schema.Number),
+  /** How long a turn may go without a harness event, in milliseconds, when the dispatch said. */
+  idleTimeout: Schema.optional(Schema.Number),
+  /**
+   * The toolkits the dispatch switched on or off, by name, over the agent's: each one's options
+   * as JSON, or `false`.
+   */
+  toolkits: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  /** For a child a run started: its tree's limits, which it cannot raise. */
+  limits: Schema.optional(TreeLimits),
+  /** For a child: when it settles, its outcome starts a run on its parent's thread. */
+  notify: Schema.optional(Schema.Boolean),
+  /** Instructions the dispatch gave: the agent's own, then these. */
+  instructions: Schema.optional(Schema.String),
+  /** The access the dispatch asked for, over its agent's. */
+  access: Schema.optional(RunAccess),
+  /** For a run another run caused: the most it may do, whatever its agent says now. */
+  ceiling: Schema.optional(Ceiling),
+  /**
+   * The names of tools the dispatch gave, which live in the process that dispatched it: a run
+   * another process takes up fails without them.
+   */
+  tools: Schema.optional(Schema.Array(Schema.String)),
+});
+
+/** A model begins a turn, in a session. A queued run is `running` from its first. */
+export const AttemptStarted = Schema.Struct({
+  type: Schema.Literal("attempt.started"),
+  model: Schema.String,
+  session: Schema.String,
+  resumed: Schema.Boolean,
+  preamble: Schema.Literals(["none", "history", "summary"]),
+});
+
+/**
+ * What the harness says the session runs on. Only these fields are folded; the harness's own
+ * schema has the event.
+ */
+export const SessionUpdated = Schema.Struct({
+  type: Schema.Literal("session.updated"),
+  ...SessionSettings.fields,
+});
+
+/** The run gave up its session to wait for runs it started (`targets`). */
+export const RunWaiting = Schema.Struct({
+  type: Schema.Literal("run.waiting"),
+  wait: Schema.String,
+  mode: Schema.Literals(["all", "any"]),
+  targets: Schema.Array(Schema.String),
+});
+
+/** A wait accepted by the tool, before the parent ends its turn and can suspend. */
+export const WaitArmed = Schema.Struct({
+  ...RunWaiting.fields,
+  type: Schema.Literal("run.wait_armed"),
+  failFast: Schema.Boolean,
+  timeoutAt: Schema.optional(Schema.Number),
+});
+
+/** Every model of the list is cooling after a usage limit; the run waits until `until` (ISO). */
+export const RunPaused = Schema.Struct({
+  type: Schema.Literal("run.paused"),
+  reason: Schema.Literal("usage_limit"),
+  until: Schema.optional(Schema.String),
+});
+
+/** The run goes on: after a wait, a pause, or a worker that died. */
+export const RunResumed = Schema.Struct({
+  type: Schema.Literal("run.resumed"),
+  /** `children`, `timeout`, `limit_reset`, `recovery`, ... */
+  reason: Schema.String,
+  /** What its next turn takes, when not what it took last (the children it waited for). */
+  input: Schema.optional(TurnInput),
+});
+
+/**
+ * What a run did in its worktree, as its worker saw it when the run ended: the commits made
+ * since the run first took the worktree (oldest first, at most 100), the branch it was on (none
+ * when detached at a ref), and whether it left changes it did not commit. A run in the current
+ * checkout or a directory has none.
+ */
+export const WorktreeReport = Schema.Struct({
+  /** The worktree's id. */
+  worktree: Schema.String,
+  branch: Schema.optional(Schema.String),
+  commits: Schema.Array(Schema.Struct({ sha: Schema.String, subject: Schema.String })),
+  uncommitted: Schema.Boolean,
+});
+export type WorktreeReport = typeof WorktreeReport.Type;
+
+/**
+ * The worktree a run first took, and the commit it was at then: what its report counts from.
+ * On the run's stream; it folds into nothing.
+ */
+export const RunWorktree = Schema.Struct({
+  type: Schema.Literal("run.worktree"),
+  id: Schema.String,
+  path: Schema.String,
+  head: Schema.String,
+});
+
+export const RunSucceeded = Schema.Struct({
+  type: Schema.Literal("run.succeeded"),
+  text: Schema.String,
+  /** The typed result as JSON, for an agent with one. */
+  output: Schema.optional(Schema.Unknown),
+  model: Schema.String,
+  usage: Schema.optional(UsageTotals),
+  worktree: Schema.optional(WorktreeReport),
+});
+
+export const RunFailed = Schema.Struct({
+  type: Schema.Literal("run.failed"),
+  /** The error encoded with its own schema (`_tag` and its fields), without its cause. */
+  error: Schema.Unknown,
+  worktree: Schema.optional(WorktreeReport),
+});
+
+export const RunCancelled = Schema.Struct({
+  type: Schema.Literal("run.cancelled"),
+  by: Schema.optional(Actor),
+  /** `supersede`, `parent_cancelled`, ... */
+  reason: Schema.optional(Schema.String),
+  /** The run that replaced it, when a dispatch with the same `supersede` key cancelled it. */
+  supersededBy: Schema.optional(Schema.String),
+  worktree: Schema.optional(WorktreeReport),
+});
+
+/** Its worker died while it ran, and its agent's policy is to report that. */
+export const RunInterrupted = Schema.Struct({ type: Schema.Literal("run.interrupted") });
+
+/** The agent reported a problem with its task or environment. */
+export const ProblemReported = Schema.Struct({
+  type: Schema.Literal("problem.reported"),
+  problem: Schema.String,
+  details: Schema.optional(Schema.String),
+});
+
+/** A request waits for an answer: `payload` is what the harness asked, in its own schema. */
+export const RequestOpened = Schema.Struct({
+  type: Schema.Literal("request.opened"),
+  request: Schema.String,
+  kind: RequestKind,
+  payload: Schema.Unknown,
+});
+
+export const RequestResolved = Schema.Struct({
+  type: Schema.Literal("request.resolved"),
+  request: Schema.String,
+  response: Schema.Unknown,
+  by: Schema.optional(Actor),
+});
+
+export const RequestCancelled = Schema.Struct({
+  type: Schema.Literal("request.cancelled"),
+  request: Schema.String,
+  reason: Schema.optional(Schema.String),
+});
+
+// --- Nest's events that fold into nothing ------------------------------------------------------
+
+/** A turn began, with its index in the run (from 0) and what it was given. */
+export const TurnStarted = Schema.Struct({
+  type: Schema.Literal("turn.started"),
+  turn: Schema.String,
+  session: Schema.String,
+  model: Schema.optional(Schema.String),
+  index: Schema.Int,
+  input: TurnInput,
+});
+
+/**
+ * The session of the attempt just started was handed what it had not heard of the thread, before
+ * its first turn: another session's, model's or harness's work, or runs that ended without it.
+ * The handed text itself is not kept: it is made of the events of the runs it names.
+ */
+export const ContextHandoff = Schema.Struct({
+  type: Schema.Literal("context.handoff"),
+  /** The model and session it was given to. */
+  model: Schema.String,
+  session: Schema.String,
+  /** `thread`: a new session, told the thread so far; `missed`: one gone on with, told the rest. */
+  scope: Schema.Literals(["thread", "missed"]),
+  /** The models whose work it tells. */
+  from: Schema.Array(Schema.String),
+  /** The runs it tells of, oldest first: the attempt's own among them when it has turns already. */
+  runs: Schema.Array(Schema.String),
+  /** What its budget left out: whole runs, and turns of the runs it tells of. */
+  omittedRuns: Schema.Int,
+  omittedTurns: Schema.Int,
+  /** How many of the turns it tells have their texts cut. */
+  shortened: Schema.Int,
+  /** The size of the text, in UTF-8 bytes. */
+  bytes: Schema.Int,
+});
+
+/** That model could not finish the turn; the next one is tried. */
+export const AttemptFailed = Schema.Struct({
+  type: Schema.Literal("attempt.failed"),
+  model: Schema.String,
+  error: Schema.Struct({ kind: Schema.String, reason: Schema.String, message: Schema.String }),
+});
+
+/**
+ * A model was not tried: its harness cannot hold the agent's access (`access`), or Nest does not
+ * have it (`unknown_harness`).
+ */
+export const AttemptSkipped = Schema.Struct({
+  type: Schema.Literal("attempt.skipped"),
+  model: Schema.String,
+  kind: Schema.String,
+  reason: Schema.String,
+});
+
+/**
+ * A result was not taken: `missing`, `schema` or `check`. `failures` are what the agent was
+ * told; `attempt` counts the answers, from 1.
+ */
+export const ResultRejected = Schema.Struct({
+  type: Schema.Literal("result.rejected"),
+  attempt: Schema.Int,
+  by: Schema.Literals(["missing", "schema", "check"]),
+  failures: Schema.Array(Schema.String),
+});
+
+/** A message was added to the turn in progress, which the harness took. */
+export const TurnSteered = Schema.Struct({
+  type: Schema.Literal("turn.steered"),
+  turn: Schema.String,
+  input: TurnInput,
+  by: Schema.optional(Actor),
+  /** The steer it came from (`steer.requested`). */
+  steer: Schema.optional(Schema.String),
+});
+
+// --- steers ------------------------------------------------------------------------------------
+//
+// A steer is an operation of its own, on its thread's stream: a run's stream ends with the run,
+// and a steer may settle after it.
+
+/** Someone asked to add a message to a run's turn in progress. The steer is `pending`. */
+export const SteerRequested = Schema.Struct({
+  type: Schema.Literal("steer.requested"),
+  steer: Schema.String,
+  /** The run it is for. */
+  run: Schema.String,
+  input: TurnInput,
+  /** The caller's name for it, one per run: asking again with it is the same steer. */
+  idempotencyKey: Schema.optional(Schema.String),
+  by: Schema.optional(Actor),
+});
+
+/**
+ * A worker is about to hand it to the turn's harness: from here until it settles, the harness may
+ * have it. Written before the harness is asked, so a worker that dies leaves it known as such.
+ */
+export const SteerDelivering = Schema.Struct({
+  type: Schema.Literal("steer.delivering"),
+  steer: Schema.String,
+  /** The worker, by its lease's owner. */
+  worker: Schema.String,
+  /** The harness's id of the turn in progress. */
+  turn: Schema.String,
+});
+
+/** What came of a steer, as its last event says. */
+export const SteerResult = Schema.Literals([
+  "accepted",
+  "queued",
+  "uncertain",
+  "cancelled",
+  "failed",
+]);
+export type SteerResult = typeof SteerResult.Type;
+
+/**
+ * What came of it, once:
+ *
+ * - `accepted`: the turn took it.
+ * - `queued`: no turn took it, and it is the message of a run of its own (`queuedRun`), written in
+ *   the same transaction.
+ * - `uncertain`: it was handed to the harness, and whether the turn took it is not known. It is
+ *   neither sent again nor queued.
+ * - `cancelled`: its run was cancelled, or its thread deleted, before it was handed over.
+ * - `failed`: no turn took it, and it could not be queued (`detail` says why).
+ */
+export const SteerSettled = Schema.Struct({
+  type: Schema.Literal("steer.settled"),
+  steer: Schema.String,
+  outcome: SteerResult,
+  queuedRun: Schema.optional(Schema.String),
+  /**
+   * Why it was not accepted: `no_turn`, `declined`, `run_ended`, `not_taken`, `no_answer`,
+   * `worker_lost`, `run_cancelled`, `thread_deleted`, `max_runs`.
+   */
+  reason: Schema.optional(Schema.String),
+  detail: Schema.optional(Schema.String),
+});
+
+/** Someone asked the worker to cancel the run; the worker settles it. */
+export const RunCancelRequested = Schema.Struct({
+  type: Schema.Literal("run.cancel_requested"),
+  by: Schema.optional(Actor),
+  reason: Schema.optional(Schema.String),
+  supersededBy: Schema.optional(Schema.String),
+});
+
+/**
+ * An event no store keeps: a piece of a message or of reasoning as it comes, from the worker
+ * that runs the run, to a feed of that process.
+ */
+export const Live = Schema.Struct({
+  live: Schema.Literal(true),
+  at: Schema.String,
+  project: Schema.String,
+  thread: Schema.String,
+  run: Schema.String,
+  /** The `gseq` of the run's last stored event when it came: a feed gives it after that one. */
+  after: Schema.Int,
+  event: Fields,
+});
+export type Live = typeof Live.Type;
+
+/** What a feed gives: the events the store keeps, and the live ones of the worker's process. */
+export const FeedEvent = Schema.Union([Stored, Live]);
+export type FeedEvent = Stored | Live;
+
+export const isLive = (event: FeedEvent): event is Live => "live" in event;
+
+/** The types that end a run. */
+export const SETTLE_TYPES: ReadonlyArray<string> = [
+  "run.succeeded",
+  "run.failed",
+  "run.cancelled",
+  "run.interrupted",
+];
+
+/** The events the store's projections fold. Any other type is kept and folds into nothing. */
+export const Event = Schema.Union([
+  ThreadCreated,
+  ThreadTitled,
+  WorkspaceAttached,
+  ThreadArchived,
+  ThreadUnarchived,
+  ThreadDeleted,
+  SteerRequested,
+  SteerDelivering,
+  SteerSettled,
+  RunStarted,
+  AttemptStarted,
+  SessionUpdated,
+  RunWaiting,
+  RunPaused,
+  RunResumed,
+  RunSucceeded,
+  RunFailed,
+  RunCancelled,
+  RunInterrupted,
+  ProblemReported,
+  RequestOpened,
+  RequestResolved,
+  RequestCancelled,
+]);
+export type Event = typeof Event.Type;
+
+export const THREAD_EVENTS: ReadonlySet<string> = new Set([
+  "thread.created",
+  "thread.titled",
+  "workspace.attached",
+  "thread.archived",
+  "thread.unarchived",
+  "thread.deleted",
+  "steer.requested",
+  "steer.delivering",
+  "steer.settled",
+]);
+
+const decodeEvent = Schema.decodeUnknownOption(Event);
+const encodeEvent = Schema.encodeSync(Event);
+
+/** An event's fields as one Nest folds, or `undefined` for a type it does not fold. */
+export const eventOf = (fields: Fields): Event | undefined =>
+  Option.getOrUndefined(decodeEvent(fields));
+
+/** Whether this Nest folds events of this type. */
+export const isKnownType = (type: string): boolean => KNOWN_TYPES.has(type);
+
+const KNOWN_TYPES: ReadonlySet<string> = new Set(
+  Event.members.map((member) => member.fields.type.literal),
+);
+
+/** An event in the encoded form the store keeps. */
+export const encode = (event: Event): Fields => encodeEvent(event);

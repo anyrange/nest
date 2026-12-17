@@ -1,0 +1,150 @@
+// What importing each entry loads: `nest` and `nest/effect` load the core and the list of built-in
+// harnesses, whose code is loaded only when one is used, so no harness package, SQLite storage,
+// project loader or CLI; `nest/core` and `nest/core/effect` load modules of `packages/core` alone.
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+import { assert, describe, it } from "vite-plus/test";
+
+const SRC = fileURLToPath(new URL("../src/", import.meta.url));
+
+/**
+ * The modules a fresh Node process resolves to import `entry`, from `src/` or by package, and
+ * then to run `then` (a statement, with the module as `entry`).
+ */
+const graphOf = (entry: string, then = ""): ReadonlyArray<string> => {
+  const program = `
+    import { registerHooks } from "node:module";
+    const seen = new Set();
+    registerHooks({ resolve(specifier, context, next) {
+      const resolved = next(specifier, context);
+      seen.add(resolved.url);
+      return resolved;
+    } });
+    const entry = await import(process.argv[1]);
+    ${then}
+    process.stdout.write(JSON.stringify([...seen]));
+  `;
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", program, entry], {
+    encoding: "utf8",
+  });
+  return (JSON.parse(out) as Array<string>).map((url) => {
+    const local = /\/packages\/([^/]+)\/src\/(.*)$/.exec(url);
+    if (local !== null) {
+      return `${local[1]}/${local[2]}`;
+    }
+    // The package of the last `node_modules`: pnpm keeps each under `.pnpm/<name>@<version>/`.
+    const pkg = /.*node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(url);
+    return pkg === null ? url : `pkg:${pkg[1]}`;
+  });
+};
+
+/**
+ * Whether importing `entry` in a fresh Node process loads `node:sqlite`, which the SQLite storage
+ * loads with `process.getBuiltinModule` (no import to resolve) once a store is opened.
+ */
+const loadsSqlite = (entry: string): boolean => {
+  const program = `
+    await import(process.argv[1]);
+    process.stdout.write(JSON.stringify(process.moduleLoadList.includes("NativeModule sqlite")));
+  `;
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", program, entry], {
+    encoding: "utf8",
+  });
+  return JSON.parse(out) as boolean;
+};
+
+/** The workspace packages `graph` loads modules of, by directory name. */
+const packagesOf = (graph: ReadonlyArray<string>): ReadonlyArray<string> =>
+  [...new Set(graph.flatMap((module) => /^([a-z-]+)\//.exec(module)?.[1] ?? []))].toSorted();
+
+/**
+ * Modules of `packages/core` that only a subpath loads: the SQLite storage, the process transport.
+ */
+const OPTIONAL = new Set(["core/storage/sqlite.ts", "core/JsonLines.ts"]);
+
+/** What no module `nest` loads on import may be: a harness's, SQLite, the project loader. */
+const heavy = (module: string) =>
+  OPTIONAL.has(module) ||
+  module === "node:sqlite" ||
+  module.startsWith("provider-") ||
+  module.startsWith("nest/project/") ||
+  module.startsWith("pkg:@agentclientprotocol/");
+
+describe("entries", () => {
+  it("nest loads the core and the built-ins' names, and no harness's code", () => {
+    const graph = graphOf(`${SRC}index.ts`);
+    assert.include(graph, "core/adapter.ts");
+    assert.include(graph, "core/Nest.ts");
+    assert.deepStrictEqual(packagesOf(graph), ["core", "nest"]);
+    assert.deepStrictEqual(
+      graph.filter((module) => module.startsWith("nest/")),
+      ["nest/index.ts", "nest/Builtins.ts"],
+    );
+    assert.deepStrictEqual(graph.filter(heavy), []);
+    assert.isFalse(loadsSqlite(`${SRC}index.ts`));
+  });
+
+  it("a Nest with the built-ins loads none of them until one is used", () => {
+    const graph = graphOf(
+      `${SRC}index.ts`,
+      `const nest = await entry.createNest();
+       await nest.close();`,
+    );
+    assert.deepStrictEqual(graph.filter(heavy), []);
+    // Asking the catalog builds each built-in, and so loads its package.
+    const asked = graphOf(
+      `${SRC}index.ts`,
+      `const nest = await entry.createNest({ harnesses: { codex: false, pi: false } });
+       await nest.catalog();
+       await nest.close();`,
+    );
+    assert.include(asked, "provider-acp/Claude.ts");
+    assert.notInclude(asked, "provider-pi/Pi.ts");
+  });
+
+  it("nest/effect loads the core and the built-ins' names either", () => {
+    const graph = graphOf(`${SRC}effect.ts`);
+    assert.deepStrictEqual(packagesOf(graph), ["core", "nest"]);
+    assert.deepStrictEqual(
+      graph.filter((module) => module.startsWith("nest/")),
+      ["nest/effect.ts", "nest/Builtins.ts"],
+    );
+    assert.deepStrictEqual(graph.filter(heavy), []);
+  });
+
+  it("nest/core and nest/core/effect load modules of the core alone", () => {
+    for (const entry of ["core/index.ts", "core/effect.ts"]) {
+      const graph = graphOf(`${SRC}${entry}`);
+      assert.deepStrictEqual(packagesOf(graph), ["core", "nest"]);
+      assert.deepStrictEqual(
+        graph.filter((module) => module.startsWith("nest/")),
+        [`nest/${entry}`],
+      );
+      assert.deepStrictEqual(graph.filter(heavy), []);
+    }
+  });
+
+  it("nest/schemas loads no module of Node's, and nothing that does", () => {
+    const graph = graphOf(`${SRC}schemas.ts`);
+    assert.deepStrictEqual(packagesOf(graph), ["core", "nest"]);
+    assert.includeMembers([...graph], ["core/Events.ts", "core/Store.ts", "core/Harness.ts"]);
+    assert.deepStrictEqual(
+      graph.filter(
+        (module) =>
+          module.startsWith("node:") || (module.startsWith("pkg:") && module !== "pkg:effect"),
+      ),
+      [],
+    );
+  });
+
+  it("each subpath loads what it is for", () => {
+    assert.include(graphOf(`${SRC}acp.ts`), "provider-acp/Acp.ts");
+    assert.include(graphOf(`${SRC}storage/memory.ts`), "core/storage/memory.ts");
+    assert.include(graphOf(`${SRC}storage/sqlite.ts`), "core/storage/sqlite.ts");
+    // Loaded when a store is opened, not on import.
+    assert.isFalse(loadsSqlite(`${SRC}storage/sqlite.ts`));
+    // The project convention keeps its store in SQLite.
+    assert.include(graphOf(`${SRC}project/index.ts`), "core/storage/sqlite.ts");
+  });
+});

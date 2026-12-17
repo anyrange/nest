@@ -1,0 +1,740 @@
+// What an agent inside a run may do to other runs, through the orchestration toolkit: start a
+// child thread of an agent it may start, message a thread it started, wait for its children
+// (suspending its run until they end), read and cancel what it started. The rules are here, each
+// checked against the store in the transaction that writes: an agent reaches only the threads
+// its own thread started and theirs; a child never has more access than its parent, nor a
+// project, data, models or workspace the model chose; the tree's depth and size are bounded.
+// Refusals are strings: the tool tells them to the agent as errors, with the limit they hit.
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
+
+import * as Access from "./Access.ts";
+import * as Agents from "./Agents.ts";
+import * as Commands from "./Commands.ts";
+import { withCauses } from "./errorText.ts";
+import * as Events from "./Events.ts";
+import { accessOf } from "./Policy.ts";
+import type { ArmedWait, Runtime } from "./Runtime.ts";
+import * as Store from "./Store.ts";
+import type * as Toolkit from "./Toolkit.ts";
+
+// --- options -------------------------------------------------------------------------------------
+
+export const ORCHESTRATION = "orchestration";
+export const SCHEDULES = "schedules";
+
+export const DEFAULT_LIMITS = { maxDepth: 2, maxChildren: 8, maxRuns: 32 } as const;
+export const DEFAULT_MAX_SCHEDULES = 10;
+
+/** Makes a child thread's creation data from its parent's: the host's function. */
+// oxlint-disable-next-line quality/no-unknown-returns -- the child's creation data, which the child agent's schema decodes when its thread is made.
+export type DataFor = (parent: unknown) => unknown;
+
+const isDataFor = (value: unknown): value is DataFor => typeof value === "function";
+
+/** The orchestration toolkit's options, read. */
+export interface Orchestration {
+  /** The agents it may start, each with the function that makes a child's creation data. */
+  readonly agents: ReadonlyMap<string, DataFor | undefined>;
+  readonly maxDepth: number;
+  readonly maxChildren: number;
+  readonly maxRuns: number;
+}
+
+const Limit = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const OrchestrationShape = Schema.Struct({
+  agents: Schema.optional(
+    Schema.Array(
+      Schema.Union([
+        Schema.String,
+        Schema.Struct({ agent: Schema.String, data: Schema.optional(Schema.Unknown) }),
+      ]),
+    ),
+  ),
+  maxDepth: Schema.optional(Limit),
+  maxChildren: Schema.optional(Limit),
+  maxRuns: Schema.optional(Limit),
+});
+const SchedulesShape = Schema.Struct({
+  scope: Schema.optional(Schema.Literals(["thread", "project"])),
+  agents: Schema.optional(Schema.Array(Schema.String)),
+  access: Schema.optional(Events.AccessChoice),
+  permissions: Schema.optional(Access.Permissions),
+  toolkits: Schema.optional(Schema.Array(Schema.String)),
+  maxSchedules: Schema.optional(Limit),
+  minEverySeconds: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1))),
+});
+const isOrchestration = Schema.is(OrchestrationShape);
+const isSchedules = Schema.is(SchedulesShape);
+
+/** The orchestration options as given, read; none valid gives none to start. */
+export const orchestrationOf = (raw: unknown): Orchestration => {
+  if (!isOrchestration(raw)) {
+    return { agents: new Map(), ...DEFAULT_LIMITS };
+  }
+  const agents = new Map<string, DataFor | undefined>();
+  for (const entry of raw.agents ?? []) {
+    if (typeof entry === "string") {
+      agents.set(entry, undefined);
+    } else {
+      const data = entry.data;
+      agents.set(entry.agent, isDataFor(data) ? data : undefined);
+    }
+  }
+  return {
+    agents,
+    maxDepth: raw.maxDepth ?? DEFAULT_LIMITS.maxDepth,
+    maxChildren: raw.maxChildren ?? DEFAULT_LIMITS.maxChildren,
+    maxRuns: raw.maxRuns ?? DEFAULT_LIMITS.maxRuns,
+  };
+};
+
+/** The schedules toolkit's limit. */
+export const maxSchedulesOf = (raw: unknown): number =>
+  isSchedules(raw) ? (raw.maxSchedules ?? DEFAULT_MAX_SCHEDULES) : DEFAULT_MAX_SCHEDULES;
+
+/** How often an agent's schedule may fire at most, by default: once a minute. */
+export const DEFAULT_MIN_EVERY_SECONDS = 60;
+
+/** The schedules toolkit's floor on `everySeconds`. */
+export const minEveryOf = (raw: unknown): number =>
+  isSchedules(raw) ? (raw.minEverySeconds ?? DEFAULT_MIN_EVERY_SECONDS) : DEFAULT_MIN_EVERY_SECONDS;
+
+/**
+ * Whether `child` may do more than `parent`: a higher level, or the network or a shell it does
+ * not have.
+ */
+export const exceeds = Access.exceeds;
+
+/** Checks orchestration options: the agents are known, and none may do more than the agent. */
+export const checkOrchestration = (
+  raw: unknown,
+  context: Toolkit.CheckContext,
+): string | undefined => {
+  if (!isOrchestration(raw)) {
+    return "its options are { agents?: [names, or { agent, data }], maxDepth?, maxChildren?, maxRuns? }.";
+  }
+  const own = context.access(context.agent);
+  for (const entry of raw.agents ?? []) {
+    const name = typeof entry === "string" ? entry : entry.agent;
+    if (!context.agents.has(name)) {
+      return `it may start ${name}, which is not an agent; agents: ${[...context.agents].join(", ")}.`;
+    }
+    if (typeof entry !== "string" && entry.data !== undefined && typeof entry.data !== "function") {
+      return `the data for ${name} is a function of this agent's thread data.`;
+    }
+    const child = context.access(name);
+    if (own !== undefined && child !== undefined && exceeds(child, own)) {
+      return `it may start ${name}, whose access (${Access.describe(child)}) is above its own (${Access.describe(own)}): a child never has more.`;
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Checks schedules options: the agents it may schedule on their own are named, and known; what
+ * only they need is not given without them.
+ */
+export const checkSchedules = (raw: unknown, context: Toolkit.CheckContext): string | undefined => {
+  if (!isSchedules(raw)) {
+    return "its options are { scope?: thread or project, agents?: [names], maxSchedules?, minEverySeconds?, access?, permissions?, toolkits?: [names] }.";
+  }
+  if (raw.scope !== "project") {
+    const extra = (["agents", "access", "permissions", "toolkits"] as const).find(
+      (name) => raw[name] !== undefined,
+    );
+    return extra === undefined
+      ? undefined
+      : `\`${extra}\` is for schedules that stand on their own: give it with scope: "project".`;
+  }
+  if (raw.agents === undefined || raw.agents.length === 0) {
+    return 'scope: "project" names the agents it may schedule, itself included: agents: ["..."].';
+  }
+  const unknown = raw.agents.find((name) => !context.agents.has(name));
+  return unknown === undefined
+    ? undefined
+    : `it may schedule ${unknown}, which is not an agent; agents: ${[...context.agents].join(", ")}.`;
+};
+
+/** The agents it may make schedules for that stand on their own: none without `scope: "project"`. */
+export const scheduledAgentsOf = (raw: unknown): ReadonlySet<string> =>
+  new Set(isSchedules(raw) && raw.scope === "project" ? (raw.agents ?? []) : []);
+
+/**
+ * The most the runs of a schedule that stands on its own may do: what the run that makes it
+ * could, or what the host granted the toolkit instead (`access`, `permissions`, `toolkits`). The
+ * grant is to the agent as the host made it: a run that was given less than its agent has, by its
+ * dispatch or by what caused it, passes on no more than it has.
+ */
+export const scheduleCeilingOf = (
+  rt: Runtime,
+  run: Store.Run,
+  raw: unknown,
+): Events.Ceiling | undefined => {
+  const named = rt.agents.get(run.agent);
+  const own = causeOf(rt, run)?.ceiling;
+  if (named === undefined || own === undefined || !isSchedules(raw)) {
+    return own;
+  }
+  const narrowed =
+    run.ceiling !== undefined ||
+    run.access !== undefined ||
+    (run.permissions === "ask" && named.permissions !== "ask") ||
+    Object.values(run.toolkits ?? {}).includes(false);
+  if (narrowed) {
+    return own;
+  }
+  const granted = Agents.effective(named, { access: Events.runAccessOf(raw.access) });
+  return Agents.ceilingOf(
+    granted,
+    raw.permissions ?? own.permissions,
+    raw.toolkits ?? own.toolkits,
+  );
+};
+
+/**
+ * A run's toolkits: its agent's, with what its dispatch switched on or off, and only those its
+ * ceiling has, for a run another run caused.
+ */
+export const toolkitsOf = (
+  agent: Agents.Named,
+  run: Pick<Store.Run, "toolkits" | "ceiling">,
+): ReadonlyMap<string, unknown> => {
+  const merged = new Map<string, unknown>();
+  for (const [name, options] of Object.entries({ ...agent.toolkits, ...run.toolkits })) {
+    if (options === false || options === undefined) {
+      continue;
+    }
+    if (run.ceiling !== undefined && !run.ceiling.toolkits.includes(name)) {
+      continue;
+    }
+    merged.set(name, options === true ? {} : options);
+  }
+  return merged;
+};
+
+/**
+ * What a run may cause, as the store has it: the most a run it causes may do (its own access,
+ * approvals and toolkits), and the tree that run is in with the tree's limits. `undefined` for a
+ * run whose agent Nest no longer has.
+ */
+export const causeOf = (
+  rt: Runtime,
+  run: Store.Run,
+): { readonly ceiling: Events.Ceiling; readonly limits: Events.TreeLimits } | undefined => {
+  const named = rt.agents.get(run.agent);
+  if (named === undefined) {
+    return undefined;
+  }
+  const agent = Agents.effective(named, run);
+  const toolkits = toolkitsOf(agent, run);
+  return {
+    ceiling: Agents.ceilingOf(agent, run.permissions, toolkits.keys()),
+    limits: limitsOf(run, toolkits.get(ORCHESTRATION)),
+  };
+};
+
+/**
+ * The dispatch options a caused run of `agent` takes from its ceiling: the access, as far as the
+ * agent's own goes under it, and, for the agent of the run that caused it, that run's toolkits.
+ */
+export const causedOptions = (
+  rt: Runtime,
+  agent: string,
+  ceiling: Events.Ceiling,
+  cause: { readonly agent: string; readonly toolkits?: Store.Run["toolkits"] },
+  /** What it asks for, over the agent's own: it can only lower it. */
+  asked?: Events.RunAccess,
+): {
+  readonly access?: Events.RunAccess;
+  readonly toolkits?: NonNullable<Store.Run["toolkits"]>;
+} => {
+  const named = rt.agents.get(agent);
+  if (named === undefined) {
+    return {};
+  }
+  const own =
+    asked === undefined
+      ? named
+      : Agents.capped(
+          Agents.effective(named, { access: asked }),
+          Agents.ceilingOf(named, named.permissions, []),
+        );
+  const capped = Agents.capped(own, ceiling);
+  const settings = Agents.settingsOf(capped, ceiling.permissions);
+  return {
+    access: {
+      level: settings.level,
+      network: settings.network,
+      shell: settings.shell,
+      enforce: capped.enforce,
+    },
+    ...(agent === cause.agent && cause.toolkits !== undefined ? { toolkits: cause.toolkits } : {}),
+  };
+};
+
+/** A run's tree limits: what it inherited, lowered by its own orchestration options. */
+export const limitsOf = (run: Store.Run, orchestration: unknown): Events.TreeLimits => {
+  const own = orchestration === undefined ? DEFAULT_LIMITS : orchestrationOf(orchestration);
+  return {
+    maxDepth: Math.min(own.maxDepth, run.limits?.maxDepth ?? Number.POSITIVE_INFINITY),
+    maxRuns: Math.min(own.maxRuns, run.limits?.maxRuns ?? Number.POSITIVE_INFINITY),
+  };
+};
+
+// --- reach ---------------------------------------------------------------------------------------
+
+/** The longest chain of threads followed up to their root. */
+const MAX_CHAIN = 64;
+
+const failWith = (error: unknown) => Effect.fail(withCauses(error));
+
+/** Whether `thread` was started by `ancestor`, or by a thread it started, and so on. */
+export const descends = Effect.fnUntraced(function* (
+  rt: Runtime,
+  ancestor: string,
+  thread: Store.Thread,
+) {
+  let current = thread;
+  for (let step = 0; step < MAX_CHAIN; step++) {
+    if (current.origin.kind !== "agent") {
+      return false;
+    }
+    if (current.origin.parentThread === ancestor) {
+      return true;
+    }
+    const parent = yield* rt.store.threads.get(current.origin.parentThread);
+    if (Option.isNone(parent)) {
+      return false;
+    }
+    current = parent.value;
+  }
+  return false;
+});
+
+/** A thread an agent may reach: one its thread started, or one of theirs. */
+export const reachThread = (rt: Runtime, scope: Toolkit.AgentCaller, id: string) =>
+  Effect.gen(function* () {
+    const found = yield* rt.store.threads.get(id);
+    const thread = Option.getOrUndefined(found);
+    if (thread === undefined || thread.deletedAt !== undefined) {
+      return yield* Effect.fail(`There is no thread ${id}.`);
+    }
+    if (thread.id === scope.thread) {
+      return yield* Effect.fail(
+        `Refused: thread ${id} is your own. You reach only the threads you started and theirs.`,
+      );
+    }
+    if (!(yield* descends(rt, scope.thread, thread))) {
+      return yield* Effect.fail(
+        `Refused: thread ${id} is outside what you started. You reach only the threads you started and theirs.`,
+      );
+    }
+    return thread;
+  }).pipe(Effect.catchTag("StoreError", failWith));
+
+/** A run an agent may reach: one on a thread it may reach. */
+export const reachRun = (rt: Runtime, scope: Toolkit.AgentCaller, id: string) =>
+  Effect.gen(function* () {
+    const run = Option.getOrUndefined(yield* rt.store.runs.get(id));
+    if (run === undefined) {
+      return yield* Effect.fail(`There is no run ${id}.`);
+    }
+    yield* reachThread(rt, scope, run.thread).pipe(
+      Effect.mapError((refusal) =>
+        refusal.startsWith("Refused") || refusal.startsWith("There is no")
+          ? `Refused: run ${id} is outside what you started. You reach only the runs of threads you started and theirs.`
+          : refusal,
+      ),
+    );
+    return run;
+  }).pipe(Effect.catchTag("StoreError", failWith));
+
+/** The threads an agent may reach, most recently changed first. */
+export const reachableThreads = (rt: Runtime, scope: Toolkit.AgentCaller) =>
+  Effect.gen(function* () {
+    // Down the run tree, by the store's indexes: a thread's runs, the runs they started, and
+    // those runs' threads; not every thread of the project.
+    const seen = new Set([scope.thread]);
+    const reached: Array<Store.Thread> = [];
+    let frontier = [scope.thread];
+    for (let step = 0; step < MAX_CHAIN && frontier.length > 0; step++) {
+      const next: Array<string> = [];
+      for (const id of frontier) {
+        for (const run of yield* rt.store.runs.list({ thread: id })) {
+          for (const child of yield* rt.store.runs.list({ parentRun: run.id })) {
+            if (seen.has(child.thread)) {
+              continue;
+            }
+            seen.add(child.thread);
+            const thread = Option.getOrUndefined(yield* rt.store.threads.get(child.thread));
+            if (thread !== undefined && thread.deletedAt === undefined) {
+              reached.push(thread);
+              next.push(thread.id);
+            }
+          }
+        }
+      }
+      frontier = next;
+    }
+    return reached.toSorted(
+      (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id),
+    );
+  }).pipe(Effect.catchTag("StoreError", failWith));
+
+// --- starting a child ----------------------------------------------------------------------------
+
+export interface ChildRequest {
+  /** A new thread of this agent, or ... */
+  readonly agent?: string | undefined;
+  /** ... the next message of a thread this one started. */
+  readonly thread?: string | undefined;
+  readonly message: string;
+  readonly title?: string | undefined;
+  /** Start a run on this thread with its outcome when it ends, instead of waiting for it. */
+  readonly notify?: boolean | undefined;
+}
+
+/**
+ * Starts a child of the calling run: a run on a new thread of an agent it may start, or on a
+ * thread its own thread started. Its data, project, models, workspace and access are never the
+ * model's to choose; the tree's limits are checked in the transaction that writes it.
+ */
+export const startChild = (
+  rt: Runtime,
+  scope: Toolkit.AgentCaller,
+  orchestration: Orchestration,
+  request: ChildRequest,
+) =>
+  Effect.gen(function* () {
+    const parent = Option.getOrUndefined(yield* rt.store.runs.get(scope.run));
+    const caller = rt.agents.get(scope.agent);
+    if (parent === undefined || caller === undefined) {
+      return yield* Effect.fail(`Run ${scope.run} is not running.`);
+    }
+    if (request.notify === true && caller.result !== undefined) {
+      return yield* Effect.fail(
+        "Refused: notify is for an agent whose answer is its last message; you answer with a result, so wait for your children with wait_children.",
+      );
+    }
+    if (scope.depth >= scope.limits.maxDepth) {
+      return yield* Effect.fail(
+        `Refused: this run is at depth ${scope.depth} of its tree, and the tree goes ${scope.limits.maxDepth} deep at most (maxDepth). Do the work yourself.`,
+      );
+    }
+    let agent: string;
+    let data: unknown;
+    if (request.thread !== undefined) {
+      const thread = yield* reachThread(rt, scope, request.thread);
+      if (thread.origin.kind !== "agent" || thread.origin.parentThread !== scope.thread) {
+        return yield* Effect.fail(
+          `Refused: thread ${thread.id} was not started by your thread. You message only the threads you started.`,
+        );
+      }
+      agent = thread.agent;
+    } else if (request.agent !== undefined) {
+      agent = request.agent;
+    } else {
+      return yield* Effect.fail("Give the agent to start, or the thread to message.");
+    }
+    if (!orchestration.agents.has(agent)) {
+      return yield* Effect.fail(
+        `Refused: you may not start ${agent}. You may start: ${[...orchestration.agents.keys()].join(", ") || "none"}.`,
+      );
+    }
+    const named = rt.agents.get(agent);
+    if (named === undefined) {
+      return yield* Effect.fail(`There is no agent ${agent}.`);
+    }
+    const permissions = parent.permissions === "ask" ? "ask" : named.permissions;
+    if (exceeds(accessOf(named, permissions), scope.access)) {
+      return yield* Effect.fail(
+        `Refused: ${agent}'s access (${named.access}) is above yours (${scope.access.level}): a child never has more access than its parent.`,
+      );
+    }
+    if (request.thread === undefined) {
+      const make = orchestration.agents.get(agent);
+      data = yield* Effect.try({
+        try: () => make?.(scope.data),
+        catch: (cause) => `The data for ${agent}'s thread could not be made: ${withCauses(cause)}`,
+      });
+    }
+    const cause = causeOf(rt, parent);
+    const plan = yield* Commands.prepare(
+      rt,
+      agent,
+      {
+        ...(request.thread === undefined ? {} : { thread: request.thread }),
+        project: scope.project,
+        message: request.message,
+        ...(request.title === undefined ? {} : { title: request.title }),
+        ...(data === undefined ? {} : { data }),
+        permissions,
+        actor: scope.actor,
+      },
+      cause?.ceiling,
+    );
+    return yield* rt.store.transaction((tx) =>
+      Effect.gen(function* () {
+        const live = yield* tx.runs.get(scope.run);
+        const lease = yield* tx.runs.lease(scope.run);
+        // Fenced on the run's lease: a worker that lost the run starts nothing for it.
+        if (
+          Option.isNone(live) ||
+          live.value.state !== "running" ||
+          Option.isNone(lease) ||
+          lease.value.owner !== rt.local.owner
+        ) {
+          return yield* Effect.fail(`Run ${scope.run} is not running.`);
+        }
+        const children = yield* tx.runs.count({ parentRun: scope.run });
+        if (children >= orchestration.maxChildren) {
+          return yield* Effect.fail(
+            `Refused: this run has started ${children} children, its limit (maxChildren ${orchestration.maxChildren}).`,
+          );
+        }
+        const tree = yield* tx.runs.count({ rootRun: scope.rootRun });
+        if (tree >= scope.limits.maxRuns) {
+          return yield* Effect.fail(
+            `Refused: this run's tree has ${tree} runs, its limit (maxRuns ${scope.limits.maxRuns}).`,
+          );
+        }
+        const dispatched = yield* Commands.write(tx, plan, {
+          origin: {
+            kind: "agent",
+            parentRun: scope.run,
+            parentThread: scope.thread,
+            rootRun: scope.rootRun,
+            depth: scope.depth + 1,
+          },
+          limits: scope.limits,
+          ...(request.notify === true ? { notify: true } : {}),
+        });
+        return dispatched.run;
+      }),
+    );
+  }).pipe(
+    Effect.catch((error) => (typeof error === "string" ? Effect.fail(error) : failWith(error))),
+  );
+
+// --- waiting -------------------------------------------------------------------------------------
+
+/** Most a `wait_children` call blocks before it arms its wait. */
+export const MAX_INLINE_SECONDS = 30;
+
+/** The runs a wait names, each a child of the calling run that was not started with `notify`. */
+export const targetsOf = (rt: Runtime, scope: Toolkit.AgentCaller, ids: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) {
+      return yield* Effect.fail("Give the runs to wait for.");
+    }
+    const runs: Array<Store.Run> = [];
+    for (const id of unique) {
+      const run = Option.getOrUndefined(yield* rt.store.runs.get(id));
+      if (run === undefined || run.parentRun !== scope.run) {
+        return yield* Effect.fail(
+          `Refused: run ${id} is not a child of this run. Wait only for the runs this run started.`,
+        );
+      }
+      if (run.notify === true) {
+        return yield* Effect.fail(
+          `Refused: run ${id} was started with notify: its end starts a run on your thread, so it is not waited for.`,
+        );
+      }
+      runs.push(run);
+    }
+    return runs;
+  }).pipe(Effect.catchTag("StoreError", failWith));
+
+/** The runs again, until the wait is met or `seconds` pass. */
+export const waitInline = (
+  rt: Runtime,
+  ids: ReadonlyArray<string>,
+  mode: "all" | "any",
+  failFast: boolean,
+  seconds: number,
+) =>
+  Effect.gen(function* () {
+    const read = Effect.map(
+      Effect.forEach(ids, (id) => rt.store.runs.get(id)),
+      (found) => found.flatMap((run) => (Option.isSome(run) ? [run.value] : [])),
+    );
+    const first = yield* read;
+    if (seconds <= 0 || Commands.isMet(first, mode, failFast)) {
+      return first;
+    }
+    const polled = yield* read.pipe(
+      Effect.repeat({
+        until: (runs) => Commands.isMet(runs, mode, failFast),
+        schedule: Schedule.spaced(Duration.millis(100)),
+      }),
+      Effect.timeoutOption(Duration.seconds(seconds)),
+    );
+    return Option.isSome(polled) ? polled.value : yield* read;
+  }).pipe(Effect.catchTag("StoreError", failWith));
+
+/**
+ * At a turn's end, with a wait armed, in the transaction `tx` (fenced on the run's lease): the
+ * next turn's input when the wait is met (or timed out) already, and otherwise the run waits
+ * (`run.waiting`, the wait in the store, a timeout row) and gives up its lease.
+ */
+export const suspendOrContinue = (tx: Store.Tx, run: string, armed: ArmedWait, owner: string) =>
+  Store.keyNotTaken(
+    Effect.gen(function* () {
+      const targets = yield* Commands.runsIn(tx, armed.targets);
+      const timedOut = armed.timeoutAt !== undefined && armed.timeoutAt <= tx.now;
+      if (timedOut || Commands.isMet(targets, armed.mode, armed.failFast)) {
+        const input = Commands.childrenInput(armed.wait, armed.mode, targets);
+        yield* tx.append(Events.runStream(run), [
+          Events.encode({
+            type: "run.resumed",
+            reason: timedOut ? "timeout" : "children",
+            input,
+          }),
+        ]);
+        return { kind: "continue", input } as const;
+      }
+      yield* tx.append(Events.runStream(run), [
+        Events.encode({
+          type: "run.waiting",
+          wait: armed.wait,
+          mode: armed.mode,
+          targets: [...armed.targets],
+        }),
+      ]);
+      yield* tx.waits.arm({
+        run,
+        wait: armed.wait,
+        mode: armed.mode,
+        failFast: armed.failFast,
+        targets: [...armed.targets],
+        ...(armed.timeoutAt === undefined ? {} : { timeoutAt: armed.timeoutAt }),
+      });
+      if (armed.timeoutAt !== undefined) {
+        yield* tx.outbox.add({
+          kind: "run.wake",
+          payload: { run, wait: armed.wait },
+          runAt: armed.timeoutAt,
+          dedupeKey: `wake:${run}`,
+        });
+      }
+      yield* tx.runs.releaseLease({ run, owner });
+      return { kind: "suspended" } as const;
+    }),
+  );
+
+// --- notify --------------------------------------------------------------------------------------
+
+const NotifyPayload = Schema.Struct({ child: Schema.String, parentRun: Schema.String });
+const decodeNotify = Schema.decodeUnknownOption(NotifyPayload);
+
+/**
+ * Delivers children started with `notify` to their parent's thread: one run with every child
+ * of the same parent run that ended while the thread was busy, written in the transaction that
+ * removes their rows (at most once in effect; a crash before it leaves the rows, so at least
+ * once). The run is in the parent run's tree, counts against its `maxRuns`, and may do no more
+ * than the parent run could (`causeOf`). `busy` while the thread has a run that has not ended;
+ * nothing when the parent run or its tree's root was cancelled, its thread archived or deleted,
+ * or the tree has no room for another run.
+ */
+export const deliver = (rt: Runtime, item: Store.OutboxItem) =>
+  Effect.gen(function* () {
+    const payload = Option.getOrUndefined(decodeNotify(item.payload));
+    if (payload === undefined) {
+      return "done" as const;
+    }
+    const parent = Option.getOrUndefined(yield* rt.store.runs.get(payload.parentRun));
+    const thread =
+      parent === undefined
+        ? undefined
+        : Option.getOrUndefined(yield* rt.store.threads.get(parent.thread));
+    const cause = parent === undefined ? undefined : causeOf(rt, parent);
+    if (
+      parent === undefined ||
+      cause === undefined ||
+      thread === undefined ||
+      thread.deletedAt !== undefined ||
+      thread.archived
+    ) {
+      return "done" as const;
+    }
+    const plan = yield* Commands.prepare(
+      rt,
+      thread.agent,
+      {
+        thread: thread.id,
+        message: "",
+        actor: Commands.SYSTEM,
+        ...causedOptions(rt, thread.agent, cause.ceiling, parent),
+      },
+      cause.ceiling,
+    );
+    return yield* rt.store.transaction((tx) =>
+      Effect.gen(function* () {
+        yield* Store.holdsWorker(tx, rt.local.owner);
+        // Checked again where it is written: archived or deleted since, it gets nothing.
+        const now = Option.getOrUndefined(yield* tx.threads.get(thread.id));
+        if (now === undefined || now.deletedAt !== undefined || now.archived) {
+          return "done" as const;
+        }
+        if ((yield* tx.runs.list({ thread: thread.id, states: Commands.OPEN_STATES })).length > 0) {
+          return "busy" as const;
+        }
+        const rows = (yield* tx.outbox.list({ kind: "child.notify" })).flatMap((row) => {
+          const decoded = Option.getOrUndefined(decodeNotify(row.payload));
+          return decoded === undefined || decoded.parentRun !== parent.id
+            ? []
+            : [{ row, ...decoded }];
+        });
+        const parentNow = Option.getOrUndefined(yield* tx.runs.get(parent.id));
+        const root = Option.getOrUndefined(yield* tx.runs.get(parent.rootRun));
+        const children: Array<Store.Run> = [];
+        for (const row of rows) {
+          yield* tx.outbox.remove(row.row.id);
+          const child = Option.getOrUndefined(yield* tx.runs.get(row.child));
+          if (child !== undefined) {
+            children.push(child);
+          }
+        }
+        const [first] = children;
+        // Not to a parent run, or a tree, that was cancelled or superseded.
+        if (
+          first === undefined ||
+          parentNow === undefined ||
+          parentNow.state === "cancelled" ||
+          root?.state === "cancelled"
+        ) {
+          return "done" as const;
+        }
+        const tree = yield* tx.runs.count({ rootRun: parent.rootRun });
+        if (tree >= cause.limits.maxRuns) {
+          yield* Effect.logWarning(
+            `Nest: ${children.length} notify outcome(s) for thread ${thread.id} were not delivered: the tree of run ${parent.rootRun} has ${tree} runs, its limit (maxRuns ${cause.limits.maxRuns}).`,
+          );
+          return "done" as const;
+        }
+        yield* Commands.write(tx, plan, {
+          origin: {
+            kind: "child",
+            run: first.id,
+            parentRun: parent.id,
+            rootRun: parent.rootRun,
+            depth: parent.depth,
+          },
+          limits: cause.limits,
+          input: {
+            kind: "children",
+            wait: "notify",
+            mode: "all",
+            settled: children.map(Commands.outcomeOf),
+            running: [],
+          },
+        });
+        return "done" as const;
+      }),
+    );
+  });

@@ -1,0 +1,163 @@
+# @anyrange/nest
+
+## 0.6.0
+
+### Minor Changes
+
+- 614ff29: Schedules fire by cron expression on a time zone's clock, keep a history, retry and report. Existing schedules go on as they were.
+
+  - `cron` with an IANA `timezone` joins `at` and `every`. A daily time stays at its hour across daylight-saving changes.
+  - `context` picks the thread: `current`, `persistent` (one of the schedule's own) or `fresh`.
+  - A schedule takes a dispatch's `model`, `options`, `models`, `instructions`, `workspace` and `ref`, and a `timeout` for each run.
+  - `overlap` (`skip`, `queue`, `allow`) and `misfire` (`skip`, `once`, `catch-up`) say what happens to times that overlap or were missed. The defaults, `allow` and `once`, are what Nest did before.
+  - `retry`, `suspendAfter`, `until`, `maxExecutions` and `notify` handle failures, ends and who is told.
+  - New: `nest.schedules.read`, `update`, `pause`, `resume`, `trigger` and `history`, with the same over HTTP, in `nest schedule` and as MCP and agent tools. `enable` and `disable` stay.
+  - An agent may make schedules that outlive its run when its host opts in: `toolkits: { schedules: { scope: "project", agents: ["upstream-sync"], maxSchedules: 10 } }`. Without it, agents schedule only on their own threads, as before.
+
+  **Upgrade all processes sharing a SQLite store together.** Opening the store migrates it to schema version 3. Older versions cannot reopen it.
+
+## 0.5.0
+
+### Minor Changes
+
+- 5bc9967: Steer a live run from any process sharing its store. The worker delivers the message to the current turn. If the turn declines or no turn is available, Nest queues one follow-up with the original run's models, access, permissions, toolkits, instructions, workspace and time limits. Previously, a client in a different process always queued a follow-up using the agent's current models.
+
+  - Pass `idempotencyKey` to `run.steer(text, options)` or MCP's `steer_run`. HTTP accepts it in the body or as `Idempotency-Key`. The CLI accepts `--idempotency-key`. Retrying with the same key on the same run returns the original outcome.
+  - Handle two new outcomes alongside `accepted` and `queued`. With `uncertain`, the turn may have received the message, so Nest does not resend it. With `cancelled`, cancellation or thread deletion prevented delivery. Check for `queued` before reading the follow-up run. Every outcome includes a `steer` ID.
+  - Inspect delivery with `nest.steers.read(id)`, `nest.steers.list({ run, thread, project })`, `GET /steers/:id` or `GET /runs/:id/steers`. Thread events include `steer.requested`, `steer.delivering` and `steer.settled`.
+  - Custom harnesses can return `uncertain`. ACP and Pi use it when the process exits before answering.
+
+  **Upgrade all processes sharing a SQLite store together.** Opening the store migrates it to schema version 2. Older versions cannot reopen it.
+
+### Patch Changes
+
+- 5bc9967: Keep an acknowledged `wait_children` across worker loss. A resumable parent picks up the wait with its original deadline even if its turn was cut off before it could suspend.
+
+## 0.4.0
+
+### Minor Changes
+
+- e34e5ad: A thread's context goes with it from one model or harness to another, whether a dispatch chose the model or failover did.
+
+  - A harness that has a session on the thread goes on in it, and is told only what it missed: on Claude, then Codex, then Claude again, Claude's own session is resumed and hears what Codex did.
+  - A model that takes over in the middle of a turn hears what the failed one had already said and done.
+  - What is told now covers failed, cancelled and interrupted runs, names the model that did each turn, and says briefly which files changed and which commands ran. It fits a budget from the model's context window, instead of the last 20 turns cut to 4,000 characters, and says what was left out.
+  - Quoted history cannot trigger a slash command, an `@file` or a `$skill` mention.
+  - Each handoff is recorded as a `context.handoff` event of the run. After a worker stops, nothing is handed over twice or skipped.
+
+  The wording of the history a session is told has changed: a test that matches it (`User: ...`, `You answered: ...`) needs updating.
+
+- 1285c6e: Harnesses can change while Nest runs, and the worker can have a limit on how many runs go at once.
+
+  - `nest.harnesses.set(name, definition)` adds or replaces a harness on a running Nest, `nest.harnesses.remove(name)` removes one, and `nest.harnesses.names()` lists them in order (in `nest/effect`, `names` is an Effect). A run in progress finishes on the harnesses it started with; one that was replaced or removed stops when the last run on it has ended. A thread that goes on under a replaced name gets a new session that is told the whole thread: the old harness's sessions are not resumed. The catalog asks a replaced harness again, and `planUsage` reads the new one.
+  - A run that was queued, paused or left by another worker and names a harness that is gone skips that model, as an attempt of kind `unknown_harness`, and fails with `models_exhausted` when no other is left. Before, such a run failed as an `InvalidDispatch` even where its list had another model. A schedule whose harness is gone is tried again rather than disabled.
+  - `maxConcurrentRuns` (on `createNest`, `layer` and `defineConfig`) is the most runs that work at the same time; the others stay `queued` and start in dispatch order. A run that is paused or waits for its children holds no place. Default: no limit.
+
+- 575dfc4: An agent can let Claude Code launch its own subagents below `full` access, and a run shows what each one did.
+
+  - `subagents: true` on an agent allows them. They are off unless asked for, as each is a model at work; at `full`, with nothing said, Claude Code launches them as before, and `subagents: false` takes them away.
+  - A subagent has no more than its agent: the level's tools (no shell with `shell: false`), the same sandbox, and the agent's own tools. Agent definitions in the checkout or the user's home are not loaded, and a subagent launches none of its own.
+  - Runs have a new `subagent.updated` event (its title, prompt, state and how it stopped), and a subagent's messages, reasoning and tool calls carry its ID as `agent`. One still running when its turn or run ends is stored as cancelled. The run's `usage` counts its tokens and cost.
+  - A harness says in its capabilities, and so in the catalog, whether it has subagents Nest can allow (`subagents`): of the built-in ones, Claude Code. Codex's own are neither turned on or off nor reported.
+  - Another model that takes over the thread is told of each subagent in one line, not its messages and tools.
+
+## 0.3.0
+
+### Minor Changes
+
+- d328ec0: Nest becomes an engine: it works with nothing configured, keeps everything in one store, runs agents that start and wait for other agents, and says what each harness can do. Breaking throughout; what someone on 0.2.0 needs to know:
+
+  **HTTP now needs a token**
+
+  - Every HTTP route (Nest's own and `/mcp`) needs `Authorization: Bearer <token>`. `nest serve` takes `--token`, else `NEST_TOKEN`, else generates one and prints it on stderr with a `curl` that uses it: `[nest] token (generated; set NEST_TOKEN or --token to keep one): <token>`. `NEST_MCP_TOKEN` is still read, as the old name of `NEST_TOKEN`, with a warning; `/mcp` is always mounted now. `--no-auth` serves without a token on a loopback host only.
+  - `nest.fetch` refuses every request (`401`, saying what to set) until `createNest({ http: { token } })` gives a token, or `token: false` for a host whose own server authenticates each request. `Http.routes` is now `Http.routes(options)`, with the same options, and `Mcp.handler` and `Mcp.routes` take them too.
+  - A request with a browser `Origin` is refused (`403`) unless `allowedOrigins` names it; one whose `Host` is not a loopback name, the bound host or one of `allowedHosts` is refused (`403`): a host that mounts `nest.fetch` under its own name must list it. A body that is not `application/json` is refused (`415`).
+  - A dispatch over HTTP or `/mcp` may lower an agent's access but not raise it (`400`, `InvalidDispatch` `access_raised`) unless `raiseAccess` (`--raise-access`).
+
+  **Nothing to configure**
+
+  - `createNest()` (and `layer()` in `nest/effect`) needs no options, and a project needs no `nest.config.ts`. Claude Code, Codex and Pi are built in as `claude`, `codex` and `pi`, and their code loads the first time one is used. `harnesses` now only adds a harness, replaces a built-in by its name, or turns one off (`codex: false`); delete a config that only listed the built-ins.
+  - A dispatch needs no agent: `nest.dispatch({ message })` runs Nest's own agent, `default` (no instructions). Any dispatch may give `instructions` (after the agent's), `access` (a level, or `{ level, network, shell, enforce }`), `workspace`, `toolkits` and `tools`. `instructions` on an agent is optional.
+  - A dispatch needs no model: it takes `model` (with `options: { effort }`) or `models`, else the agent's, else Nest's, else the default model of the first harness that is installed and signed in (yours, then `claude`, `codex`, `pi`). A harness Nest lacks, a model the catalog knows its harness lacks, or an effort the model does not take is refused at dispatch with what there is (`InvalidDispatch`: `unknown_harness`, `unknown_model`, `invalid_model_options`, `no_harness`).
+  - `nest/core` and `nest/core/effect` are the core with no built-in harness.
+
+  **The catalog**
+
+  - Harnesses say what they are without a model turn (`discover`): installed and version, signed in, why they cannot run, their models with each one's efforts, their default model. `Harness.models` is replaced by `discover`, and `scripted({ models })` by `scripted({ discovery })`.
+  - `nest.catalog({ refresh })`, `GET /catalog`, the MCP `list_harnesses` tool and `nest catalog [--json]` list every harness with that, its capabilities (`structuredOutput`, `nativeSkills`, `inProcessTools`, and what its sessions do: `resume`, `steer`, `attachments`, left out where only an open session can say), and the access it holds. docs/harnesses.md has the grid, checked against the built harnesses by a test.
+
+  **Access**
+
+  - `access` (`none`, `read`, `workspace`, `full`), `permissions` (`auto`, `ask`), `network`, `enforce` (`strict`, `best`) and the new `shell` say what a harness's own tools may do; each harness holds them with its own sandbox and tool list and says, per combination, whether it can. Claude Code's `read` now has its `Bash` in its sandbox; `shell: false` takes the shell away (Claude Code and Pi hold it, Codex cannot). Codex below `full` is refused under `strict` in a checkout with its own `.codex/config.toml`, which it would read after Nest's settings. An ACP agent that lacks the session mode the access needs, or will not take it, is refused under `strict` (`HarnessError` `access_not_held`). Claude Code below `full`, and at `full` with `shell: false`, gets no settings file (no hooks) and no MCP server but Nest's (`strictMcpConfig`). Nest runs no command for an agent: the `sandbox_*` tools, `docker()`, `local()`, `nest/sandbox`, `sandboxes` and `sandboxAccess` are removed.
+
+  **Threads, the store and workers**
+
+  - A thread is `thr_<random>` with its `agent`, a `project` (default `"default"`) and an optional `key`, unique per agent in a project. `dispatch` takes `thread` (an id), `key` or neither; the thread name is gone, and everything else names a thread by its id. `nest/github` has `key(issue)` and `parseKey`.
+  - The store is the record: `memory()` (the default) or `sqlite(file)` from `nest/storage/sqlite`; a project's is `.nest/nest.db`. `nest/storage/files`, the JSONL logs and the lockfiles are removed. Read with `nest.events()`, `nest.readEvents()`, `nest.export()`, `nest.runs.events(id)` and `nest.runs.follow(id)`; `nest export` prints JSON lines. `nest/schemas` has `Run`, `Thread`, `Request`, `FeedEvent` and `Event` in place of `RunInfo`, `RunSummary`, `RunLogLine` and `RunEvent`.
+  - One process at a time is the store's worker and runs runs; the others are clients and take over when its lease runs out (`role`, `lease`; `recover` is gone). Model cooldowns are in the store, so every worker skips a model that hit its limit.
+  - A worker writes only under the leases it holds: one that lost a run's lease stops the run without writing, and one that lost (or cannot renew) the worker lease stops its runs and becomes a client. The store refuses events on a run that has ended. A worker outlives a failing store (its loop and feed try again); an outbox row whose work keeps failing is parked after ten tries, failing its run with why; a feed whose store closes fails with `StoreError` `closed`.
+  - An `actor` on dispatches, cancels, answers and thread changes; a run's `origin`, `previousRun` and `input`. Run states add `queued`, `paused` and `waiting_children`.
+  - `run.approvals` and `nest.approvals` are `run.requests` and `nest.requests`, with `req_` ids, answered from any process.
+  - A worktree's mirror of a repository by URL keeps the remote's branches under `refs/remotes/origin/` and Nest's own `nest/<id>` branches apart, so fetching it for one thread no longer deletes another's branch and its commits; a mirror made by `clone --mirror` is moved over at its next fetch.
+  - A run in a worktree reports, on its end event and so in its record and result on every surface, the commits it made (`sha`, `subject`), its branch, and whether it left changes uncommitted (`worktree`).
+  - Workspaces replace sandboxes: `"current"` (the default), `{ path }`, `"worktree"` or `worktree({...})`, or `{ worktree: id }`, with a dispatch's `ref`. `nest.workspaces` and `nest workspace` replace `nest.sandboxes` and `nest sandbox`. A tool or check runs commands with `context.workspace.exec`.
+  - A new session hears the thread's earlier turns and its own run's turns so far, after a failover, a takeover, or on a harness that cannot resume.
+
+  **Agents that run agents, schedules, toolkits**
+
+  - Toolkits: named tool sets on an agent or a dispatch (`toolkits: { orchestration, schedules, [name] }`), each tool with an audience, an effect and an `enabled` rule. A host defines its own with `defineToolkit`; its `release` runs after every end of a run, in the worker.
+  - `orchestration`: an agent starts threads of the agents it names, messages and reads its subtree, cancels it, and waits for children with `wait_children` (its run suspends, holding nothing, and resumes with their outcomes), or has `notify` children start a run on its thread.
+  - Schedules: `nest.schedules`, the `schedules` toolkit, `nest schedule` and the HTTP routes.
+  - A run another run caused (a child, a run an agent's schedule fires, a notify's delivery) never has more access, fewer approvals or more toolkits than its cause, is in its cause's tree and counts against its `maxRuns`. An agent's schedule fires at most every `minEverySeconds` (default 60). Cancelling a run cancels everything it caused and disables the schedules it or they made.
+
+  **Idle timeout**
+
+  - A turn whose harness says nothing for `idleTimeout` (default 10 minutes; on `createNest`/`layer`, an agent or a dispatch; `0` never) fails its attempt with the new `HarnessError` kind `idle`, and the next model is tried. Waiting for an approval or inside one of Nest's tools does not count.
+
+  **Harness contract**
+
+  - A harness declares `capabilities` (`structuredOutput`, `nativeSkills`, `inProcessTools`, and optionally what its sessions do before one opens) and each session its own (`resume`, `steer`, `attachments`); `skills` is `nativeSkills`, `SessionOptions.tools` is a tool set with `mountMcp`, and `session.prompt` takes `{ text, attachments }`. `scripted()` calls tools in-process.
+
+  **Surfaces**
+
+  - HTTP: `POST /agents/:agent/dispatch` and `/runs` (the thread in the body), `POST /dispatch` and `POST /runs` for Nest's own agent, `GET /catalog`, schedules (`GET`, `POST`, `DELETE /schedules/:id`, `/enable`, `/disable`), `POST /runs/:id/steer`, `/cancel`, `POST /requests/:id`, and `GET /events` as server-sent events.
+  - One access shape everywhere: `access` is a level or `{ level, network, shell, enforce }`, with `permissions`, on a dispatch, HTTP, MCP (`start_thread`'s `shell` moves into `access`) and schedules; the CLI has `--access`, `--no-network`, `--no-shell`, `--enforce` and `--permissions`.
+  - MCP: `start_thread` takes no `agent` for Nest's own, a `model` and `effort`, `instructions` and `access`; `list_harnesses`, `steer_run`, `list_events` and the schedule tools are new; `Mcp.tools` is removed (`nest.tools({ actor, project })` is the client tool set; a client limited to a project reaches only that project's threads, runs, requests and schedules).
+  - CLI: `nest run [agent] <message>` (Nest's own agent without one) with `--agent`, `--model`, `--effort`, `--instructions`, `--access`, `--no-shell`, `--key`, `--project`, `--workspace`, `--attach`; `nest catalog`, `nest steer`, `nest export`, `nest workspace`, `nest schedule`.
+
+## 0.2.0
+
+### Minor Changes
+
+- 16e3866: `codex()` tells its plan's usage: `nest.planUsage` asks the machine's `codex app-server` for its rate limits, without a model turn.
+- 16e3866: `effect` and `@effect/platform-node` are peer dependencies (`^4.2.1`), so an app and Nest always share one copy of Effect: install them beside Nest (`pnpm add nest@npm:@anyrange/nest effect @effect/platform-node`).
+- 16e3866: A harness lists the models it can run with `models`, without a model turn: ACP harnesses from the model option a new session offers, Pi from `get_available_models`.
+- 16e3866: `dispatch(agent, { idempotencyKey, idempotency: "once" })` returns the key's run whatever it ended in, failed, cancelled or interrupted included, so a message is answered at most once even when a process retries it after a failure. The default, `"retry"`, keeps giving the key back when its run fails, is cancelled or is interrupted.
+- 16e3866: `nest/schemas` exports the Effect Schemas a client decodes Nest's answers with (`RunInfo`, `RunState`, `RunSummary`, `RunLogLine`, `RunEvent`, `LiveEvent`, `ThreadSummary`, `ThreadDetail`, `PlanUsage`, `UsageWindow`, `Money`, `UsageTotals`, ...) and imports nothing but `effect`, so a browser bundle can use them; a test and the build check it. The process-liveness helpers `HOST`, `isAlive`, `register` and `isOwnerAlive` left `RunLog` for an internal module, so that it loads without Node.
+- 16e3866: `nest.planUsage(harness)` reads the usage of the plan a harness is signed in with, without a model turn: each window (`five_hour`, `seven_day`, a model's own `seven_day_<model>` with its `label`) with `usedPercent` and `resetsAt`, and extra usage or spend. `claude()` asks the machine's `claude` with Claude Code's `get_usage` control request, with no tools or settings file and no prompt; other harnesses answer `available: false` with a reason (`unsupported`, `no_plan`, `failed`). `scripted(script, { planUsage })` in `nest/testing` answers a fixed one.
+- 16e3866: `access: "read"` now refuses a read or search prompt that names a path outside the session's working directory, its sandbox's workspace and the agent's skill folders (`..`, `~` and symbolic links resolved). Prompts that name no path are allowed as before.
+- 16e3866: A cancelled run fails `run.await` with `RunCancelled { run, by, supersededBy }`, and a run whose process stopped with `RunInterrupted { run }`, in `nest/effect`: no longer a `HarnessError` with `kind: "cancelled"` and `harness: "Nest"`, which a harness's own cancellation also is. `RunError` has both; `Http.respond` answers them `409` and `503`. The plain API's `Settled` is unchanged, except that a harness that cancels a turn on its own now settles `failed` (`reason: "harness"`), as its log says.
+- 16e3866: ACP harnesses tell what a session runs on in its first turn's `session.updated`, whether asked for or the agent's default: the model and effort values with the names the agent shows for them (`modelName`, `effortName`, such as `Opus 5.5` and `Medium`), and again when the agent changes them. `run.status().settings` has the last of them.
+- 16e3866: `run.settled` in a thread's log keeps a summary of the run (`attempts`, `model`, `settings`, `usage`), and `nest.runs.list({ agent, thread, since })` lists runs newest first from those summaries (`RunSummary`), reading only the logs of runs that have not ended, or that an older Nest settled.
+- 16e3866: `nest.runs` reads runs without taking any up: `runs.read(id)` is a run's status from one read of its log (a run whose process died reads `interrupted` and is left alone, where `nest.run(id)` resumes it), `runs.lines(id, { after, limit })` reads its whole log or a page of it, and `runs.follow(id, { after })` streams its log as it is written, from a `seq` a reconnecting client gives, until the run ends: pushed as written for a run of this process, read every 250 ms for one of another. `GET /runs/:id` and the MCP `read_run` tool no longer resume a run, and a run read back by `nest.run(id)` streams its `events()` the same way.
+- 16e3866: A tool's context has the thread's sandbox while the run has one: `context.sandbox` (`workspace`, `exec`) for `defineTool`, `ToolContext.sandbox` in `nest/effect`. Trusted tools can run narrow commands (`git diff`, `git show`) in the worktree for a read-only agent.
+- 16e3866: `worktree({ repository, auth })`: a credential for a private repository by an `http(s)` URL, asked for before each clone or fetch of its mirror (an async function, or an Effect in `nest/effect`) and given to git only in that command's environment. A failed `auth` fails the run with a `SandboxError` whose reason is `auth`.
+- 16e3866: A worktree's mirror may take longer to clone: `worktree({ mirrorTimeout })` sets how long one clone or fetch of a repository's mirror may take, 30 minutes by default (it was 2). A clone that fails or times out leaves no mirror behind.
+
+### Patch Changes
+
+- 16e3866: `claude()`: a session with `access: "read"` is opened without Claude Code's command tools (`Bash`, `PowerShell`, `Monitor`, `TaskStop`, the worktree tools) and reads no Claude settings file, so Claude Code can no longer run a command it judges read-only, or one a settings `allow` rule names, without Nest being asked. Write access is unchanged.
+
+## 0.1.1
+
+### Patch Changes
+
+- 6bb14ed: Split the implementation into private workspace packages and bundle them into the published `dist/` with `vp pack`. The public entries are unchanged.
+
+## 0.1.0
+
+### Minor Changes
+
+- bc8a62c: The first release: agents on Claude, Codex, any ACP agent and Pi behind one `dispatch`, with typed
+  results, model failover, threads kept in an append-only run log, sandboxes, a GitHub channel, an
+  MCP server and the `nest` command line.

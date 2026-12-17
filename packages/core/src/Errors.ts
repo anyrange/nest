@@ -1,0 +1,443 @@
+// What can go wrong when Nest is started, dispatched to, or asked about a thread, a run or a
+// request; and how a run's error is stored, so that another process reads it back as the same
+// error.
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import * as Events from "./Events.ts";
+import * as Harness from "./Harness.ts";
+import * as Models from "./Models.ts";
+import * as Store from "./Store.ts";
+import * as Workspace from "./Workspace.ts";
+
+/**
+ * What is wrong with what Nest was given: an agent without a name (`no_name`) or instructions
+ * (`no_instructions`), a name that is not one (`bad_agent_name`), two agents of one name
+ * (`duplicate_agent`), tools that break a rule (`bad_tools`), a workspace that is not one
+ * (`bad_workspace`), a limit that is not a whole number of at least 1 (`bad_limit`), or something
+ * that is not a harness or storage value.
+ */
+export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("InvalidOptions", {
+  reason: Schema.Literals([
+    "no_name",
+    "no_instructions",
+    "bad_agent_name",
+    "duplicate_agent",
+    "bad_tools",
+    "not_an_agent",
+    "not_a_harness",
+    "not_a_storage",
+    "bad_skill",
+    "bad_workspace",
+    "bad_project",
+    "bad_toolkit",
+    "bad_harness_name",
+    "bad_limit",
+  ]),
+  agent: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+  problem: Schema.optional(Schema.String),
+}) {
+  override get message(): string {
+    const agent = `Agent ${this.agent ?? ""}`;
+    switch (this.reason) {
+      case "no_name":
+        return 'An agent has no name: give it one, such as defineAgent({ name: "review", ... }).';
+      case "no_instructions":
+        return `${agent} has no instructions: give it instructions: "...".`;
+      case "bad_agent_name":
+        return `${agent}: an agent's name is lowercase letters, digits, - and _.`;
+      case "duplicate_agent":
+        return `Two agents are named ${this.agent ?? ""}.`;
+      case "bad_tools":
+        return `${agent}: ${this.problem ?? "its tools are not valid."}`;
+      case "not_an_agent":
+        return "agents holds something that is not an agent: make one with defineAgent.";
+      case "not_a_harness":
+        return `Harness ${this.name ?? ""} is not one: make it with claude(), codex(), acp() or pi().`;
+      case "bad_skill":
+        return `${agent}: ${this.problem ?? "a skill could not be read."}`;
+      case "bad_workspace":
+        return `${agent}: its workspace is "current", { path }, "worktree", worktree({ ... }), or a function of the thread's data that gives one.`;
+      case "bad_toolkit":
+        return `${this.agent === undefined ? `Toolkit ${this.name ?? ""}` : agent}: ${this.problem ?? "its toolkits are not valid."}`;
+      case "bad_project":
+        return `"${this.name ?? ""}" is not a project name: use letters, digits, ., _ and -.`;
+      case "bad_harness_name":
+        return `"${this.name ?? ""}" is not a harness name: use letters, digits, ., _ and -.`;
+      case "bad_limit":
+        return `${this.name ?? "A limit"} is a whole number, 1 or more; leave it out for no limit.`;
+      default:
+        return "storage is not a storage: make it with memory() or sqlite(file).";
+    }
+  }
+}
+
+export class UnknownAgent extends Schema.TaggedError<UnknownAgent>()("UnknownAgent", {
+  agent: Schema.String,
+  known: Schema.Array(Schema.String),
+}) {
+  override get message(): string {
+    return `There is no agent "${this.agent}". Agents: ${this.known.join(", ") || "none"}.`;
+  }
+}
+
+/** A harness by a name Nest does not have: it was not given, or was removed. */
+export class UnknownHarness extends Schema.TaggedError<UnknownHarness>()("UnknownHarness", {
+  harness: Schema.String,
+  known: Schema.Array(Schema.String),
+}) {
+  override get message(): string {
+    return `There is no harness "${this.harness}". Harnesses: ${this.known.join(", ") || "none"}.`;
+  }
+}
+
+/** An answer to a request that is not open. */
+export class UnknownRequest extends Schema.TaggedError<UnknownRequest>()("UnknownRequest", {
+  request: Schema.String,
+}) {
+  override get message(): string {
+    return `No request ${this.request} is waiting for an answer.`;
+  }
+}
+
+/**
+ * Why a thread cannot be used or changed as asked: `not_found` (no such thread), `busy` (it has
+ * runs that have not ended), `deleted` (it was deleted).
+ */
+export class ThreadError extends Schema.TaggedError<ThreadError>()("ThreadError", {
+  thread: Schema.String,
+  reason: Schema.Literals(["not_found", "busy", "deleted"]),
+}) {
+  override get message(): string {
+    const name = `Thread ${this.thread}`;
+    switch (this.reason) {
+      case "not_found":
+        return `${name} does not exist.`;
+      case "busy":
+        return `${name} has runs that have not ended: cancel them, or force it.`;
+      default:
+        return `${name} was deleted.`;
+    }
+  }
+}
+
+/**
+ * Why a schedule cannot be made or changed: `not_found` (no such schedule), `invalid` (its
+ * options, said in `issues`), `thread` (its thread is archived, deleted or another agent's).
+ */
+export class ScheduleError extends Schema.TaggedError<ScheduleError>()("ScheduleError", {
+  reason: Schema.Literals(["not_found", "invalid", "thread"]),
+  schedule: Schema.optional(Schema.String),
+  issues: Schema.optional(Schema.String),
+}) {
+  override get message(): string {
+    switch (this.reason) {
+      case "not_found":
+        return `There is no schedule ${this.schedule ?? ""}.`;
+      case "thread":
+        return `The schedule's thread cannot run it: ${this.issues ?? ""}`;
+      default:
+        return `The schedule is not valid: ${this.issues ?? ""}`;
+    }
+  }
+}
+
+/** No run by that id. */
+export class UnknownRun extends Schema.TaggedError<UnknownRun>()("UnknownRun", {
+  run: Schema.String,
+}) {
+  override get message(): string {
+    return `There is no run ${this.run}.`;
+  }
+}
+
+/**
+ * A steer neither reached its run's turn for sure nor was queued: whether the turn took it is not
+ * known (`uncertain`), or its run was cancelled, or its thread deleted, first (`cancelled`).
+ * `run.steer` gives both as outcomes; this is for a caller that has no such outcome to give.
+ */
+export class SteerError extends Schema.TaggedError<SteerError>()("SteerError", {
+  steer: Schema.String,
+  run: Schema.String,
+  reason: Schema.Literals(["uncertain", "cancelled"]),
+}) {
+  override get message(): string {
+    return this.reason === "cancelled"
+      ? `Run ${this.run} was cancelled before the message reached it, so it was not sent (${this.steer}).`
+      : `Whether run ${this.run}'s turn took the message is not known, so it was not sent again (${this.steer}): read the run before you repeat it.`;
+  }
+}
+
+/**
+ * This Nest was told to be the store's worker (`role: "worker"`), and another process is: its
+ * lease runs until `until`.
+ */
+export class WorkerUnavailable extends Schema.TaggedError<WorkerUnavailable>()(
+  "WorkerUnavailable",
+  {
+    owner: Schema.String,
+    until: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Another process is this store's worker (${this.owner}, until ${this.until}): start this one as a client, or stop that one.`;
+  }
+}
+
+/**
+ * Why a dispatch cannot run as asked.
+ *
+ * - `thread_and_key`: it named a thread by both its id and its key.
+ * - `wrong_agent`, `wrong_project`: the thread named is another agent's, or in another project.
+ * - `no_models`, `invalid_model`, `unknown_harness`: the models (`model`, `harness`); a harness
+ *   Nest was not given, or that was removed.
+ * - `no_harness`: no model was named, and no harness is available to take its default from
+ *   (`issues` says why each is not).
+ * - `unknown_model`: the catalog lists the harness's models, and none is the one named
+ *   (`issues` lists them).
+ * - `invalid_model_options`: `options` beside a list of models, or a value the catalog says the
+ *   model does not take (`issues`).
+ * - `model_and_models`: both `model` and `models`.
+ * - `invalid_access`: an access that is not a level or `{ level?, network?, shell?, enforce? }`.
+ * - `access_raised`: over HTTP, an access or permissions above the agent's own, which the server
+ *   did not allow (`raiseAccess`).
+ * - `tools_need_worker`: tools given with the dispatch, in a process that is not the store's
+ *   worker (they cannot travel to it).
+ * - `no_data_schema`, `invalid_data`: creation data for an agent without a data schema, or data
+ *   that does not match it (`issues`).
+ * - `invalid_stored_data`: the thread's recorded creation data no longer matches.
+ * - `invalid_tools`: the agent's tools for this thread (`issues`).
+ * - `invalid_workspace`: a workspace that is not one, or a worktree id Nest does not know.
+ * - `invalid_ref`: a ref that starts with `-`, or one given for a run with no worktree.
+ * - `invalid_attachments`: attachments that are not a list of `{ path }` or `{ url }`.
+ * - `access_not_held`: under `enforce: "strict"`, no harness of the models can hold the agent's
+ *   access (`issues` says why for each).
+ * - `invalid_toolkits`: a toolkit the dispatch names that Nest does not have, or its options.
+ */
+export const DispatchProblem = Schema.Literals([
+  "thread_and_key",
+  "wrong_agent",
+  "wrong_project",
+  "no_models",
+  "invalid_model",
+  "unknown_harness",
+  "no_data_schema",
+  "invalid_data",
+  "invalid_stored_data",
+  "invalid_tools",
+  "invalid_workspace",
+  "invalid_ref",
+  "invalid_attachments",
+  "access_not_held",
+  "invalid_toolkits",
+  "no_harness",
+  "unknown_model",
+  "invalid_model_options",
+  "model_and_models",
+  "tools_need_worker",
+  "invalid_access",
+  "access_raised",
+]);
+export type DispatchProblem = typeof DispatchProblem.Type;
+
+export class InvalidDispatch extends Schema.TaggedError<InvalidDispatch>()("InvalidDispatch", {
+  reason: DispatchProblem,
+  agent: Schema.optional(Schema.String),
+  thread: Schema.optional(Schema.String),
+  model: Schema.optional(Schema.String),
+  harness: Schema.optional(Schema.String),
+  /** What is wrong with what the caller gave, for it to fix. */
+  issues: Schema.optional(Schema.String),
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override get message(): string {
+    const agent = this.agent ?? "The agent";
+    switch (this.reason) {
+      case "thread_and_key":
+        return "Name a thread by its id or by its key, not both.";
+      case "wrong_agent":
+        return `Thread ${this.thread ?? ""} is not ${agent}'s${this.issues === undefined ? "" : `: it is ${this.issues}'s`}.`;
+      case "wrong_project":
+        return `Thread ${this.thread ?? ""} is in another project${this.issues === undefined ? "" : `: ${this.issues}`}.`;
+      case "no_models":
+        return `${agent} has no models: name them in Nest's options, the agent, or the dispatch.`;
+      case "no_harness":
+        return `No model was named, and no harness is available to run one:\n${this.issues ?? ""}`;
+      case "unknown_model":
+        return `${this.harness ?? "The harness"} has no model "${this.model ?? ""}". ${this.issues ?? ""}`;
+      case "invalid_model_options":
+        return `${this.model === undefined ? "The model options" : `Model ${this.model}`}: ${this.issues ?? "the options are not valid."}`;
+      case "model_and_models":
+        return "Give model (with its options) or models (a failover list), not both.";
+      case "invalid_access":
+        return `${agent}: ${this.issues ?? "the access is not one."}`;
+      case "access_raised":
+        return `Refused: ${this.issues ?? `the dispatch asks for more access than ${agent} has.`}`;
+      case "tools_need_worker":
+        return "Tools given with a dispatch run in the process that is the store's worker, and this one is not: give them to a toolkit or an agent instead.";
+      case "invalid_model":
+        return `"${this.model ?? ""}" is not a model: use harness/model.`;
+      case "unknown_harness":
+        return `Model "${this.model ?? ""}" names harness "${this.harness ?? ""}", which Nest does not have. ${this.issues ?? ""}`.trimEnd();
+      case "no_data_schema":
+        return `${agent} takes no creation data: give it a data schema.`;
+      case "invalid_data":
+        return `The creation data does not match ${agent}'s data schema:\n${this.issues ?? ""}`;
+      case "invalid_stored_data":
+        return `Thread ${this.thread ?? ""} has creation data that ${agent}'s data schema no longer accepts.`;
+      case "invalid_workspace":
+        return `${agent}: ${this.issues ?? "the workspace is not one."}`;
+      case "invalid_ref":
+        return `${agent}: ${this.issues ?? "the ref is not valid."}`;
+      case "invalid_attachments":
+        return `The attachments are not valid:\n${this.issues ?? ""}`;
+      case "invalid_toolkits":
+        return `${agent}: ${this.issues ?? "the toolkits are not valid."}`;
+      case "access_not_held":
+        return `${agent}: no harness of its models can hold its access (${this.issues ?? ""}). Choose a model whose harness holds it, or set enforce: "best".`;
+      default:
+        return `${agent}: ${this.issues ?? "its tools are not valid."}`;
+    }
+  }
+}
+
+/**
+ * Why an agent gave no result: `not_submitted` (it never called `submit_result`), `no_output`
+ * (a harness with structured output returned none), `invalid_output` (the result does not match
+ * the schema), `rejected` (the agent's check rejected its last answer), `check_failed` (the check
+ * itself failed), `invalid_stored` (a stored result no longer matches it).
+ */
+export const NoResultReason = Schema.Literals([
+  "not_submitted",
+  "no_output",
+  "invalid_output",
+  "rejected",
+  "check_failed",
+  "invalid_stored",
+]);
+
+const NO_RESULT_TEXT = {
+  not_submitted: "it did not call submit_result",
+  no_output: "it returned no result",
+  invalid_output: "its result does not match the schema",
+  rejected: "its check rejected the result",
+  check_failed: "its check failed",
+} as const;
+
+/** An agent ended its turn, even when reminded, without a valid result. */
+export class NoResult extends Schema.TaggedError<NoResult>()("NoResult", {
+  agent: Schema.String,
+  reason: NoResultReason,
+  /** For `rejected`: what the check said of the last result. */
+  failures: Schema.optional(Schema.Array(Schema.String)),
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override get message(): string {
+    return this.reason === "invalid_stored"
+      ? `${this.agent}'s stored result does not match its result schema.`
+      : `${this.agent} gave no valid result, even when reminded: ${NO_RESULT_TEXT[this.reason]}.${
+          this.failures === undefined || this.failures.length === 0
+            ? ""
+            : ` ${this.failures.join(" ")}`
+        }`;
+  }
+}
+
+/**
+ * Someone stopped the run (`by`), or a later dispatch with its `supersede` key replaced it
+ * (`supersededBy`).
+ */
+export class RunCancelled extends Schema.TaggedError<RunCancelled>()("RunCancelled", {
+  run: Schema.String,
+  by: Schema.optional(Events.Actor),
+  reason: Schema.optional(Schema.String),
+  supersededBy: Schema.optional(Schema.String),
+}) {
+  override get message(): string {
+    return this.supersededBy === undefined
+      ? `Run ${this.run} was cancelled${this.by === undefined ? "" : ` by ${this.by.label ?? this.by.id}`}.`
+      : `Run ${this.run} was superseded by ${this.supersededBy}.`;
+  }
+}
+
+/** The worker running the run died, and its agent's `onInterrupted` reports that. */
+export class RunInterrupted extends Schema.TaggedError<RunInterrupted>()("RunInterrupted", {
+  run: Schema.String,
+}) {
+  override get message(): string {
+    return `Run ${this.run} was interrupted: the process running it stopped.`;
+  }
+}
+
+export type DispatchError =
+  | UnknownAgent
+  | InvalidDispatch
+  | ThreadError
+  | Store.StoreError
+  | Store.ThreadKeyTaken;
+
+export type RunError =
+  | UnknownAgent
+  | RunCancelled
+  | RunInterrupted
+  | Harness.HarnessError
+  | Models.ModelsExhausted
+  | NoResult
+  | InvalidDispatch
+  | ThreadError
+  | Workspace.WorkspaceError
+  | Store.StoreError;
+
+/** How a run's error is stored. */
+const StoredError = Schema.Union([
+  UnknownAgent,
+  Harness.HarnessError,
+  Models.ModelsExhausted,
+  NoResult,
+  InvalidDispatch,
+  ThreadError,
+  Workspace.WorkspaceError,
+  Store.StoreError,
+]);
+const encodeError = Schema.encodeUnknownOption(StoredError);
+const decodeError = Schema.decodeUnknownOption(StoredError);
+
+/** An encoded value without its `cause` fields: what the store keeps of an error. */
+// oxlint-disable-next-line quality/no-unknown-returns -- an encoded error is JSON of any shape; this only drops keys.
+const withoutCauses = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(withoutCauses);
+  }
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => key !== "cause")
+      .map(([key, field]) => [key, withoutCauses(field)]),
+  );
+};
+
+/** A run's error as the store keeps it. */
+// oxlint-disable-next-line quality/no-unknown-returns -- the encoded error, JSON, for `run.failed`.
+export const storeError = (error: unknown): unknown =>
+  Option.match(encodeError(error), {
+    onNone: () => ({ message: "The run failed with an error Nest cannot store." }),
+    onSome: withoutCauses,
+  });
+
+/** A stored run error read back, or a generic one when it does not decode. */
+export const readError = (stored: unknown): RunError =>
+  Option.getOrElse(
+    decodeError(stored),
+    (): RunError =>
+      new Harness.HarnessError({ kind: "provider", harness: "Nest", reason: "failed" }),
+  );
+
+/** A stored run error's message, as its class builds it from its fields. */
+export const storedErrorMessage = (stored: unknown): string =>
+  Option.match(decodeError(stored), {
+    onNone: () => "The run failed.",
+    onSome: (error) => error.message,
+  });

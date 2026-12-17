@@ -1,0 +1,384 @@
+// What the Claude preset adds to ACP: how it holds an access (its tool list, its sandbox, and
+// the settings that a checkout would otherwise bring), and how it tells its models and sign-in
+// without a session (Claude Code's own `initialize`).
+import { existsSync } from "node:fs";
+import { dirname, basename } from "node:path";
+
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
+import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import * as Access from "@nest/core/Access";
+import type { Discovery, ModelInfo, SessionOptions } from "@nest/core/Harness";
+import * as JsonLines from "@nest/core/JsonLines";
+
+import * as ClaudeUsage from "./ClaudeUsage.ts";
+import { effortLabel, onPath } from "./Paths.ts";
+
+// --- access ------------------------------------------------------------------------------------
+
+/** Claude Code's tools that read and search, by the names its `tools` option takes. */
+export const READ_TOOLS = ["Read", "Grep", "Glob", "TodoWrite"] as const;
+/** Its shell and the tool that stops a background shell: in the sandbox. */
+export const SHELL_TOOLS = ["Bash", "TaskStop"] as const;
+/** Its tools that change files. */
+export const WRITE_TOOLS = ["Edit", "Write", "NotebookEdit"] as const;
+/** Its tools that reach the network themselves, outside the sandbox. */
+export const WEB_TOOLS = ["WebFetch", "WebSearch"] as const;
+
+/**
+ * Whether Claude Code's sandbox can start here: Seatbelt (`sandbox-exec`) on macOS, bubblewrap
+ * and socat on Linux; nothing elsewhere. A sandbox that cannot start fails the session
+ * (`failIfUnavailable`), so a session is opened with one only where it can.
+ */
+export const sandboxAvailable = (platform: NodeJS.Platform = process.platform): boolean =>
+  platform === "darwin"
+    ? existsSync("/usr/bin/sandbox-exec")
+    : platform === "linux"
+      ? onPath("bwrap") !== undefined && onPath("socat") !== undefined
+      : false;
+
+// What its sandbox was seen to do (Claude Code 2.1.337 on macOS): a command at `read` could not
+// write in the workspace, and could read a file outside it and in the user's home.
+const READ_REACH =
+  "Its commands write nowhere in the workspace, but may in the system's temporary directory, and read whatever the machine's user can; its file tools read only in the workspace and the skills.";
+const WORKSPACE_REACH =
+  "Its commands write only in the workspace and the system's temporary directory, and read whatever the machine's user can; its file tools stay in the workspace and the skills.";
+const ASKS_HOSTS = "Its sandbox asks for each host a command reaches.";
+
+const NO_SANDBOX =
+  "Claude Code's sandbox cannot start on this machine, so it has no shell at this level.";
+
+/**
+ * Claude Code's table. Below `full`, its tool list holds `none`, and its sandbox the shell's
+ * reach at `read` and `workspace` (without a sandbox, or with `shell: false`, the shell is left
+ * out). At `full` without a shell, its shell tools are disallowed. Its file tools are
+ * held to the working directories by `blockReadsOutsideWorkingDirectories` and
+ * `blockWritesOutsideWorkingDirectories`. At `full` it has no closed network.
+ */
+export const table =
+  (sandbox: boolean): Access.Table =>
+  (access) => {
+    switch (access.level) {
+      case "none":
+        return Access.held("tools");
+      case "read":
+      case "workspace":
+        if (!access.shell) {
+          return Access.held(
+            "tools",
+            access.level === "read"
+              ? "No shell: its file tools read only in the workspace and the skills."
+              : "No shell: its file tools read and write only in the workspace and the skills.",
+          );
+        }
+        return sandbox
+          ? Access.held(
+              "sandbox",
+              `${access.level === "read" ? READ_REACH : WORKSPACE_REACH}${access.network ? ` ${ASKS_HOSTS}` : ""}`,
+            )
+          : Access.held("tools", NO_SANDBOX);
+      case "full":
+        if (!access.network) {
+          return Access.notHeld(
+            "At full access its tools reach the network; under best, it runs with the network on.",
+          );
+        }
+        if (!access.shell) {
+          return Access.held(
+            access.permissions === "auto" ? "tools" : "prompts",
+            "No shell: every other tool of its own, with no settings file (no hooks) and no MCP server but Nest's.",
+          );
+        }
+        return access.permissions === "auto"
+          ? Access.held("none")
+          : Access.held(
+              "prompts",
+              "It asks only for what the machine's and the project's settings do not allow.",
+            );
+    }
+  };
+
+/** The tools a session at `access` has, by Claude Code's names. */
+export const toolsFor = (access: Access.Settings, sandbox: boolean): ReadonlyArray<string> => {
+  const web = access.network ? WEB_TOOLS : [];
+  switch (access.level) {
+    case "none":
+      return [...web];
+    case "read":
+      return [...READ_TOOLS, ...(sandbox && access.shell ? SHELL_TOOLS : []), ...web];
+    case "workspace":
+      return [
+        ...READ_TOOLS,
+        ...WRITE_TOOLS,
+        ...(sandbox && access.shell ? SHELL_TOOLS : []),
+        ...web,
+      ];
+    case "full":
+      return [];
+  }
+};
+
+// --- subagents ---------------------------------------------------------------------------------
+
+/** Claude Code's tool that launches a subagent, and the one that runs many from a script. */
+const SUBAGENT_TOOLS = ["Agent", "Workflow"] as const;
+
+/** Whether a session's agent is given subagents: asked for, and not at `none`. */
+export const hasSubagents = (session: Pick<SessionOptions, "access" | "subagents">): boolean =>
+  session.subagents !== undefined && session.subagents !== false && session.access.level !== "none";
+
+/**
+ * Subagents in the foreground: the turn waits for them. In the background, as Claude Code runs
+ * them by itself, the adapter's prompt is answered before they have done anything, and what they
+ * find comes in a turn of the session's own, which is no turn of Nest's. It also takes away
+ * background commands.
+ */
+const FOREGROUND = { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" } as const;
+
+/**
+ * What lets an agent below `full` launch subagents that have no more than it has: one definition
+ * of Nest's own, and none of Claude Code's (Explore and Plan, whose tools are Claude Code's
+ * choice) nor a fork, which has every tool of its parent. `tools` is the level's list and the
+ * agent's own tools, without `Agent`, so a subagent launches none. The session's sandbox,
+ * settings and permissions are the subagent's too. An isolated subagent would get a git worktree
+ * in the checkout, which is a write: it is refused.
+ */
+const subagentOptions = (tools: ReadonlyArray<string>, own: ReadonlyArray<string>) => ({
+  env: {
+    ...FOREGROUND,
+    CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1",
+    CLAUDE_CODE_FORK_SUBAGENT: "0",
+  },
+  agents: {
+    // The name Claude Code takes when a launch names no type.
+    "general-purpose": {
+      description:
+        "Does one task on its own and answers with what it found. It knows only what its prompt says, so give it everything it needs. It has the tools you have to look into the workspace, and cannot launch subagents.",
+      prompt:
+        "You are a subagent: another agent gave you one task. Do it with the tools you have, and end with a message that answers it, complete in itself: that message is all the other agent gets.",
+      tools: [...tools, ...own.map((name) => `mcp__nest__${name}`)],
+      model: "inherit",
+      background: false,
+    },
+  },
+  deny: ["Agent(fork)", "Agent(isolation:worktree)", "Agent(isolation:remote)"],
+});
+
+/** The folder of a skill, which a session at `read` or `workspace` may read too. */
+const skillFolder = (path: string) => (basename(path) === "SKILL.md" ? dirname(path) : path);
+
+/**
+ * The Claude adapter's options for a session, in its `_meta.claudeCode.options`, which it passes
+ * to the Claude Agent SDK. At `full`, none: Claude Code as the machine's user has it; with no
+ * shell, `settingSources: []`, `strictMcpConfig` and its shell tools disallowed, since a hook or
+ * a stdio MCP server runs commands. Below:
+ *
+ * - `settingSources: []`: no settings file of the machine's user, of the checkout or local, so
+ *   no allow rule, hook, plugin or MCP server that a checkout brings applies;
+ * - `strictMcpConfig`: no MCP server but the ones Nest gives (its own), not the user's
+ *   (`~/.claude.json`) nor a checkout's `.mcp.json`;
+ * - `tools`: only the level's tools (`toolsFor`);
+ * - `sandbox` where it can start and the shell is there: commands run in Claude Code's sandbox,
+ *   which never lets one out (`allowUnsandboxedCommands: false`), writes nowhere in the
+ *   workspace at `read`, and reaches no host with the network off. With permissions `auto`, a
+ *   sandboxed command runs without asking (`autoAllowBashIfSandboxed`);
+ * - `settings.permissions`: file tools read and write only in the working directories, and read
+ *   the skills' folders too;
+ * - the `Agent` tool where the agent has subagents, with `subagentOptions`. At `full`, they are
+ *   Claude Code's own, in the foreground; with `subagents: false`, its tools for them are
+ *   disallowed.
+ */
+export const sessionMeta =
+  (sandbox: boolean) =>
+  (
+    session: Pick<SessionOptions, "access" | "cwd" | "skills" | "subagents">,
+  ): object | undefined => {
+    const { access } = session;
+    const subagents = hasSubagents(session);
+    if (access.level === "full") {
+      // As the machine's user has it. With no shell, nothing that runs a command either: no
+      // settings file (its hooks run commands), no MCP server but Nest's (a stdio one is one).
+      const disallowedTools = [
+        ...(access.shell ? [] : SHELL_TOOLS),
+        ...(session.subagents === false ? SUBAGENT_TOOLS : []),
+      ];
+      const options = {
+        ...(access.shell ? {} : { settingSources: [], strictMcpConfig: true }),
+        ...(disallowedTools.length === 0 ? {} : { disallowedTools }),
+        ...(subagents ? { env: FOREGROUND } : {}),
+      };
+      return Object.keys(options).length === 0 ? undefined : { claudeCode: { options } };
+    }
+    const tools = toolsFor(access, sandbox);
+    const { deny, ...launching } =
+      subagents && session.subagents
+        ? subagentOptions(tools, session.subagents.tools)
+        : { deny: undefined };
+    const shell = tools.includes("Bash");
+    return {
+      claudeCode: {
+        options: {
+          settingSources: [],
+          strictMcpConfig: true,
+          tools: subagents ? [...tools, "Agent"] : tools,
+          ...launching,
+          ...(shell
+            ? {
+                sandbox: {
+                  enabled: true,
+                  failIfUnavailable: true,
+                  allowUnsandboxedCommands: false,
+                  autoAllowBashIfSandboxed: access.permissions === "auto",
+                  ...(access.level === "read" ? { filesystem: { denyWrite: [session.cwd] } } : {}),
+                  ...(access.network
+                    ? {}
+                    : { network: { allowedDomains: [], strictAllowlist: true } }),
+                },
+              }
+            : {}),
+          settings: {
+            permissions: {
+              blockReadsOutsideWorkingDirectories: true,
+              blockWritesOutsideWorkingDirectories: true,
+              blockReadsExemptPaths: session.skills.map((skill) => skillFolder(skill.path)),
+              ...(deny === undefined ? {} : { deny }),
+            },
+          },
+        },
+      },
+    };
+  };
+
+// --- discovery ---------------------------------------------------------------------------------
+
+/** What Nest reads of the answer to Claude Code's `initialize` control request. */
+const Initialized = Schema.Struct({
+  claude_code_version: Schema.optional(Schema.String),
+  models: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        value: Schema.String,
+        displayName: Schema.optional(Schema.String),
+        description: Schema.optional(Schema.String),
+        supportsEffort: Schema.optional(Schema.Boolean),
+        supportedEffortLevels: Schema.optional(Schema.Array(Schema.String)),
+      }),
+    ),
+  ),
+  account: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        subscriptionType: Schema.optional(Schema.NullOr(Schema.String)),
+        apiProvider: Schema.optional(Schema.NullOr(Schema.String)),
+        apiKeySource: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
+});
+type Initialized = typeof Initialized.Type;
+const decodeInitialized = Schema.decodeUnknownOption(Initialized);
+
+/** What Nest reads of `claude auth status --json`. */
+const AuthStatus = Schema.fromJsonString(Schema.Struct({ loggedIn: Schema.Boolean }));
+const decodeAuthStatus = Schema.decodeUnknownOption(AuthStatus);
+
+/**
+ * Whether `initialize`'s account shows a credential, as the Claude adapter judges it: an API key,
+ * a subscription, or a provider other than Anthropic's own (Bedrock, Vertex, Foundry).
+ */
+const signedInBy = (account: Initialized["account"]): boolean =>
+  Predicate.isNotNullish(account) &&
+  (Predicate.isNotNullish(account.apiKeySource) ||
+    Predicate.isNotNullish(account.subscriptionType) ||
+    (Predicate.isNotNullish(account.apiProvider) && account.apiProvider !== "firstParty"));
+
+/** A model as `initialize` lists it, with its efforts. Claude Code says no default before a turn. */
+const modelOf = (model: NonNullable<Initialized["models"]>[number]): ModelInfo => ({
+  id: model.value,
+  label: model.displayName ?? model.value,
+  ...(model.description === undefined ? {} : { description: model.description }),
+  options:
+    model.supportsEffort === true && (model.supportedEffortLevels ?? []).length > 0
+      ? [
+          {
+            id: "effort",
+            label: "Effort",
+            values: (model.supportedEffortLevels ?? []).map((level) => ({
+              id: level,
+              label: effortLabel(level),
+            })),
+          },
+        ]
+      : [],
+});
+
+const failed = (message: string, installed: boolean, version?: string): Discovery => ({
+  installed,
+  ...(version === undefined ? {} : { version }),
+  auth: "unknown",
+  unavailable: { reason: "failed", message },
+  models: [],
+  source: "none",
+});
+
+/**
+ * Asks the machine's `claude` what it is, without a model turn: it starts with nothing it would
+ * load or keep (`ClaudeUsage.PROBE_ARGS`), answers `initialize` with its version, its models
+ * (the values the adapter's model option takes, with each one's efforts) and its account, and
+ * stops. Where the account shows no credential, `claude auth status --json` says whether it is
+ * signed in. The model a ref without one runs is `default`, as in the adapter.
+ */
+export const discover = (options: {
+  readonly command: string;
+  /** Put before Nest's arguments. */
+  readonly args?: ReadonlyArray<string> | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+}): Effect.Effect<Discovery, never, ChildProcessSpawner.ChildProcessSpawner> =>
+  Effect.gen(function* () {
+    const answer = yield* ClaudeUsage.control(options, (ask) =>
+      ask({ subtype: "initialize" }),
+    ).pipe(Effect.option);
+    if (Option.isNone(answer) || !answer.value.ok) {
+      return failed("Claude Code did not start to say what it has.", true);
+    }
+    const initialized = decodeInitialized(answer.value.value);
+    if (Option.isNone(initialized)) {
+      return failed("Claude Code answered with something Nest cannot read.", true);
+    }
+    const { claude_code_version: version, models = [], account } = initialized.value;
+    const auth = signedInBy(account)
+      ? "signed_in"
+      : yield* JsonLines.output({
+          command: options.command,
+          args: [...(options.args ?? []), "auth", "status", "--json"],
+          env: options.env,
+        }).pipe(
+          Effect.map((text) =>
+            Option.match(decodeAuthStatus(text), {
+              onNone: () => "unknown" as const,
+              onSome: (status) =>
+                status.loggedIn ? ("signed_in" as const) : ("signed_out" as const),
+            }),
+          ),
+        );
+    return {
+      installed: true,
+      ...(version === undefined ? {} : { version }),
+      auth,
+      ...(auth === "signed_out"
+        ? {
+            unavailable: {
+              reason: "signed_out" as const,
+              message:
+                "Claude Code is not signed in: run `claude` and `/login`, or set ANTHROPIC_API_KEY.",
+            },
+          }
+        : {}),
+      models: models.map(modelOf),
+      ...(models.some((model) => model.value === "default") ? { defaultModel: "default" } : {}),
+      source: "listing",
+    } satisfies Discovery;
+  });
