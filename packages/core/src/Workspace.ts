@@ -248,6 +248,10 @@ interface RunOptions {
   /** `undefined` removes a variable the command would otherwise inherit. */
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   readonly timeout?: Duration.Input | undefined;
+  /** Maximum characters of output kept; `Infinity` keeps all output. Default `MAX_OUTPUT`. */
+  readonly maxOutput?: number | undefined;
+  /** Text written to the process's standard input before closing it. */
+  readonly stdin?: string | undefined;
 }
 
 type Spawner = ChildProcessSpawner.ChildProcessSpawner["Service"];
@@ -262,13 +266,17 @@ export const run = (
   Effect.scoped(
     Effect.gen(function* () {
       const [command = "", ...args] = argv;
+      const maxOutput = options.maxOutput ?? MAX_OUTPUT;
       const handle = yield* spawner
         .spawn(
           ChildProcess.make(command, args, {
             ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
             env: childEnv(options.env),
             extendEnv: true,
-            stdin: "ignore",
+            stdin:
+              options.stdin === undefined
+                ? "ignore"
+                : Stream.make(new TextEncoder().encode(options.stdin)),
             forceKillAfter: Duration.seconds(2),
           }),
         )
@@ -284,8 +292,8 @@ export const run = (
         Stream.runForEach((chunk) =>
           Effect.sync(() => {
             output += chunk;
-            if (output.length > MAX_OUTPUT * 2) {
-              output = output.slice(-MAX_OUTPUT);
+            if (output.length > maxOutput * 2) {
+              output = output.slice(-maxOutput);
               truncated = true;
             }
           }),
@@ -296,8 +304,8 @@ export const run = (
         Effect.andThen(handle.exitCode.pipe(Effect.option)),
         Effect.timeoutOption(options.timeout ?? DEFAULT_TIMEOUT),
       );
-      if (output.length > MAX_OUTPUT) {
-        output = output.slice(-MAX_OUTPUT);
+      if (output.length > maxOutput) {
+        output = output.slice(-maxOutput);
         truncated = true;
       }
       const exitCode = Option.flatten(finished);
@@ -683,11 +691,24 @@ export const makeWorktrees: Effect.Effect<
       );
     }
     if (layout !== MIRROR_LAYOUT) {
-      const heads = yield* git(id, target, ["for-each-ref", "--format=%(refname)", "refs/heads/"]);
-      for (const ref of heads.split("\n")) {
-        if (ref !== "" && !ref.startsWith("refs/heads/nest/")) {
-          yield* git(id, target, ["update-ref", "-d", ref]);
-        }
+      // Repositories with many branches can exceed `MAX_OUTPUT`; keep every ref name intact so
+      // migration never truncates a line mid-ref, and delete them in one `update-ref --stdin`
+      // transaction instead of spawning git per branch.
+      const heads = yield* check(
+        spawner,
+        id,
+        ["git", "-C", target, "for-each-ref", "--format=%(refname)", "refs/heads/"],
+        { env: GIT_ENV, maxOutput: Number.POSITIVE_INFINITY },
+      );
+      const stale = heads
+        .split("\n")
+        .filter((ref) => ref !== "" && !ref.startsWith("refs/heads/nest/"));
+      if (stale.length > 0) {
+        const commands = stale.map((ref) => `delete ${ref}\0\0`).join("");
+        yield* check(spawner, id, ["git", "-C", target, "update-ref", "--stdin", "-z"], {
+          env: GIT_ENV,
+          stdin: commands,
+        });
       }
       yield* git(id, target, ["config", "nest.layout", MIRROR_LAYOUT]);
     }
@@ -738,10 +759,13 @@ export const makeWorktrees: Effect.Effect<
           // leaves a part of a mirror a later run would take for one.
           const partial = `${target}.partial-${randomUUID()}`;
           const env = yield* withAuth;
-          yield* check(spawner, id, ["git", "clone", "--bare", "--quiet", "--", url, partial], {
-            env: { ...GIT_ENV, ...env },
+          // Initialize bare and fetch directly into the v2 refspecs so fresh mirrors do one
+          // network fetch and never materialize remote branches under `refs/heads/`.
+          yield* check(spawner, id, ["git", "init", "--bare", "--quiet", "--", partial], {
+            env: GIT_ENV,
             timeout,
           }).pipe(
+            Effect.andThen(git(id, partial, ["remote", "add", "origin", url])),
             Effect.andThen(fetchMirror(id, partial, env, timeout)),
             Effect.andThen(
               fs

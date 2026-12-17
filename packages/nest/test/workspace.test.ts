@@ -409,4 +409,69 @@ describe("workspaces", () => {
         });
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.live("a mirror handles repositories with more than 32 KB of branch refs", () =>
+    Effect.gen(function* () {
+      const origin = realpathSync(mkdtempSync(join(tmpdir(), "nest-many-origin-")));
+      git(origin, "init", "--bare", "-q", "-b", "trunk");
+      const seed = realpathSync(mkdtempSync(join(tmpdir(), "nest-many-seed-")));
+      git(seed, "init", "-q", "-b", "trunk");
+      git(seed, "config", "user.email", "nest@example.com");
+      git(seed, "config", "user.name", "Nest");
+      writeFileSync(join(seed, "a.txt"), "one\n");
+      git(seed, "add", ".");
+      git(seed, "commit", "-q", "-m", "init");
+      git(seed, "remote", "add", "origin", origin);
+      git(seed, "push", "-q", "origin", "trunk");
+      const headSha = git(seed, "rev-parse", "HEAD");
+
+      // Create >40 KB of branch ref names in the origin (exceeding Workspace's 32 KB MAX_OUTPUT).
+      const updates = Array.from(
+        { length: 900 },
+        (_, i) =>
+          `create refs/heads/feature/branch-with-long-name-${String(i).padStart(4, "0")} ${headSha}`,
+      ).join("\n");
+      execFileSync("git", ["-C", origin, "update-ref", "--stdin"], {
+        input: `${updates}\n`,
+        encoding: "utf8",
+      });
+
+      const url = `file://${origin}`;
+      const home = realpathSync(mkdtempSync(join(tmpdir(), "nest-many-home-")));
+      const mirrors = join(home, "repos");
+      const worktreesDir = join(home, "worktrees");
+      const worktrees = yield* Workspace.makeWorktrees;
+
+      // Fresh mirror initializes cleanly without materializing remote branches under refs/heads/.
+      const first = yield* worktrees.acquire({
+        id: "many-1",
+        root: seed,
+        details: undefined,
+        ref: headSha,
+        options: { repository: url, mirrors, directory: worktreesDir },
+      });
+      assert.isTrue(existsSync(first.path));
+      const mirrorPath = first.details["repo"]!;
+      assert.strictEqual(git(mirrorPath, "for-each-ref", "--format=%(refname)", "refs/heads/"), "");
+
+      // Migrating a pre-v2 bare mirror that already has >32 KB of refs/heads/ removes every one.
+      execFileSync("git", ["-C", mirrorPath, "update-ref", "--stdin"], {
+        input: `${updates}\n`,
+        encoding: "utf8",
+      });
+      git(mirrorPath, "config", "--unset", "nest.layout");
+      const second = yield* worktrees.acquire({
+        id: "many-2",
+        root: seed,
+        details: undefined,
+        ref: undefined,
+        options: { repository: url, mirrors, directory: worktreesDir },
+      });
+      assert.isTrue(existsSync(second.path));
+      assert.strictEqual(
+        git(mirrorPath, "for-each-ref", "--format=%(refname)", "refs/heads/"),
+        "refs/heads/nest/many-2",
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });
