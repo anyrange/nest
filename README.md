@@ -1,6 +1,6 @@
 # Nest
 
-A TypeScript framework, built on Effect 4, for running server-side agents on coding-agent harnesses: Claude Code, Codex, Pi, or any [Agent Client Protocol](https://agentclientprotocol.com) agent.
+A TypeScript framework for running server-side agents on coding-agent harnesses: Claude Code, Codex, Pi, or any [Agent Client Protocol](https://agentclientprotocol.com) agent.
 
 [![npm version](https://img.shields.io/npm/v/@anyrange/nest)](https://www.npmjs.com/package/@anyrange/nest)
 [![CI](https://github.com/anyrange/nest/actions/workflows/ci.yml/badge.svg)](https://github.com/anyrange/nest/actions/workflows/ci.yml)
