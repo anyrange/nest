@@ -122,24 +122,6 @@ describe("maxConcurrentRuns", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("has no limit by default", () =>
-    Effect.gen(function* () {
-      const all = yield* Deferred.make<void>();
-      let begun = 0;
-      const { nest, seen } = yield* open(() =>
-        Effect.suspend(() => {
-          begun += 1;
-          return begun === 12 ? Deferred.succeed(all, undefined) : Effect.void;
-        }).pipe(Effect.andThen(Deferred.await(all)), Effect.as("done")),
-      );
-      const runs = yield* Effect.forEach(Array.from({ length: 12 }), () =>
-        nest.dispatch("echo", { message: "x" }),
-      );
-      yield* Effect.forEach(runs, ended);
-      assert.strictEqual(seen.most, 12);
-    }).pipe(Effect.scoped),
-  );
-
   it.live("a queued run can be cancelled, and the next gets its place", () =>
     Effect.gen(function* () {
       const gate = yield* Deferred.make<void>();

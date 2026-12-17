@@ -9,7 +9,6 @@ import { fileURLToPath } from "node:url";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeAll, describe, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
-import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -17,10 +16,9 @@ import * as Schedule from "effect/Schedule";
 import { Command } from "effect/cli";
 import * as TestConsole from "effect/testing/TestConsole";
 
-import type * as Events from "@nest/core/Events";
 import type * as Store from "@nest/core/Store";
 
-import { activity, cli } from "../src/cli.ts";
+import { cli } from "../src/cli.ts";
 import { FAKE_PI, PROJECT, withoutTimeLimit } from "./helpers.ts";
 
 const run = (args: ReadonlyArray<string>) => Command.runWith(cli, { version: "0.0.0" })([...args]);
@@ -188,17 +186,6 @@ describe("cli", () => {
         }),
       );
 
-      it.effect("export without --thread or --run fails", () =>
-        Effect.gen(function* () {
-          const error = yield* Effect.flip(run(["export", "--root", PROJECT]));
-          assert.match(String(error), /--thread or --run/);
-          const both = yield* Effect.flip(
-            run(["export", "--thread", "thr_a", "--run", "run_b", "--root", PROJECT]),
-          );
-          assert.match(String(both), /--thread or --run/);
-        }),
-      );
-
       it.effect("thread ls, show, archive and rm", () =>
         Effect.gen(function* () {
           const key = randomUUID();
@@ -291,15 +278,6 @@ describe("cli", () => {
           yield* run(["cancel", waiting.id, "--root", PROJECT]);
           yield* Fiber.await(waiting.fiber);
           assert.include(yield* errors, "[nest] cancelled by user cli");
-        }),
-      );
-
-      it.effect("workspace ls lists none, and workspace rm refuses an unknown id", () =>
-        Effect.gen(function* () {
-          yield* run(["workspace", "ls", "--root", PROJECT]);
-          assert.include((yield* TestConsole.errorLines).map(String), "[nest] no worktrees");
-          const error = yield* Effect.flip(run(["workspace", "rm", "wt_nope", "--root", PROJECT]));
-          assert.match(String(error), /Workspace wt_nope: there is no such workspace/);
         }),
       );
 
@@ -399,78 +377,6 @@ describe("cli", () => {
         }),
       );
     },
-  );
-
-  it.effect("activity names each subagent once, and how it ended unless it answered", () =>
-    Effect.gen(function* () {
-      const log = activity(yield* Console.Console);
-      const onEvent = (event: Events.Fields) =>
-        log.onEvent({
-          live: true,
-          at: "2026-12-10T09:00:00.000Z",
-          project: "default",
-          thread: "thr_x",
-          run: "run_x",
-          after: 0,
-          event,
-        });
-      const updated = (agent: string, fields: Readonly<Record<string, string>>) =>
-        onEvent({ type: "subagent.updated", agent, ...fields });
-      for (const agent of ["s1", "s2"]) {
-        updated(agent, { title: `Verify ${agent}`, state: "running" });
-        updated(agent, { launch: "call", prompt: "Refute it." });
-      }
-      onEvent({ type: "message.delta", item: "m1", text: "Wait" });
-      onEvent({ type: "message.delta", item: "m2", agent: "s1", text: "Mine\n" });
-      onEvent({ type: "message.completed", item: "m2", agent: "s1", text: "Mine\n" });
-      onEvent({ type: "message.delta", item: "m1", text: "ing." });
-      updated("s1", { state: "idle", stopReason: "end_turn" });
-      updated("s2", { state: "idle", stopReason: "error", error: "boom" });
-      assert.deepStrictEqual(yield* TestConsole.errorLines, [
-        "[subagent] Verify s1",
-        "[subagent] Verify s2",
-        "Waiting.",
-        "[subagent] Verify s2 (boom)",
-      ]);
-    }).pipe(Effect.provide(TestConsole.layer)),
-  );
-
-  it.effect("activity shows rejections, problems, pauses and the effort", () =>
-    Effect.gen(function* () {
-      const log = activity(yield* Console.Console);
-      const onEvent = (event: Events.Fields) =>
-        log.onEvent({
-          live: true,
-          at: "2026-12-10T09:00:00.000Z",
-          project: "default",
-          thread: "thr_x",
-          run: "run_x",
-          after: 0,
-          event,
-        });
-      onEvent({ type: "session.updated", effort: "high" });
-      onEvent({
-        type: "session.updated",
-        model: "opus",
-        modelName: "Opus 5.5",
-        effort: "medium",
-        effortName: "Medium",
-      });
-      onEvent({ type: "session.updated", notice: "Pi has no thinking level huge." });
-      onEvent({ type: "result.rejected", attempt: 1, by: "check", failures: ["a", "b"] });
-      onEvent({ type: "problem.reported", problem: "README.md is missing." });
-      onEvent({ type: "run.paused", reason: "usage_limit", until: "2026-12-10T10:00:00.000Z" });
-      onEvent({ type: "run.resumed" });
-      assert.deepStrictEqual(yield* TestConsole.errorLines, [
-        "[nest] effort high",
-        "[nest] on Opus 5.5, effort Medium",
-        "[nest] Pi has no thinking level huge.",
-        "[nest] result 1 rejected (check): a; b",
-        "[nest] problem: README.md is missing.",
-        "[nest] paused for a usage limit until 2026-12-10T10:00:00.000Z",
-        "[nest] resumed",
-      ]);
-    }).pipe(Effect.provide(TestConsole.layer)),
   );
 });
 

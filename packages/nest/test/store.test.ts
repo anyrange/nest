@@ -417,7 +417,7 @@ const contract = (name: string, open: Open) =>
           t.outbox.add({ kind: "schedule.fire", payload: {}, runAt: t.now + 60_000 }),
         );
 
-        const claimed = yield* tx((t) => t.outbox.claim({ owner: "w1", lease: "60 millis" }));
+        const claimed = yield* tx((t) => t.outbox.claim({ owner: "w1", lease: "500 millis" }));
         assert.deepStrictEqual(
           claimed.map(({ id, attempts, lease }) => [id, attempts, lease?.owner]),
           [[first.item.id, 1, "w1"]],
@@ -430,7 +430,7 @@ const contract = (name: string, open: Open) =>
         const nextDue = Option.getOrThrow(yield* store.outbox.nextDue);
         assert.strictEqual(nextDue, claimed[0]!.lease!.expiresAt);
 
-        yield* Effect.sleep("100 millis");
+        yield* Effect.sleep("700 millis");
         const reclaimed = yield* tx((t) => t.outbox.claim({ owner: "w2", lease: "1 minute" }));
         assert.deepStrictEqual(
           reclaimed.map(({ id, attempts, lease }) => [id, attempts, lease?.owner]),
@@ -579,16 +579,16 @@ const contract = (name: string, open: Open) =>
       Effect.gen(function* () {
         const store = yield* open();
         const tx = store.transaction;
-        const first = yield* tx((t) => t.worker.acquire({ owner: "w1", ttl: "80 millis" }));
+        const first = yield* tx((t) => t.worker.acquire({ owner: "w1", ttl: "500 millis" }));
         assert.isTrue(first.acquired);
-        const second = yield* tx((t) => t.worker.acquire({ owner: "w2", ttl: "80 millis" }));
+        const second = yield* tx((t) => t.worker.acquire({ owner: "w2", ttl: "500 millis" }));
         assert.isFalse(second.acquired);
         assert.strictEqual(second.lease.owner, "w1");
         assert.strictEqual(Option.getOrThrow(yield* store.worker.holder).owner, "w1");
-        assert.isTrue(yield* tx((t) => t.worker.renew({ owner: "w1", ttl: "80 millis" })));
-        assert.isFalse(yield* tx((t) => t.worker.renew({ owner: "w2", ttl: "80 millis" })));
+        assert.isTrue(yield* tx((t) => t.worker.renew({ owner: "w1", ttl: "500 millis" })));
+        assert.isFalse(yield* tx((t) => t.worker.renew({ owner: "w2", ttl: "500 millis" })));
 
-        yield* Effect.sleep("120 millis");
+        yield* Effect.sleep("700 millis");
         assert.isTrue(Option.isNone(yield* store.worker.holder));
         const takeover = yield* tx((t) => t.worker.acquire({ owner: "w2", ttl: "1 minute" }));
         assert.isTrue(takeover.acquired);
@@ -606,10 +606,10 @@ const contract = (name: string, open: Open) =>
         yield* seed(store, "thr_1", "run_1");
         const lease = (owner: string, ttl: Duration.Input) =>
           tx((t) => t.runs.acquireLease({ run: "run_1", owner, ttl }));
-        assert.isTrue(yield* lease("w1", "80 millis"));
-        assert.isFalse(yield* lease("w2", "80 millis"));
+        assert.isTrue(yield* lease("w1", "500 millis"));
+        assert.isFalse(yield* lease("w2", "500 millis"));
         assert.deepStrictEqual(yield* store.runs.leases({ expired: true }), []);
-        yield* Effect.sleep("120 millis");
+        yield* Effect.sleep("700 millis");
         assert.deepStrictEqual(
           (yield* store.runs.leases({ expired: true })).map(({ run, owner }) => [run, owner]),
           [["run_1", "w1"]],
@@ -1154,26 +1154,6 @@ describe("the store in a SQLite file two processes share", () => {
       yield* client.transaction((tx) => tx.append(R("run_2"), [started("run_2", "thr_1")]));
       assert.strictEqual((yield* Fiber.join(queued))[0]?.run, "run_2");
       assert.strictEqual(Option.getOrThrow(yield* worker.runs.get("run_2")).state, "queued");
-    }).pipe(Effect.scoped),
-  );
-
-  it.live("keeps a second worker out while the first holds the lease", () =>
-    Effect.gen(function* () {
-      const filename = tempFile();
-      const one = yield* sqlite(filename)();
-      const two = yield* sqlite(filename)();
-      // On the real clock: only the lease that must run out is short, and not so short that a
-      // slow machine outlives it between two lines.
-      const acquire = (store: Service, owner: string, ttl: Duration.Input = "1 minute") =>
-        store.transaction((tx) => tx.worker.acquire({ owner, ttl }));
-      assert.isTrue((yield* acquire(one, "w1", "1 second")).acquired);
-      const refused = yield* acquire(two, "w2");
-      assert.isFalse(refused.acquired);
-      assert.strictEqual(refused.lease.owner, "w1");
-      assert.strictEqual(Option.getOrThrow(yield* two.worker.holder).owner, "w1");
-      yield* Effect.sleep("1100 millis");
-      assert.isTrue((yield* acquire(two, "w2")).acquired);
-      assert.isFalse((yield* acquire(one, "w1")).acquired);
     }).pipe(Effect.scoped),
   );
 

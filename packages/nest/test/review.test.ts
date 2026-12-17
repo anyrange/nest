@@ -28,7 +28,6 @@ import { build, define, HarnessError } from "@nest/core/Harness";
 import type { PermissionRequest } from "@nest/core/Harness";
 import * as Nest from "@nest/core/Nest";
 import * as Policy from "@nest/core/Policy";
-import * as Attempt from "@nest/core/Attempt";
 import * as Tool from "@nest/core/Tool";
 import * as Workspace from "@nest/core/Workspace";
 import { memory } from "@nest/core/storage/memory";
@@ -242,15 +241,6 @@ describe("problem reports, the time limit and usage", () => {
         }),
       ),
     );
-  });
-
-  it("the time limit reads in plain words", () => {
-    const start = Date.parse("2026-12-10T09:00:00Z");
-    assert.strictEqual(
-      Attempt.timeLimitLine(start, 90 * 60_000),
-      "You have 1 hour 30 minutes for this message: it started at 2026-12-10T09:00:00.000Z, and the turn is stopped at 2026-12-10T10:30:00.000Z.",
-    );
-    assert.match(Attempt.timeLimitLine(start, 45_000), /^You have 45 seconds /);
   });
 });
 

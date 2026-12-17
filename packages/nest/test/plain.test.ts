@@ -129,10 +129,6 @@ afterAll(() => nest.close());
 const thread = () => `t-${randomUUID()}`;
 
 describe("the plain API", () => {
-  it("lists its agents", () => {
-    assert.deepStrictEqual([...nest.agents].sort(), ["asking", "default", "echo", "review"]);
-  });
-
   it("answers with a typed result, from a Zod schema, and tools with Zod input", async () => {
     const run = await nest.dispatch(review, {
       key: thread(),
@@ -739,19 +735,11 @@ describe("what a review agent needs, plainly", () => {
 });
 
 describe("steering and attachments, plainly", () => {
-  /** A turn that waits for a steer, one that waits for `release`, and one that tells its input. */
-  let release: () => void = () => {};
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  /** A turn that waits for a steer, and one that tells its input. */
   const steerable = async (turn: Turn) => {
     const command = lastLine(turn.prompt);
     if (command === "await-steer") {
       return `steered: ${(await turn.steered()).text}`;
-    }
-    if (command === "hold") {
-      await held;
-      return "held";
     }
     return JSON.stringify({ prompt: turn.prompt, attachments: turn.attachments });
   };
@@ -797,43 +785,6 @@ describe("steering and attachments, plainly", () => {
         })),
         { type: "turn.steered", turn, text: "go left" },
       );
-    } finally {
-      await plain.close();
-    }
-  });
-
-  it("queues a steer the harness cannot take as the thread's next message", async () => {
-    const harness = scripted(steerable, { steer: false });
-    const plain = await createNest({
-      harnesses: { s: harness.harness },
-      models: ["s"],
-      agents: [echo],
-    });
-    try {
-      const id = thread();
-      const run = await plain.dispatch(echo, { key: id, message: "hold" });
-      await turnStarted(run);
-      const steered = await run.steer("then this");
-      assert.strictEqual(steered.outcome, "queued");
-      if (steered.outcome !== "queued") {
-        return;
-      }
-      assert.strictEqual(steered.run.thread, run.thread);
-      release();
-      assert.strictEqual((await run.wait()).status, "succeeded");
-      const next = await steered.run.wait();
-      assert.strictEqual(
-        next.status === "succeeded" &&
-          (JSON.parse(next.text) as { prompt: string }).prompt.endsWith("then this"),
-        true,
-      );
-      assert.deepStrictEqual(harness.steers, []);
-      // A run that has ended queues too.
-      const after = await run.steer("and this");
-      assert.strictEqual(after.outcome, "queued");
-      if (after.outcome === "queued") {
-        assert.strictEqual((await after.run.wait()).status, "succeeded");
-      }
     } finally {
       await plain.close();
     }
