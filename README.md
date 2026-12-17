@@ -6,14 +6,12 @@ A TypeScript framework for running server-side agents on coding-agent harnesses:
 [![CI](https://github.com/anyrange/nest/actions/workflows/ci.yml/badge.svg)](https://github.com/anyrange/nest/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-> [!NOTE]
-> Experimental. Published to npm as `@anyrange/nest`. Requires Node.js 22.18+.
-
-Instead of maintaining a bespoke agent loop or wrapping CLI subprocesses by hand, Nest provides one orchestration runtime across harnesses: persistent threads and queued runs (in memory or SQLite, shared across worker and client processes), typed results with host-side checks, host-side TypeScript tools, model failover with rate-limit pausing, harness-enforced access controls, git worktrees, child-agent orchestration, cron/interval schedules, HTTP/SSE routes, and an MCP server. Both a plain Promise/AsyncIterable API (`nest`) and a first-class Effect 4 API (`nest/effect`) sit over the same implementation.
+> [!WARNING]
+> Experimental and not stable yet. APIs and behavior change often, including between minor versions.
 
 ## Install
 
-Install `@anyrange/nest` under the `nest` alias (used throughout these docs) alongside its peer dependencies, `effect` and `@effect/platform-node` (shared with your app's own Effect code), and a [Standard Schema](https://standardschema.dev) library such as Zod 4:
+Nest needs Node.js 22.18+. Install `@anyrange/nest` under the `nest` alias (used throughout these docs) alongside its peer dependencies, `effect` and `@effect/platform-node` (shared with your app's own Effect code), and a [Standard Schema](https://standardschema.dev) library such as Zod 4:
 
 ```sh
 pnpm add nest@npm:@anyrange/nest effect @effect/platform-node zod
