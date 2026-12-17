@@ -13,6 +13,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import * as Access from "@nest/core/Access";
 import { runStandalone } from "@nest/core/adapter";
+import * as Auth from "@nest/core/Auth";
 import { define, FailureKind, HarnessError, turn as turnOf } from "@nest/core/Harness";
 import type {
   Attachment,
@@ -75,6 +76,64 @@ export interface ScriptedTurn {
   readonly say: (text: string, kind?: "message" | "reasoning") => void;
 }
 
+/** A sign-in of a scripted harness under way, as its script sees it. */
+export interface ScriptedSignIn {
+  /** The method it is by. */
+  readonly method: string;
+  readonly browser: Auth.Browser;
+  /** Aborted when it is cancelled, takes too long, or its harness goes. */
+  readonly signal: AbortSignal;
+  /** Shows what to do, where nothing is to be answered. */
+  show(ask: Auth.Ask, message?: string): Promise<void>;
+  /** Shows what to do and waits for the answer (`nest.auth.respond`). */
+  ask(ask: Auth.Ask, message?: string): Promise<Auth.Response>;
+  /** Nothing is asked any more. */
+  verifying(): Promise<void>;
+}
+
+/** How a scripted harness is signed in and out. What a script throws fails it, with its message. */
+export interface ScriptedAuth {
+  /** Default: one, `account`. */
+  readonly methods?: ReadonlyArray<Auth.Method>;
+  /** Signs in. Default: at once. */
+  readonly signIn?: (flow: ScriptedSignIn) => Promise<void>;
+  /** Signs out. Default: at once; `false` for a harness that cannot. */
+  readonly signOut?: (() => Promise<void>) | false;
+}
+
+const authFailure = (error: unknown) =>
+  Auth.failed(error instanceof Error ? error.message : String(error));
+
+const authOf = (auth: ScriptedAuth): Auth.Capability => {
+  const signOut = auth.signOut;
+  return {
+    describe: Effect.succeed({
+      methods: auth.methods ?? [{ id: "account", name: "Account", type: "agent" }],
+      canSignOut: signOut !== false,
+    }),
+    signIn: (method, flow) =>
+      Effect.andThen(
+        flow.changing,
+        Effect.tryPromise({
+          try: async (signal) =>
+            auth.signIn?.({
+              method,
+              browser: flow.browser,
+              signal,
+              show: (ask, message) => runStandalone(flow.show(ask, message), { signal }),
+              ask: (ask, message) => runStandalone(flow.ask(ask, message), { signal }),
+              verifying: () => runStandalone(flow.verifying),
+            }),
+          catch: authFailure,
+        }),
+      ),
+    signOut:
+      signOut === false
+        ? Effect.fail(Auth.failed("It cannot sign out."))
+        : Effect.tryPromise({ try: async () => signOut?.(), catch: authFailure }),
+  };
+};
+
 /** What a scripted harness can do, beside its script. */
 export interface ScriptedOptions {
   /** Whether a session can be resumed by its ID. Default true. */
@@ -102,9 +161,15 @@ export interface ScriptedOptions {
   readonly planUsage?: PlanUsage;
   /**
    * What it says of itself to the catalog: installed, signed in, its models. Default: it says
-   * nothing, and is taken as there.
+   * nothing, and is taken as there. A function is called each time it is asked, for a harness
+   * whose sign-in changes.
    */
-  readonly discovery?: Discovery;
+  readonly discovery?: Discovery | (() => Discovery);
+  /**
+   * How it is signed in and out (`nest.auth`). Default: Nest cannot. With `{}`, by one method,
+   * `account`, at once.
+   */
+  readonly auth?: ScriptedAuth;
   /**
    * Whether, and by what, it holds each access (`(access) => ({ held, by, note })`). Default: it
    * has no tools of its own, so it holds every access by its tool list.
@@ -207,6 +272,7 @@ export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): S
   const known = new Set<string>();
   let next = 0;
   const steering = options.steer ?? true;
+  const discovery = options.discovery;
 
   const harness: Harness = {
     label: "Scripted",
@@ -221,7 +287,12 @@ export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): S
       attachments: options.attachments ?? true,
     },
     ...(options.planUsage === undefined ? {} : { planUsage: Effect.succeed(options.planUsage) }),
-    ...(options.discovery === undefined ? {} : { discover: Effect.succeed(options.discovery) }),
+    ...(discovery === undefined
+      ? {}
+      : {
+          discover: Effect.sync(() => (typeof discovery === "function" ? discovery() : discovery)),
+        }),
+    ...(options.auth === undefined ? {} : { auth: authOf(options.auth) }),
     access: options.access ?? Access.toolsOnly,
     open: (session) =>
       Effect.sync((): Session => {

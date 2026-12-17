@@ -215,7 +215,8 @@ export const spawn = Effect.fnUntraced(function* (
 /**
  * Runs a command to its end, as for its `--version`: its stdout, trimmed, or `undefined` when it
  * cannot start, exits with another code than 0, or takes longer than `timeout` (5 seconds by
- * default). Never fails.
+ * default). With `anyExit`, its stdout whatever code it exits with: `claude auth status` says
+ * "signed out" with a 1. Never fails.
  */
 export const output = (options: {
   readonly command: string;
@@ -223,6 +224,7 @@ export const output = (options: {
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   readonly cwd?: string | undefined;
   readonly timeout?: Duration.Input | undefined;
+  readonly anyExit?: boolean | undefined;
 }): Effect.Effect<string | undefined, never, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -242,7 +244,7 @@ export const output = (options: {
       ],
       { concurrency: "unbounded" },
     ).pipe(Effect.map(([stdout, , exit]) => [stdout, exit] as const));
-    return Number(code) === 0 ? text.trim() : undefined;
+    return Number(code) === 0 || options.anyExit === true ? text.trim() : undefined;
   }).pipe(
     Effect.scoped,
     Effect.timeoutOrElse({

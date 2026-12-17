@@ -1,8 +1,12 @@
 // An ACP agent without a model, for testing the ACP harness: the prompt says
 // what to do. FAKE_ACP_CAPS (JSON) sets what it advertises. It takes steers by
 // the `_session/steering` extension the Claude and Codex adapters share. With
-// `options`, it answers `session/options`; with `auth`, `auth/status` with that state.
+// `options`, it answers `session/options`; with `auth`, `auth/status` with that state. With `login`
+// it is signed in by `authenticate`, after a page it asks the client to open (at that address) and
+// FAKE_ACP_STATE, a file, then holds whether it is; `logout` writes there too.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 
@@ -13,6 +17,7 @@ const caps = JSON.parse(process.env["FAKE_ACP_CAPS"] ?? "{}") as {
   steer?: boolean;
   options?: boolean;
   auth?: string;
+  login?: string;
   /** The modes it offers, comma-separated, instead of all five. */
   modes?: string;
   /** The mode `set_mode` leaves it in, whatever was asked, as an agent that clamps it does. */
@@ -156,6 +161,13 @@ const callMcp = async (session: FakeSession, name: string, input: unknown) => {
   return result.content[0]?.text ?? "";
 };
 
+const signed = (how: string) => {
+  const state = process.env["FAKE_ACP_STATE"];
+  if (state !== undefined) {
+    writeFileSync(state, how);
+  }
+};
+
 acp
   .agent({ name: "fake" })
   .onRequest(acp.methods.agent.initialize, (context) => {
@@ -172,12 +184,46 @@ acp
           ...(caps.options === true ? { options: {} } : {}),
         },
         ...(caps.auth === undefined ? {} : { auth: { status: {} } }),
+        ...(caps.login === undefined ? {} : { auth: { logout: {} } }),
       },
       agentInfo: { name: "fake", version: "1.2.3" },
+      ...(caps.login === undefined
+        ? {}
+        : {
+            authMethods: [
+              { id: "terminal", name: "In a terminal", type: "terminal" as const },
+              { id: "page", name: "Fake account", description: "In a browser." },
+            ],
+          }),
       ...(caps.steer === false ? {} : { _meta: { steering: { supported: true } } }),
     };
   })
+  .onRequest(acp.methods.agent.authenticate, async (context) => {
+    const answer = await context.client.request(acp.methods.client.elicitation.create, {
+      mode: "url",
+      requestId: "sign-in",
+      elicitationId: "page-1",
+      url: caps.login ?? "",
+      message: "Sign in there.",
+    });
+    if (answer.action !== "accept") {
+      throw acp.RequestError.internalError(undefined, "secret-of-the-program");
+    }
+    await sleep(200);
+    signed(context.params.methodId);
+    return {};
+  })
+  .onRequest(acp.methods.agent.logout, () => {
+    signed("out");
+    return {};
+  })
   .onRequest(acp.methods.agent.session.new, (context) => {
+    const state = process.env["FAKE_ACP_STATE"];
+    if (caps.login !== undefined && state !== undefined) {
+      if (!existsSync(state) || readFileSync(state, "utf8") === "out") {
+        throw acp.RequestError.authRequired();
+      }
+    }
     const sessionId = `fake-${++next}`;
 
     sessions.set(sessionId, {

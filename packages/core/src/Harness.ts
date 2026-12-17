@@ -19,6 +19,7 @@ import type {
   Settings as AccessSettings,
   Table as AccessTable,
 } from "./Access.ts";
+import type { Capability as AuthCapability } from "./Auth.ts";
 
 /**
  * Why a harness could not finish a turn.
@@ -862,6 +863,11 @@ export interface Harness {
    * taken as there, with models that are whatever its agent takes.
    */
   readonly discover?: Effect.Effect<Discovery>;
+  /**
+   * How it is signed in and out, by its own program (`Nest.auth`). A harness without it is signed
+   * in outside Nest.
+   */
+  readonly auth?: AuthCapability;
 }
 
 // --- building a turn's stream ------------------------------------------------------------------

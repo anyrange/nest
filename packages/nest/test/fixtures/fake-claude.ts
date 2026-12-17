@@ -6,16 +6,16 @@
 // `no_plan` as under an API key, `unsupported` as a Claude Code without it, `exit` by exiting,
 // `hang` by never answering. FAKE_CLAUDE_LOG, when set, gets its arguments, its environment's
 // Nest variables and every message it is sent, as JSON lines.
-import { appendFileSync } from "node:fs";
+// `auth login` signs in: it opens its page with BROWSER and prints it, takes the code `good#code` on
+// stdin, and complains of any other; with FAKE_CLAUDE_LOGIN `callback` it finishes by itself soon
+// after the page opened, with `refuse` it exits with 1 on the code, with `mute` it exits at once.
+// FAKE_CLAUDE_STATE, a file, then holds whether it is signed in, for `status` and `logout`.
+import { spawnSync } from "node:child_process";
+import { setTimeout as setTimeoutPromise } from "node:timers/promises";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const mode = process.env["FAKE_CLAUDE_USAGE"] ?? "ok";
 const args = process.argv.slice(2);
-if (args[0] === "auth" && args[1] === "status") {
-  process.stdout.write(
-    `${JSON.stringify({ loggedIn: process.env["FAKE_CLAUDE_LOGGED_IN"] === "true" })}\n`,
-  );
-  process.exit(0);
-}
 const log = process.env["FAKE_CLAUDE_LOG"];
 const note = (value: unknown) => {
   if (log !== undefined) {
@@ -27,6 +27,68 @@ note({
   cwd: process.cwd(),
   nestToken: process.env["NEST_MCP_TOKEN"] ?? null,
 });
+
+const state = process.env["FAKE_CLAUDE_STATE"];
+if (args[0] === "auth" && args[1] === "status") {
+  const loggedIn =
+    state === undefined
+      ? process.env["FAKE_CLAUDE_LOGGED_IN"] === "true"
+      : existsSync(state) && readFileSync(state, "utf8") === "in";
+  process.stdout.write(`${JSON.stringify({ loggedIn })}\n`);
+  process.exit(loggedIn ? 0 : 1);
+}
+if (args[0] === "auth" && args[1] === "logout") {
+  if (state === undefined) {
+    process.stderr.write("secret-of-the-program\n");
+    process.exit(1);
+  }
+  writeFileSync(state, "out");
+  process.exit(0);
+}
+if (args[0] === "auth" && args[1] === "login") {
+  await login();
+}
+
+function page(where: string) {
+  return `https://claude.ai/oauth/authorize?state=s&to=${where}`;
+}
+
+function done() {
+  if (state !== undefined) {
+    writeFileSync(state, "in");
+  }
+  process.exit(0);
+}
+
+async function login() {
+  const how = process.env["FAKE_CLAUDE_LOGIN"];
+  if (how === "mute") {
+    process.stderr.write("secret-of-the-program\n");
+    process.exit(1);
+  }
+  note({ pid: process.pid });
+  spawnSync(process.env["BROWSER"] ?? "true", [page("localhost")]);
+  process.stdout.write(`Opening browser…\nIf the browser didn't open, visit:\n${page("code")}\n`);
+  process.stdout.write("Paste code here if prompted > ");
+  if (how === "callback") {
+    setTimeout(done, 300);
+  }
+  process.stdin.setEncoding("utf8");
+  for await (const chunk of process.stdin) {
+    const given = String(chunk);
+    note({ stdin: given });
+    if (how === "refuse") {
+      process.stderr.write("secret-of-the-program\n");
+      process.exit(1);
+    }
+    if (given === "good#code\n") {
+      done();
+    }
+    process.stderr.write("That doesn't look like the full code.\n");
+  }
+  // Its input ended: the real one waits for its page all the same.
+  await setTimeoutPromise(60_000);
+}
 
 const write = (value: unknown) => process.stdout.write(`${JSON.stringify(value)}\n`);
 const success = (id: string, response: unknown) =>

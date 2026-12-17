@@ -163,18 +163,56 @@ export default Layer.mergeAll(
 | `Http.runState(run)`       | `202 { run, thread, state }` until it ends, then its result or its error           |
 | `Http.serve(routes, opts)` | Node's HTTP server as a layer (`{ port, host }`), needing `Nest`                   |
 
+### Signing harnesses in
+
+Nest's routes cannot sign a harness in or out: whoever can chooses the account every run is on. An app gives [`nest.auth`](../guide/harnesses.md#signing-in-and-out) routes of its own, behind its own check of who is asking:
+
+```ts
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+
+const harness = Effect.map(HttpRouter.params, ({ harness = "" }) => harness);
+const nest = Nest.Nest;
+
+const signInRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    "/harnesses/:harness/auth",
+    Nest.Http.respond(
+      Effect.gen(function* () {
+        const state = yield* (yield* nest).auth.state(yield* harness);
+        return HttpServerResponse.jsonUnsafe(state);
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/harnesses/:harness/auth/respond",
+    Nest.Http.respond(
+      Effect.gen(function* () {
+        const answer = yield* HttpServerRequest.schemaBodyJson(Nest.Auth.Answer);
+        return HttpServerResponse.jsonUnsafe(
+          yield* (yield* nest).auth.respond(yield* harness, answer),
+        );
+      }),
+    ),
+  ),
+  // `signIn` (its body is `Nest.Auth.SignInOptions`), `cancel` and `signOut` the same way.
+);
+```
+
 ### Statuses (`Http.respond`)
 
-| Error                                                                       | Status |
-| --------------------------------------------------------------------------- | ------ |
-| `InvalidDispatch`, a body or query that does not decode                     | `400`  |
-| `UnknownAgent`, `UnknownRun`, `UnknownRequest`, `ThreadError` (`not_found`) | `404`  |
-| `ThreadError` (`busy`, `deleted`), `ThreadKeyTaken`, `RunCancelled`         | `409`  |
-| A body over 1 MiB                                                           | `413`  |
-| `NoResult`, `HarnessError`                                                  | `502`  |
-| `ModelsExhausted`, `RunInterrupted`, `HarnessError` (`cancelled`)           | `503`  |
-| `HarnessError` (`timeout`, `idle`)                                          | `504`  |
-| Anything else                                                               | `500`  |
+| Error                                                                       | Status                                                        |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `InvalidDispatch`, a body or query that does not decode                     | `400`                                                         |
+| `UnknownAgent`, `UnknownRun`, `UnknownRequest`, `ThreadError` (`not_found`) | `404`                                                         |
+| `ThreadError` (`busy`, `deleted`), `ThreadKeyTaken`, `RunCancelled`         | `409`                                                         |
+| A body over 1 MiB                                                           | `413`                                                         |
+| `AuthError`                                                                 | `400`; `409` (`in_progress`, `not_waiting`); `502` (`failed`) |
+| `NoResult`, `HarnessError`                                                  | `502`                                                         |
+| `ModelsExhausted`, `RunInterrupted`, `HarnessError` (`cancelled`)           | `503`                                                         |
+| `HarnessError` (`timeout`, `idle`)                                          | `504`                                                         |
+| Anything else                                                               | `500`                                                         |
 
 A client reads the message of Nest's own errors, built from their fields; any other error is
 answered as `Internal error`, so an agent's stderr or a path never reaches it.
