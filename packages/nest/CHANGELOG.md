@@ -1,5 +1,11 @@
 # @anyrange/nest
 
+## 0.6.1
+
+### Patch Changes
+
+- 272f0f3: A rewritten README on the npm page, with an example for each feature.
+
 ## 0.6.0
 
 ### Minor Changes
