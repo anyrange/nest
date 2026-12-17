@@ -2,9 +2,9 @@
 // this machine can run (each harness, its models and their efforts), lets the user pick a model
 // and an effort, sends the message, and streams the reply as it comes.
 //
-//   node main.ts                                  the models, as a picker would list them
-//   node main.ts claude/haiku "Name three rivers"  a reply, streamed
-//   node main.ts claude/default high "Plan a trip" with an effort
+//   node main.ts                                                the models, as a picker would list them
+//   node main.ts claude/claude-haiku-5-5 "Name three rivers"  a reply, streamed
+//   node main.ts claude/claude-opus-5-5 high "Plan a trip"   with an effort
 import { createNest } from "nest";
 import type { CatalogEntry, Nest, NestOptions } from "nest";
 

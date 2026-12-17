@@ -27,7 +27,7 @@ What it shows:
 - One thread per change, by a key of the change (`key`): a review supersedes the one still
   running on the same change (`supersede: "head"`); a reply about a finding is the next turn of
   the same thread, by its id.
-- Its models are a plain list, `["claude/opus", "codex/gpt-6.1-sol"]`: Codex takes over when
+- Its models are a plain list, `["claude/claude-opus-5-5", "codex/gpt-6.1-sol"]`: Codex takes over when
   Claude is out of quota, and when both are, the run pauses until the first reset.
 
 From the repository root, with Claude Code signed in:
@@ -35,7 +35,7 @@ From the repository root, with Claude Code signed in:
 ```sh
 pnpm install
 node examples/review/review.ts ~/code/app main my-branch
-node examples/review/review.ts ~/code/app main my-branch --model claude/haiku
+node examples/review/review.ts ~/code/app main my-branch --model claude/claude-haiku-5-5
 node examples/review/review.ts --thread thr_wkAA4wP6F0Hb --reply "pageCount is only called with a multiple of size."
 ```
 

@@ -2,6 +2,10 @@
 // runs on when it names none, and a dispatch that brings its own instructions, access and tools.
 // The plain API, as `nest` gives it; the built-ins are overridden by name, so that no test runs a
 // real harness.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { assert, describe, it } from "vite-plus/test";
 import { z } from "zod";
 
@@ -10,6 +14,7 @@ import type { AccessChoice, Agent, CatalogEntry, DispatchOptions, Nest } from "@
 import type { Settings } from "@nest/core/Access";
 import type { Discovery } from "@nest/core/Harness";
 import { createNest } from "../src/index.ts";
+import { sqlite } from "../src/storage/sqlite.ts";
 import { scripted } from "../src/testing.ts";
 import type { Turn } from "../src/testing.ts";
 
@@ -204,6 +209,81 @@ describe("the model a dispatch runs on", () => {
       assert.strictEqual(await text(nest, { message: "x", model: "open/anything" }), "anything -");
     } finally {
       await nest.close();
+    }
+  });
+});
+
+describe("the saved default model", () => {
+  const pinned = defineAgent({ name: "pinned", instructions: "Pinned.", models: ["a/fast"] });
+  const harnesses = () => ({
+    a: recording(listing(["fast", "slow-thinks"])).harness,
+    b: recording(listing(["other"])).harness,
+  });
+  const text = async (nest: Nest, options: DispatchOptions, agent = "default") => {
+    const settled = await (await nest.dispatch(agent, options)).wait();
+    return settled.status === "succeeded" ? settled.text : settled.status;
+  };
+
+  it("is what a dispatch that names none runs on, until it is cleared", async () => {
+    const nest = await withBuiltins(harnesses(), { agents: [pinned] });
+    try {
+      assert.isUndefined(await nest.defaultModel.get());
+      // Named loosely, it is kept by the catalog's id.
+      const saved = await nest.defaultModel.set("a/slow", { effort: "high" });
+      assert.deepStrictEqual(saved, { model: "a/slow-thinks", options: { effort: "high" } });
+      assert.deepStrictEqual(await nest.defaultModel.get(), saved);
+      assert.strictEqual(await text(nest, { message: "x" }), "slow-thinks high");
+      // The dispatch's own words go before it, and so does an agent's model.
+      assert.strictEqual(
+        await text(nest, { message: "x", options: { effort: "low" } }),
+        "slow-thinks low",
+      );
+      assert.strictEqual(await text(nest, { message: "x", model: "b/other" }), "other -");
+      assert.strictEqual(await text(nest, { message: "x" }, "pinned"), "fast -");
+      await nest.defaultModel.clear();
+      assert.isUndefined(await nest.defaultModel.get());
+      assert.strictEqual(await text(nest, { message: "x" }), "fast -");
+    } finally {
+      await nest.close();
+    }
+  });
+
+  it("goes after the models Nest was given", async () => {
+    const nest = await withBuiltins(harnesses(), { models: ["b/other"] });
+    try {
+      await nest.defaultModel.set("a/slow-thinks");
+      assert.strictEqual(await text(nest, { message: "x" }), "other -");
+    } finally {
+      await nest.close();
+    }
+  });
+
+  it("refuses what the catalog does not have, and keeps the one it had", async () => {
+    const nest = await withBuiltins(harnesses());
+    try {
+      await nest.defaultModel.set("b/other");
+      assert.match(await rejection(nest.defaultModel.set("nope/m")), /nope.*a, b/);
+      assert.match(await rejection(nest.defaultModel.set("a/gpt")), /Its models: a\/fast/);
+      assert.match(
+        await rejection(nest.defaultModel.set("a/slow-thinks", { effort: "max" })),
+        /low, high/,
+      );
+      assert.deepStrictEqual(await nest.defaultModel.get(), { model: "b/other" });
+    } finally {
+      await nest.close();
+    }
+  });
+
+  it("is there the next time, in a SQLite store", async () => {
+    const file = sqlite(join(mkdtempSync(join(tmpdir(), "nest-default-")), "nest.db"));
+    const first = await createNest({ harnesses: harnesses(), storage: file });
+    await first.defaultModel.set("b/other");
+    await first.close();
+    const second = await createNest({ harnesses: harnesses(), storage: file });
+    try {
+      assert.strictEqual(await text(second, { message: "x" }), "other -");
+    } finally {
+      await second.close();
     }
   });
 });

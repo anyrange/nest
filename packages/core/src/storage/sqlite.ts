@@ -30,7 +30,7 @@ export interface Options extends Store.Options {
 }
 
 /** The schema version this Nest writes; a store at a later one is refused. */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 const MIGRATIONS: ReadonlyArray<string> = [
   `
@@ -201,6 +201,13 @@ const MIGRATIONS: ReadonlyArray<string> = [
   CREATE INDEX schedule_executions_schedule ON schedule_executions (schedule_id, state);
   CREATE INDEX schedule_executions_state ON schedule_executions (state);
   `,
+  // 4: the model saved as the default.
+  `
+  CREATE TABLE default_model (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    doc TEXT NOT NULL
+  );
+  `,
 ];
 
 const BUSY_MILLIS = 5000;
@@ -274,6 +281,11 @@ const executionDocs = docReader(
 const workspaceDocs = docReader(
   Schema.Struct({ doc: Schema.fromJsonString(Store.WorkspaceRecord) }),
   "workspace",
+);
+
+const defaultModelDocs = docReader(
+  Schema.Struct({ doc: Schema.fromJsonString(Store.DefaultModel) }),
+  "default model",
 );
 
 const json = (value: unknown): string => JSON.stringify(value) ?? "null";
@@ -828,6 +840,18 @@ const opsOf = (c: Connection): Store.Ops => ({
   },
   deleteCooldown: (model) => {
     c.run("DELETE FROM model_cooldowns WHERE model = ?", model);
+  },
+
+  defaultModel: () => defaultModelDocs.one(c.get("SELECT doc FROM default_model WHERE id = 1")),
+  putDefaultModel: (model) => {
+    c.run(
+      `INSERT INTO default_model (id, doc) VALUES (1, ?)
+       ON CONFLICT (id) DO UPDATE SET doc = excluded.doc`,
+      json(model),
+    );
+  },
+  deleteDefaultModel: () => {
+    c.run("DELETE FROM default_model WHERE id = 1");
   },
 
   worker: () => {

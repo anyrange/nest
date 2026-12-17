@@ -21,6 +21,7 @@ import * as Commands from "./Commands.ts";
 import { InvalidOptions, UnknownRun } from "./Errors.ts";
 import type {
   DispatchError,
+  InvalidDispatch,
   ScheduleError,
   RunError,
   ThreadError,
@@ -73,15 +74,16 @@ export interface Options {
    */
   readonly agents?: ReadonlyArray<Agent.Any>;
   /**
-   * The harnesses models run on, by the name models use: `claude/sonnet` runs on `claude`. Each
+   * The harnesses models run on, by the name models use: `claude/claude-sonnet-5-5` runs on `claude`. Each
    * is built when first needed. `false` leaves out one a caller of this layer gave by default
    * (`nest` gives Claude Code, Codex and Pi). Their order is the order a dispatch that names no
    * model looks for an available one in. `Nest.harnesses` changes them while Nest runs.
    */
   readonly harnesses?: Harnesses.Given;
   /**
-   * The models of every agent that names none, in the order they are tried. Default: the default
-   * model of the first harness the catalog finds available.
+   * The models of every agent that names none, in the order they are tried. They go before the
+   * saved default (`Nest.defaultModel`). Default: that one, else the default model of the first
+   * harness the catalog finds available.
    */
   readonly models?: ReadonlyArray<Models.Entry>;
   /**
@@ -216,6 +218,21 @@ export class Nest extends Context.Service<
     readonly catalog: (
       options?: Catalog.ListOptions,
     ) => Effect.Effect<ReadonlyArray<Catalog.Entry>>;
+    /**
+     * The model a dispatch runs on when neither it, its agent nor Nest's options name one. The
+     * store keeps it, so every process on the store has the same one.
+     */
+    readonly defaultModel: {
+      /** The one saved; none when none is. */
+      readonly get: Effect.Effect<Option.Option<Store.DefaultModel>, Store.StoreError>;
+      /** Saves one, checked against the catalog as a dispatch's is; gives it by its id there. */
+      readonly set: (
+        model: string,
+        options?: Models.Options,
+      ) => Effect.Effect<Store.DefaultModel, InvalidDispatch | Store.StoreError>;
+      /** Forgets it. */
+      readonly clear: Effect.Effect<void, Store.StoreError>;
+    };
     /**
      * The harnesses, changed while Nest runs. A run in progress finishes on the harnesses it
      * started with; one that was replaced or removed stops when the last run and session on it
@@ -594,6 +611,11 @@ const make = Effect.fnUntraced(function* (
     project: rt.config.project,
     agents,
     catalog: (catalogOptions) => catalog.list(catalogOptions),
+    defaultModel: {
+      get: store.defaultModel.get,
+      set: (model, modelOptions) => Commands.setDefaultModel(rt, model, modelOptions),
+      clear: store.transaction((tx) => tx.defaultModel.clear),
+    },
     harnesses: {
       names: Effect.sync(harnesses.names),
       // The idle sessions on the one that went close with it, so that it can stop.

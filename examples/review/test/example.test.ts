@@ -76,7 +76,7 @@ describe("review example", () => {
     const harness = scriptedEffect((turn: ScriptedTurn) =>
       Effect.gen(function* () {
         seen.push({ cwd: turn.cwd, head: git(turn.cwd, "rev-parse", "HEAD") });
-        assert.strictEqual(turn.model, "opus");
+        assert.strictEqual(turn.model, "claude-opus-5-5");
         if (turn.prompt.includes("\n\nWhy is an empty list possible?")) {
           yield* turn.callTool("submit_result", {
             summary: "An empty list reaches mean from any caller; the finding holds.",

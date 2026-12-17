@@ -223,8 +223,9 @@ describe("the catalog", () => {
           auth: "signed_in",
           models: [
             {
-              id: "default",
-              label: "Default (recommended)",
+              id: "claude-opus-5-5",
+              label: "Opus 5.5",
+              aliases: ["opus", "default"],
               options: [
                 {
                   id: "effort",
@@ -238,11 +239,36 @@ describe("the catalog", () => {
                 },
               ],
             },
-            { id: "haiku", label: "Haiku", description: "Fastest", options: [] },
+            {
+              id: "claude-haiku-5-5",
+              label: "Haiku 5.5",
+              aliases: ["haiku"],
+              description: "Fastest",
+              options: [],
+            },
+            { id: "claude-opus-5", label: "Opus 5", options: [] },
           ],
-          defaultModel: "default",
+          defaultModel: "claude-opus-5-5",
           source: "listing",
         });
+        // By the id, the harness's own name for it, or its label; never another version.
+        const entry = { models: signedIn.models } as Catalog.Entry;
+        const named = (wanted: string) => Catalog.findModel(entry, wanted)?.id;
+        for (const wanted of ["claude-opus-5-5", "opus", "default", "Opus 5.5", "opus-5.5"]) {
+          assert.strictEqual(named(wanted), "claude-opus-5-5", wanted);
+        }
+        assert.strictEqual(named("opus-5"), "claude-opus-5");
+        assert.isUndefined(named("claude-haiku-4-5"));
+        // Where a row does not say what it runs, or two run the same, the values are the ids.
+        assert.deepStrictEqual(
+          Claude.modelsOf([
+            { value: "default" },
+            { value: "opus", resolvedModel: "m-1" },
+            { value: "opus-again", resolvedModel: "m-1" },
+            { value: "haiku" },
+          ]).models.map((model) => model.id),
+          ["default", "m-1", "opus-again", "haiku"],
+        );
         // No credential in the account: `claude auth status` says.
         const out = yield* Claude.discover({
           command: process.execPath,

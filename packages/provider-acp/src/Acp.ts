@@ -43,6 +43,7 @@ import type {
 } from "@nest/core/Harness";
 import * as Access from "@nest/core/Access";
 import { debugTopics } from "@nest/core/JsonLines";
+import * as Models from "@nest/core/Models";
 import * as Claude from "./Claude.ts";
 import * as ClaudeUsage from "./ClaudeUsage.ts";
 import * as Codex from "./Codex.ts";
@@ -319,34 +320,12 @@ export const harnessErrorOf = (
   return make(classifyFailure(said));
 };
 
-const words = (value: string) =>
-  value
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((word) => word !== "");
-
-/**
- * The value of the model option that `wanted` names: the value itself, then a value or display
- * name with the same words in it ("sonnet" for "claude-sonnet-5", "Sonnet" for "Sonnet 5").
- */
+/** The value of the model option that `wanted` names, by its value or name (`Models.findNamed`). */
 export const matchModel = (
   values: ReadonlyArray<{ readonly value: string; readonly name: string }>,
   wanted: string,
-): string | undefined => {
-  const lower = wanted.toLowerCase();
-  const exact = values.find(
-    ({ value, name }) => value.toLowerCase() === lower || name.toLowerCase() === lower,
-  );
-  if (exact !== undefined) {
-    return exact.value;
-  }
-  const wantedWords = words(wanted);
-  const covering = values.filter(({ value, name }) => {
-    const have = new Set([...words(value), ...words(name)]);
-    return wantedWords.every((word) => have.has(word));
-  });
-  return covering.length === 1 ? covering[0]?.value : undefined;
-};
+): string | undefined =>
+  Models.findNamed(values, ({ value, name }) => [value, name], wanted)?.value;
 
 /** The ids of the option an agent sets reasoning effort with, where it gives no category. */
 const EFFORT_IDS = new Set(["effort", "reasoning_effort", "thought_level"]);
@@ -558,6 +537,11 @@ interface Preset {
   readonly subagents?:
     | ((session: Pick<SessionOptions, "access" | "subagents">) => boolean)
     | undefined;
+  /**
+   * Whether its adapter takes a model by an id its model option does not list, and finds the
+   * value for it: Claude's lists `opus`, and takes `claude-opus-5-5`.
+   */
+  readonly resolvesModels?: boolean | undefined;
 }
 
 /** What the Claude and Codex adapters' sessions do. */
@@ -906,15 +890,22 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       const values = (modelOption.options ?? []).flatMap((entry) =>
         "options" in entry ? entry.options : [entry],
       );
-      const value = matchModel(values, session.model);
+      const unknown = new HarnessError({
+        kind: "provider",
+        harness: label,
+        reason: "unknown_model",
+        model: session.model,
+        cause: new Error(`Its models: ${values.map((entry) => entry.value).join(", ")}.`),
+      });
+      // An adapter that resolves ids gets one it does not list as it is: guessing by its words
+      // could pick another version.
+      const listed =
+        preset.resolvesModels === true
+          ? values.find((entry) => entry.value === session.model)?.value
+          : matchModel(values, session.model);
+      const value = listed ?? (preset.resolvesModels === true ? session.model : undefined);
       if (value === undefined) {
-        return yield* new HarnessError({
-          kind: "provider",
-          harness: label,
-          reason: "unknown_model",
-          model: session.model,
-          cause: new Error(`Its models: ${values.map((entry) => entry.value).join(", ")}.`),
-        });
+        return yield* unknown;
       }
       if (value !== model) {
         // Its answer has the options as they are now: a model has efforts of its own.
@@ -922,12 +913,18 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           sessionId: id,
           configId: modelOption.id,
           value,
-        }).pipe(Effect.flatMap(decode(ConfigOptions, "session/set_config_option")));
+        }).pipe(
+          Effect.mapError((error) =>
+            listed === undefined && error.kind === "provider" ? unknown : error,
+          ),
+          Effect.flatMap(decode(ConfigOptions, "session/set_config_option")),
+        );
         if (Predicate.isNotNullish(changed.configOptions) && state !== undefined) {
           state = { ...state, configOptions: changed.configOptions };
         }
       }
-      model = value;
+      // A resolved id comes back as the value the adapter lists it by.
+      model = listed === undefined ? (settingsOf(state?.configOptions).model ?? value) : value;
     }
 
     // The reasoning effort, by the option the agent has for it; told on the first turn.
@@ -1601,6 +1598,7 @@ export const claude = (options: Partial<AcpOptions> = {}): Definition =>
           meta: Claude.sessionMeta(sandbox),
           subagents: Claude.hasSubagents,
           access: Claude.table(sandbox),
+          resolvesModels: true,
           sessions: ADAPTER_SESSIONS,
         },
       ).pipe(

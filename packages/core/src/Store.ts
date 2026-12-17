@@ -541,6 +541,14 @@ export const Cooldown = Schema.Struct({
 });
 export type Cooldown = typeof Cooldown.Type;
 
+/** The model a dispatch runs on when nothing else names one, as someone saved it. */
+export const DefaultModel = Schema.Struct({
+  /** `harness/model`, or a harness's name for its own default. */
+  model: Schema.String,
+  options: Schema.optional(Schema.Struct({ effort: Schema.optional(Schema.String) })),
+});
+export type DefaultModel = typeof DefaultModel.Type;
+
 /** The one worker of a store, until `expiresAt` unless it renews. */
 export const WorkerLease = Schema.Struct({
   owner: Schema.String,
@@ -775,6 +783,15 @@ export interface CooldownWrites {
   readonly clear: (model: string) => Read<void>;
 }
 
+export interface DefaultModelReads {
+  readonly get: Read<Option.Option<DefaultModel>>;
+}
+
+export interface DefaultModelWrites {
+  readonly set: (model: DefaultModel) => Read<void>;
+  readonly clear: Read<void>;
+}
+
 export interface WorkerReads {
   /** Who is the worker, while its lease has not expired. */
   readonly holder: Read<Option.Option<WorkerLease>>;
@@ -805,6 +822,7 @@ export interface Reads {
   readonly schedules: ScheduleReads;
   readonly workspaces: WorkspaceReads;
   readonly cooldowns: CooldownReads;
+  readonly defaultModel: DefaultModelReads;
   readonly worker: WorkerReads;
   /** A stream's events, oldest first, after its `seq` `after` (from the start by default). */
   readonly stream: (
@@ -828,7 +846,7 @@ export interface Reads {
  */
 export interface Tx extends Omit<
   Reads,
-  "runs" | "waits" | "outbox" | "schedules" | "workspaces" | "cooldowns" | "worker"
+  "runs" | "waits" | "outbox" | "schedules" | "workspaces" | "cooldowns" | "defaultModel" | "worker"
 > {
   /** The transaction's time, epoch milliseconds: every event it appends is at it. */
   readonly now: number;
@@ -846,6 +864,7 @@ export interface Tx extends Omit<
   readonly schedules: ScheduleReads & ScheduleWrites;
   readonly workspaces: WorkspaceReads & WorkspaceWrites;
   readonly cooldowns: CooldownReads & CooldownWrites;
+  readonly defaultModel: DefaultModelReads & DefaultModelWrites;
   readonly worker: WorkerReads & WorkerWrites;
 }
 
@@ -1019,6 +1038,10 @@ export interface Ops {
   readonly cooldowns: (now: number) => ReadonlyArray<Cooldown>;
   readonly putCooldown: (cooldown: Cooldown) => void;
   readonly deleteCooldown: (model: string) => void;
+
+  readonly defaultModel: () => DefaultModel | undefined;
+  readonly putDefaultModel: (model: DefaultModel) => void;
+  readonly deleteDefaultModel: () => void;
 
   readonly worker: () => WorkerLease | undefined;
   readonly putWorker: (lease: WorkerLease) => void;
@@ -1289,6 +1312,9 @@ const readsOver = (
     cooldowns: {
       list: timed("cooldowns.list", (millis) => ops().cooldowns(millis)),
     },
+    defaultModel: {
+      get: sync("defaultModel.get", () => Option.fromUndefinedOr(ops().defaultModel())),
+    },
     worker: {
       holder: timed("worker.holder", (millis) => {
         const lease = ops().worker();
@@ -1478,6 +1504,11 @@ const txOver = (
       ...reads.cooldowns,
       set: (cooldown) => sync("cooldowns.set", () => ops.putCooldown(cooldown)),
       clear: (model) => sync("cooldowns.clear", () => ops.deleteCooldown(model)),
+    },
+    defaultModel: {
+      ...reads.defaultModel,
+      set: (model) => sync("defaultModel.set", () => ops.putDefaultModel(model)),
+      clear: sync("defaultModel.clear", () => ops.deleteDefaultModel()),
     },
     worker: {
       ...reads.worker,
@@ -1846,6 +1877,7 @@ const makeMemoryDriver = (): Driver => {
   const executions = new Table<ScheduleExecution>();
   const workspaces = new Table<WorkspaceRecord>();
   const cooldowns = new Table<Cooldown>();
+  const defaultModels = new Table<DefaultModel>();
   const workers = new Table<WorkerLease>();
   const tables: ReadonlyArray<Table<unknown>> = [
     lastSeqs,
@@ -1860,6 +1892,7 @@ const makeMemoryDriver = (): Driver => {
     executions,
     workspaces,
     cooldowns,
+    defaultModels,
     workers,
   ];
 
@@ -2084,6 +2117,10 @@ const makeMemoryDriver = (): Driver => {
         ),
       putCooldown: (cooldown) => cooldowns.set(cooldown.model, copy(cooldown)),
       deleteCooldown: (model) => cooldowns.delete(model),
+
+      defaultModel: () => view(defaultModels).get("default"),
+      putDefaultModel: (model) => defaultModels.set("default", copy(model)),
+      deleteDefaultModel: () => defaultModels.delete("default"),
 
       worker: () => view(workers).get("worker"),
       putWorker: (lease) => workers.set("worker", copy(lease)),

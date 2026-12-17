@@ -7,7 +7,7 @@
 // import { claude } from "nest/acp";
 //
 // const review = defineAgent({ name: "review", instructions: "Review the change.", result: Review });
-// const nest = await createNest({ harnesses: { claude: claude() }, models: ["claude/sonnet"], agents: [review] });
+// const nest = await createNest({ harnesses: { claude: claude() }, models: ["claude/claude-sonnet-5-5"], agents: [review] });
 // const run = await nest.dispatch(review, { key: "acme/app#42", message });
 // const settled = await run.wait();
 // if (settled.status === "succeeded") console.log(settled.output);
@@ -30,6 +30,7 @@ export type {
   Actor,
   Attachment,
   CatalogEntry,
+  DefaultModel,
   Attempt,
   Decision,
   DispatchOptions,

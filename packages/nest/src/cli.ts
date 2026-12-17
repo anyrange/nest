@@ -1,4 +1,4 @@
-// `nest run`, `nest serve`, `nest mcp`, `nest thread`, `nest cancel`, `nest answer`, `nest steer`,
+// `nest catalog`, `nest model`, `nest run`, `nest serve`, `nest mcp`, `nest thread`, `nest cancel`, `nest answer`, `nest steer`,
 // `nest export` and `nest workspace`, on a project directory (`nest/project`), whose store is
 // SQLite in `.nest/nest.db` unless its config says otherwise. `run`, `serve` and `mcp` work runs
 // when no other process does (they are the store's worker); the rest are clients of the store,
@@ -360,7 +360,7 @@ const runCommand = Command.make(
     ),
     model: Flag.String("model").pipe(
       Flag.withDescription(
-        "A model to run on, as harness/model (`nest catalog` lists them); repeat for a failover list. Default: the agent's, the config's, else the first available harness's own.",
+        "A model to run on, as harness/model (`nest catalog` lists them); repeat for a failover list. Default: the agent's, the config's, the one `nest model set` saved, else the first available harness's own.",
       ),
       Flag.atLeast(0),
     ),
@@ -1530,6 +1530,10 @@ export const describeEntry = (entry: Catalog.Entry): Array<string> => {
   ];
 };
 
+/** A saved model on a line: `claude/claude-opus-5-5, effort high`. */
+const describeModel = ({ model, options }: Store.DefaultModel): string =>
+  options?.effort === undefined ? model : `${model}, effort ${options.effort}`;
+
 const catalogCommand = Command.make(
   "catalog",
   {
@@ -1547,7 +1551,13 @@ const catalogCommand = Command.make(
       if (input.json) {
         return yield* Console.log(JSON.stringify(entries, null, 2));
       }
-      return yield* Console.log(entries.flatMap(describeEntry).join("\n"));
+      const saved = yield* nest.defaultModel.get;
+      return yield* Console.log(
+        [
+          ...entries.flatMap(describeEntry),
+          ...(Option.isSome(saved) ? [`saved default: ${describeModel(saved.value)}`] : []),
+        ].join("\n"),
+      );
     });
     return yield* withNest(input.root, program);
   }),
@@ -1557,11 +1567,79 @@ const catalogCommand = Command.make(
   ),
 );
 
+// --- the default model -------------------------------------------------------------------------
+
+const modelGet = Command.make(
+  "get",
+  { json, root },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const saved = Option.getOrUndefined(yield* nest.defaultModel.get);
+      if (input.json) {
+        return yield* Console.log(JSON.stringify(saved ?? null, null, 2));
+      }
+      return yield* saved === undefined
+        ? Console.error("[nest] no default model is saved: `nest model set <harness/model>`")
+        : Console.log(describeModel(saved));
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Print the saved default model."));
+
+const modelSet = Command.make(
+  "set",
+  {
+    model: Argument.String("model").pipe(
+      Argument.withDescription("The model, as harness/model (`nest catalog` lists them)."),
+    ),
+    effort: Flag.String("effort").pipe(
+      Flag.withDescription("Its effort, one the catalog lists for it."),
+      Flag.optional,
+    ),
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const saved = yield* nest.defaultModel.set(
+        input.model,
+        Option.isSome(input.effort) ? { effort: input.effort.value } : {},
+      );
+      yield* Console.log(describeModel(saved));
+      const { models = [] } = yield* Project.load(input.root);
+      if (models.length > 0) {
+        yield* Console.error("[nest] this project's config names models, which go before it");
+      }
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Save the model runs go to when nothing else names one."));
+
+const modelClear = Command.make(
+  "clear",
+  { root },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      yield* nest.defaultModel.clear;
+      yield* Console.error("[nest] no default model is saved now");
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Forget the saved default model."));
+
+const modelCommand = Command.make("model").pipe(
+  Command.withDescription("The default model: what a run goes to when nothing else names one."),
+  Command.withSubcommands([modelGet, modelSet, modelClear]),
+);
+
 export const cli = Command.make("nest").pipe(
   Command.withDescription("Runs agents on coding-agent harnesses."),
   Command.withSubcommands([
     runCommand,
     catalogCommand,
+    modelCommand,
     serveCommand,
     mcpCommand,
     threadCommand,

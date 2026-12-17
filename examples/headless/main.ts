@@ -1,7 +1,7 @@
 // Nest from one file: no config, no folders, no Effect, no harness named. An agent with a typed
 // result and a tool, both with Zod schemas, one dispatch, and its typed result. It runs on the
 // first harness installed here (Claude Code, Codex, Pi), on its default model; NEST_MODEL names
-// another (`claude/haiku`, as `nest catalog` lists them).
+// another (`claude/claude-haiku-5-5`, as `nest catalog` lists them).
 //
 //   node main.ts "Can I make pancakes?"
 import { createNest, defineAgent, defineTool } from "nest";

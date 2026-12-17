@@ -51,8 +51,8 @@ export const withDefaults = <O extends { readonly harnesses?: Harnesses.Given | 
 
 /**
  * Starts Nest. With no options it has the built-in harnesses (Claude Code, Codex, Pi), runs
- * dispatches that name no agent on its own agent and no model on the first available harness's
- * default, and keeps its store in memory. See `NestOptions` for what each option changes.
+ * dispatches that name no agent on its own agent and no model on the saved default
+ * (`nest.defaultModel`) or else the first available harness's, and keeps its store in memory. See `NestOptions` for what each option changes.
  */
 export const createNest = (options: NestOptions = {}): Promise<PlainNest> =>
   createBare(withDefaults(options));

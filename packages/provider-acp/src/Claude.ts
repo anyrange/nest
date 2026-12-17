@@ -261,6 +261,8 @@ const Initialized = Schema.Struct({
     Schema.Array(
       Schema.Struct({
         value: Schema.String,
+        /** The model the value runs now, where the value is a name for it (`opus`). */
+        resolvedModel: Schema.optional(Schema.NullOr(Schema.String)),
         displayName: Schema.optional(Schema.String),
         description: Schema.optional(Schema.String),
         supportsEffort: Schema.optional(Schema.Boolean),
@@ -295,10 +297,16 @@ const signedInBy = (account: Initialized["account"]): boolean =>
     Predicate.isNotNullish(account.subscriptionType) ||
     (Predicate.isNotNullish(account.apiProvider) && account.apiProvider !== "firstParty"));
 
-/** A model as `initialize` lists it, with its efforts. Claude Code says no default before a turn. */
-const modelOf = (model: NonNullable<Initialized["models"]>[number]): ModelInfo => ({
-  id: model.value,
-  label: model.displayName ?? model.value,
+type Listed = NonNullable<Initialized["models"]>[number];
+
+/** The row that points at the model Claude Code runs by itself. */
+const DEFAULT = "default";
+
+/** A row of `initialize` as the model `id`, with its efforts. No effort is said to be its default. */
+const modelOf = (model: Listed, id: string, aliases: ReadonlyArray<string>): ModelInfo => ({
+  id,
+  label: model.value === DEFAULT && id !== DEFAULT ? id : (model.displayName ?? model.value),
+  ...(aliases.length === 0 ? {} : { aliases }),
   ...(model.description === undefined ? {} : { description: model.description }),
   options:
     model.supportsEffort === true && (model.supportedEffortLevels ?? []).length > 0
@@ -315,6 +323,50 @@ const modelOf = (model: NonNullable<Initialized["models"]>[number]): ModelInfo =
       : [],
 });
 
+/**
+ * The models of `initialize`, by the ids they run as (`claude-opus-5-5`), with the values Claude
+ * Code lists them by (`opus`) as aliases. The `default` row is an alias of the model it points
+ * at. A row that does not say what it runs, or runs what another row does, keeps its value.
+ */
+export const modelsOf = (
+  rows: ReadonlyArray<Listed>,
+): Pick<Discovery, "models" | "defaultModel"> => {
+  const pointer = rows.find((row) => row.value === DEFAULT);
+  const others = rows.filter((row) => row !== pointer);
+  const taken = new Set(others.map((row) => row.value));
+  const named = others.map((row) => {
+    const resolved = row.resolvedModel ?? row.value;
+    if (resolved === row.value || taken.has(resolved)) {
+      return { row, id: row.value };
+    }
+    taken.add(resolved);
+    return { row, id: resolved };
+  });
+  const runs = pointer?.resolvedModel ?? undefined;
+  const target =
+    runs === undefined
+      ? undefined
+      : (named.find(({ id }) => id === runs) ??
+        named.find(({ row }) => row.resolvedModel === runs));
+  const models = named.map((entry) =>
+    modelOf(entry.row, entry.id, [
+      ...(entry.id === entry.row.value ? [] : [entry.row.value]),
+      ...(entry === target ? [DEFAULT] : []),
+    ]),
+  );
+  if (pointer === undefined) {
+    return { models };
+  }
+  if (target !== undefined) {
+    return { models, defaultModel: target.id };
+  }
+  const id = runs ?? DEFAULT;
+  return {
+    models: [modelOf(pointer, id, id === DEFAULT ? [] : [DEFAULT]), ...models],
+    defaultModel: id,
+  };
+};
+
 const failed = (message: string, installed: boolean, version?: string): Discovery => ({
   installed,
   ...(version === undefined ? {} : { version }),
@@ -327,9 +379,8 @@ const failed = (message: string, installed: boolean, version?: string): Discover
 /**
  * Asks the machine's `claude` what it is, without a model turn: it starts with nothing it would
  * load or keep (`ClaudeUsage.PROBE_ARGS`), answers `initialize` with its version, its models
- * (the values the adapter's model option takes, with each one's efforts) and its account, and
- * stops. Where the account shows no credential, `claude auth status --json` says whether it is
- * signed in. The model a ref without one runs is `default`, as in the adapter.
+ * (`modelsOf`) and its account, and stops. Where the account shows no credential,
+ * `claude auth status --json` says whether it is signed in.
  */
 export const discover = (options: {
   readonly command: string;
@@ -377,8 +428,7 @@ export const discover = (options: {
             },
           }
         : {}),
-      models: models.map(modelOf),
-      ...(models.some((model) => model.value === "default") ? { defaultModel: "default" } : {}),
+      ...modelsOf(models),
       source: "listing",
     } satisfies Discovery;
   });

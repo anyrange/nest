@@ -620,11 +620,13 @@ export type ModelSetting = typeof ModelSetting.Type;
 
 /**
  * A model a harness can run, as the harness lists it: `id` is what a model ref names after
- * `harness/`, `label` what the harness shows for it.
+ * `harness/`, `label` what the harness shows for it. `aliases` are the other names the harness has
+ * for it (`opus`, of `claude-opus-5-5`): a ref may use one, and is recorded by the `id`.
  */
 export const ModelInfo = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
+  aliases: Schema.optional(Schema.Array(Schema.String)),
   description: Schema.optional(Schema.String),
   /** Its settings, as far as the harness tells them before a session. */
   options: Schema.Array(ModelSetting),
@@ -662,7 +664,7 @@ export const Discovery = Schema.Struct({
   /** Why it cannot run, when it cannot, with a message for a person. */
   unavailable: Schema.optional(Schema.Struct({ reason: Unavailable, message: Schema.String })),
   models: Schema.Array(ModelInfo),
-  /** The model it runs when a ref names none (`claude`, not `claude/opus`), where it says. */
+  /** The model it runs when a ref names none (`claude`, not `claude/claude-opus-5-5`), where it says. */
   defaultModel: Schema.optional(Schema.String),
   source: ModelsSource,
 });

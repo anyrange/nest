@@ -463,6 +463,17 @@ const runAccessOf = (
       );
 };
 
+/** Saves the model a dispatch runs on when nothing else names one; gives it as it was saved. */
+export const setDefaultModel = Effect.fn("Nest.setDefaultModel")(function* (
+  rt: Runtime,
+  model: string,
+  options: Models.Options = {},
+) {
+  const checked = yield* Agents.checkDefault(rt.harnesses, rt.catalog, model, options);
+  yield* rt.store.transaction((tx) => tx.defaultModel.set(checked));
+  return checked;
+});
+
 /** Checks a dispatch: the agent, its models and access, attachments, workspace, ref, toolkits. */
 export const prepare = Effect.fn("Nest.prepare")(function* (
   rt: Runtime,
@@ -486,6 +497,7 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     agent,
     { model: options.model, options: options.options, models: options.models },
     rt.config.models,
+    rt.store.defaultModel.get,
   );
   const permissions =
     ceiling?.permissions === "ask" ? "ask" : (options.permissions ?? agent.permissions);

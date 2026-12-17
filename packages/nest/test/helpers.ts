@@ -213,6 +213,9 @@ export const faulty = (inner: Storage.Storage): Faulty => {
         get cooldowns() {
           return reads().cooldowns;
         },
+        get defaultModel() {
+          return reads().defaultModel;
+        },
         get worker() {
           return reads().worker;
         },

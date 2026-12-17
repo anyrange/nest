@@ -11,8 +11,8 @@ config, no Effect. It
 
 ```sh
 node examples/product/main.ts
-node examples/product/main.ts claude/haiku "Name three rivers"
-node examples/product/main.ts claude/default high "Plan a weekend in Lisbon"
+node examples/product/main.ts claude/claude-haiku-5-5 "Name three rivers"
+node examples/product/main.ts claude/claude-opus-5-5 high "Plan a weekend in Lisbon"
 ```
 
 The first lists the models, a `*` before each harness's default. A model the catalog knows its

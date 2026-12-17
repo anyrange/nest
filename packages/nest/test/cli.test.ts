@@ -517,6 +517,20 @@ describe("cli with no config", () => {
     assert.match(said, /hello there/);
   }, 60_000);
 
+  it("saves a default model, which the next run goes to", () => {
+    assert.strictEqual(nest("model", "get", "--json").trim(), "null");
+    assert.strictEqual(
+      nest("model", "set", "pi/anthropic/claude-haiku").trim(),
+      "pi/anthropic/claude-haiku",
+    );
+    assert.strictEqual(nest("model", "get").trim(), "pi/anthropic/claude-haiku");
+    assert.match(nest("catalog"), /^saved default: pi\/anthropic\/claude-haiku$/m);
+    const ran = JSON.parse(nest("run", "hello", "--json")) as { model: string };
+    assert.strictEqual(ran.model, "pi/anthropic/claude-haiku");
+    nest("model", "clear");
+    assert.strictEqual(nest("model", "get", "--json").trim(), "null");
+  }, 60_000);
+
   it("refuses nest serve with an empty --token", () => {
     let failed = false;
     try {

@@ -341,6 +341,19 @@ describe("acp harness", () => {
         }).pipe(Effect.scoped),
       );
 
+      it.effect("gives the Claude adapter an id it does not list, and tells what it runs", () =>
+        Effect.gen(function* () {
+          const harness = yield* fakeClaude;
+          const session = yield* harness.open(sessionOptions({ model: "claude-opus-5-5" }));
+          assert.strictEqual(json((yield* reply(session, "one")).text)["model"], "opus");
+          // One it cannot find is refused, not matched by some of its words.
+          const error = yield* Effect.flip(
+            harness.open(sessionOptions({ model: "claude-sonnet-4" })),
+          );
+          assert.strictEqual(error.reason, "unknown_model");
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("resumes a session it still has", () =>
         Effect.gen(function* () {
           const harness = yield* fake();
@@ -845,6 +858,17 @@ describe("acp helpers", () => {
     assert.strictEqual(matchModel(values, "Opus 5.5"), "claude-opus-5-5");
     assert.strictEqual(matchModel(values, "opus"), "claude-opus-5-5");
     assert.strictEqual(matchModel(values, "haiku"), undefined);
+    // Another version is no match, however many of its words are there.
+    const opus = [
+      { value: "claude-opus-5", name: "Opus 5" },
+      { value: "claude-haiku-4-5-20251001", name: "Haiku 4.5" },
+    ];
+    assert.strictEqual(matchModel(opus, "claude-opus-5-5"), undefined);
+    assert.strictEqual(matchModel(opus, "claude-haiku-5-5"), undefined);
+    const both = [...opus, { value: "claude-opus-5-5", name: "Opus 5.5" }];
+    assert.strictEqual(matchModel(both, "opus-5.5"), "claude-opus-5-5");
+    assert.strictEqual(matchModel(both, "opus-5"), "claude-opus-5");
+    assert.strictEqual(matchModel(both, "opus"), undefined);
   });
 
   it("harnessErrorOf", () => {

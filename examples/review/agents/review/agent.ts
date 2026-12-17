@@ -130,7 +130,7 @@ export default Agent.make({
   result: Review,
   check: groundFindings,
   // As the Claude and Codex adapters name them: Opus, then GPT-6.1 Sol.
-  models: ["claude/opus", "codex/gpt-6.1-sol"],
+  models: ["claude/claude-opus-5-5", "codex/gpt-6.1-sol"],
   skills: ["unslop"],
   tools: [gitTool],
   // It reads the code with its harness's file tools and the git tool, and has no shell: a change

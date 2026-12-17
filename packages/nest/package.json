@@ -1,7 +1,7 @@
 {
   "name": "@anyrange/nest",
   "version": "0.6.1",
-  "description": "A multi-harness orchestration framework.",
+  "description": "An orchestration layer to build on, over the native harnesses of Claude Code, Codex and Pi, or any ACP agent.",
   "license": "MIT",
   "repository": {
     "type": "git",

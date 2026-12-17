@@ -219,7 +219,13 @@ acp
     if (context.params.configId === "effort") {
       session.effort = String(context.params.value);
     } else {
-      session.model = String(context.params.value);
+      // As the Claude adapter does: an id it does not list is found, or refused.
+      const wanted = String(context.params.value);
+      const value = wanted === "claude-opus-5-5" ? "opus" : wanted;
+      if (!MODELS.some((model) => model.value === value)) {
+        throw acp.RequestError.invalidParams(undefined, `Invalid value for model: ${wanted}`);
+      }
+      session.model = value;
       session.effort = undefined;
     }
 

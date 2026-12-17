@@ -12,7 +12,7 @@ pnpm example "nest run prints a stack trace when --root does not exist"
 ```
 
 ```
-[nest] model claude/sonnet
+[nest] model claude/claude-sonnet-5-5
 [tool] nest: search_issues
 [tool] nest: submit_result
 ...
@@ -28,8 +28,8 @@ Choose the model with `--model`, and go on with a thread from a new process with
 key of yours, one thread per key) or `--thread` (the id it printed):
 
 ```sh
-node packages/nest/bin/nest.js run triage --root examples/triage --model claude/haiku --key live-1 "nest run --root missing prints ENOENT"
-node packages/nest/bin/nest.js run triage --root examples/triage --model claude/haiku --key live-1 "New detail: it also happens with --root pointing at a file. Triage again with that."
+node packages/nest/bin/nest.js run triage --root examples/triage --model claude/claude-haiku-5-5 --key live-1 "nest run --root missing prints ENOENT"
+node packages/nest/bin/nest.js run triage --root examples/triage --model claude/claude-haiku-5-5 --key live-1 "New detail: it also happens with --root pointing at a file. Triage again with that."
 node packages/nest/bin/nest.js run triage --root examples/triage --model codex/gpt-5.6-luna "..."
 node packages/nest/bin/nest.js run triage --root examples/triage --model pi/openrouter/anthropic/claude-haiku-4.5 "..."
 ```

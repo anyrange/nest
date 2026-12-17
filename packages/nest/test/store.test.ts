@@ -940,6 +940,19 @@ const contract = (name: string, open: Open) =>
       }).pipe(Effect.scoped),
     );
 
+    it.live("keeps one default model, until it is cleared", () =>
+      Effect.gen(function* () {
+        const store = yield* open();
+        assert.isTrue(Option.isNone(yield* store.defaultModel.get));
+        yield* store.transaction((tx) => tx.defaultModel.set({ model: "claude/opus" }));
+        const saved = { model: "codex/gpt", options: { effort: "high" } };
+        yield* store.transaction((tx) => tx.defaultModel.set(saved));
+        assert.deepStrictEqual(Option.getOrThrow(yield* store.defaultModel.get), saved);
+        yield* store.transaction((tx) => tx.defaultModel.clear);
+        assert.isTrue(Option.isNone(yield* store.defaultModel.get));
+      }).pipe(Effect.scoped),
+    );
+
     it.live("keeps schedules, workspace records and cooldowns", () =>
       Effect.gen(function* () {
         const store = yield* open();
@@ -1167,9 +1180,11 @@ describe("the store in a SQLite file two processes share", () => {
       yield* Effect.scoped(
         Effect.flatMap(sqlite(filename)(), (store) => seed(store, "thr_1", "run_1")),
       );
-      // As version 1 left it: no steers, nor executions of schedules.
+      // As version 1 left it: no steers, executions of schedules, nor default model.
       const db = new DatabaseSync(filename);
-      db.exec("DROP TABLE steers; DROP TABLE schedule_executions; PRAGMA user_version = 1");
+      db.exec(
+        "DROP TABLE steers; DROP TABLE schedule_executions; DROP TABLE default_model; PRAGMA user_version = 1",
+      );
       db.close();
       const store = yield* sqlite(filename)();
       yield* store.transaction((tx) => tx.append(T("thr_1"), [asked("str_1", "run_1")]));

@@ -222,6 +222,9 @@ export type ModelOptions = Models.Options;
  * holds it and by what.
  */
 export type CatalogEntry = Catalog.Entry;
+
+/** The saved default model (`nest.defaultModel`), in the shape a dispatch takes a model in. */
+export type DefaultModel = Store.DefaultModel;
 /** What the harness's own tools may do: a level, or it with the network and the shell. */
 export type AccessChoice =
   | "none"
@@ -392,9 +395,10 @@ export interface DispatchOptions<I = unknown> {
    */
   readonly idleTimeout?: number;
   /**
-   * The model to run on, as `harness/model` (`claude/opus`), or a harness's name alone for its
-   * default model; with `options`. Default: the agent's models, else Nest's, else the default
-   * model of the first available harness. Give this or `models`.
+   * The model to run on, as `harness/model` (`claude/claude-opus-5-5`), or a harness's name alone for its
+   * default model; with `options`. Default: the agent's models, else Nest's, else the saved
+   * default (`nest.defaultModel`), else the default model of the first available harness. Give
+   * this or `models`.
    */
   readonly model?: string;
   /** The model's settings, as the catalog lists them for it: `{ effort: "high" }`. */
@@ -544,6 +548,22 @@ export interface Nest {
    * is asked the first time, and again after five minutes or with `refresh`. Never throws.
    */
   catalog(options?: { readonly refresh?: boolean }): Promise<ReadonlyArray<CatalogEntry>>;
+  /**
+   * The model a dispatch runs on when neither it, its agent nor `createNest({ models })` names
+   * one. The store keeps it: with `sqlite(file)` it is there the next time, and in every process
+   * on the file.
+   */
+  readonly defaultModel: {
+    /** The one saved; `undefined` when none is. */
+    get(): Promise<DefaultModel | undefined>;
+    /**
+     * Saves one (`harness/model`, as `catalog()` lists them) and returns it by its id there.
+     * Throws a `NestError` for a harness, model or effort the catalog does not have.
+     */
+    set(model: string, options?: ModelOptions): Promise<DefaultModel>;
+    /** Forgets it. */
+    clear(): Promise<void>;
+  };
   /**
    * The harnesses, changed while Nest runs. A run in progress finishes on the harnesses it
    * started with; one that was replaced or removed stops when the last run and session on it have
@@ -1103,6 +1123,11 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
     },
     planUsage: (harness) => run(service.planUsage(harness)),
     catalog: (catalogOptions = {}) => run(service.catalog(catalogOptions)),
+    defaultModel: {
+      get: async () => Option.getOrUndefined(await run(service.defaultModel.get)),
+      set: (model, modelOptions = {}) => run(service.defaultModel.set(model, modelOptions)),
+      clear: () => run(service.defaultModel.clear),
+    },
     harnesses: {
       names: () => run(service.harnesses.names),
       set: (name, definition) => run(service.harnesses.set(name, definition)),

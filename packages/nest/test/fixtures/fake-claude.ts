@@ -80,11 +80,26 @@ process.stdin.on("data", (chunk: string) => {
         models: [
           {
             value: "default",
+            resolvedModel: "claude-opus-5-5",
             displayName: "Default (recommended)",
             supportsEffort: true,
             supportedEffortLevels: ["low", "medium", "high", "xhigh"],
           },
-          { value: "haiku", displayName: "Haiku", description: "Fastest", supportsEffort: false },
+          {
+            value: "opus",
+            resolvedModel: "claude-opus-5-5",
+            displayName: "Opus 5.5",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh"],
+          },
+          {
+            value: "haiku",
+            resolvedModel: "claude-haiku-5-5",
+            displayName: "Haiku 5.5",
+            description: "Fastest",
+            supportsEffort: false,
+          },
+          { value: "claude-opus-5", resolvedModel: "claude-opus-5", displayName: "Opus 5" },
         ],
       });
     } else if (message.request.subtype === "get_usage") {

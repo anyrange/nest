@@ -13,6 +13,7 @@ import * as Access from "./Access.ts";
 import type { UnknownHarness } from "./Errors.ts";
 import * as Harness from "./Harness.ts";
 import type * as Harnesses from "./Harnesses.ts";
+import * as Models from "./Models.ts";
 
 /** One harness as the catalog has it. */
 export const Entry = Schema.Struct({
@@ -198,32 +199,16 @@ export const make = (harnesses: Harnesses.Harnesses, options: Options = {}) => {
   });
 };
 
-const words = (text: string) =>
-  text
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((word) => word !== "");
-
 /**
- * The model of an entry that `wanted` names: by its id or label, else the one model whose id and
- * label have every word of it (`sonnet` for `claude-sonnet-5`). `undefined` when none is, or
- * when several are.
+ * The model of an entry that `wanted` names: by its id, label or alias, else by their words
+ * (`Models.findNamed`). `undefined` when none is, or when several are.
  */
-export const findModel = (entry: Entry, wanted: string): Harness.ModelInfo | undefined => {
-  const lower = wanted.toLowerCase();
-  const exact = entry.models.find(
-    (model) => model.id.toLowerCase() === lower || model.label.toLowerCase() === lower,
+export const findModel = (entry: Entry, wanted: string): Harness.ModelInfo | undefined =>
+  Models.findNamed(
+    entry.models,
+    (model) => [model.id, model.label, ...(model.aliases ?? [])],
+    wanted,
   );
-  if (exact !== undefined) {
-    return exact;
-  }
-  const want = words(wanted);
-  const covering = entry.models.filter((model) => {
-    const have = new Set([...words(model.id), ...words(model.label)]);
-    return want.every((word) => have.has(word));
-  });
-  return covering.length === 1 ? covering[0] : undefined;
-};
 
 /**
  * Whether the catalog can tell what an entry's harness runs: it answered, and listed its
