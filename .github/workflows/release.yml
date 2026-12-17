@@ -46,5 +46,4 @@ jobs:
           createGithubReleases: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          # Not needed once npm trusts this workflow (trusted publishing); used until then.
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # npm authenticates this workflow by trusted publishing (OIDC): no token.

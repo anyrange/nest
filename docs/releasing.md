@@ -19,7 +19,7 @@ The `Release` GitHub Actions workflow runs on every push to `main` after CI chec
 1. If `.changeset/` contains pending changesets, it opens or updates a `chore: version packages` PR that bumps `packages/nest/package.json` and updates `packages/nest/CHANGELOG.md`.
 2. When that PR is merged, the workflow builds and publishes the new version to npm (with provenance), creates the git tag `@anyrange/nest@<version>`, and creates a GitHub release.
 
-It runs [`changesets/action`](https://github.com/changesets/action). npm authenticates the workflow by [trusted publishing](https://docs.npmjs.com/trusted-publishers) (the package's trusted publisher is `anyrange/nest`, workflow `release.yml`); until that is set up, an `NPM_TOKEN` repository secret with publish rights is used instead. The repository's Actions settings must allow GitHub Actions to create pull requests.
+It runs [`changesets/action`](https://github.com/changesets/action). npm authenticates the workflow by [trusted publishing](https://docs.npmjs.com/trusted-publishers): the package's trusted publisher is `anyrange/nest`, workflow `release.yml`, allowed to publish. No npm token is stored anywhere. npm reviews each new version before it is installable, which takes a few minutes after the workflow finishes. The repository's Actions settings must allow GitHub Actions to create pull requests.
 
 To release manually without the version PR:
 
