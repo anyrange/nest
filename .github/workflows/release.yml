@@ -1,6 +1,9 @@
-name: Release
+# The one workflow: checks every pull request and push to main, and releases from main. npm trusts
+# this file by its name (`release.yml`) to publish the package: renaming it breaks releases.
+name: CI
 
 on:
+  pull_request:
   push:
     branches:
       - main
@@ -9,14 +12,33 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
-  cancel-in-progress: false
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      # vite-plus: format, lint and type-aware lint.
+      - run: pnpm check
+      - run: pnpm test
+
   release:
     name: Release
+    needs: check
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
       contents: write # the version branch, tags and GitHub releases
       pull-requests: write # the "version packages" pull request
@@ -26,13 +48,10 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v7
         with:
-          node-version: "24"
+          node-version: "22"
           cache: pnpm
           registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm check
-      - run: pnpm test
 
       # With changesets on main: opens or updates the "version packages" pull request.
       # Without (that pull request was merged): publishes the versions npm does not have yet,
