@@ -157,7 +157,7 @@ Standard Web Fetch handler for Nest's HTTP API behind the `http` option's token,
 
 Stops active sessions, harness processes, and the worker lease (also supports `await using`); unfinished runs remain in the store for recovery.
 
-Also on `nest`: `threads`, `runs`, `requests`, `workspaces`, `events()`, and `planUsage()`. Use `@anyrange/nest/effect` for Effect 4, or `@anyrange/nest/core` without built-in harnesses.
+Also on `nest`: `threads`, `runs`, `requests`, `workspaces`, `events()`, `planUsage()`, and `auth`, which [signs the harnesses in and out](docs/guide/harnesses.md#signing-in-and-out). Use `@anyrange/nest/effect` for Effect 4, or `@anyrange/nest/core` without built-in harnesses.
 
 ## Project mode
 

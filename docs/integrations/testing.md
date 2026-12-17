@@ -63,7 +63,8 @@ it("checks the pantry and returns a typed result", async () => {
   - `steer` (default `true`): a turn takes `run.steer` while it runs, and `turn.steered()` gives it to the script; `"decline"` declares the capability but declines every steer; `"uncertain"` cannot say whether the turn took it; `false` has none. A steer it does not take is queued as the thread's next message.
   - `attachments` (default `true`): `turn.attachments` has the dispatch's attachments; with `false`, Nest lists them in `turn.prompt` instead.
   - `planUsage` is what `nest.planUsage` answers for it, `unsupported` without it.
-  - `discovery` is what it tells the catalog: installed, signed in, its models with their efforts, its default model. Without it the script is taken as there, with no models listed, and takes any model as given.
+  - `discovery` is what it tells the catalog: installed, signed in, its models with their efforts, its default model. Without it the script is taken as there, with no models listed, and takes any model as given. A function is called each time it is asked, for a harness whose sign-in changes.
+  - `auth` is how `nest.auth` signs it in and out: `{ methods?, signIn?, signOut? }`. `signIn(flow)` shows or asks with `flow.show(...)` and `await flow.ask(...)`, and fails with what it throws; `signOut: false` cannot. With `{}` it has one method, `account`, and is signed in at once. Without it Nest cannot sign it in.
   - `access` says whether, and by what, it holds each access (`(settings) => ({ held, by, note? })`); by default it holds every one by its tool list.
 - Inspect recorded calls via `harness.opened` (each session's `SessionOptions`, with its tool set), `harness.prompts` and `harness.steers`.
 - Return a string (final message) or `{ text, output }` to complete the turn.

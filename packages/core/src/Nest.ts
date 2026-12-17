@@ -16,6 +16,7 @@ import type * as Stream from "effect/Stream";
 
 import * as Agent from "./Agent.ts";
 import * as Agents from "./Agents.ts";
+import type * as Auth from "./Auth.ts";
 import * as Catalog from "./Catalog.ts";
 import * as Commands from "./Commands.ts";
 import { InvalidOptions, UnknownRun } from "./Errors.ts";
@@ -38,6 +39,7 @@ import { accessOf } from "./Policy.ts";
 import * as Queries from "./Queries.ts";
 import type { Runtime, Services } from "./Runtime.ts";
 import * as Schedules from "./Schedules.ts";
+import * as SignIns from "./SignIns.ts";
 import * as Storage from "./Storage.ts";
 import * as Store from "./Store.ts";
 import * as ToolHost from "./ToolHost.ts";
@@ -442,6 +444,44 @@ export class Nest extends Context.Service<
         options?: { readonly force?: boolean },
       ) => Effect.Effect<void, Workspace.WorkspaceError | Store.StoreError>;
     };
+    /**
+     * Signing the harnesses in and out, each by its name and by its own program, which keeps the
+     * credentials: Nest passes a code or a key on, and stores and logs none. One sign-in at a
+     * time for each harness, by any client of this process. When it has ended, and after a
+     * sign-out, the harness is started anew for the next run, and the catalog asks it again; a
+     * run in progress finishes as it was signed in.
+     */
+    readonly auth: {
+      /**
+       * Where its sign-in is, its methods, and whether it can be signed out. `methods` is empty
+       * where Nest cannot sign it in. The catalog says whether it is signed in.
+       */
+      readonly state: (harness: string) => Effect.Effect<Auth.State, UnknownHarness>;
+      /** The state now, then each new one. It ends when the harness is removed. */
+      readonly watch: (harness: string) => Stream.Stream<Auth.State, UnknownHarness>;
+      /**
+       * Starts a sign-in, by `method` (default: the first), and gives its state at once. For a
+       * person whose browser is on this machine, `browser: "local"` needs no code to be pasted.
+       */
+      readonly signIn: (
+        harness: string,
+        options?: Auth.SignInOptions,
+      ) => Effect.Effect<Auth.State, UnknownHarness | Auth.AuthError>;
+      /** Answers what the sign-in asks (`interaction`). */
+      readonly respond: (
+        harness: string,
+        answer: Auth.Answer,
+      ) => Effect.Effect<Auth.State, UnknownHarness | Auth.AuthError>;
+      /** Stops the sign-in under way, if there is one; with `flow`, only that one. */
+      readonly cancel: (
+        harness: string,
+        options?: { readonly flow?: string | undefined },
+      ) => Effect.Effect<Auth.State, UnknownHarness>;
+      /** Signs it out, on this machine, for every program that shares its sign-in. */
+      readonly signOut: (
+        harness: string,
+      ) => Effect.Effect<Auth.State, UnknownHarness | Auth.AuthError>;
+    };
     /** The usage of the plan a harness is signed in with, by its name. */
     readonly planUsage: (harness: string) => Effect.Effect<Harness.PlanUsage, UnknownHarness>;
   }
@@ -595,6 +635,10 @@ const make = Effect.fnUntraced(function* (
   const rt: Runtime = { ...base, local };
   made = rt;
   yield* worker.start;
+  // A harness started anew: the idle sessions on the one before close, so that it can stop.
+  const signIns = yield* SignIns.make(harnesses, { onRenewed: local.closeRetired });
+  // After a change of the harnesses: what is left on the one that went ends with it.
+  const closeRetired = Effect.andThen(signIns.closeRetired, local.closeRetired);
   const handle = (found: Store.Run) => handleOf(rt, found);
   const dispatchWith = (
     first: Agent.Any | string | Commands.DispatchOptions,
@@ -618,11 +662,19 @@ const make = Effect.fnUntraced(function* (
     },
     harnesses: {
       names: Effect.sync(harnesses.names),
-      // The idle sessions on the one that went close with it, so that it can stop.
+      // The idle sessions and the sign-in on the one that went end with it, so that it can stop.
       set: (name, definition) =>
-        Effect.uninterruptible(Effect.andThen(harnesses.set(name, definition), local.closeRetired)),
+        Effect.uninterruptible(Effect.andThen(harnesses.set(name, definition), closeRetired)),
       remove: (name) =>
-        Effect.uninterruptible(Effect.andThen(harnesses.remove(name), local.closeRetired)),
+        Effect.uninterruptible(Effect.andThen(harnesses.remove(name), closeRetired)),
+    },
+    auth: {
+      state: signIns.state,
+      watch: signIns.watch,
+      signIn: signIns.signIn,
+      respond: signIns.respond,
+      cancel: signIns.cancel,
+      signOut: signIns.signOut,
     },
     role: Effect.sync(() => (local.isWorker() ? "worker" : "client")),
     dispatch: dispatchWith as Nest["Service"]["dispatch"],

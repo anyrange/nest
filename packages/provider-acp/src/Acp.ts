@@ -44,9 +44,12 @@ import type {
 import * as Access from "@nest/core/Access";
 import { debugTopics } from "@nest/core/JsonLines";
 import * as Models from "@nest/core/Models";
+import * as AcpAuth from "./AcpAuth.ts";
 import * as Claude from "./Claude.ts";
+import * as ClaudeAuth from "./ClaudeAuth.ts";
 import * as ClaudeUsage from "./ClaudeUsage.ts";
 import * as Codex from "./Codex.ts";
+import * as CodexAuth from "./CodexAuth.ts";
 import * as CodexUsage from "./CodexUsage.ts";
 import * as JsonRpc from "./JsonRpc.ts";
 import { effortLabel, findable, onPath } from "./Paths.ts";
@@ -1490,6 +1493,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     open,
     ...(preset.access === undefined ? {} : { access: preset.access }),
     discover,
+    auth: AcpAuth.make({ ...options, label }, spawner),
   } satisfies Harness;
 });
 
@@ -1569,9 +1573,9 @@ const preset = (
  * the machine's own `claude` (by `CLAUDE_CODE_EXECUTABLE`) when there is one, rather than the
  * copy bundled with the Claude Agent SDK. Below `full` access a session has the level's tools,
  * runs its shell in Claude Code's sandbox where it can start, and reads no settings file
- * (`Claude.sessionMeta`, by the table `Claude.table`). Its `discover` and `planUsage` ask that
- * `claude` (`Claude.discover`, `ClaudeUsage.probe`); with none, it is not installed; with a
- * `command` of its own, `discover` asks the adapter.
+ * (`Claude.sessionMeta`, by the table `Claude.table`). Its `discover`, `auth` and `planUsage` ask
+ * that `claude` (`Claude.discover`, `ClaudeAuth`, `ClaudeUsage.probe`); with none, it is not
+ * installed; with a `command` of its own, `discover` and `auth` ask the adapter.
  */
 export const claude = (options: Partial<AcpOptions> = {}): Definition =>
   define(
@@ -1621,6 +1625,12 @@ export const claude = (options: Partial<AcpOptions> = {}): Definition =>
                       : Claude.discover({ command: executable, env: options.env }).pipe(
                           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                         ),
+                  auth: ClaudeAuth.make(
+                    executable === undefined
+                      ? undefined
+                      : { command: executable, env: options.env },
+                    spawner,
+                  ),
                 }),
           })),
         ),
@@ -1632,9 +1642,9 @@ export const claude = (options: Partial<AcpOptions> = {}): Definition =>
  * Codex through its ACP adapter, signed in as `codex` is on this machine (`~/.codex/auth.json`),
  * or with `CODEX_API_KEY`. The adapter runs the machine's own `codex` (by `CODEX_PATH`) when
  * there is one, rather than the copy bundled with it. A session runs in the mode its access maps
- * to (`Codex.modeFor`, by the table `Codex.table`). Its `discover` and `planUsage` ask that
- * `codex` (`Codex.discover`, `CodexUsage.probe`); with none, it is not installed; with a
- * `command` of its own, `discover` asks the adapter.
+ * to (`Codex.modeFor`, by the table `Codex.table`). Its `discover`, `auth` and `planUsage` ask
+ * that `codex` (`Codex.discover`, `CodexAuth`, `CodexUsage.probe`); with none, it is not installed;
+ * with a `command` of its own, `discover` and `auth` ask the adapter.
  */
 export const codex = (options: Partial<AcpOptions> = {}): Definition =>
   define(
@@ -1677,6 +1687,12 @@ export const codex = (options: Partial<AcpOptions> = {}): Definition =>
                       : Codex.discover({ command: executable, env: options.env }).pipe(
                           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                         ),
+                  auth: CodexAuth.make(
+                    executable === undefined
+                      ? undefined
+                      : { command: executable, env: options.env },
+                    spawner,
+                  ),
                 }),
           })),
         ),

@@ -87,6 +87,7 @@ the package manager.
 | `Workspace.ts`                                        | Workspaces: choices, worktrees and their mirrors, `exec` on the host                                            |
 | `Store.ts`, `Events.ts`, `Projection.ts`              | The store's contract, the events, and the fold from events to threads, runs, requests and steers                |
 | `storage/memory.ts`, `storage/sqlite.ts`              | The two stores                                                                                                  |
+| `Auth.ts`, `SignIns.ts`                               | The sign-in contract (`Harness.auth`) and its schemas; the sign-ins under way, one for each harness             |
 | `Harness.ts`, `Harnesses.ts`                          | The harness contract; Nest's harnesses by name, each built on first use, changed live                           |
 | `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts` | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds       |
 | `Agent.ts`, `Tool.ts`, `ToolHost.ts`, `Skills.ts`     | Agents, tools, serving tools to a session, skills                                                               |
@@ -210,6 +211,12 @@ holder. A thread's idle session is no use of its harness: a change closes it, an
 closes the session it leaves on a retired slot. A run reuses a thread's session only on the same
 slot, and resumes an earlier one only where the slot may own it (`Slot.owns`): one that took over a
 name in this process resumes the sessions it opened itself, and is handed the thread for any other. The catalog keeps its answers by slot, so they go with it.
+
+A sign-in (`SignIns.ts`) holds its slot as a run does, and is stopped when the slot is retired. Once
+it may have changed anything (`Flow.changing`), its end renews the slot (`Harnesses.renew`): the same
+definition, built anew. An adapter may keep in memory the sign-in it started with (Codex's does), so
+the next run needs a new process, and the catalog a new answer. A renewed slot shares the sessions
+of the one before, as it is the same harness.
 
 ## Toolkits
 
@@ -345,6 +352,16 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
   it cannot be an event. A client's catalog and checks are of its own harnesses, the runs run on the
   worker's, and one the worker lacks is a skipped model (`unknown_harness`), not a defect. A host
   with several processes changes each.
+- **A sign-in's state is not in the store.** The program it is the state of ends with its process, so
+  a stored one would outlive what it describes; and it has a page and a code that sign someone in,
+  which have no place in a transcript's database.
+- **Nest never shows what a program said of a sign-in.** Its output may repeat the code or the key,
+  so an `AuthError` has Nest's own words, no `cause`, and no word of the program.
+- **Signing in is not on Nest's routes, MCP server or CLI.** Every client that holds the token could
+  change the account the runs are on: a host that wants it says who may.
+- **A pasted code beats a callback by default.** Nest's server and the person's browser are often on
+  two machines, where a page that answers to `localhost` cannot finish; `browser: "local"` asks for
+  it.
 - **The default agent has a stable name**, `default`, recorded on its threads like any other.
 
 ## Honest limits
@@ -364,6 +381,10 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
   a reader that starts late misses deltas (the stored message is whole).
 - **A catalog question is not cut short by a change.** One that waits on a harness replaced
   meanwhile waits for its answer (or `timeout`), then asks the new one.
+- **A sign-in that needs a terminal is not offered**: Nest has no PTY. That is Pi's, and an ACP
+  agent's `terminal` methods.
+- **An ACP agent must keep its sign-in on disk**: it is signed in in a process of its own, and its
+  sessions run in another.
 - **One worker per store.** There is no work sharing between processes.
 - **A client's schedule is seen on the worker's next pass.** A schedule made in the worker's own
   process wakes it at once; one made by a client is fired within the worker's interval (a third of

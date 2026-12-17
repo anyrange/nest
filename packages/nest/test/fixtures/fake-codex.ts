@@ -4,7 +4,12 @@
 // FAKE_CODEX_LOG, when set, gets its arguments and every method it is sent, as JSON lines. For
 // discovery it prints a version for `--version`, lists two models over two pages, pins a third in
 // its config, and is signed in unless FAKE_CODEX_ACCOUNT is `none`.
-import { appendFileSync } from "node:fs";
+// `account/login/start` signs in: an API key `sk-good` at once, another is refused with the key in
+// the error; a browser or a device code as FAKE_CODEX_LOGIN says: `ok` (the default) finishes by
+// itself soon after, after the end of another login; `wait` never does; `fail` ends without an
+// account; `disabled` refuses to start. FAKE_CODEX_STATE, a file, then holds whether it is signed in,
+// for `account/read` and `account/logout`.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const mode = process.env["FAKE_CODEX_USAGE"] ?? "ok";
@@ -64,8 +69,69 @@ const SNAPSHOT = {
   planType: "free",
 };
 
+const state = process.env["FAKE_CODEX_STATE"];
+const signedIn = () =>
+  state === undefined
+    ? process.env["FAKE_CODEX_ACCOUNT"] !== "none"
+    : existsSync(state) && readFileSync(state, "utf8") === "in";
+const sign = (way: "in" | "out") => {
+  if (state !== undefined) {
+    writeFileSync(state, way);
+  }
+};
+const completed = (loginId: string | null, error: string | null) =>
+  write({
+    method: "account/login/completed",
+    params: { loginId, success: error === null, error },
+  });
+
+/** Answers `account/login/start`. */
+const login = (id: number, params: { type: string; apiKey?: string }) => {
+  if (params.type === "apiKey") {
+    if (params.apiKey !== "sk-good") {
+      write({ id, error: { code: -32_600, message: `bad key ${params.apiKey}` } });
+      return;
+    }
+    sign("in");
+    write({ id, result: { type: "apiKey" } });
+    completed(null, null);
+    return;
+  }
+  const how = process.env["FAKE_CODEX_LOGIN"] ?? "ok";
+  if (how === "disabled") {
+    const message = "Device code login is not enabled for this Codex server.";
+    write({ id, error: { code: -32_603, message } });
+    return;
+  }
+  write({
+    id,
+    result:
+      params.type === "chatgpt"
+        ? { type: "chatgpt", loginId: "login-1", authUrl: "https://auth.openai.com/authorize?s=1" }
+        : {
+            type: "chatgptDeviceCode",
+            loginId: "login-1",
+            verificationUrl: "https://auth.openai.com/codex/device",
+            userCode: "ABCD-1234",
+          },
+  });
+  if (how !== "wait") {
+    setTimeout(() => {
+      completed("login-0", "an older one");
+      if (how === "ok") {
+        sign("in");
+      }
+      completed("login-1", how === "ok" ? null : "secret-of-the-program");
+    }, 300);
+  }
+};
+
 for await (const line of createInterface({ input: process.stdin })) {
-  const message = JSON.parse(line) as { id?: number; method: string };
+  const message = JSON.parse(line) as {
+    id?: number;
+    method: string;
+    params?: { type: string; apiKey?: string };
+  };
   note({ method: message.method });
   if (message.id === undefined) {
     continue;
@@ -83,14 +149,20 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (message.method === "account/read") {
     write({
       id: message.id,
-      result:
-        process.env["FAKE_CODEX_ACCOUNT"] === "none"
-          ? { account: null, requiresOpenaiAuth: true }
-          : {
-              account: { type: "chatgpt", email: "someone@example.com" },
-              requiresOpenaiAuth: true,
-            },
+      result: signedIn()
+        ? {
+            account: { type: "chatgpt", email: "someone@example.com" },
+            requiresOpenaiAuth: true,
+          }
+        : { account: null, requiresOpenaiAuth: true },
     });
+  } else if (message.method === "account/login/start") {
+    login(message.id, message.params ?? { type: "" });
+  } else if (message.method === "account/login/cancel") {
+    write({ id: message.id, result: { status: "canceled" } });
+  } else if (message.method === "account/logout") {
+    sign("out");
+    write({ id: message.id, result: {} });
   } else if (message.method === "account/rateLimits/read") {
     if (mode === "exit") {
       process.exit(1);

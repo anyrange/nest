@@ -44,6 +44,7 @@ await nest.harnesses.names(); // ["claude", "codex", "pi"]
 - **A session belongs to the harness that opened it.** One that takes over a name (a replacement, or a `set` after a `remove`) never resumes the sessions of the one before: another command or account may not have them. After a restart Nest cannot tell whether a name still means the same harness: it asks the one it was given to resume, and where that has no such session the thread starts a new one, told the whole thread.
 - **The old one stops when its last user lets go**: the last run on it, catalog question or plan-usage reading. A thread's idle session does not keep it: it is closed. `set` and `remove` wait for it to stop when nothing uses it, and otherwise return at once.
 - **A run that names a harness that is gone** (it was queued, paused, waiting for its children, or left by a worker that stopped) skips that model with an `attempt.skipped` of kind `unknown_harness` and tries the next; with none left it fails as `models_exhausted` (`ModelsExhausted`), each attempt saying why. A paused run finds out at its reset. A new dispatch that names one is refused at once (`InvalidDispatch`, `unknown_harness`), one whose list comes from its agent or from Nest's `models` too: those lists do not change with the harnesses. A schedule's is tried again, as the harness may be back.
+- **A sign-in under way** on the one that went is stopped ([signing in](#signing-in-and-out)).
 - **The catalog and `planUsage`** are the new harness's from then on: a replaced one is discovered again when it is next asked for, the others' answers are kept, and a removed one is no longer listed.
 - **Cooldowns stay**: they are the store's, by model ref (`claude-work/opus`), so a replacement under the same name is skipped until the limit the old one hit resets.
 
@@ -237,6 +238,63 @@ It is on every surface:
 
 A dispatch checks its models against it: a harness Nest lacks, or a model the catalog lists its harness's models without, fails at dispatch with what there is; where the catalog lists no models for a harness, the model is passed through.
 
+## Signing in and out
+
+`nest.auth` signs a harness in and out from your product, also when the person's browser is on another machine than Nest. The harness's own program does it and keeps the credentials: Nest passes a pasted code or a key on once, and never stores, logs or reports one. Whether a harness _is_ signed in is the catalog's `auth`; `nest.auth` has where a sign-in is.
+
+```ts
+await nest.auth.signIn("claude"); // returns at once, as `starting`
+for await (const state of nest.auth.watch("claude")) {
+  show(state); // state.interaction says what the person is to do
+  if (["succeeded", "failed", "cancelled"].includes(state.phase)) break;
+}
+
+// From the form the interaction was shown in:
+await nest.auth.respond("claude", {
+  flow: state.flow,
+  interaction: state.interaction.id,
+  response: { type: "code", code: pasted },
+});
+```
+
+| Method                                   | What it does                                                                                               |
+| ---------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `state(harness)`                         | The state now: `phase`, `methods` (none where Nest cannot sign it in), `canSignOut`, and the sign-in's own |
+| `watch(harness, { signal? })`            | The state now, then each new one, until the harness is removed                                             |
+| `signIn(harness, { method?, browser? })` | Starts one, by the first method unless you name one. Asked again while it is under way, it is the same one |
+| `respond(harness, answer)`               | Answers the interaction. One it does not take is `AuthError` `invalid_response`, and can be given again    |
+| `cancel(harness, { flow? })`             | Stops it, and the harness's program, and waits until it has                                                |
+| `signOut(harness)`                       | Signs out, for every program on the machine that shares the sign-in                                        |
+
+`state.interaction`, while the phase is `waiting`, is one of:
+
+| `type`        | Show                                                      | Answer (`response`)                                                                                                                                                                  |
+| ------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `browser`     | A link to `url`                                           | With `acceptsCode`, the code the page ends with: `{ type: "code", code }`. With `requiresConsent`, leave to open it: `{ type: "browser", action: "accept" \| "decline" }`. Else none |
+| `deviceCode`  | A link to `url`, and `userCode` to type there             | None                                                                                                                                                                                 |
+| `credentials` | An input for each of `fields` (`{ name, label, secret }`) | `{ type: "credentials", values: { [name]: value } }`                                                                                                                                 |
+
+What each harness offers:
+
+| Harness    | Methods                                                   | With `browser: "remote"` (default)     | With `browser: "local"`       |
+| ---------- | --------------------------------------------------------- | -------------------------------------- | ----------------------------- |
+| `claude()` | `claudeai`, `console`, `sso` (`claude auth login`)        | A page that ends with a code to paste  | A page alone (not on Windows) |
+| `codex()`  | `chatgpt`, `apiKey` (the app-server's `account/login`)    | `chatgpt`: a device code               | `chatgpt`: a page alone       |
+| `acp()`    | Those its `initialize` lists that need no terminal        | The page it asks to open, with consent | The same                      |
+| `pi()`     | None: sign in with `pi` on the machine, or a key in `env` |                                        |                               |
+
+- **`browser: "local"`** is for a browser on the machine Nest runs on: the page answers to a port of `localhost`, so there is nothing to paste.
+- **A device code** must be allowed in ChatGPT's security settings; where it is not, the sign-in fails and says so.
+- **`claude()` and `codex()` with a `command` of their own** are signed in as `acp()` is, by what that command offers.
+- **When a sign-in has ended**, however it did, and after a sign-out, the harness is started anew for the next run, the catalog asks it again, and idle sessions close. A run in progress finishes as it was signed in; threads go on with their sessions.
+- **One at a time for each harness**; another is `AuthError` `in_progress`. One not finished in 10 minutes fails. `harnesses.set` and `remove` stop the replaced harness's, and closing Nest stops them all.
+- **`AuthError`** has a `reason` (`unsupported`, `not_installed`, `unknown_method`, `in_progress`, `not_waiting`, `invalid_response`, `failed`) and a message fit for the person. A sign-in that fails once started is not thrown: its state is `failed`, with the `message`.
+- **This process's alone**, as `nest.harnesses` is: call it in the process the runs run in. A sign-in under way ends with it.
+
+Two harnesses whose programs share one sign-in (two `claude()` with the same `CLAUDE_CONFIG_DIR`) are signed in and out together, but only the one you named is started anew: `set` the other again, or `catalog({ refresh: true })`. A cooldown from the account before stays until its limit resets.
+
+**Who may call it.** The state has the page and the code of a sign-in under way, and whoever finishes it chooses the account your runs are billed to. Nest's own HTTP routes, MCP server and CLI have none of this: give it [routes of your own](../integrations/http.md#signing-harnesses-in), behind your own check of who is asking. `@anyrange/nest/schemas` has `AuthState` and `AuthAnswer` to read them with, in a browser too.
+
 ## Writing a custom harness
 
 Use `Harness.define(build)` from `@anyrange/nest/effect` to create a custom harness value usable in both `@anyrange/nest` and `@anyrange/nest/effect`:
@@ -265,6 +323,12 @@ interface Harness {
   };
   /** What it is without a model turn; never fails (`unavailable` says why). */
   readonly discover?: Effect<Discovery>;
+  /** How it is signed in and out (`nest.auth`); without it, outside Nest. */
+  readonly auth?: {
+    readonly describe: Effect<{ methods: ReadonlyArray<Method>; canSignOut: boolean }, AuthError>;
+    readonly signIn: (method: string, flow: Flow) => Effect<void, AuthError, Scope>;
+    readonly signOut: Effect<void, AuthError>;
+  };
 }
 
 interface Session {

@@ -376,18 +376,38 @@ const failed = (message: string, installed: boolean, version?: string): Discover
   source: "none",
 });
 
+/** The `claude` to ask. */
+export interface Program {
+  readonly command: string;
+  /** Put before Nest's arguments. */
+  readonly args?: ReadonlyArray<string> | undefined;
+  /** Added to Nest's own environment. */
+  readonly env?: Readonly<Record<string, string>> | undefined;
+}
+
+/**
+ * Whether `claude auth status --json` says it is signed in; `undefined` when it does not say. It
+ * exits with 1 when it is not.
+ */
+export const signedIn = (
+  program: Program,
+): Effect.Effect<boolean | undefined, never, ChildProcessSpawner.ChildProcessSpawner> =>
+  JsonLines.output({
+    command: program.command,
+    args: [...(program.args ?? []), "auth", "status", "--json"],
+    env: program.env,
+    anyExit: true,
+  }).pipe(Effect.map((text) => Option.getOrUndefined(decodeAuthStatus(text))?.loggedIn));
+
 /**
  * Asks the machine's `claude` what it is, without a model turn: it starts with nothing it would
  * load or keep (`ClaudeUsage.PROBE_ARGS`), answers `initialize` with its version, its models
  * (`modelsOf`) and its account, and stops. Where the account shows no credential,
- * `claude auth status --json` says whether it is signed in.
+ * `claude auth status --json` says whether it is signed in (`signedIn`).
  */
-export const discover = (options: {
-  readonly command: string;
-  /** Put before Nest's arguments. */
-  readonly args?: ReadonlyArray<string> | undefined;
-  readonly env?: Readonly<Record<string, string>> | undefined;
-}): Effect.Effect<Discovery, never, ChildProcessSpawner.ChildProcessSpawner> =>
+export const discover = (
+  options: Program,
+): Effect.Effect<Discovery, never, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
     const answer = yield* ClaudeUsage.control(options, (ask) =>
       ask({ subtype: "initialize" }),
@@ -402,17 +422,13 @@ export const discover = (options: {
     const { claude_code_version: version, models = [], account } = initialized.value;
     const auth = signedInBy(account)
       ? "signed_in"
-      : yield* JsonLines.output({
-          command: options.command,
-          args: [...(options.args ?? []), "auth", "status", "--json"],
-          env: options.env,
-        }).pipe(
-          Effect.map((text) =>
-            Option.match(decodeAuthStatus(text), {
-              onNone: () => "unknown" as const,
-              onSome: (status) =>
-                status.loggedIn ? ("signed_in" as const) : ("signed_out" as const),
-            }),
+      : yield* signedIn(options).pipe(
+          Effect.map((loggedIn) =>
+            loggedIn === undefined
+              ? ("unknown" as const)
+              : loggedIn
+                ? ("signed_in" as const)
+                : ("signed_out" as const),
           ),
         );
     return {

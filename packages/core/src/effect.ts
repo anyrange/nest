@@ -4,6 +4,7 @@
 // the same values the plain API (`nest`) takes.
 export * as Access from "./Access.ts";
 export * as Agent from "./Agent.ts";
+export * as Auth from "./Auth.ts";
 export * as Catalog from "./Catalog.ts";
 export * as Events from "./Events.ts";
 export * as Harness from "./Harness.ts";

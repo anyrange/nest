@@ -4,8 +4,6 @@
 // started, so no model turn runs; it starts in a temporary directory. Codex answers from its own
 // sign-in, in its own process: Nest never reads a credential, and keeps nothing Codex says
 // besides the usage (not its account's id, nor its stderr).
-import { tmpdir } from "node:os";
-
 import * as Clock from "effect/Clock";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -17,6 +15,7 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { noPlanUsage } from "@nest/core/Harness";
 import type { PlanUsage, UsageWindow } from "@nest/core/Harness";
 
+import * as Codex from "./Codex.ts";
 import * as JsonRpc from "./JsonRpc.ts";
 
 // --- what Nest reads of Codex's answer ---------------------------------------------------------
@@ -171,23 +170,7 @@ export const probe = (
     );
   }
   return Effect.gen(function* () {
-    const peer = yield* JsonRpc.connect({
-      label: "Codex",
-      command,
-      args: [...(options.args ?? []), ...PROBE_ARGS],
-      env: options.env ?? {},
-      cwd: tmpdir(),
-      onRequest: (method) =>
-        Effect.fail(
-          new JsonRpc.RpcError({
-            code: JsonRpc.METHOD_NOT_FOUND,
-            text: `${method} is not offered`,
-          }),
-        ),
-      onNotification: () => Effect.void,
-    });
-    yield* peer.request("initialize", { clientInfo: { name: "nest", version: "0" } });
-    yield* peer.notify("initialized", undefined);
+    const peer = yield* Codex.appServer({ command, args: options.args, env: options.env });
     const answer = yield* peer.request("account/rateLimits/read", null);
     const now = yield* Clock.currentTimeMillis;
     return planUsageOf(answer, new Date(now).toISOString());

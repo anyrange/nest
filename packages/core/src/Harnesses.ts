@@ -6,7 +6,8 @@
 // They may change while Nest runs: one is added, replaced or removed (`set`, `remove`). Whatever
 // uses a harness holds it for a scope (`use`): a run for as long as it runs, a session until it
 // closes, the catalog while it asks. One that was replaced or removed is given to no one new, and
-// stops when the last to hold it lets go.
+// stops when the last to hold it lets go. One whose sign-in changed is replaced by itself, built
+// anew (`renew`): its processes may hold the old sign-in.
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
@@ -65,6 +66,12 @@ export interface Harnesses {
   ) => Effect.Effect<void, InvalidOptions>;
   /** Removes the harness of that name. Waits for it to stop when no one holds it. */
   readonly remove: (name: string) => Effect.Effect<void, UnknownHarness>;
+  /**
+   * Replaces a harness by the same definition, built anew, in its place: the sessions of the one
+   * before are its own too (`Slot.owns`). Gives the one there now; `undefined`, and does nothing,
+   * when `slot` was itself replaced or removed.
+   */
+  readonly renew: (slot: Slot) => Effect.Effect<Slot | undefined>;
 }
 
 // The definitions the host did not give: `nest`'s built-in ones, which come after its own.
@@ -109,6 +116,10 @@ export const make = Effect.fnUntraced(function* (
   const services = yield* Effect.context<Harness.Services>();
 
   interface Entry extends Slot {
+    readonly name: string;
+    readonly definition: Harness.Definition;
+    /** The last session opened for each thread, when another had the name before. */
+    readonly sessions: Map<string, string> | undefined;
     /** Takes it out of use: it stops now when no one holds it, else with the last who does. */
     readonly retire: Effect.Effect<void>;
   }
@@ -121,10 +132,19 @@ export const make = Effect.fnUntraced(function* (
   const current = (name: string) => own.get(name) ?? builtin.get(name);
   const unknown = (name: string) => new UnknownHarness({ harness: name, known: names() });
 
-  const slotOf = Effect.fnUntraced(function* (name: string, definition: Harness.Definition) {
+  const slotOf = Effect.fnUntraced(function* (
+    name: string,
+    definition: Harness.Definition,
+    /** The one it goes on from: the same harness, whose sessions it may go on with. */
+    before?: Entry,
+  ) {
     const slotScope = yield* Scope.fork(scope);
-    // The last session it opened for each thread, when another had its name before.
-    const sessions = named.has(name) ? new Map<string, string>() : undefined;
+    const sessions =
+      before !== undefined
+        ? before.sessions
+        : named.has(name)
+          ? new Map<string, string>()
+          : undefined;
     named.add(name);
     const built = yield* Effect.cached(
       // Its own scope inside: `services` holds the caller's scope too.
@@ -146,6 +166,9 @@ export const make = Effect.fnUntraced(function* (
         }),
     );
     const entry: Entry = {
+      name,
+      definition,
+      sessions,
       retired: () => retired,
       opened: (thread, session) => {
         sessions?.set(thread, session);
@@ -195,6 +218,22 @@ export const make = Effect.fnUntraced(function* (
         builtin.delete(name);
         return removed.retire;
       }).pipe(Effect.uninterruptible),
+    renew: Effect.fnUntraced(function* (slot: Slot) {
+      const before = [...own.values(), ...builtin.values()].find((entry) => entry === slot);
+      if (before === undefined) {
+        return undefined;
+      }
+      const entry = yield* slotOf(before.name, before.definition, before);
+      const all = own.get(before.name) === before ? own : builtin;
+      // Replaced or removed as the new one was made: that one is there to stay.
+      if (all.get(before.name) !== before) {
+        yield* entry.retire;
+        return undefined;
+      }
+      all.set(before.name, entry);
+      yield* before.retire;
+      return entry;
+    }, Effect.uninterruptible),
   };
   return harnesses;
 });

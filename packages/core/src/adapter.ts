@@ -20,6 +20,7 @@ import * as Redacted from "effect/Redacted";
 
 import type * as Agent from "./Agent.ts";
 import { isAgent } from "./Agent.ts";
+import type * as Auth from "./Auth.ts";
 import type * as Catalog from "./Catalog.ts";
 import * as Errors from "./Errors.ts";
 import type * as Events from "./Events.ts";
@@ -222,6 +223,28 @@ export type ModelOptions = Models.Options;
  * holds it and by what.
  */
 export type CatalogEntry = Catalog.Entry;
+
+/** A harness's sign-in as `nest.auth` gives it: its phase, its methods, what is asked now. */
+export type AuthState = Auth.State;
+/** A way to sign a harness in. */
+export type AuthMethod = Auth.Method;
+/** What the person signing in is to do: open a page, type a code there, or type in a key. */
+export type AuthInteraction = Auth.Interaction;
+/** An answer to an interaction: leave to open the page, the code it showed, or the values. */
+export type AuthResponse = Auth.Response;
+/** An answer with the `flow` and the `interaction` it is for. */
+export type AuthAnswer = Auth.Answer;
+
+/** What `nest.auth.signIn` takes. */
+export interface SignInOptions {
+  /** A method by its id, of the state's `methods`. Default: the first. */
+  readonly method?: string;
+  /**
+   * Where the browser of the person signing in is: `remote` (the default) works from any machine,
+   * with a code; `local`, on the machine Nest runs on, needs none.
+   */
+  readonly browser?: "remote" | "local";
+}
 
 /** The saved default model (`nest.defaultModel`), in the shape a dispatch takes a model in. */
 export type DefaultModel = Store.DefaultModel;
@@ -584,6 +607,40 @@ export interface Nest {
      * of kind `unknown_harness`). Throws `UnknownHarness` for a name Nest does not have.
      */
     remove(name: string): Promise<void>;
+  };
+  /**
+   * Signing the harnesses in and out, by name. The harness's own program does it and keeps the
+   * credentials: Nest passes a code or a key on, and stores and logs none. One sign-in at a time
+   * for each harness. Once it has ended, and after a sign-out, the next run starts the harness
+   * anew and the catalog asks it again; a run in progress finishes as it was signed in. This
+   * process's alone, as `harnesses` is.
+   *
+   * Each throws `UnknownHarness` for a name Nest does not have, and `AuthError`, whose `reason`
+   * says why and whose message is fit for the person, where it cannot be done.
+   */
+  readonly auth: {
+    /**
+     * Where its sign-in is, its methods (none where Nest cannot sign it in), and whether it can be
+     * signed out. `catalog()` says whether it is signed in. It has the page and code of a sign-in
+     * under way: show it only to who may sign the harness in.
+     */
+    state(harness: string): Promise<AuthState>;
+    /** The state now, then each new one, until the harness is removed or `signal` stops it. */
+    watch(
+      harness: string,
+      options?: { readonly signal?: AbortSignal },
+    ): AsyncIterableIterator<AuthState>;
+    /**
+     * Starts a sign-in and gives its state at once (`starting`): `watch` or `state` says what the
+     * person is to do, and how it ended. It is given up after 10 minutes.
+     */
+    signIn(harness: string, options?: SignInOptions): Promise<AuthState>;
+    /** Answers what the sign-in asks (`state.interaction`). */
+    respond(harness: string, answer: AuthAnswer): Promise<AuthState>;
+    /** Stops the sign-in under way, if there is one; with `flow`, only that one. */
+    cancel(harness: string, options?: { readonly flow?: string }): Promise<AuthState>;
+    /** Signs it out on this machine, for every program that shares its sign-in. */
+    signOut(harness: string): Promise<AuthState>;
   };
   /** A run by its id, whichever process dispatched it; `undefined` when there is none. */
   run(id: string): Promise<Run | undefined>;
@@ -1132,6 +1189,15 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
       names: () => run(service.harnesses.names),
       set: (name, definition) => run(service.harnesses.set(name, definition)),
       remove: (name) => run(service.harnesses.remove(name)),
+    },
+    auth: {
+      state: (harness) => run(service.auth.state(harness)),
+      watch: (harness, watchOptions = {}) =>
+        iterate(nest, service.auth.watch(harness), watchOptions.signal),
+      signIn: (harness, signInOptions = {}) => run(service.auth.signIn(harness, signInOptions)),
+      respond: (harness, answer) => run(service.auth.respond(harness, answer)),
+      cancel: (harness, cancelOptions = {}) => run(service.auth.cancel(harness, cancelOptions)),
+      signOut: (harness) => run(service.auth.signOut(harness)),
     },
     fetch: (request) => {
       routes ??= handler(Http.routes(httpOptionsOf(options.http)));

@@ -212,18 +212,59 @@ const failed = (message: string, version?: string): Discovery => ({
   source: "none",
 });
 
+/** The `codex` to ask. */
+export interface Program {
+  readonly command: string;
+  /** Put before Nest's arguments. */
+  readonly args?: ReadonlyArray<string> | undefined;
+  /** Added to Nest's own environment. */
+  readonly env?: Readonly<Record<string, string>> | undefined;
+}
+
+/**
+ * Codex's app-server, started in a temporary directory in the caller's scope and ready for
+ * requests. Nothing it asks of its client is offered.
+ */
+export const appServer = Effect.fnUntraced(function* (
+  program: Program,
+  onNotification: JsonRpc.Options["onNotification"] = () => Effect.void,
+) {
+  const peer = yield* JsonRpc.connect({
+    label: "Codex",
+    command: program.command,
+    args: [...(program.args ?? []), "app-server"],
+    env: program.env ?? {},
+    cwd: tmpdir(),
+    onRequest: (method) =>
+      Effect.fail(
+        new JsonRpc.RpcError({
+          code: JsonRpc.METHOD_NOT_FOUND,
+          text: `${method} is not offered`,
+        }),
+      ),
+    onNotification,
+  });
+  yield* peer.request("initialize", { clientInfo: { name: "nest", version: "0" } });
+  yield* peer.notify("initialized", undefined);
+  return peer;
+});
+
+/** Codex's `account/read`: what it says of its account; `undefined` when Nest cannot read it. */
+export const account = (peer: JsonRpc.Peer) =>
+  peer.request("account/read", { refreshToken: false }).pipe(
+    Effect.map((answer) => Option.getOrUndefined(decodeAccount(answer))),
+    Effect.orElseSucceed(() => undefined),
+  );
+
 /**
  * Asks the machine's `codex` what it is, without a model turn: `codex --version`, then its
  * app-server's `model/list` (each model's efforts and default), `config/read` (the model the
  * machine's config pins, which the adapter runs when a ref names none, listed or not) and
  * `account/read` (signed in, or not where it needs an OpenAI sign-in).
  */
-export const discover = (options: {
-  readonly command: string;
-  /** Put before Nest's arguments. */
-  readonly args?: ReadonlyArray<string> | undefined;
-  readonly env?: Readonly<Record<string, string>> | undefined;
-}): Effect.Effect<Discovery, never, ChildProcessSpawner.ChildProcessSpawner> =>
+export const discover = (
+  options: Program,
+): Effect.Effect<Discovery, never, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
     const version = JsonLines.versionOf(
       yield* JsonLines.output({
@@ -236,23 +277,7 @@ export const discover = (options: {
       return failed("Codex did not start to say its version.");
     }
     const answers = yield* Effect.gen(function* () {
-      const peer = yield* JsonRpc.connect({
-        label: "Codex",
-        command: options.command,
-        args: [...(options.args ?? []), "app-server"],
-        env: options.env ?? {},
-        cwd: tmpdir(),
-        onRequest: (method) =>
-          Effect.fail(
-            new JsonRpc.RpcError({
-              code: JsonRpc.METHOD_NOT_FOUND,
-              text: `${method} is not offered`,
-            }),
-          ),
-        onNotification: () => Effect.void,
-      });
-      yield* peer.request("initialize", { clientInfo: { name: "nest", version: "0" } });
-      yield* peer.notify("initialized", undefined);
+      const peer = yield* appServer(options);
       const listed: Array<ListedModel> = [];
       let cursor: string | undefined;
       do {
@@ -266,17 +291,12 @@ export const discover = (options: {
       const config = decodeConfig(
         yield* peer.request("config/read", {}).pipe(Effect.orElseSucceed(() => undefined)),
       );
-      const account = decodeAccount(
-        yield* peer
-          .request("account/read", { refreshToken: false })
-          .pipe(Effect.orElseSucceed(() => undefined)),
-      );
-      return { listed, config, account };
+      return { listed, config, signedIn: yield* account(peer) };
     }).pipe(Effect.scoped, Effect.option);
     if (Option.isNone(answers)) {
       return failed("Codex's app-server did not answer with its models.", version);
     }
-    const { listed, config, account } = answers.value;
+    const { listed, config, signedIn } = answers.value;
     const pinned = Option.getOrUndefined(config)?.config;
     const configModel = Predicate.isNotNullish(pinned?.model) ? pinned.model : undefined;
     const configEffort = Predicate.isNotNullish(pinned?.model_reasoning_effort)
@@ -288,7 +308,6 @@ export const discover = (options: {
       models.unshift({ id: configModel, label: configModel, options: [] });
     }
     const defaultModel = configModel ?? listed.find((model) => model.isDefault === true)?.id;
-    const signedIn = Option.getOrUndefined(account);
     const auth =
       signedIn === undefined
         ? ("unknown" as const)

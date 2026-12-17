@@ -25,6 +25,7 @@ import { withCauses } from "./errorText.ts";
 import { InvalidDispatch, ScheduleError, ThreadError, UnknownRun } from "./Errors.ts";
 import * as Access from "./Access.ts";
 import * as Agents from "./Agents.ts";
+import * as Auth from "./Auth.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as Models from "./Models.ts";
@@ -384,10 +385,12 @@ const SAFE = new Set([
   "WorkspaceError",
   "StoreError",
   "ScheduleError",
+  "AuthError",
 ]);
 
 const isThreadError = Schema.is(ThreadError);
 const isScheduleError = Schema.is(ScheduleError);
+const isAuthError = Schema.is(Auth.AuthError);
 const isHarnessError = Schema.is(Harness.HarnessError);
 
 /** The status and JSON body Nest answers an error with: `{ error, tag }`. */
@@ -407,6 +410,11 @@ export const errorResponse = (error: unknown): HttpServerResponse.HttpServerResp
   }
   if (isScheduleError(error)) {
     status = error.reason === "not_found" ? 404 : 400;
+  }
+  if (isAuthError(error)) {
+    const { reason } = error;
+    status =
+      reason === "failed" ? 502 : reason === "in_progress" || reason === "not_waiting" ? 409 : 400;
   }
   if (isHarnessError(error)) {
     const kind = error.kind;
