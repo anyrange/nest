@@ -38,10 +38,12 @@ const run = await nest.dispatch(triage, {
   key: "github:acme/app#42",
   message: "CLI crashes on missing --root",
 });
+
 run.id; // "run_KZ0qg3MI8D4H"
 run.thread; // "thr_..."
 
 const settled = await run.wait();
+
 switch (settled.status) {
   case "succeeded":
     console.log(settled.output, settled.text, settled.model, settled.usage);
@@ -158,14 +160,20 @@ route).
 ```ts
 for await (const item of run.events()) {
   const { event } = item;
-  if (event.type === "message.delta") process.stdout.write(String(event["text"]));
-  if (event.type === "tool.started") console.error(`[tool] ${String(event["title"])}`);
+
+  if (event.type === "message.delta") {
+    process.stdout.write(String(event["text"]));
+  }
+
+  if (event.type === "tool.started") {
+    console.error(`[tool] ${String(event["title"])}`);
+  }
 }
 ```
 
 An item is a `FeedEvent`: a stored one `{ gseq, stream, seq, at, project, thread, run?, event }`,
 or a live one `{ live: true, at, project, thread, run, after, event }`. `event` is the event's
-fields with its `type`; `nest/schemas` has the Effect Schemas to decode them (`Event`,
+fields with its `type`; `@anyrange/nest/schemas` has the Effect Schemas to decode them (`Event`,
 `SessionEvent`, `FeedEvent`, `Run`, `Thread`, `Request`, `Steer`), and loads nothing of Node, for a browser.
 
 | Method                                                       | Behavior                                                                                                                 |
@@ -205,6 +213,7 @@ call waits for what came of it.
 
 ```ts
 const steered = await run.steer("Look at the parser first.", { idempotencyKey: messageId });
+
 if (steered.outcome === "queued") {
   await steered.run.wait(); // the text, as the thread's next message
 }
@@ -299,9 +308,9 @@ A handoff is an event of the run, stored before the prompt is sent:
 ```ts
 {
   type: "context.handoff",
-  model: "claude/opus", session: "...", // who was told
+  model: "claude/claude-opus-5-5", session: "...", // who was told
   scope: "missed", // or "thread", for a new session
-  from: ["codex/gpt-6"], // whose work it tells
+  from: ["codex/gpt-6.3-astra"], // whose work it tells
   runs: ["run_..."], // the runs it tells of, oldest first
   omittedRuns: 0, omittedTurns: 0, shortened: 0, // what the budget left out or cut
   bytes: 1834,
@@ -341,7 +350,7 @@ by a cron expression on a time zone's clock (`cron`). Any process may create one
 schedule is fired by whichever process is the worker. There is no scheduler beside it.
 
 ```ts
-import { worktree } from "nest";
+import { worktree } from "@anyrange/nest";
 
 const nightly = await nest.schedules.create({
   name: "Nightly upstream sync",
@@ -351,13 +360,14 @@ const nightly = await nest.schedules.create({
   timezone: "Asia/Almaty",
   context: "fresh",
   workspace: worktree({ retain: "run" }),
-  model: "claude/opus",
+  model: "claude/claude-opus-5-5",
   options: { effort: "high" },
   overlap: "skip",
   misfire: "once",
   timeout: "1 hour",
   notify: { thread: originalThread, on: "failure" },
 });
+
 await nest.schedules.list({ project, thread, name, enabled }); // oldest first
 await nest.schedules.read(nightly.id); // `undefined` when there is none
 await nest.schedules.update(nightly.id, { cron: "0 4 * * *", timeout: null });
@@ -521,10 +531,10 @@ await nest.dispatch(triage, { key: GitHub.key(issue), message, idempotencyKey: d
 
 ## Storage, workers and clients
 
-| Storage        | Import                | Behavior                                                             |
-| -------------- | --------------------- | -------------------------------------------------------------------- |
-| `memory()`     | `nest/storage/memory` | The default. In this process only, gone when it exits                |
-| `sqlite(file)` | `nest/storage/sqlite` | A SQLite file (`node:sqlite`), shared by every process that opens it |
+| Storage        | Import                          | Behavior                                                             |
+| -------------- | ------------------------------- | -------------------------------------------------------------------- |
+| `memory()`     | `@anyrange/nest/storage/memory` | The default. In this process only, gone when it exits                |
+| `sqlite(file)` | `@anyrange/nest/storage/sqlite` | A SQLite file (`node:sqlite`), shared by every process that opens it |
 
 One process at a time is a store's worker: it holds a lease in the store, renewed while it
 lives, and is the only one that opens harness sessions and runs runs. Every other process on the

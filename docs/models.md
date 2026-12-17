@@ -7,22 +7,44 @@ Models are written as `<harness>/<model>`, where `<harness>` is one of Nest's ha
 A dispatch may name one model, with its options:
 
 ```ts
-await nest.dispatch({ message, model: "claude/opus", options: { effort: "high" } });
+await nest.dispatch({ message, model: "claude/claude-opus-5-5", options: { effort: "high" } });
 ```
 
-or a failover list, each entry with its own effort (`models: ["claude/opus", { model: "codex", effort: "low" }]`), or nothing. The first of these that says something is the run's list:
+or a failover list, each entry with its own effort (`models: ["claude/claude-opus-5-5", { model: "codex", effort: "low" }]`), or nothing. The first of these that says something is the run's list:
 
 1. the dispatch's (`model` with `options`, or `models`; `nest run --model ... --effort ...`);
 2. the agent's (`defineAgent({ models })`);
 3. Nest's (`createNest({ models })`, `defineConfig({ models })`);
-4. else the default model of the first harness the catalog finds available, in Nest's order (yours, then `claude`, `codex`, `pi`), with the dispatch's effort if it gave one.
+4. the saved default (`nest.defaultModel`, `nest model set`), with the dispatch's effort in place of the saved one if it gave one;
+5. else the default model of the first harness the catalog finds available, in Nest's order (yours, then `claude`, `codex`, `pi`), with the dispatch's effort if it gave one.
 
 `model` and `models` together are refused; so are `options` beside `models`. Each named model is checked against the catalog when the run is dispatched:
 
 - a harness Nest does not have fails with `InvalidDispatch` (`unknown_harness`), listing Nest's harnesses;
-- where the catalog lists the harness's models, a model it does not list fails (`unknown_model`, with its models), and an effort the model does not take fails (`invalid_model_options`, with its efforts). A model may be named by its id, its label, or words that pick out one model (`claude/sonnet` for `claude/claude-sonnet-5`); the run records the catalog's id;
+- where the catalog lists the harness's models, a model it does not list fails (`unknown_model`, with its models), and an effort the model does not take fails (`invalid_model_options`, with its efforts). A model may be named by its id, its label, one of its `aliases` (Claude Code's own `opus`, for the Opus it runs now), or words that pick out one model (`claude/opus-5.5`); the run records the catalog's id. Another version is never taken for the one named;
 - where the catalog lists none (a harness without `discover`, or one that is not available now), the model is passed to the harness as given;
 - with no model named and no harness available, the dispatch fails (`no_harness`), saying why each harness is not.
+
+## The saved default
+
+A choice of model that outlives the process, for a settings screen or a person at a shell:
+
+```ts
+await nest.defaultModel.set("claude/claude-opus-5-5", { effort: "medium" });
+await nest.defaultModel.get(); // { model: "claude/claude-opus-5-5", options: { effort: "medium" } }, or undefined
+await nest.defaultModel.clear();
+```
+
+```sh
+nest model set claude/claude-opus-5-5 --effort medium
+nest model get
+nest model clear
+```
+
+- `set` checks the model as a dispatch's is, and fails the same way (`unknown_harness`, `unknown_model`, `invalid_model_options`). It returns what it saved, by the catalog's id.
+- The store keeps it, one for the whole store: in `sqlite(file)` every process on the file has the same one, and in `memory()` it is gone when Nest closes. The CLI's is in the project's `.nest/nest.db`.
+- A run takes its model when it is dispatched: a change applies to the next dispatch, and to a schedule's next firing.
+- A project or an agent that names models goes before it.
 
 ## Failover
 
@@ -41,7 +63,7 @@ Nest tries models in order. Failover triggers on these `HarnessError` kinds:
 - A model whose harness the worker does not have (it was removed since the dispatch, or the dispatch came from a client with other harnesses) is skipped, as an attempt of kind `unknown_harness` ([harnesses.md](harnesses.md#changing-harnesses-while-nest-runs)).
 - A model whose harness cannot hold the agent's access is skipped under `enforce: "strict"` (an attempt of kind `access`); a dispatch that no model of its list can hold is refused at once ([agents.md](agents.md#what-holds-it)).
 - When a fallback model takes over, it is told the thread so far, with what the failed model had already said and done in this turn, and goes on from there. A fallback on a harness that has a session on the thread goes on in that session, and is told only what it missed ([Changing models on a thread](runs-and-threads.md#changing-models-on-a-thread)).
-- If every model fails, the run settles as `failed` with `reason: "models_exhausted"` (`ModelsExhausted` in `nest/effect`) and per-model `attempts`.
+- If every model fails, the run settles as `failed` with `reason: "models_exhausted"` (`ModelsExhausted` in `@anyrange/nest/effect`) and per-model `attempts`.
 
 ## Rate-limit cooldowns and pausing
 
@@ -58,12 +80,12 @@ When a model fails with `usage_limit`:
 
 ### Timing options on `createNest` / `Nest.layer`
 
-| Option           | Default         | Description                                                                                           |
-| ---------------- | --------------- | ----------------------------------------------------------------------------------------------------- |
-| `turnTimeout`    | `1800000` (30m) | Max time per prompt (ms in `nest`, `Duration.Input` in `nest/effect`). Also overridable per dispatch. |
-| `idleTimeout`    | `600000` (10m)  | Max time a turn may go without a harness event; `0` never. Also on an agent and a dispatch.           |
-| `cooldownMillis` | `300000` (5m)   | Fallback cooldown when a harness reports no `resetsAt`                                                |
-| `maxPause`       | `21600000` (6h) | Max total wait time for rate-limit resets (`0` disables pause)                                        |
+| Option           | Default         | Description                                                                                                               |
+| ---------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `turnTimeout`    | `1800000` (30m) | Max time per prompt (ms in `@anyrange/nest`, `Duration.Input` in `@anyrange/nest/effect`). Also overridable per dispatch. |
+| `idleTimeout`    | `600000` (10m)  | Max time a turn may go without a harness event; `0` never. Also on an agent and a dispatch.                               |
+| `cooldownMillis` | `300000` (5m)   | Fallback cooldown when a harness reports no `resetsAt`                                                                    |
+| `maxPause`       | `21600000` (6h) | Max total wait time for rate-limit resets (`0` disables pause)                                                            |
 
 ## What a harness can run
 
@@ -77,14 +99,14 @@ Give a dispatch's one model `options: { effort }`, or use `{ model, effort }` ob
 defineAgent({
   name: "review",
   instructions: "...",
-  models: [{ model: "claude/opus", effort: "high" }, "codex/gpt-6.1-sol"],
+  models: [{ model: "claude/claude-opus-5-5", effort: "high" }, "codex/gpt-6.1-sol"],
 });
 ```
 
 - **ACP**: sets the session's `thought_level` / `effort` / `reasoning_effort` config option.
 - **Pi**: passes `--thinking <level>` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
 - An effort the catalog says the model does not take is refused at dispatch. Where the catalog cannot say, and the model turns out not to take it, the turn runs at the default and emits a `session.updated` event with a `notice`.
-- A model list has no string form for an effort: `claude/opus:high` names a model called `opus:high`. A list read from a string (an environment variable) is parsed into `{ model, effort }` by the caller.
+- A model list has no string form for an effort: `claude/claude-opus-5-5:high` names a model called `opus:high`. A list read from a string (an environment variable) is parsed into `{ model, effort }` by the caller.
 
 What a run actually ran on is in `run.status().settings` (`{ model?, modelName?, effort?, effortName? }`, from its last attempt's `session.updated`): the values the agent names the model and effort by, and the names it shows for them, such as `Opus 5.5` and `Medium`. The ACP harnesses fill all four; Pi says only the effort it was given.
 

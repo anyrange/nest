@@ -113,9 +113,9 @@ const response = await nest.fetch(request);
 
 Without `http.token`, every request is refused (`401`) with what to set.
 
-## An app's own routes (`nest/effect`)
+## An app's own routes (`@anyrange/nest/effect`)
 
-In `nest/effect`, and in a project's `app.ts` that `nest serve` serves, routes are `effect/http`
+In `@anyrange/nest/effect`, and in a project's `app.ts` that `nest serve` serves, routes are `effect/http`
 routes whose handlers `yield*` Nest:
 
 ```ts
@@ -125,7 +125,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
-import * as Nest from "nest/effect";
+import * as Nest from "@anyrange/nest/effect";
 import triage from "./agents/triage/agent.ts";
 
 const Report = Schema.Struct({ report: Schema.String });

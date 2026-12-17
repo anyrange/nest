@@ -2,10 +2,10 @@
 
 The `nest` CLI runs in any directory, with no config: Claude Code, Codex and Pi are built in,
 and `nest run "message"` sends the message to Nest's own agent on the first harness that is
-installed and signed in. `nest/project` loads what a directory adds (agents, skills, a config,
+installed and signed in. `@anyrange/nest/project` loads what a directory adds (agents, skills, a config,
 routes) into Nest's options; every part of it is optional.
 
-## Project layout (`nest/project`)
+## Project layout (`@anyrange/nest/project`)
 
 ```text
 my-bot/
@@ -22,18 +22,19 @@ my-bot/
 
 ```ts
 // nest.config.ts: only what differs from the defaults
-import { acp } from "nest/acp";
-import { defineConfig } from "nest/project";
+import { acp } from "@anyrange/nest/acp";
+import { defineConfig } from "@anyrange/nest/project";
 
 export default defineConfig({
   harnesses: { opencode: acp({ command: "opencode", args: ["acp"] }), codex: false },
-  models: ["claude/sonnet"],
+  models: ["claude/claude-sonnet-5-5"],
 });
 ```
 
 - `defineConfig` takes every `createNest` option except `agents` and `cwd` (the project's
   directory). Without `nest.config.ts` a project has no options: the built-in harnesses, Nest's
-  own agent beside any in `agents/`, and the default model of the first available harness.
+  own agent beside any in `agents/`, and the saved default model (`nest model set`), or else that of
+  the first available harness.
 - Each folder under `agents/` is an agent named after the folder (`[a-z0-9_-]+`).
 - `instructions.md` replaces any `instructions` in `agent.ts`. A folder with only
   `instructions.md` is an agent with no tools and a string result.
@@ -42,13 +43,13 @@ export default defineConfig({
 - Load a project from code:
 
 ```ts
-import { createNest } from "nest";
-import { loadProject } from "nest/project";
+import { createNest } from "@anyrange/nest";
+import { loadProject } from "@anyrange/nest/project";
 
 const nest = await createNest(await loadProject("."));
 ```
 
-In `nest/effect`, `load(root)` and `loadApp(root)` are Effects failing with `ProjectError`.
+In `@anyrange/nest/effect`, `load(root)` and `loadApp(root)` are Effects failing with `ProjectError`.
 
 ## Workers and clients
 
@@ -116,15 +117,28 @@ nest catalog [--refresh] [--json]
 
 ```text
 claude (Claude Code 2.1.0)  available
-  auth signed_in; default model claude/default
-  claude/default  Default (recommended)  [default; effort low|medium|high|xhigh]
-  claude/haiku  Haiku
+  auth signed_in; default model claude/claude-opus-5-5
+  claude/claude-opus-5-5  Opus 5.5  [default; effort low|medium|high|xhigh]
+  claude/claude-haiku-5-5  Haiku 5.5
   holds: none yes, read (no shell) yes, read yes, workspace yes, full yes
 codex (Codex)  unavailable: Codex is not installed: there is no `codex` on PATH (or set CODEX_PATH).
 ```
 
 `--json` prints the entries as `nest.catalog()` returns them, with the whole access table.
 Answers are kept for five minutes; `--refresh` asks each harness again.
+
+### `nest model`
+
+The [saved default](models.md#the-saved-default): the model a run goes to when nothing else names
+one. It is in the project's store.
+
+```sh
+nest model set <harness/model> [--effort <effort>]
+nest model get [--json]
+nest model clear
+```
+
+Models the config or an agent names go before it; `set` says so when the config has some.
 
 ### `nest serve`
 
@@ -221,7 +235,7 @@ nest schedule ls [--project <p>] [--thread <id>] [--json]   # with when each is 
 nest schedule add [agent] <message...> --every "1 day" [--thread <id> | --key <key>] [--project <p>]
 nest schedule add [agent] <message...> --at 2026-12-24T09:00:00Z
 nest schedule add upstream-sync "Follow the sync skill" --name "Nightly sync" \
-  --cron "0 3 * * *" --timezone Asia/Almaty --workspace worktree --model claude/opus --effort high \
+  --cron "0 3 * * *" --timezone Asia/Almaty --workspace worktree --model claude/claude-opus-5-5 --effort high \
   --overlap skip --timeout "1 hour" --retries 2 --suspend-after 3 --notify <thread> --notify-on failure
 nest schedule update <id> --cron "0 4 * * *" [--message <m>] [--clear timeout]
 nest schedule pause|resume|trigger <id>

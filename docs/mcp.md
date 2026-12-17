@@ -5,7 +5,7 @@ Nest is an MCP server too, so an outside agent (Claude Code, Codex) can list age
 The tools are the client tools of Nest's [toolkits](toolkits.md): the built-in `orchestration`
 and `schedules` toolkits (20 tools), and a host's own toolkits' tools whose audience is a client.
 Their handlers are in the core, the same an agent inside a run is served with its own, narrower
-scope ([orchestration.md](orchestration.md)); `nest/mcp` is only their transport. An MCP client
+scope ([orchestration.md](orchestration.md)); `@anyrange/nest/mcp` is only their transport. An MCP client
 acts as `{ kind: "agent", id: "mcp" }` and reaches every project. `Mcp.toolSet(nest)` is the tool
 set, and `nest.tools({ actor, project? })` the same for any caller.
 
@@ -59,18 +59,19 @@ NEST_TOKEN=$(openssl rand -hex 32) nest serve --root . --port 4317
   may.
 - `nest serve` binds `127.0.0.1` by default; put TLS in front of it before exposing to another host.
 
-### Programmatic mounting (`nest/mcp`)
+### Programmatic mounting (`@anyrange/nest/mcp`)
 
 Plain API:
 
 ```ts
-import * as Mcp from "nest/mcp";
+import * as Mcp from "@anyrange/nest/mcp";
 
 // (Request) => Promise<Response>, with the checks nest.fetch makes
 const mcpHandler = Mcp.handler(nest, {
   token: process.env.MY_MCP_TOKEN!,
   allowedHosts: ["nest.internal"], // the names it is reached by, beside loopback ones
 });
+
 await Mcp.serveStdio(nest);
 ```
 
@@ -79,7 +80,7 @@ Effect API:
 ```ts
 import * as Config from "effect/Config";
 import * as Layer from "effect/Layer";
-import * as Mcp from "nest/mcp";
+import * as Mcp from "@anyrange/nest/mcp";
 
 export default Layer.mergeAll(
   myRoutes,

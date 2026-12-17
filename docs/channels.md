@@ -2,28 +2,31 @@
 
 Channels verify inbound webhook payloads on raw request bytes and turn them into typed deliveries for `dispatch`.
 
-## GitHub (`nest/github`)
+## GitHub (`@anyrange/nest/github`)
 
 ### Plain API (`GitHub.handler`)
 
 Returns a standard Web `(Request) => Promise<Response>` handler:
 
 ```ts
-import * as GitHub from "nest/github";
+import * as GitHub from "@anyrange/nest/github";
 
 const github = GitHub.handler({
   secret: process.env.GITHUB_WEBHOOK_SECRET!,
   handle: async (delivery) => {
     const issue = GitHub.issueOf(delivery);
+
     if (delivery.event !== "issues" || delivery.payload.action !== "opened" || !issue) {
       return { ignored: delivery.event };
     }
+
     const run = await nest.dispatch(triage, {
       key: GitHub.key(issue),
       message: delivery.payload.issue.title,
       data: issue,
       idempotencyKey: delivery.delivery,
     });
+
     return { run: run.id };
   },
 });
@@ -37,8 +40,8 @@ Returns an `effect/http` route layer for `app.ts` / `Http.serve`:
 // channels/github.ts
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
-import * as Nest from "nest/effect";
-import * as GitHub from "nest/github";
+import * as Nest from "@anyrange/nest/effect";
+import * as GitHub from "@anyrange/nest/github";
 import triage from "../agents/triage/agent.ts";
 
 export const github = GitHub.webhook("/channels/github", {
@@ -46,15 +49,18 @@ export const github = GitHub.webhook("/channels/github", {
   handle: (delivery) =>
     Effect.gen(function* () {
       const issue = GitHub.issueOf(delivery);
+
       if (delivery.event !== "issues" || delivery.payload.action !== "opened" || !issue) {
         return { ignored: delivery.event };
       }
+
       const run = yield* Nest.dispatch(triage, {
         key: GitHub.key(issue),
         message: delivery.payload.issue.title,
         data: issue,
         idempotencyKey: delivery.delivery,
       });
+
       return { run: run.id };
     }),
 });

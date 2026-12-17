@@ -1,11 +1,11 @@
 # Tools
 
-Tools run in your Node process. Nest gives a harness the session's tool set; a harness whose agent runs in another process (Claude Code, Codex, any ACP agent, Pi) serves it over a per-session localhost MCP server authenticated with a bearer token (Claude Code and Pi display them as `mcp__nest__<name>`), and one that runs in-process (`inProcessTools`, such as `scripted()` in `nest/testing`) calls the tools directly, with no server ([harnesses.md](harnesses.md#capabilities)).
+Tools run in your Node process. Nest gives a harness the session's tool set; a harness whose agent runs in another process (Claude Code, Codex, any ACP agent, Pi) serves it over a per-session localhost MCP server authenticated with a bearer token (Claude Code and Pi display them as `mcp__nest__<name>`), and one that runs in-process (`inProcessTools`, such as `scripted()` in `@anyrange/nest/testing`) calls the tools directly, with no server ([harnesses.md](harnesses.md#capabilities)).
 
 ## Plain API (`defineTool`)
 
 ```ts
-import { defineTool } from "nest";
+import { defineTool } from "@anyrange/nest";
 import { z } from "zod";
 
 export const searchIssues = defineTool({
@@ -72,7 +72,11 @@ const readFileAt = defineTool({
     const shown = await workspace.exec('git show "$COMMIT:$FILE"', {
       env: { COMMIT: commit, FILE: path },
     });
-    if (shown.exitCode !== 0) throw new Error(shown.output);
+
+    if (shown.exitCode !== 0) {
+      throw new Error(shown.output);
+    }
+
     return shown.output;
   },
 });
@@ -82,24 +86,25 @@ Pass the model's values through `env` and quote them in the command (`"$FILE"`):
 the text, a value is shell code. A path the model gives may still point outside the workspace, so
 check it where that matters.
 
-In `nest/effect` the context is `Tool.ToolContext`, whose `workspace` is a `Workspace.Workspace`,
+In `@anyrange/nest/effect` the context is `Tool.ToolContext`, whose `workspace` is a `Workspace.Workspace`,
 with `exec` an Effect:
 
 ```ts
 const { workspace } = yield * Tool.ToolContext;
+
 const diff =
   yield * workspace.exec('git diff "$BASE" -- "$FILE"', { env: { BASE: base, FILE: path } });
 ```
 
 ## Effect API (`Tool.make`)
 
-In `nest/effect`, `Tool.make` accepts Effect Schemas (or Standard Schemas) and returns an `Effect`:
+In `@anyrange/nest/effect`, `Tool.make` accepts Effect Schemas (or Standard Schemas) and returns an `Effect`:
 
 ```ts
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
-import { Tool } from "nest/effect";
+import { Tool } from "@anyrange/nest/effect";
 
 export const readConfig = Tool.make("read_config", {
   description: "Reads config.json from disk.",
@@ -121,7 +126,7 @@ Available services inside `Tool.make`'s `run`:
 - `HttpClient.HttpClient`
 - `Tool.ToolContext`
 
-Tools created with `defineTool` and `Tool.make` are interchangeable across `nest` and `nest/effect`.
+Tools created with `defineTool` and `Tool.make` are interchangeable across `@anyrange/nest` and `@anyrange/nest/effect`.
 
 ## Dynamic tools from creation data
 

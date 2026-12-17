@@ -1,6 +1,6 @@
 # Testing
 
-`nest/testing` provides a scripted harness so tests run without a model, login, or network. It is an in-process harness (`inProcessTools`): a script calls the agent's tools directly, as Nest gives them to a session, and no MCP server is opened. Nest's MCP server itself is tested with a real ACP or Pi harness, or `mcpClient`.
+`@anyrange/nest/testing` provides a scripted harness so tests run without a model, login, or network. It is an in-process harness (`inProcessTools`): a script calls the agent's tools directly, as Nest gives them to a session, and no MCP server is opened. Nest's MCP server itself is tested with a real ACP or Pi harness, or `mcpClient`.
 
 ## Plain API (`scripted`)
 
@@ -12,15 +12,16 @@ built-ins by name and turn off the others, so nothing real runs:
 const nest = await createNest({
   harnesses: { claude: harness.harness, codex: false, pi: false },
 });
+
 await nest.dispatch({ message: "hi" }); // runs on the script, as if it were Claude Code
 ```
 
-`nest/core` (`createNest` with no built-in harness) is the other way to be sure.
+`@anyrange/nest/core` (`createNest` with no built-in harness) is the other way to be sure.
 
 ```ts
 import { assert, it } from "vitest";
-import { createNest } from "nest";
-import { scripted } from "nest/testing";
+import { createNest } from "@anyrange/nest";
+import { scripted } from "@anyrange/nest/testing";
 import { cook } from "../main.ts";
 
 it("checks the pantry and returns a typed result", async () => {
@@ -39,10 +40,12 @@ it("checks the pantry and returns a typed result", async () => {
 
   try {
     const run = await nest.dispatch(cook, { message: "Can I make pancakes?" });
+
     assert.deepInclude(await run.wait(), {
       status: "succeeded",
       output: { canCook: false, missing: ["milk"] },
     });
+
     assert.match(harness.opened[0]?.instructions ?? "", /submit_result/);
   } finally {
     await nest.close();
@@ -93,20 +96,22 @@ Use `scriptedEffect`, `layer`, and `projectLayer` with `@effect/vitest`:
 ```ts
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Nest from "nest/effect";
-import { projectLayer, scriptedEffect } from "nest/testing";
+import * as Nest from "@anyrange/nest/effect";
+import { projectLayer, scriptedEffect } from "@anyrange/nest/testing";
 import triage from "../agents/triage/agent.ts";
 
 it.live("triage labels a crash as a bug", () => {
   const harness = scriptedEffect((turn) =>
     Effect.gen(function* () {
       yield* turn.callTool("search_issues", { query: "crash root" });
+
       yield* turn.callTool("submit_result", {
         summary: "It crashes.",
         labels: ["bug", "cli"],
         priority: "high",
         duplicateOf: 101,
       });
+
       return "Done.";
     }),
   );

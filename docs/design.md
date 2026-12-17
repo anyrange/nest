@@ -10,9 +10,9 @@ Nest is implemented once in Effect 4 and exposed in two shapes:
   Schema, `NestError`, made in `core/src/adapter.ts` as a `ManagedRuntime` over `Nest.layer`;
 - **the Effect API** (`core/src/effect.ts`): the services, layers, streams and tagged errors.
 
-Each shape has two entries. `nest` and `nest/effect` (`nest/src/index.ts`, `nest/src/effect.ts`)
+Each shape has two entries. `@anyrange/nest` and `@anyrange/nest/effect` (`nest/src/index.ts`, `nest/src/effect.ts`)
 are the whole thing: they add the built-in harnesses (`nest/src/Builtins.ts`) to `createNest` and
-`layer`. `nest/core` and `nest/core/effect` are the core alone, for a host that names every
+`layer`. `@anyrange/nest/core` and `@anyrange/nest/core/effect` are the core alone, for a host that names every
 harness itself.
 
 `core/src/adapter.ts` and `nest/src/bin.ts` are the only modules that run Effects, with one
@@ -28,7 +28,7 @@ model, and every option overrides one of them.
 - **Built-in harnesses.** `Builtins.ts` gives `claude`, `codex` and `pi` as harness definitions
   whose build first does a dynamic `import()` of their package. The core takes them as any other
   definitions (`Harnesses.ts`): each is built once, the first time a run, a dispatch's access
-  check or the catalog needs it, in Nest's scope, and shared. So importing `nest` loads no
+  check or the catalog needs it, in Nest's scope, and shared. So importing `@anyrange/nest` loads no
   harness package, and a Nest that runs on Claude Code never loads Pi's. A not-installed harness
   costs a `PATH` lookup when the catalog asks. `harnesses` adds definitions, replaces one by its
   name, or turns one off (`false`); `nest.harnesses` does the same while Nest runs.
@@ -36,34 +36,34 @@ model, and every option overrides one of them.
   agent has that name. A dispatch with no agent runs it, and may give its own instructions,
   access, workspace, toolkits and tools.
 - **Models from the catalog.** A dispatch's models are its own, else its agent's, else Nest's,
-  else the first available harness's default model, in Nest's harness order
+  else the saved default, else the first available harness's default model, in Nest's harness order
   (`Agents.modelsFor`). Named models are checked against the catalog where it lists the harness's
   models, and passed through where it does not.
 
-`test/entry.test.ts` checks what each entry loads, in a fresh process: `nest` and `nest/effect`
+`test/entry.test.ts` checks what each entry loads, in a fresh process: `@anyrange/nest` and `@anyrange/nest/effect`
 load modules of `packages/core` and `Builtins.ts`, and no harness package, `node:sqlite`,
-`JsonLines` or project loader; `createNest()` then `close()` loads none either; `nest/core` and
-`nest/core/effect` load the core alone. Optional pieces are on their own subpaths:
+`JsonLines` or project loader; `createNest()` then `close()` loads none either; `@anyrange/nest/core` and
+`@anyrange/nest/core/effect` load the core alone. Optional pieces are on their own subpaths:
 
-- Harnesses by hand: `nest/acp`, `nest/pi`
-- Storage: `nest/storage/memory`, `nest/storage/sqlite`
-- Integrations: `nest/github`, `nest/mcp`
-- Project convention and CLI: `nest/project`, `src/cli.ts`
-- Testing: `nest/testing`
-- Schemas for clients: `nest/schemas` (no Node)
+- Harnesses by hand: `@anyrange/nest/acp`, `@anyrange/nest/pi`
+- Storage: `@anyrange/nest/storage/memory`, `@anyrange/nest/storage/sqlite`
+- Integrations: `@anyrange/nest/github`, `@anyrange/nest/mcp`
+- Project convention and CLI: `@anyrange/nest/project`, `src/cli.ts`
+- Testing: `@anyrange/nest/testing`
+- Schemas for clients: `@anyrange/nest/schemas` (no Node)
 
 ### Packages
 
 The code is in private workspace packages, after t3code's `provider-*` layout. One package,
 `@anyrange/nest`, is published, with the others bundled into it.
 
-| Package                   | Public subpath                                                                                                                  | Depends on  |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `packages/core`           | `nest/core`, `nest/core/effect`, `nest/storage/*`, `nest/schemas`                                                               | (none)      |
-| `packages/provider-acp`   | `nest/acp`                                                                                                                      | `core`      |
-| `packages/provider-pi`    | `nest/pi`                                                                                                                       | `core`      |
-| `packages/channel-github` | `nest/github`                                                                                                                   | `core`      |
-| `packages/nest`           | `nest`, `nest/effect` (with the built-ins), `nest/mcp`, `nest/project`, `nest/testing`, the CLI, and the re-exports of the rest | all of them |
+| Package                   | Public subpath                                                                                                                                                                    | Depends on  |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| `packages/core`           | `@anyrange/nest/core`, `@anyrange/nest/core/effect`, `@anyrange/nest/storage/*`, `@anyrange/nest/schemas`                                                                         | (none)      |
+| `packages/provider-acp`   | `@anyrange/nest/acp`                                                                                                                                                              | `core`      |
+| `packages/provider-pi`    | `@anyrange/nest/pi`                                                                                                                                                               | `core`      |
+| `packages/channel-github` | `@anyrange/nest/github`                                                                                                                                                           | `core`      |
+| `packages/nest`           | `@anyrange/nest`, `@anyrange/nest/effect` (with the built-ins), `@anyrange/nest/mcp`, `@anyrange/nest/project`, `@anyrange/nest/testing`, the CLI, and the re-exports of the rest | all of them |
 
 A package imports only what its `package.json` lists, so the direction of the table is held by
 the package manager.
@@ -113,7 +113,8 @@ The `Store` service is the record of everything: there is no other state on disk
   worker, a cancel from another process, or the next worker after one that died.
 - **Operational state** is written in the same transaction as the events that cause it and is not
   rebuilt: the worker's lease and each run's, the outbox (a cancel for the worker, a paused run's
-  resume at its reset), workspace records, idempotency and key lookups.
+  resume at its reset), workspace records, idempotency and key lookups. The saved default model is
+  kept beside it: a setting, with no event.
 - Deltas (`message.delta`, `reasoning.delta`, `tool.updated`) are never stored. The worker's
   process publishes them on its live feed; `nest.events()` merges them into the stored feed, after
   the stored event they followed.
@@ -215,7 +216,7 @@ name in this process resumes the sessions it opened itself, and is handed the th
 Nest's own tools for agents and clients are toolkits (`Toolkit.ts`): named tool sets, each tool
 with an audience, an effect and an `enabled` rule, served against a `CallerScope`. An agent's
 toolkits are mounted with its own tools when its session opens, and each call reads the scope
-again from the store (the session outlives the run). `nest/mcp` serves the client tools of every
+again from the store (the session outlives the run). `@anyrange/nest/mcp` serves the client tools of every
 toolkit, which is all it does. See [toolkits.md](toolkits.md) and
 [orchestration.md](orchestration.md).
 
@@ -224,7 +225,7 @@ toolkit, which is all it does. See [toolkits.md](toolkits.md) and
 - **Tool sets**: a session's tools are given to its harness as a tool set. A harness whose agent
   runs out of process mounts them (`mountMcp`) on a localhost HTTP server with a per-session bearer
   token (in the `Authorization` header, never in a URL or an argument); an in-process one
-  (`inProcessTools`) calls them directly. The same `ToolHost` serves `nest/mcp`.
+  (`inProcessTools`) calls them directly. The same `ToolHost` serves `@anyrange/nest/mcp`.
 - **Capabilities**: the core reads what a harness and its sessions can do (`structuredOutput`,
   `nativeSkills`, `inProcessTools`, `subagents`; `resume`, `steer`, `attachments`), never which harness it is,
   and makes up for what one lacks: `submit_result`, a skills listing, a steer queued as the next
@@ -338,7 +339,8 @@ toolkit, which is all it does. See [toolkits.md](toolkits.md) and
 - **Cooldowns are in the store** (`model_cooldowns`), so every worker, and the next one, skips a
   model that hit its limit.
 - **A model named loosely is recorded by the catalog's id**: `claude/sonnet` runs, and is
-  recorded, as the one model whose id and label have every word of it.
+  recorded, as `claude/claude-sonnet-5-5`: by an alias the harness lists, or as the one model with
+  a name that has every word of it, as often (`claude-opus-5-5` is not `claude-opus-5`).
 - **Harnesses are a process's, not the store's.** A definition is code and may hold credentials, so
   it cannot be an event. A client's catalog and checks are of its own harnesses, the runs run on the
   worker's, and one the worker lacks is a skipped model (`unknown_harness`), not a defect. A host

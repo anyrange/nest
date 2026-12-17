@@ -1,6 +1,6 @@
 # Nest
 
-A TypeScript framework for running server-side agents on coding-agent harnesses: Claude Code, Codex, Pi, or any [Agent Client Protocol](https://agentclientprotocol.com) agent.
+An orchestration layer to build on, over the native harnesses of Claude Code, Codex and Pi, or any [ACP](https://agentclientprotocol.com) agent.
 
 [![npm version](https://img.shields.io/npm/v/@anyrange/nest)](https://www.npmjs.com/package/@anyrange/nest)
 [![CI](https://github.com/anyrange/nest/actions/workflows/ci.yml/badge.svg)](https://github.com/anyrange/nest/actions/workflows/ci.yml)
@@ -9,388 +9,203 @@ A TypeScript framework for running server-side agents on coding-agent harnesses:
 > [!WARNING]
 > Experimental and not stable yet. APIs and behavior change often, including between minor versions.
 
+The core library is what you build on, from a design tool like [pen.dev](https://pen.dev) to an agent GUI like [T3 Code](https://github.com/pingdotgg/t3code). [Project mode](#project-mode) adds a framework mode for [Flue](https://github.com/withastro/flue) / [Eve](https://github.com/vercel/eve)-style agent projects, with agents in folders and a `nest.config.ts`. A [CLI](#cli) runs both from the terminal.
+
 ## Install
 
 ```sh
-pnpm add nest@npm:@anyrange/nest effect @effect/platform-node zod
+pnpm add @anyrange/nest
 ```
 
-- `nest@npm:@anyrange/nest` installs the package under the name `nest`, which these docs import from.
-- `effect` and `@effect/platform-node` are peer dependencies, so your app and Nest share one copy.
-- `zod` is optional: any [Standard Schema](https://standardschema.dev) library works for tool inputs and results.
-- Requires Node.js 22.18 or later.
+## Configure
 
-Then sign in to the harness CLI you use (`claude`, `codex` or `pi`). Nest finds it on its own; there is nothing to configure.
+The machine that runs Nest needs Node.js 22.18+ and at least one harness CLI installed and signed in: Claude Code (`claude`), Codex (`codex`), Pi (`pi`), or any ACP agent. Run `pnpm nest catalog` or call `nest.catalog()` to see what is available.
 
-## Quick start
+## Usage
+
+See what this machine can run:
 
 ```ts
-import { createNest } from "nest";
+import { createNest } from "@anyrange/nest";
 
 const nest = await createNest();
-try {
-  const run = await nest.dispatch({ message: "Summarize README.md in three lines." });
-  const settled = await run.wait();
-  if (settled.status === "succeeded") {
-    console.log(settled.text);
+
+for (const harness of await nest.catalog()) {
+  console.log(harness.name, harness.available);
+
+  for (const model of harness.models) {
+    console.log(`  ${harness.name}/${model.id}`);
   }
-} finally {
-  await nest.close();
 }
+// claude true
+//   claude/claude-opus-5-5
+//   claude/claude-fable-5-2
+//   claude/claude-sonnet-5-5
+//   claude/claude-haiku-5-5
+//   ...
+// codex true
+//   codex/gpt-6.3-astra
+//   ...
 ```
 
-`createNest()` has Claude Code, Codex, and Pi built in; each harness package loads lazily the first time it is used. A dispatch with no agent runs Nest's built-in `default` agent (no instructions), and with no model picks the default model of the first installed and signed-in harness (`claude`, then `codex`, then `pi`).
-
-From a shell, in any directory, with no config:
-
-```sh
-nest catalog                      # installed harnesses, sign-in status, models, efforts, access
-nest run "What does this repository do?"
-nest run --model claude/haiku --effort low "Name three rivers"
-```
-
-## Streaming events
-
-`run.events()` yields stored run events and live deltas (`message.delta`, `reasoning.delta`, `tool.updated`) until the run settles:
+Pick a model from it and send a message:
 
 ```ts
-const run = await nest.dispatch({ message: "Explain the store architecture." });
+const run = await nest.dispatch({
+  model: "claude/claude-opus-5-5",
+  options: { effort: "medium" },
+  message: "Summarize README.md in three lines.",
+});
 
 for await (const { event } of run.events()) {
   if (event.type === "message.delta") {
     process.stdout.write(String(event["text"]));
-  } else if (event.type === "tool.started") {
-    console.error(`[tool] ${String(event["title"])}`);
   }
 }
 
-const settled = await run.wait();
+await nest.close();
 ```
 
-Stored events are ordered by global sequence (`gseq`) and resumable across reconnects via `run.events({ after })` or `nest.events({ after })`.
+To not name it every time, [save a default model](#nestdefaultmodel).
 
-## Models, effort, and access
+## API
 
-Inspect what the machine can run with `nest.catalog()`, and override model, effort, instructions, or access per dispatch. A model or effort that a harness's catalog does not support is rejected at dispatch time.
+### `createNest(options?)`
+
+Starts Nest with lazy built-in harnesses (`claude`, `codex`, `pi`) and an in-memory store. Pass `harnesses` to add, override, or disable (`false`) harnesses, `agents` to register, or `storage` (such as `sqlite(file)`) for persistence across processes. All options: [docs/harnesses.md](docs/harnesses.md) and [docs/runs-and-threads.md](docs/runs-and-threads.md).
 
 ```ts
-import { createNest } from "nest";
-import { acp } from "nest/acp";
+import { createNest } from "@anyrange/nest";
+import { acp } from "@anyrange/nest/acp";
+import { sqlite } from "@anyrange/nest/storage/sqlite";
 
 const nest = await createNest({
-  harnesses: {
-    opencode: acp({ command: "opencode", args: ["acp"] }), // add any ACP agent
-    codex: false, // disable a built-in harness
-  },
-});
-
-const entries = await nest.catalog();
-const run = await nest.dispatch({
-  message: "Audit package.json for unused dependencies.",
-  model: "claude/opus",
-  options: { effort: "high" },
-  instructions: "Answer as a concise bulleted list.",
-  access: { level: "read", shell: false },
+  harnesses: { opencode: acp({ command: "opencode", args: ["acp"] }), codex: false },
+  storage: sqlite(".nest/nest.db"),
 });
 ```
 
-`access` controls what the harness's own tools may do (`"none"`, `"read"`, `"workspace"`, or `"full"`), along with `shell`, `network`, and `enforce` (`"strict"` by default, refusing harnesses that cannot hold the requested access). See [docs/harnesses.md](docs/harnesses.md) and [docs/agents.md](docs/agents.md#access-and-permissions).
+### `nest.catalog(options?)`
 
-## Agents, tools, and typed results
+Inspects each configured harness without a model turn: installation, sign-in state, models, efforts, and access support. Cached for 5 minutes; pass `{ refresh: true }` to re-check. Never throws. ([docs/harnesses.md](docs/harnesses.md))
 
-Define an agent when instructions, tools, models, or a typed output recur. Tools run in your Node process with schema-validated inputs; typed results are validated against `result` and retried if missing or invalid.
+### `nest.defaultModel`
+
+The model a dispatch runs on when neither it, its agent nor `createNest({ models })` names one. `set` checks it against the catalog and keeps it in the store, so use `sqlite(file)` to have it the next time. With none saved, the first available harness's own default is used. ([docs/models.md](docs/models.md#the-saved-default))
 
 ```ts
-import { createNest, defineAgent, defineTool } from "nest";
+await nest.defaultModel.set("claude/claude-opus-5-5", { effort: "medium" });
+await nest.defaultModel.get(); // { model: "claude/claude-opus-5-5", options: { effort: "medium" } }
+await nest.defaultModel.clear();
+```
+
+### `nest.dispatch([agent,] options)`
+
+Queues a run on Nest's `default` agent or a registered `agent` and returns a `Run` handle. Pass `message` and optionally `thread` or `key` for a conversation, `model` (with `options: { effort }`), or `access`. All options: [docs/runs-and-threads.md](docs/runs-and-threads.md).
+
+### `run.wait(options?)`
+
+Resolves when the run settles to a union on `status`: `"succeeded"`, `"failed"`, `"cancelled"`, or `"interrupted"`. Never throws on run failures; pass `{ signal }` to stop waiting without cancelling the run.
+
+### `run.events(options?)`
+
+Returns an async iterator of stored events and live deltas until the run settles. Pass `{ after }` (a `gseq`) to resume without gaps, or `{ signal }` to stop.
+
+### `run.steer(text, options?)`
+
+Injects a message into a turn in progress, or queues it as the thread's next message if no turn can take it. Pass `{ idempotencyKey }` to make retries safe. ([docs/runs-and-threads.md](docs/runs-and-threads.md#steering))
+
+### `defineAgent(options)` and `defineTool(options)`
+
+`defineAgent` bundles `instructions`, `tools`, `models`, and an optional Standard Schema `result` (validated and retried) into a reusable agent. `defineTool` defines an async function with a schema-checked input that runs in your Node process. All options: [docs/agents.md](docs/agents.md) and [docs/tools.md](docs/tools.md).
+
+```ts
+import { createNest, defineAgent, defineTool } from "@anyrange/nest";
 import { z } from "zod";
 
-const PANTRY: Record<string, number> = { eggs: 6, flour: 500, milk: 0 };
-
-const checkPantry = defineTool({
-  name: "check_pantry",
-  description: "Returns available stock for each ingredient.",
-  input: z.object({ ingredients: z.array(z.string().min(1)).min(1) }),
-  run: async ({ ingredients }) =>
-    Object.fromEntries(ingredients.map((name) => [name, PANTRY[name] ?? 0])),
+const stock = defineTool({
+  name: "stock",
+  description: "Check stock.",
+  input: z.object({ item: z.string() }),
+  run: async ({ item }) => ({ item, count: 0 }),
 });
 
 const cook = defineAgent({
   name: "cook",
-  instructions: "Check the pantry and say whether the dish can be cooked.",
-  result: z.object({ canCook: z.boolean(), missing: z.array(z.string()) }),
-  tools: [checkPantry],
-  models: ["claude/haiku", "codex"], // ordered failover list
+  instructions: "Check stock first.",
+  tools: [stock],
+  result: z.object({ ok: z.boolean() }),
 });
 
 const nest = await createNest({ agents: [cook] });
-try {
-  const run = await nest.dispatch(cook, { message: "Can I make pancakes?" });
-  const settled = await run.wait();
-  if (settled.status === "succeeded") {
-    console.log(settled.output.missing); // string[]
-  } else {
-    console.error(settled);
-  }
-} finally {
-  await nest.close();
+const settled = await (await nest.dispatch(cook, { message: "Pancakes?" })).wait();
+
+if (settled.status === "succeeded") {
+  console.log(settled.output.ok);
 }
 ```
 
-`run.wait()` returns a discriminated union (`succeeded`, `failed`, `cancelled`, `interrupted`) rather than throwing on run failures; only API misuse throws `NestError`. Use `check` with `accept()` / `reject()` for host-side post-schema verification ([docs/agents.md](docs/agents.md#result-checks-check)).
+### `nest.schedules`
 
-## Threads and keys
+Creates and manages scheduled dispatches firing once (`at`), on an interval (`every`), or by `cron` in an IANA `timezone`. All methods and policies: [docs/runs-and-threads.md](docs/runs-and-threads.md#schedules).
 
-A thread is a sequential conversation with one agent; different threads run concurrently. Address a thread by your own stable `key` (unique per agent in a project) or by Nest's `thread` ID, and persist state across processes with `sqlite()` from `nest/storage/sqlite`:
+### `nest.fetch(request)`
 
-```ts
-import { createNest } from "nest";
-import { sqlite } from "nest/storage/sqlite";
+Standard Web Fetch handler for Nest's HTTP API behind the `http` option's token, host, and origin checks ([docs/http.md](docs/http.md)).
 
-const nest = await createNest({
-  agents: [cook],
-  storage: sqlite(".nest/nest.db"),
-});
+### `nest.close()`
 
-// Creates or continues the thread keyed by "kitchen"
-const first = await nest.dispatch(cook, {
-  key: "kitchen",
-  message: "Can I make pancakes?",
-  supersede: "plan",
-});
+Stops active sessions, harness processes, and the worker lease (also supports `await using`); unfinished runs remain in the store for recovery.
 
-// Same thread by ID; cancels the thread's unfinished runs dispatched with supersede: "plan"
-const second = await nest.dispatch(cook, {
-  thread: first.thread,
-  message: "Actually, what about omelettes?",
-  supersede: "plan",
-});
-await second.wait();
-```
+Also on `nest`: `threads`, `runs`, `requests`, `workspaces`, `events()`, and `planUsage()`. Use `@anyrange/nest/effect` for Effect 4, or `@anyrange/nest/core` without built-in harnesses.
 
-Use `run.steer(text)` to inject a message into a turn in progress (or queue it as the thread's next message if no turn can take it), and `idempotencyKey` to deduplicate retries. See [docs/runs-and-threads.md](docs/runs-and-threads.md).
+## Project mode
 
-## Orchestration and schedules
-
-With the `orchestration` toolkit, an agent can start other agents' threads and wait for them; its run suspends in `waiting_children` (holding no process or concurrency slot) and resumes with their outcomes in whichever worker process is active when they finish.
-
-Schedules (`nest.schedules`, `nest schedule`, or the `schedules` toolkit) fire runs at a timestamp (`at`), on an interval (`every`), or by cron expression (`cron`) in an IANA time zone, with retries, overlap handling, timeouts, and execution history:
-
-```ts
-import { createNest, defineAgent, worktree } from "nest";
-import { sqlite } from "nest/storage/sqlite";
-
-const reviewer = defineAgent({
-  name: "reviewer",
-  instructions: "Review the assigned package for defects.",
-  access: "read",
-  shell: false,
-});
-
-const lead = defineAgent({
-  name: "lead",
-  instructions: "Split the review by package, then merge what the reviewers find.",
-  access: "read",
-  shell: false,
-  toolkits: {
-    orchestration: { agents: ["reviewer"], maxChildren: 4, maxDepth: 2 },
-  },
-});
-
-const nest = await createNest({
-  agents: [reviewer, lead],
-  storage: sqlite(".nest/nest.db"),
-});
-
-await nest.schedules.create({
-  name: "Weekday review",
-  agent: "lead",
-  message: "Review packages changed in the last 24 hours.",
-  cron: "0 9 * * 1-5",
-  timezone: "UTC",
-  workspace: worktree({ retain: "run" }),
-  overlap: "skip",
-  retry: { max: 2 },
-});
-```
-
-Hosts can also define custom toolkits with `defineToolkit`. See [docs/orchestration.md](docs/orchestration.md), [docs/runs-and-threads.md](docs/runs-and-threads.md#schedules), and [docs/toolkits.md](docs/toolkits.md).
-
-## Project layout and CLI
-
-The `nest` CLI runs in any directory. To organize agents, config, skills, and HTTP routes in files, `nest/project` and the CLI load a conventional directory layout (every part optional):
+`@anyrange/nest/project` loads a directory layout into `createNest` options (every file and folder is optional):
 
 ```text
 my-project/
-├── nest.config.ts              # Optional: harnesses beyond the built-ins, models, storage
-├── agents/
-│   └── triage/
-│       ├── instructions.md     # The agent's instructions
-│       ├── agent.ts            # Optional: tools, result schema, data, models, workspace
-│       └── skills/             # Optional: agent-local SKILL.md folders
-├── skills/                     # Optional: shared SKILL.md folders
-├── app.ts                      # Optional: Effect HTTP routes served by `nest serve`
-├── channels/                   # Optional: webhook route modules (e.g. github.ts)
-└── .nest/nest.db               # Generated: SQLite store (add .nest/ to .gitignore)
+├── nest.config.ts              # export default defineConfig({ harnesses, models, ... })
+├── agents/<name>/
+│   ├── instructions.md         # system prompt
+│   ├── agent.ts                # optional: export default defineAgent({ ... })
+│   └── skills/<skill>/SKILL.md # optional: agent-local skills
+├── skills/<skill>/SKILL.md     # optional: shared skills
+├── app.ts                      # optional: Effect HTTP routes for `pnpm nest serve`
+└── .nest/nest.db               # SQLite store created on first use
 ```
 
 ```ts
-// nest.config.ts: only what differs from the defaults
-import { acp } from "nest/acp";
-import { defineConfig } from "nest/project";
+import { createNest } from "@anyrange/nest";
+import { loadProject } from "@anyrange/nest/project";
 
-export default defineConfig({
-  harnesses: { opencode: acp({ command: "opencode", args: ["acp"] }) },
-  models: ["claude/sonnet", "codex", "pi"],
-});
+const nest = await createNest(await loadProject("."));
 ```
+
+## CLI
+
+Runs in any directory, with or without a project layout:
 
 ```sh
-nest run triage --key issue-42 "CLI crashes on missing --root"
-nest thread ls
-nest thread show <thread>
-nest export --thread <thread> | jq .event.type
-nest serve --port 4317
-claude mcp add nest -- nest mcp --root .
+pnpm nest catalog
+pnpm nest model set claude/claude-opus-5-5 --effort medium
+pnpm nest run "What does this repository do?"
+pnpm nest run triage --key issue-42 --model claude/claude-haiku-5-5 "CLI crashes on missing --root"
+pnpm nest serve --port 4317
+pnpm nest mcp
 ```
 
-Load the same project programmatically with `createNest(await loadProject("."))`. See [docs/cli.md](docs/cli.md).
-
-## Effect API
-
-`nest/effect` exposes the underlying Effect 4 services, layers, streams, and tagged errors. Agents, tools, harnesses, and storages are interchangeable between `nest` and `nest/effect`:
-
-```ts
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import { Agent, Tool, layer, run } from "nest/effect";
-
-const checkPantry = Tool.make("check_pantry", {
-  description: "Returns available stock for each ingredient.",
-  input: Schema.Struct({ ingredients: Schema.Array(Schema.String) }),
-  run: ({ ingredients }) => Effect.succeed(Object.fromEntries(ingredients.map((i) => [i, 0]))),
-});
-
-const cook = Agent.make({
-  name: "cook",
-  instructions: "Check the pantry and say whether the dish can be cooked.",
-  tools: [checkPantry],
-  result: Schema.Struct({ canCook: Schema.Boolean, missing: Schema.Array(Schema.String) }),
-});
-
-const program = Effect.gen(function* () {
-  const { output } = yield* run(cook, {
-    key: "kitchen",
-    message: "Can I make pancakes?",
-  });
-  return output;
-}).pipe(
-  Effect.provide(layer({ agents: [cook] })),
-  Effect.provide([NodeServices.layer, FetchHttpClient.layer]),
-);
-```
-
-See [docs/effect.md](docs/effect.md).
-
-## Testing
-
-`nest/testing` provides an in-process scripted harness so tests run without a model, login, or network:
-
-```ts
-import { assert, it } from "vitest";
-import { createNest } from "nest";
-import { scripted } from "nest/testing";
-import { cook } from "./cook.ts";
-
-it("checks the pantry and returns a typed result", async () => {
-  const harness = scripted(async (turn) => {
-    const stock = await turn.callTool("check_pantry", { ingredients: ["flour", "milk"] });
-    assert.deepStrictEqual(JSON.parse(stock.text), { flour: 500, milk: 0 });
-    await turn.callTool("submit_result", { canCook: false, missing: ["milk"] });
-    return "No milk.";
-  });
-
-  const nest = await createNest({
-    harnesses: { s: harness.harness },
-    models: ["s"],
-    agents: [cook],
-  });
-  try {
-    const run = await nest.dispatch(cook, { message: "Can I make pancakes?" });
-    assert.deepInclude(await run.wait(), {
-      status: "succeeded",
-      output: { canCook: false, missing: ["milk"] },
-    });
-  } finally {
-    await nest.close();
-  }
-});
-```
-
-Use `scriptedEffect`, `layer`, and `projectLayer` from `nest/testing` with `@effect/vitest` for Effect tests, and `HarnessFailure` to simulate failover and rate-limit errors. See [docs/testing.md](docs/testing.md).
-
-## Entry points
-
-Importing `nest` loads the core and the names of the built-in harnesses; each harness's code loads the first time it is used. The SQLite store, integrations, and the project loader live on separate subpaths, and `nest/core` is the core with no built-in harnesses:
-
-| Import                | Exports                                                                                                             |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `nest`                | `createNest`, `defineAgent`, `defineTool`, `defineToolkit`, `worktree`, `accept`, `reject`, `NestError`             |
-| `nest/effect`         | `layer`, `dispatch`, `run`, `builtins`, `Nest`, `Agent`, `Tool`, `Toolkit`, `Workspace`, `Http`, `Harness`, `Store` |
-| `nest/core`           | same as `nest`, with no built-in harnesses (for a host that supplies its own)                                       |
-| `nest/core/effect`    | same as `nest/effect`, with no built-in harnesses                                                                   |
-| `nest/acp`            | `claude()`, `codex()`, `acp()`                                                                                      |
-| `nest/pi`             | `pi()`                                                                                                              |
-| `nest/storage/memory` | `memory()` (default in-process store), `layer`                                                                      |
-| `nest/storage/sqlite` | `sqlite(file)` (SQLite store shared by a worker and its clients), `layer`                                           |
-| `nest/github`         | `handler()` (Web), `webhook()` (Effect), `issueOf`, `key`, `parseKey`                                               |
-| `nest/mcp`            | `handler()`, `serveStdio()`, `route()`, `routes()`, `stdio`, `toolSet()`                                            |
-| `nest/project`        | `defineConfig()`, `loadProject()`, `load()`, `loadApp()`, `loadAgents()`, `loadConfig()`                            |
-| `nest/testing`        | `scripted()`, `HarnessFailure`, `scriptedEffect()`, `layer()`, `projectLayer()`                                     |
-| `nest/schemas`        | `Run`, `Thread`, `Request`, `Schedule`, `Steer`, `FeedEvent`, `Event`, `PlanUsage`, ... (no Node: browser-safe)     |
-
-## Examples
-
-- [`examples/headless`](examples/headless) — single-file plain API with Zod tools and a scripted test, no harness named (`pnpm --filter headless-example start "Can I make pancakes?"`)
-- [`examples/product`](examples/product) — a product's shape: no agents, the catalog as a model picker, a chosen model and effort, a streamed reply (`node examples/product/main.ts claude/haiku "Name three rivers"`)
-- [`examples/triage`](examples/triage) — CLI project with Effect agents, HTTP routes, and GitHub webhooks (`pnpm example "nest run crashes on missing --root"`)
-- [`examples/review`](examples/review) — read-only code reviewer with no shell, result checks, skills, and a git worktree per run (`node examples/review/review.ts <repo> <base> <head>`)
+All commands and flags: [docs/cli.md](docs/cli.md).
 
 ## Documentation
 
-**Core**
+[Getting started](docs/getting-started.md) · [Harnesses](docs/harnesses.md) · [Runs and threads](docs/runs-and-threads.md) · [Agents](docs/agents.md) · [Tools](docs/tools.md) · [Effect API](docs/effect.md)
 
-- [Getting started](docs/getting-started.md) — installation, a first run with nothing configured, agents, and projects
-- [Agents](docs/agents.md) — `defineAgent`, schemas, typed results, `check`, creation `data`, skills, access
-- [Tools](docs/tools.md) — `defineTool`, `Tool.make`, context, dynamic tools, built-in tools
-- [Runs and threads](docs/runs-and-threads.md) — `dispatch`, threads and keys, events, steering, requests, idempotency, supersede, schedules, workers and clients, recovery
-- [Orchestration](docs/orchestration.md) — agents that start, wait for, and cancel other agents' threads
-- [Toolkits](docs/toolkits.md) — named tool sets for agents and clients, `defineToolkit`, `CallerScope`
-- [HTTP routes](docs/http.md) — `nest.fetch`, built-in endpoints, custom `effect/http` routes
-
-**Runtime and workspaces**
-
-- [Harnesses](docs/harnesses.md) — the built-ins, the catalog, Claude, Codex, ACP, Pi, access, custom harnesses
-- [Models and failover](docs/models.md) — the model a dispatch runs on, model lists, failover, rate-limit pausing, effort, usage
-- [Workspaces](docs/workspaces.md) — the current checkout, a directory, worktrees, refs, `nest workspace`
-
-**Integrations and tooling**
-
-- [Projects and CLI](docs/cli.md) — `nest/project` and `nest` command reference
-- [MCP server](docs/mcp.md) — exposing Nest over stdio and HTTP MCP
-- [Channels](docs/channels.md) — verified GitHub webhooks
-- [Effect API](docs/effect.md) — services, layers, and tagged errors
-- [Testing](docs/testing.md) — scripted harnesses without a model or network
-
-**Internals**
-
-- [Architecture](docs/design.md) — modules, the store, the worker and its clients
-- [Releasing](docs/releasing.md) — changesets and npm
+[All docs](docs/README.md) has the full list.
 
 ## Acknowledgements
 
-- [Flue](https://github.com/withastro/flue) (Apache 2.0, see [NOTICE](NOTICE))
+- [Flue](https://github.com/withastro/flue) (Apache 2.0)
 - [T3 Code](https://github.com/pingdotgg/t3code) (MIT)
 
 ## License

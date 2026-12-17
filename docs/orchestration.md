@@ -5,7 +5,7 @@ next message, wait for what they answer, read and cancel them. These are the too
 `orchestration` [toolkit](toolkits.md), switched on per agent:
 
 ```ts
-import { defineAgent } from "nest";
+import { defineAgent } from "@anyrange/nest";
 
 const lead = defineAgent({
   name: "lead",

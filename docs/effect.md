@@ -1,6 +1,6 @@
 # Effect API
 
-`nest/effect` is Nest's Effect 4 API (services, layers, streams, tagged errors). The plain `nest` entry is a thin `ManagedRuntime` adapter over this exact implementation, so agents, tools, harnesses and storages are interchangeable between both entries.
+`@anyrange/nest/effect` is Nest's Effect 4 API (services, layers, streams, tagged errors). The plain `@anyrange/nest` entry is a thin `ManagedRuntime` adapter over this exact implementation, so agents, tools, harnesses and storages are interchangeable between both entries.
 
 ## Example
 
@@ -9,7 +9,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import { Agent, Tool, layer, run } from "nest/effect";
+import { Agent, Tool, layer, run } from "@anyrange/nest/effect";
 
 const searchIssues = Tool.make("search_issues", {
   description: "Search the issue tracker.",
@@ -29,6 +29,7 @@ const program = Effect.gen(function* () {
     key: "issue-42",
     message: "It crashes on start",
   });
+
   return output.labels;
 }).pipe(
   Effect.provide(layer({ agents: [triage] })),
@@ -37,20 +38,25 @@ const program = Effect.gen(function* () {
 ```
 
 `layer()` with no options works: Claude Code, Codex and Pi are built in, and a dispatch needs no
-agent (`nest.dispatch({ message })` runs Nest's own) and no model (the first available harness's
-default). `nest/core/effect` is the same API with no harness built in; `builtins()` in
-`nest/effect` gives the built-in definitions, to compose by hand.
+agent (`nest.dispatch({ message })` runs Nest's own) and no model (the saved default, else the first available harness's
+default). `@anyrange/nest/core/effect` is the same API with no harness built in; `builtins()` in
+`@anyrange/nest/effect` gives the built-in definitions, to compose by hand.
 
 ```ts
 const program = Effect.gen(function* () {
   const nest = yield* Nest;
   const entries = yield* nest.catalog(); // the harnesses, their models and efforts
-  const run = yield* nest.dispatch({ message: "Name three rivers", model: "claude/haiku" });
+
+  const run = yield* nest.dispatch({
+    message: "Name three rivers",
+    model: "claude/claude-haiku-5-5",
+  });
+
   return (yield* run.await).text;
 });
 ```
 
-## Exports (`nest/effect`)
+## Exports (`@anyrange/nest/effect`)
 
 | Export         | Description                                                                                                                                                                                                                                                                                                                                                       |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -94,13 +100,13 @@ const result =
 
 Subpaths that offer both APIs export both from one module:
 
-| Subpath               | Plain API                    | Effect API                                     |
-| --------------------- | ---------------------------- | ---------------------------------------------- |
-| `nest/github`         | `handler`                    | `webhook`                                      |
-| `nest/mcp`            | `handler`, `serveStdio`      | `route`, `routes`, `stdio`, `tools`, `toolSet` |
-| `nest/project`        | `loadProject`                | `load`, `loadApp`, `loadAgents`, `loadConfig`  |
-| `nest/storage/memory` | `memory()`                   | `layer`                                        |
-| `nest/storage/sqlite` | `sqlite(file)`               | `layer({ filename })`                          |
-| `nest/testing`        | `scripted`, `HarnessFailure` | `scriptedEffect`, `layer`, `projectLayer`      |
+| Subpath                         | Plain API                    | Effect API                                     |
+| ------------------------------- | ---------------------------- | ---------------------------------------------- |
+| `@anyrange/nest/github`         | `handler`                    | `webhook`                                      |
+| `@anyrange/nest/mcp`            | `handler`, `serveStdio`      | `route`, `routes`, `stdio`, `tools`, `toolSet` |
+| `@anyrange/nest/project`        | `loadProject`                | `load`, `loadApp`, `loadAgents`, `loadConfig`  |
+| `@anyrange/nest/storage/memory` | `memory()`                   | `layer`                                        |
+| `@anyrange/nest/storage/sqlite` | `sqlite(file)`               | `layer({ filename })`                          |
+| `@anyrange/nest/testing`        | `scripted`, `HarnessFailure` | `scriptedEffect`, `layer`, `projectLayer`      |
 
 See [testing.md](testing.md#effect-api-scriptedeffect) for testing with `@effect/vitest`.

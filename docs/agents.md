@@ -1,9 +1,9 @@
 # Agents
 
-Define an agent with `defineAgent` (`nest`) or `Agent.make` (`nest/effect`). Both accept the same options and produce the same value.
+Define an agent with `defineAgent` (`@anyrange/nest`) or `Agent.make` (`@anyrange/nest/effect`). Both accept the same options and produce the same value.
 
 ```ts
-import { defineAgent, defineTool } from "nest";
+import { defineAgent, defineTool } from "@anyrange/nest";
 import { z } from "zod";
 
 const IssueRef = z.object({
@@ -22,14 +22,14 @@ export const triage = defineAgent({
     labels: z.array(z.enum(["bug", "feature", "docs"])).min(1),
     duplicateOf: z.number().int().nullable(),
   }),
-  models: ["claude/sonnet", { model: "codex", effort: "high" }],
+  models: ["claude/claude-sonnet-5-5", { model: "codex", effort: "high" }],
   access: "read",
   permissions: "auto",
   onInterrupted: "resume",
 });
 ```
 
-In a `nest/project` directory, place `instructions.md` and an optional `agent.ts` under `agents/<name>/`. The folder name sets `name`, and `instructions.md` overrides `instructions` in `agent.ts`. See [cli.md](cli.md).
+In a `@anyrange/nest/project` directory, place `instructions.md` and an optional `agent.ts` under `agents/<name>/`. The folder name sets `name`, and `instructions.md` overrides `instructions` in `agent.ts`. See [cli.md](cli.md).
 
 ## Nest's own agent
 
@@ -91,7 +91,7 @@ an agent: `nest.dispatch({ message })`, `POST /dispatch` and `POST /runs`, the M
 - Zod 4.2+
 - ArkType 2.1+
 - Valibot via `toStandardJsonSchema` from `@valibot/to-json-schema`
-- Effect Schema (directly in `nest/effect`, or via `Schema.toStandardSchemaV1(schema)` in `nest`)
+- Effect Schema (directly in `@anyrange/nest/effect`, or via `Schema.toStandardSchemaV1(schema)` in `@anyrange/nest`)
 
 Schemas without Standard JSON Schema support are rejected when the agent or tool is created.
 
@@ -104,7 +104,7 @@ When `result` is set:
 
 1. Nest exposes a `submit_result` tool whose input schema is `result`, and instructs the agent to call it.
 2. Invalid `submit_result` calls return the validation issues so the agent can retry in the same turn.
-3. If the agent finishes without calling `submit_result`, Nest reminds it (up to `resultRetries` times). If it still produces no valid result, the run fails with reason `no_result` (`NoResult` in `nest/effect`).
+3. If the agent finishes without calling `submit_result`, Nest reminds it (up to `resultRetries` times). If it still produces no valid result, the run fails with reason `no_result` (`NoResult` in `@anyrange/nest/effect`).
 4. For harnesses with `capabilities.structuredOutput`, Nest passes the JSON Schema directly instead of adding `submit_result`, still validates the output, and retries on failure.
 
 ### Result checks (`check`)
@@ -112,7 +112,7 @@ When `result` is set:
 Use `check` to verify a schema-valid result in your own process (e.g. checking that cited file paths and quotes exist) and send failures back to the agent:
 
 ```ts
-import { accept, defineAgent, reject } from "nest";
+import { accept, defineAgent, reject } from "@anyrange/nest";
 import { z } from "zod";
 
 const review = defineAgent({
@@ -123,13 +123,18 @@ const review = defineAgent({
   resultRetries: 1,
   check: async (result, { workspace, final }) => {
     const missing = await findUnmatchedQuotes(result, workspace);
-    if (missing.length === 0) return accept();
+
+    if (missing.length === 0) {
+      return accept();
+    }
+
     if (final) {
       return accept({
         ...result,
         findings: result.findings.filter((f) => !missing.includes(f)),
       });
     }
+
     return reject(missing.map((f) => `"${f.title}": quote not found in ${f.path}`));
   },
 });
@@ -153,10 +158,10 @@ const review = defineAgent({
 | `attempt`   | Answer count, starting at `1`                                                                                      |
 | `final`     | `true` on the last allowed attempt                                                                                 |
 | `cwd`       | Working directory of the agent                                                                                     |
-| `signal`    | `AbortSignal` (`nest` only)                                                                                        |
+| `signal`    | `AbortSignal` (`@anyrange/nest` only)                                                                              |
 | `workspace` | The run's workspace: `{ path, exec(cmd, opts?) }` ([workspaces.md](workspaces.md#running-commands-from-your-code)) |
 
-In `nest/effect`, `check` returns an `Effect` of `Agent.accept(...)` or `Agent.reject(...)` and has access to `FileSystem`, `Path`, `ChildProcessSpawner`, and `HttpClient`.
+In `@anyrange/nest/effect`, `check` returns an `Effect` of `Agent.accept(...)` or `Agent.reject(...)` and has access to `FileSystem`, `Path`, `ChildProcessSpawner`, and `HttpClient`.
 
 ## Creation data (`data`)
 
@@ -186,7 +191,7 @@ Each entry in `skills` can be:
 - A path to a parent directory of skill directories
 - An explicit `{ name, description, path }` object
 
-Relative paths resolve from Nest's `cwd`. In a `nest/project`, `agents/<name>/skills/*` are loaded automatically, and bare names in `skills: ["unslop"]` resolve to `<root>/skills/unslop/`. Missing `SKILL.md` or `description` fails startup.
+Relative paths resolve from Nest's `cwd`. In a `@anyrange/nest/project`, `agents/<name>/skills/*` are loaded automatically, and bare names in `skills: ["unslop"]` resolve to `<root>/skills/unslop/`. Missing `SKILL.md` or `description` fails startup.
 
 How harnesses receive skills:
 
@@ -317,7 +322,7 @@ Set `workspace` to where the agent's runs work: `"current"` (Nest's `cwd`, the d
 of the creation `data`:
 
 ```ts
-import { defineAgent, worktree } from "nest";
+import { defineAgent, worktree } from "@anyrange/nest";
 
 defineAgent({
   name: "review",

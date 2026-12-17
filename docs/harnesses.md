@@ -2,11 +2,11 @@
 
 Harnesses run the underlying coding-agent process (Claude Code, Codex, Pi, or any ACP-compatible agent). Models reference them by name, as `<harness>/<model>`.
 
-`nest` and `nest/effect` have three built in, by these names: `claude` (`claude()`), `codex` (`codex()`) and `pi` (`pi()`). `createNest()` needs none listed. `harnesses` only changes that: it adds one, replaces a built-in by its name, or turns one off with `false`:
+`@anyrange/nest` and `@anyrange/nest/effect` have three built in, by these names: `claude` (`claude()`), `codex` (`codex()`) and `pi` (`pi()`). `createNest()` needs none listed. `harnesses` only changes that: it adds one, replaces a built-in by its name, or turns one off with `false`:
 
 ```ts
-import { createNest } from "nest";
-import { acp, claude } from "nest/acp";
+import { createNest } from "@anyrange/nest";
+import { acp, claude } from "@anyrange/nest/acp";
 
 const nest = await createNest({
   harnesses: {
@@ -21,7 +21,7 @@ const nest = await createNest({
 });
 ```
 
-The order is yours first, then the built-ins you did not name (`claude`, `codex`, `pi`); a dispatch that names no model takes the default model of the first one available in that order ([models.md](models.md#the-model-a-dispatch-runs-on)). `nest/core` and `nest/core/effect` have no built-in: there `harnesses` is the whole list.
+The order is yours first, then the built-ins you did not name (`claude`, `codex`, `pi`); a dispatch that names no model, with none saved as the default, takes the default model of the first one available in that order ([models.md](models.md#the-model-a-dispatch-runs-on)). `@anyrange/nest/core` and `@anyrange/nest/core/effect` have no built-in: there `harnesses` is the whole list.
 
 Each harness is built once, the first time something needs it (a run on it, a dispatch that checks its access, the catalog), and shared by all of them. A built-in's code is not loaded until then: a Nest that runs on Claude Code never loads Pi's, and one not installed costs a lookup on `PATH` when the catalog asks.
 
@@ -29,7 +29,7 @@ Harnesses start lazily on the first session and stop when Nest closes, or once t
 
 ## Changing harnesses while Nest runs
 
-`nest.harnesses` adds, replaces and removes harnesses on a running Nest (on the `Nest` service in `nest/effect` too), so a product whose operator edits providers registers each one as a harness, by the provider's id:
+`nest.harnesses` adds, replaces and removes harnesses on a running Nest (on the `Nest` service in `@anyrange/nest/effect` too), so a product whose operator edits providers registers each one as a harness, by the provider's id:
 
 ```ts
 await nest.harnesses.set("claude-work", claude({ env: { CLAUDE_CONFIG_DIR: "/srv/work" } }));
@@ -67,7 +67,7 @@ The catalog lists each harness's (`nest.catalog()`, `GET /catalog`, `list_harnes
 | `steer`            | yes        | yes       | its handshake | yes    |
 | `attachments`      | yes        | yes       | yes           | no     |
 
-`scripted()` (`nest/testing`) calls the tool set in process (`inProcessTools`), and takes each of the others as an option: `structuredOutput` and `nativeSkills` default to no, `subagents`, `resume`, `steer` and `attachments` to yes.
+`scripted()` (`@anyrange/nest/testing`) calls the tool set in process (`inProcessTools`), and takes each of the others as an option: `structuredOutput` and `nativeSkills` default to no, `subagents`, `resume`, `steer` and `attachments` to yes.
 
 - **`structuredOutput`**: the harness takes the result's JSON Schema (`SessionOptions.output`) and returns the result itself; otherwise Nest adds `submit_result`.
 - **`nativeSkills`**: the harness gives the agent its skill folders itself; otherwise Nest lists them in the instructions.
@@ -79,7 +79,7 @@ The catalog lists each harness's (`nest.catalog()`, `GET /catalog`, `list_harnes
 
 ## Built-in harnesses
 
-### ACP (`nest/acp`)
+### ACP (`@anyrange/nest/acp`)
 
 Runs any agent speaking the [Agent Client Protocol](https://agentclientprotocol.com) over stdio (one shared process per harness, and for Claude Code a second one for sessions with subagents; each is restarted if it dies, and both stop with the harness).
 
@@ -101,7 +101,7 @@ Runs any agent speaking the [Agent Client Protocol](https://agentclientprotocol.
 
 Behavior details:
 
-- **Models**: The suffix after `<harness>/` matches against the adapter's model option value, name, or keywords (`sonnet`, `opus`, `haiku`). Unknown models fail with the available list.
+- **Models**: The suffix after `<harness>/` matches against the adapter's model option value, name, or words of them. `claude()` lists the ids models run as (`claude-opus-5-5`), with Claude Code's short names (`opus`) as `aliases`, and its adapter finds the one for an id. Unknown models fail with the available list.
 - **Tools**: Served with `mountMcp` and connected over HTTP MCP when supported, otherwise via a stdio MCP bridge.
 - **Steering**: ACP has no way to add to a turn in progress. An agent whose `initialize` answer has `_meta.steering.supported: true` (the Claude adapter from 0.115.0 and the Codex adapter from 2.13.0 do) takes `_session/steering`, which Nest sends with `idleBehavior: "promptRequired"`: `injected` is accepted; `promptRequired` (no turn running) or an error is declined, and Nest queues the text; no answer, because the agent's process ended, is `uncertain`.
 - **Attachments**: Sent as `resource_link` content blocks, which every ACP agent takes: a path as a `file:` URI (from the session's directory when relative), a URL as it is, with `name` and `mimeType`.
@@ -111,7 +111,7 @@ Behavior details:
 - **What it runs on**: The first turn emits `session.updated` with the model option's value and display name and the effort option's current value and display name (`{ model: "opus", modelName: "Opus 5.5", effort: "medium", effortName: "Medium" }`), whether asked for or the agent's default; again whenever a `config_option_update` changes them. No `effort` means the model has no effort setting.
 - **Debug logging**: `NEST_DEBUG=acp` logs JSON-RPC traffic to stderr.
 
-### Pi (`nest/pi`)
+### Pi (`@anyrange/nest/pi`)
 
 Runs [Pi](https://pi.dev) in RPC mode (`pi --mode rpc`), spawning one process per session using your local `pi` login.
 
@@ -167,6 +167,7 @@ Tool `input` and `output` are truncated to 8,000 characters of JSON if larger. N
 
 ```ts
 const usage = await nest.planUsage("claude");
+
 if (usage.available) {
   for (const window of usage.windows) {
     console.log(window.label ?? window.id, `${100 - window.usedPercent}% left`, window.resetsAt);
@@ -207,11 +208,11 @@ type PlanUsage =
 - **Codex**: Nest starts the machine's `codex` (from the `PATH`) as `codex app-server` in a temporary directory, sends the app-server's JSON-RPC `initialize` and `account/rateLimits/read`, and stops it. No thread is started, so no model runs. It reads the main allowance's windows (`five_hour`, `seven_day`, or `monthly` by their length; Free and Go have a monthly one) and the plan (`free`, `plus`, `pro`), and keeps nothing else Codex says. A Codex signed in with an API key has no plan limits (`no_plan`).
 - During a turn, `usage` events still carry `limit` (the window the session is closest to); `planUsage` is every window at once.
 
-A custom harness tells its own by giving its `Harness` a `planUsage` Effect (`Harness.PlanUsage` in `nest/effect`); `scripted(script, { planUsage })` in `nest/testing` answers a fixed one.
+A custom harness tells its own by giving its `Harness` a `planUsage` Effect (`Harness.PlanUsage` in `@anyrange/nest/effect`); `scripted(script, { planUsage })` in `@anyrange/nest/testing` answers a fixed one.
 
 ## Discovery and the catalog
 
-A built harness's `discover` (`Harness.build(definition)` in `nest/effect`) says what it is without a model turn, and never fails: whether it is installed and its version, whether it is signed in (`signed_in`, `signed_out` or `unknown`), why it cannot run (`unavailable`: `not_installed`, `signed_out` or `failed`, with a message), its models, the model a ref without one runs (`defaultModel`), and how the models were read (`source`). Each model is `{ id, label, description?, options }`, where `id` is what a model ref takes after `harness/` and `options` its settings, each with its values and, where the harness says before a session, its default. `effort`, the one Nest sets, is the only one listed today.
+A built harness's `discover` (`Harness.build(definition)` in `@anyrange/nest/effect`) says what it is without a model turn, and never fails: whether it is installed and its version, whether it is signed in (`signed_in`, `signed_out` or `unknown`), why it cannot run (`unavailable`: `not_installed`, `signed_out` or `failed`, with a message), its models, the model a ref without one runs (`defaultModel`), and how the models were read (`source`). Each model is `{ id, label, description?, options }`, where `id` is what a model ref takes after `harness/` and `options` its settings, each with its values and, where the harness says before a session, its default. `effort`, the one Nest sets, is the only one listed today.
 
 | Harness    | Version, sign-in                                                                           | Models                                                                                                                                                                                    |
 | ---------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -222,23 +223,23 @@ A built harness's `discover` (`Harness.build(definition)` in `nest/effect`) says
 
 `claude()` and `codex()` ask the machine's `claude` and `codex`, which their adapters run; with none, or with a `command` of your own, they ask the adapter as `acp()` does. Each start is a process with nothing it would load or keep, in the system's temporary directory; none runs a model.
 
-The catalog gathers this for every harness Nest has, with its capabilities and its access table (whether, and by what, it holds each access: [agents.md](agents.md#what-holds-it)), keeps each answer for `maxAge` (default 5 minutes), and asks again on `refresh`. A harness that does not answer within `timeout` (default 30 seconds) is listed `failed`; one whose program is not on `PATH` is `not_installed`, with what to install or set. A harness without `discover` is listed as installed, `auth: "unknown"`, with no models: its models are whatever its agent takes, and Nest passes any model to it as given. `scripted(script, { discovery })` in `nest/testing` says a fixed one.
+The catalog gathers this for every harness Nest has, with its capabilities and its access table (whether, and by what, it holds each access: [agents.md](agents.md#what-holds-it)), keeps each answer for `maxAge` (default 5 minutes), and asks again on `refresh`. A harness that does not answer within `timeout` (default 30 seconds) is listed `failed`; one whose program is not on `PATH` is `not_installed`, with what to install or set. A harness without `discover` is listed as installed, `auth: "unknown"`, with no models: its models are whatever its agent takes, and Nest passes any model to it as given. `scripted(script, { discovery })` in `@anyrange/nest/testing` says a fixed one.
 
 It is on every surface:
 
-| Where         | How                                                                 |
-| ------------- | ------------------------------------------------------------------- |
-| `nest`        | `await nest.catalog({ refresh? })`: `CatalogEntry[]`                |
-| `nest/effect` | `nest.catalog({ refresh? })` on the `Nest` service                  |
-| HTTP          | `GET /catalog?refresh=1` ([http.md](http.md))                       |
-| MCP           | the `list_harnesses` tool ([mcp.md](mcp.md))                        |
-| CLI           | `nest catalog [--refresh] [--json]` ([cli.md](cli.md#nest-catalog)) |
+| Where                   | How                                                                 |
+| ----------------------- | ------------------------------------------------------------------- |
+| `@anyrange/nest`        | `await nest.catalog({ refresh? })`: `CatalogEntry[]`                |
+| `@anyrange/nest/effect` | `nest.catalog({ refresh? })` on the `Nest` service                  |
+| HTTP                    | `GET /catalog?refresh=1` ([http.md](http.md))                       |
+| MCP                     | the `list_harnesses` tool ([mcp.md](mcp.md))                        |
+| CLI                     | `nest catalog [--refresh] [--json]` ([cli.md](cli.md#nest-catalog)) |
 
 A dispatch checks its models against it: a harness Nest lacks, or a model the catalog lists its harness's models without, fails at dispatch with what there is; where the catalog lists no models for a harness, the model is passed through.
 
 ## Writing a custom harness
 
-Use `Harness.define(build)` from `nest/effect` to create a custom harness value usable in both `nest` and `nest/effect`:
+Use `Harness.define(build)` from `@anyrange/nest/effect` to create a custom harness value usable in both `@anyrange/nest` and `@anyrange/nest/effect`:
 
 ```ts
 interface Harness {
@@ -317,7 +318,7 @@ interface SessionOptions {
 
 A harness whose agent runs in another process runs `mountMcp` in `open` and gives the agent the endpoint: a loopback address and a bearer token of the session's own, served until the session's scope closes. A harness whose agent runs in Nest's process declares `inProcessTools`, calls `tools.call` directly, and never runs `mountMcp`, so no server is opened for it. A harness declares a session capability only where it does the thing natively: Nest makes up for the rest (a steer becomes the next message, attachments become lines of text).
 
-Helpers in `Harness` (`nest/effect`):
+Helpers in `Harness` (`@anyrange/nest/effect`):
 
 - `Harness.define(build)`: wraps a scoped build Effect into an opaque harness definition.
 - `Harness.turn({ session, model }, (turn) => ...)`: creates the `SessionEvent` stream; `turn` provides `emit`, `text("message" | "reasoning", chunk)`, `endText`, `lastMessage`, `ask(permit, request)`, and `release`.

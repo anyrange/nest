@@ -52,7 +52,7 @@ body:
     attributes:
       label: Environment
       description: Node version, OS, harness and model, commit.
-      placeholder: Node 24.4, macOS 15, claude/sonnet, main @ abc1234
+      placeholder: Node 24.4, macOS 15, claude/claude-sonnet-5-5, main @ abc1234
 
   - type: textarea
     id: logs

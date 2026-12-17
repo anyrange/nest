@@ -15,7 +15,7 @@ There are four choices, on an agent (`workspace`) or a dispatch (`workspace`):
 | `{ worktree: id }`                | A worktree Nest made before (`nest.workspaces.list()`), continued by this thread |
 
 ```ts
-import { createNest, defineAgent, worktree } from "nest";
+import { createNest, defineAgent, worktree } from "@anyrange/nest";
 
 const fixer = defineAgent({
   name: "fixer",
@@ -136,7 +136,7 @@ worktree({
 });
 ```
 
-In `nest/effect`, `auth` may also be an `Effect` (or a function returning one) of
+In `@anyrange/nest/effect`, `auth` may also be an `Effect` (or a function returning one) of
 `{ username, password }`, with `password` a `string` or a `Redacted<string>`, failing with a
 `WorkspaceError`.
 
@@ -163,7 +163,11 @@ const readFileAt = defineTool({
     const shown = await workspace.exec('git show "$COMMIT:$FILE"', {
       env: { COMMIT: commit, FILE: path },
     });
-    if (shown.exitCode !== 0) throw new Error(shown.output);
+
+    if (shown.exitCode !== 0) {
+      throw new Error(shown.output);
+    }
+
     return shown.output;
   },
 });
@@ -173,7 +177,7 @@ const readFileAt = defineTool({
 resolves to `{ exitCode, output, truncated, timedOut }`, with the last 32,000 characters of its
 output. It rejects only when the command could not be run; a command that fails resolves with its
 exit code. Its environment is Nest's, less Nest's own credentials (`NEST_TOKEN`,
-`NEST_MCP_TOKEN`, `NEST_MCP_URL`, `NEST_MCP_HEADERS`). In `nest/effect` the context is `Tool.ToolContext`, whose
+`NEST_MCP_TOKEN`, `NEST_MCP_URL`, `NEST_MCP_HEADERS`). In `@anyrange/nest/effect` the context is `Tool.ToolContext`, whose
 `workspace.exec` is an Effect failing with `WorkspaceError`.
 
 ## Listing and removing worktrees

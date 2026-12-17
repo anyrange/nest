@@ -5,7 +5,7 @@ with Nest:
 
 - `orchestration`: start, message, wait for, read and cancel other agents' threads
   ([orchestration](orchestration.md)). For a client (an MCP client), the same toolkit is the
-  tools [`nest/mcp`](mcp.md) serves.
+  tools [`@anyrange/nest/mcp`](mcp.md) serves.
 - `schedules`: schedule runs of an agent's own thread or of threads it started, and, where the
   host says so, of other agents ([below](#schedules)).
 
@@ -114,7 +114,7 @@ const planner = defineAgent({
 ## Defining one (plain API)
 
 ```ts
-import { defineToolkit } from "nest";
+import { defineToolkit } from "@anyrange/nest";
 import { z } from "zod";
 
 const notes = defineToolkit<{ prefix: string }>({
@@ -137,7 +137,10 @@ const notes = defineToolkit<{ prefix: string }>({
       audience: "agent",
       effect: "write",
       run: async ({ text }, { scope, options, signal }) => {
-        if (scope.kind !== "agent") throw new Error("Only an agent takes notes.");
+        if (scope.kind !== "agent") {
+          throw new Error("Only an agent takes notes.");
+        }
+
         await save(scope.thread, `${options.prefix}${text}`);
         return "Noted.";
       },
@@ -152,10 +155,10 @@ const nest = await createNest({ agents, harnesses, models, toolkits: [notes] });
 is told (a string as it is, anything else as JSON, or `structuredContent` with an `output`
 schema); what it throws is told as an error.
 
-## Defining one (`nest/effect`)
+## Defining one (`@anyrange/nest/effect`)
 
 ```ts
-import { Toolkit } from "nest/effect";
+import { Toolkit } from "@anyrange/nest/effect";
 
 const browser = Toolkit.make<{ url: string }, Browser>({
   name: "browser",
