@@ -43,7 +43,23 @@ jobs:
           publish: pnpm run release
           title: "chore: version packages"
           commit: "chore: version packages"
-          createGithubReleases: true
+          # The action finds what was published in `changeset publish`'s output, which changesets 3
+          # no longer prints in the shape it reads: the next step tags and releases instead.
+          createGithubReleases: false
         env:
           GITHUB_TOKEN: ${{ github.token }}
           # npm authenticates this workflow by trusted publishing (OIDC): no token.
+
+      # `changeset publish` tags what it published, in this checkout: push those tags and make
+      # their GitHub releases, with the version's section of the changelog as the notes.
+      - name: Push tags and create GitHub releases
+        run: |
+          for tag in $(git tag --points-at HEAD); do
+            git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null && continue
+            git push origin "refs/tags/$tag"
+            version="${tag##*@}"
+            awk -v v="$version" '$0 == "## " v {on=1; next} /^## / {on=0} on' packages/nest/CHANGELOG.md > notes.md
+            gh release create "$tag" --title "$tag" --notes-file notes.md --verify-tag
+          done
+        env:
+          GH_TOKEN: ${{ github.token }}
