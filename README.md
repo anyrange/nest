@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/anyrange/nest/main/docs/assets/logo.svg" width="88" alt="Nest logo">
+
 # Nest
 
 An orchestration layer to build on, over the native harnesses of Claude Code, Codex and Pi, or any [ACP](https://agentclientprotocol.com) agent.
