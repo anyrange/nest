@@ -8,3 +8,5 @@ dist
 # copied from the root by prepack, for the published package
 /packages/nest/README.md
 /packages/nest/LICENSE
+# design canvases extracted from other products: local references, not published
+/taste/

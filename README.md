@@ -205,6 +205,12 @@ pnpm nest mcp
 
 All commands and flags: [docs/integrations/cli.md](docs/integrations/cli.md).
 
+## Examples
+
+`examples/` has a headless script, a product's backend, a reviewer, a project run by the CLI,
+and [`examples/workbench`](examples/workbench/README.md): a local web app for driving coding
+agents on your repositories, with Nest as its only orchestrator, and a bench that measures it.
+
 ## Documentation
 
 [Getting started](docs/guide/getting-started.md) · [Harnesses](docs/guide/harnesses.md) · [Runs and threads](docs/guide/runs-and-threads.md) · [Agents](docs/guide/agents.md) · [Tools](docs/guide/tools.md) · [Effect API](docs/integrations/effect.md)

@@ -1,7 +1,15 @@
 import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import { defineConfig } from "vite-plus";
 
-const ignored = [".repos/**", "**/.nest/**", "pnpm-lock.yaml", "patches/**"];
+// `taste/` holds design canvases kept as they were extracted, not code of the project.
+const ignored = [
+  ".repos/**",
+  "**/.nest/**",
+  "**/.workbench/**",
+  "pnpm-lock.yaml",
+  "patches/**",
+  "taste/**",
+];
 
 export default defineConfig({
   fmt: {
