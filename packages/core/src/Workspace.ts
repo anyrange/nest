@@ -759,13 +759,10 @@ export const makeWorktrees: Effect.Effect<
           // leaves a part of a mirror a later run would take for one.
           const partial = `${target}.partial-${randomUUID()}`;
           const env = yield* withAuth;
-          // Initialize bare and fetch directly into the v2 refspecs so fresh mirrors do one
-          // network fetch and never materialize remote branches under `refs/heads/`.
-          yield* check(spawner, id, ["git", "init", "--bare", "--quiet", "--", partial], {
-            env: GIT_ENV,
+          yield* check(spawner, id, ["git", "clone", "--bare", "--quiet", "--", url, partial], {
+            env: { ...GIT_ENV, ...env },
             timeout,
           }).pipe(
-            Effect.andThen(git(id, partial, ["remote", "add", "origin", url])),
             Effect.andThen(fetchMirror(id, partial, env, timeout)),
             Effect.andThen(
               fs
