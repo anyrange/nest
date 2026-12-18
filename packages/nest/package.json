@@ -1,6 +1,6 @@
 {
   "name": "@anyrange/nest",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "An orchestration layer to build on, over the native harnesses of Claude Code, Codex and Pi, or any ACP agent.",
   "license": "MIT",
   "repository": {
