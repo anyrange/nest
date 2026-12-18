@@ -29,8 +29,10 @@ A Vite+ workspace (pnpm). Run commands from the root.
 - `examples/headless` uses the plain API from one file, with no harness named;
   `examples/product` is a product's shape (the catalog, a chosen model and effort, a streamed
   reply, no agents); `examples/review` is a reviewer in a worktree per run, without a shell;
-  `examples/triage` is a project in the file convention, run by the CLI. Each is a workspace
-  package that depends on `nest`.
+  `examples/triage` is a project in the file convention, run by the CLI; `examples/workbench`
+  is a local web app over one Nest (threads per project, approvals, worktrees, child runs, a
+  bench of scripted scenarios), whose `FINDINGS.md` records where Nest was awkward. Each is a
+  workspace package that depends on `nest`.
 - The root holds the workspace config, the `vite.config.ts` for lint, format and tests, `docs/`
   and `scripts/`. `packages/nest/vite.config.ts` has only how the package is bundled.
 - A package is a boundary the tooling holds, not a unit of publishing. Make one for a piece that
