@@ -55,18 +55,24 @@ it("checks the pantry and returns a typed result", async () => {
 
 ### `scripted(script, options?)`
 
-- Options (`ScriptedOptions`): `{ resume?, structuredOutput?, nativeSkills?, subagents?, steer?, attachments?, planUsage?, discovery?, access? }`:
+- Options (`ScriptedOptions`): `{ resume?, structuredOutput?, nativeSkills?, subagents?, steer?, attachments?, compaction?, fork?, modes?, questions?, externalMcp?, interrupt?, planUsage?, discovery?, auth?, access? }`:
   - `resume: false` simulates non-resumable sessions.
   - `structuredOutput: true` passes `result` as a JSON Schema on `turn.output`.
   - `subagents: false` has none to allow, so a run of an agent with `subagents: true` says so. By default a script reports them with `emit({ type: "subagent.updated", ... })` and events with an `agent`.
   - `nativeSkills: true` takes skills itself, so Nest does not list them in the instructions.
   - `steer` (default `true`): a turn takes `run.steer` while it runs, and `turn.steered()` gives it to the script; `"decline"` declares the capability but declines every steer; `"uncertain"` cannot say whether the turn took it; `false` has none. A steer it does not take is queued as the thread's next message.
-  - `attachments` (default `true`): `turn.attachments` has the dispatch's attachments; with `false`, Nest lists them in `turn.prompt` instead.
+  - `attachments` (default `true`): `turn.attachments` has the dispatch's attachments, with the bytes of a stored `id`; with `false`, Nest lists them in `turn.prompt` instead.
+  - `compaction` (default `false`): `true` compacts to `{ summary: "Compacted." }` when `nest.threads.compact` asks, or a function `(session, instructions) => CompactionResult` says what it came to; without it, compacting is `UnsupportedCapability`.
+  - `fork` (default `false`): a session can be copied (`nest.threads.fork`), and the copy remembers what it heard (`turn.history`).
+  - `modes` (default none): the modes a session takes, or `true` for any; a mode it does not have fails the open, or `setMode`.
+  - `questions` (default `true`): with `permissions: "ask"`, `turn.question(request)` opens a request of kind `question` and waits for its answer.
+  - `externalMcp` (default `false`): the session takes the host's `mcpServers` (`turn.options.mcpServers`).
+  - `interrupt` (default `true`): `run.interrupt()` ends the turn with what it said so far; `turn.interrupted()` waits for it.
   - `planUsage` is what `nest.planUsage` answers for it, `unsupported` without it.
   - `discovery` is what it tells the catalog: installed, signed in, its models with their efforts, its default model. Without it the script is taken as there, with no models listed, and takes any model as given. A function is called each time it is asked, for a harness whose sign-in changes.
   - `auth` is how `nest.auth` signs it in and out: `{ methods?, signIn?, signOut? }`. `signIn(flow)` shows or asks with `flow.show(...)` and `await flow.ask(...)`, and fails with what it throws; `signOut: false` cannot. With `{}` it has one method, `account`, and is signed in at once. Without it Nest cannot sign it in.
   - `access` says whether, and by what, it holds each access (`(settings) => ({ held, by, note? })`); by default it holds every one by its tool list.
-- Inspect recorded calls via `harness.opened` (each session's `SessionOptions`, with its tool set), `harness.prompts` and `harness.steers`.
+- Inspect recorded calls via `harness.opened` (each session's `SessionOptions`, with its tool set), `harness.prompts`, `harness.steers`, `harness.closed` (sessions closed, by ID), `harness.compactions`, `harness.forks`, `harness.modes` and `harness.interrupts`.
 - Return a string (final message) or `{ text, output }` to complete the turn.
 - Throw `new HarnessFailure(kind, message?, { resetsAt? })` to simulate failures:
   - Failover kinds: `"usage_limit"`, `"auth"`, `"provider"`, `"timeout"` (`resetsAt` takes a `Date` or Unix seconds)
@@ -75,20 +81,24 @@ it("checks the pantry and returns a typed result", async () => {
 
 ### `Turn` API
 
-| Member                        | Description                                                   |
-| ----------------------------- | ------------------------------------------------------------- |
-| `prompt`, `instructions`      | Current user prompt and system prompt                         |
-| `attachments`                 | The message's attachments (when the harness takes them)       |
-| `model`, `effort`, `cwd`      | Resolved model, effort, and working directory (the workspace) |
-| `session`, `resumed`, `index` | Session ID, whether resumed, and 0-based turn index           |
-| `output`                      | Result JSON Schema (when `structuredOutput: true`)            |
-| `signal`                      | `AbortSignal` aborted on cancel or timeout                    |
-| `tools()`                     | Lists the session's tools, as MCP would list them             |
-| `callTool(name, input)`       | Calls a tool directly, in-process, as an agent would          |
-| `steered()`                   | Waits for the next `run.steer` this turn takes                |
-| `ask(request)`                | Asks leave: answered by `access`, or opens a request (`ask`)  |
-| `say(text, kind?)`            | Emits `"message"` or `"reasoning"` text chunks                |
-| `emit(event)`                 | Emits any `SessionEvent`                                      |
+| Member                        | Description                                                                                                                                                             |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prompt`, `instructions`      | Current user prompt and system prompt                                                                                                                                   |
+| `attachments`                 | The message's attachments (when the harness takes them)                                                                                                                 |
+| `model`, `effort`, `cwd`      | Resolved model, effort, and working directory (the workspace)                                                                                                           |
+| `session`, `resumed`, `index` | Session ID, whether resumed, and 0-based turn index                                                                                                                     |
+| `history`                     | What the session heard before this message, its forks' too                                                                                                              |
+| `mode`, `options`             | The session's mode now, and the `SessionOptions` it opened with (`context`, `mcpServers`, `modelOptions`, `instructionsMode`)                                           |
+| `output`                      | Result JSON Schema (when `structuredOutput: true`)                                                                                                                      |
+| `signal`                      | `AbortSignal` aborted on cancel or timeout                                                                                                                              |
+| `tools()`                     | Lists the session's tools, as MCP would list them                                                                                                                       |
+| `callTool(name, input)`       | Calls a tool directly, in-process, as an agent would: `{ text, isError, structured?, content? }`, with `content` the blocks of a rich answer                            |
+| `steered()`                   | Waits for the next `run.steer` this turn takes                                                                                                                          |
+| `ask(request)`                | Asks leave: answered by `access`, or opens a request (`ask`)                                                                                                            |
+| `question(request)`           | Asks the person: the answer, or `undefined` with nobody to ask                                                                                                          |
+| `interrupted()`               | Waits until `run.interrupt()` asks the turn to end                                                                                                                      |
+| `say(text, kind?)`            | Emits `"message"` or `"reasoning"` text chunks                                                                                                                          |
+| `emit(event)`                 | Emits any `SessionEvent`: a tool call with `locations`, `diffs` and `content`, `tool.output.delta`, `plan.updated`, `commands.updated`, `compaction.completed`, `usage` |
 
 ## Effect API (`scriptedEffect`)
 
@@ -138,3 +148,7 @@ it.live("triage labels a crash as a bug", () => {
 - Use `it.live` for tests that spawn processes, touch the network/localhost MCP, or wait on real timers (`it.effect` uses Effect's `TestClock`).
 - To test a worker and its clients (a client's dispatch, cancel or answer; a takeover), give two Nests `sqlite(file)` of one file: the first is the worker, the second (`role: "auto"` or `"client"`) a client. A worker in a child process that is killed (`SIGKILL`) leaves its runs for the client to recover once its lease runs out; give both a short `lease`.
 - `nest.export({ run })` gives a run's stored events, to assert on what it did.
+- `mcpClient(endpoint)` (Effect) is an MCP client over Streamable HTTP, as an agent would be, for
+  a session's tools served with `mountMcp` or for Nest's `/mcp`: an Effect of `{ tools, callTool }`,
+  whose `callTool(name, input)` answers as `turn.callTool` does, a rich answer's blocks in
+  `content` and its text in `text`.

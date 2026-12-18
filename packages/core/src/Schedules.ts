@@ -436,7 +436,7 @@ const fieldsOf = Effect.fnUntraced(function* (
     }
   }
   if (given(changes.options)) {
-    fields.options = present({ effort: changes.options.effort });
+    fields.options = present({ ...changes.options });
   }
   if (given(changes.instructions)) {
     fields.instructions = changes.instructions;

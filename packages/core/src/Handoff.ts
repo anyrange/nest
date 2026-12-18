@@ -159,7 +159,7 @@ const decodeUsage = Schema.decodeUnknownOption(Harness.Usage);
  * is recorded as the prompt is sent.
  */
 const TAKEN =
-  /^(?:message|reasoning|tool|permission|request)\.|^(?:turn\.(?:completed|steered)|result\.rejected|problem\.reported)$/;
+  /^(?:message|reasoning|tool|permission|question|request|plan|compaction)\.|^(?:turn\.(?:completed|steered)|result\.rejected|problem\.reported)$/;
 
 const parse = (run: Store.Run, events: ReadonlyArray<Events.Stored>): Parsed => {
   const segments: Array<Segment> = [];
@@ -272,22 +272,39 @@ const parse = (run: Store.Run, events: ReadonlyArray<Events.Stored>): Parsed => 
 
 // --- reading the thread ------------------------------------------------------------------------
 
-/** The thread up to a run, newest first: each run read once, when it is asked for. */
+/**
+ * The thread up to a run, newest first: each run read once, when it is asked for. A fork goes on,
+ * past its own first run, in the runs of the thread it is a copy of. Runs rolled back are not in
+ * it: the one dispatched after them follows the one the thread went back to.
+ */
 export interface Thread {
   readonly run: Store.Run;
+  /** Its row: what it is a copy of, and what was rolled back. */
+  readonly row: Effect.Effect<Store.Thread | undefined, Store.StoreError>;
   /** The run `index` places before the thread's current one (which is 0). */
   readonly at: (index: number) => Effect.Effect<Store.Run | undefined, Store.StoreError>;
   readonly read: (run: Store.Run) => Effect.Effect<Parsed, Store.StoreError>;
+  /** Its runs rolled back, newest first. */
+  readonly rolledBack: Effect.Effect<ReadonlyArray<Store.Run>, Store.StoreError>;
 }
 
 export const threadOf = (store: Store.Reads, run: Store.Run): Thread => {
   const chain: Array<Store.Run> = [run];
   const parsed = new Map<string, Parsed>();
+  const rows = new Map<string, Store.Thread | undefined>();
+  const rowOf = Effect.fnUntraced(function* (id: string) {
+    if (!rows.has(id)) {
+      rows.set(id, Option.getOrUndefined(yield* store.threads.get(id)));
+    }
+    return rows.get(id);
+  });
   return {
     run,
+    row: Effect.suspend(() => rowOf(run.thread)),
     at: Effect.fnUntraced(function* (index: number) {
       while (chain.length <= index) {
-        const previous = chain.at(-1)?.previousRun;
+        const last = chain.at(-1) ?? run;
+        const previous = last.previousRun ?? (yield* rowOf(last.thread))?.forkedFrom?.run;
         const found = previous === undefined ? Option.none() : yield* store.runs.get(previous);
         if (Option.isNone(found)) {
           return undefined;
@@ -304,6 +321,11 @@ export const threadOf = (store: Store.Reads, run: Store.Run): Thread => {
       const read = parse(each, yield* store.stream(Events.runStream(each.id)));
       parsed.set(each.id, read);
       return read;
+    }),
+    rolledBack: Effect.gen(function* () {
+      const gone = (yield* rowOf(run.thread))?.rolledBackRuns ?? [];
+      const found = yield* Effect.forEach(gone.toReversed(), (id) => store.runs.get(id));
+      return found.flatMap((each) => Option.toArray(each));
     }),
   };
 };
@@ -331,9 +353,33 @@ const refOf = (entry: Models.Entry): string => (typeof entry === "string" ? entr
  *   turn failed first): going on could tell it twice, or never. A new session is told it all;
  * - when its turn failed with a `provider` error in this run, or twice since it last answered: the
  *   session itself may be what fails (its context is too long, say);
- * - when the model is its harness's default and the session ran another: resuming would keep that.
+ * - when the model is its harness's default and the session ran another: resuming would keep that;
+ * - when it heard a run rolled back since: it would go on as if that had not been.
+ *
+ * The sessions of the thread it is a copy of are that one's, but for the copy of one that was
+ * made for it.
  */
 export const heldBy = Effect.fnUntraced(function* (thread: Thread, model: Models.ModelRef) {
+  const held = yield* lastHeld(thread, model);
+  if (held === undefined) {
+    return undefined;
+  }
+  const since = (yield* thread.at(held.index))?.gseq ?? 0;
+  for (const run of yield* thread.rolledBack) {
+    if (
+      run.gseq > since &&
+      (yield* thread.read(run)).segments.some(({ session }) => session === held.session)
+    ) {
+      return undefined;
+    }
+  }
+  return held;
+});
+
+const lastHeld = Effect.fnUntraced(function* (
+  thread: Thread,
+  model: Models.ModelRef,
+): Effect.fn.Return<Held | undefined, Store.StoreError> {
   let held: Held | undefined;
   let session: string | undefined;
   let failures = 0;
@@ -341,6 +387,20 @@ export const heldBy = Effect.fnUntraced(function* (thread: Thread, model: Models
     const run = yield* thread.at(index);
     if (run === undefined) {
       return held;
+    }
+    if (run.thread !== thread.run.thread) {
+      const copy = (yield* thread.row)?.forkedFrom?.session;
+      if (
+        held !== undefined ||
+        copy === undefined ||
+        harnessOf(copy.model) !== model.harness ||
+        (session !== undefined && session !== copy.id) ||
+        (model.model === undefined && copy.model !== model.ref)
+      ) {
+        return held;
+      }
+      const { segments, last } = yield* thread.read(run);
+      return { session: copy.id, index, seen: last, used: segments.at(-1)?.used };
     }
     if (!run.models.some((entry) => harnessOf(refOf(entry)) === model.harness)) {
       continue;

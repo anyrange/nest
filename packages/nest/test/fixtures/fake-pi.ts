@@ -1,6 +1,8 @@
 // Pi's RPC mode without a model, for testing the Pi harness: the prompt says what to do. Sessions
-// are files in FAKE_PI_DIR holding the prompts so far, as Pi's are JSONL files.
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+// are files in FAKE_PI_DIR holding the prompts so far, as Pi's are JSONL files. `--fork` copies one
+// to a new file, `compact` answers with a summary, and the `select`, `input` and `editor` prompts
+// ask the user through extension dialogs.
+import { appendFileSync, copyFileSync, existsSync, readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -12,8 +14,10 @@ const { values } = parseArgs({
     session: { type: "string" },
     model: { type: "string" },
     "append-system-prompt": { type: "string" },
+    "system-prompt": { type: "string" },
+    fork: { type: "string" },
     tools: { type: "string" },
-    extension: { type: "string" },
+    extension: { type: "string", multiple: true },
     thinking: { type: "string" },
     skill: { type: "string", multiple: true },
   },
@@ -28,12 +32,34 @@ const str = (value: unknown) => (typeof value === "string" ? value : undefined);
 const model = str(values.model) ?? "fake/default";
 
 if (model.startsWith("bogus/")) {
-  process.stderr.write(`Model "${model}" not found.\n`);
+  writeSync(2, `Model "${model}" not found.\n`);
   process.exit(1);
 }
+// Its provider's error, with the credential it sent in it.
+if (model.startsWith("leaky/")) {
+  writeSync(
+    2,
+    "\u001b[31merror:\u001b[0m 401 from provider, Authorization: Bearer sk-live-0123456789abcdef\n",
+  );
+  process.exit(2);
+}
 
-const sessionFile =
-  str(values.session) ?? join(process.env["FAKE_PI_DIR"] ?? ".", `session-${process.pid}.jsonl`);
+/** The extensions it was given, each `--extension`. */
+const extensions = Array.isArray(values.extension)
+  ? values.extension.filter((value) => typeof value === "string")
+  : [];
+
+/** As Pi's `resolvePromptInput` does: a value that names a file is the file's text. */
+const promptInput = (value: string | undefined) =>
+  value !== undefined && existsSync(value) ? readFileSync(value, "utf8") : value;
+
+const fresh = () => join(process.env["FAKE_PI_DIR"] ?? ".", `session-${process.pid}.jsonl`);
+const forked = str(values.fork);
+const sessionFile = forked === undefined ? (str(values.session) ?? fresh()) : fresh();
+if (forked !== undefined) {
+  // As Pi does: a copy of the session, in a file of its own.
+  copyFileSync(forked, sessionFile);
+}
 const history = (): Array<string> =>
   existsSync(sessionFile)
     ? readFileSync(sessionFile, "utf8")
@@ -67,7 +93,7 @@ const say = (
 
 const callMcp = async (name: string, input: unknown) => {
   const url = process.env["NEST_MCP_URL"];
-  if (url === undefined || str(values.extension) === undefined) {
+  if (url === undefined || extensions.length === 0) {
     throw new Error("no MCP server");
   }
   const rpc = async (method: string, params: unknown, id: number) => {
@@ -87,8 +113,18 @@ const callMcp = async (name: string, input: unknown) => {
   return result.content[0]?.text ?? "";
 };
 
+/** The images of the last prompt and steer: their media types and sizes. */
+let images: Array<string> = [];
+const imagesOf = (record: Record<string, unknown>) =>
+  Array.isArray(record["images"])
+    ? record["images"].map(
+        (image: { mimeType?: string; data?: string }) =>
+          `${image.mimeType ?? ""} ${image.data?.length ?? 0}`,
+      )
+    : [];
+
 let aborted: (() => void) | undefined;
-/** While an `await-steer` run waits: takes the steer's text. */
+/** While an `await-steer` run waits: takes the steer's text, and its images. */
 let steered: ((text: string) => void) | undefined;
 /** Steers that came while no run waited for one, as Pi queues them. */
 let queued: Array<string> = [];
@@ -108,6 +144,72 @@ const run = async (message: string) => {
       aborted = resolve;
     });
     return;
+  } else if (command === "partial") {
+    // Says something, then works until `abort`: what it said is what the turn has.
+    send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Half " } });
+    send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "way." } });
+    await new Promise<void>((resolve) => {
+      aborted = () => {
+        send({
+          type: "message_end",
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Half way." }],
+            stopReason: "aborted",
+          },
+        });
+        resolve();
+      };
+    });
+    return;
+  } else if (command === "stream") {
+    // A shell that prints as it runs: each update has all of its output so far.
+    send({
+      type: "tool_execution_start",
+      toolCallId: "t3",
+      toolName: "bash",
+      args: { command: "make" },
+    });
+    for (const printed of ["compiling", "compiling\nlinking", "compiling\nlinking\ndone"]) {
+      send({
+        type: "tool_execution_update",
+        toolCallId: "t3",
+        toolName: "bash",
+        args: { command: "make" },
+        partialResult: { content: [{ type: "text", text: printed }] },
+      });
+    }
+    send({
+      type: "tool_execution_end",
+      toolCallId: "t3",
+      toolName: "bash",
+      result: { content: [{ type: "text", text: "compiling\nlinking\ndone" }] },
+    });
+    say("Built.");
+  } else if (command === "compact-itself") {
+    // Pi compacts by itself as its context fills, in the middle of a run.
+    send({ type: "compaction_start", reason: "threshold" });
+    send({
+      type: "compaction_end",
+      result: { summary: "What came before.", tokensBefore: 9000, estimatedTokensAfter: 1000 },
+    });
+    say("Compacted.");
+  } else if (command === "select" || command === "input" || command === "editor") {
+    send({
+      type: "extension_ui_request",
+      id: `ui-${command}`,
+      method: command,
+      title: `Pick by ${command}`,
+      ...(command === "select" ? { options: ["red", "blue"] } : {}),
+      ...(command === "input" ? { placeholder: "a name" } : {}),
+      ...(command === "editor" ? { prefill: "draft" } : {}),
+    });
+    const answer = await new Promise<Record<string, unknown>>((resolve) => {
+      dialogs.set(`ui-${command}`, resolve);
+    });
+    say(
+      answer["cancelled"] === true ? "dialog cancelled" : `dialog said: ${String(answer["value"])}`,
+    );
   } else if (command === "await-steer") {
     const steer = await new Promise<string>((resolve) => {
       steered = resolve;
@@ -184,7 +286,26 @@ const run = async (message: string) => {
     send({ type: "tool_execution_end", toolCallId: "t0", toolName: "read" });
     say(
       JSON.stringify({
-        systemPrompt: str(values["append-system-prompt"]) ?? null,
+        systemPrompt: promptInput(str(values["append-system-prompt"])) ?? null,
+        ...(str(values["system-prompt"]) === undefined
+          ? {}
+          : { replacedSystemPrompt: promptInput(str(values["system-prompt"])) }),
+        /** What it was given for its system prompt, as it was given. */
+        systemPromptArg: str(values["append-system-prompt"] ?? values["system-prompt"]) ?? null,
+        ...(images.length === 0 ? {} : { images }),
+        ...(process.env["NEST_EXTRA_MCP_SERVERS"] === undefined
+          ? {}
+          : {
+              servers: (
+                JSON.parse(process.env["NEST_EXTRA_MCP_SERVERS"]) as Array<{ name: string }>
+              ).map((server) => server.name),
+            }),
+        ...(process.env["PI_CODING_AGENT_DIR"] === undefined
+          ? {}
+          : { agentDir: process.env["PI_CODING_AGENT_DIR"] }),
+        ...(process.env["FAKE_ACCOUNT"] === undefined
+          ? {}
+          : { account: process.env["FAKE_ACCOUNT"] }),
         model,
         tools: str(values.tools) ?? null,
         /** The `--no-...` flags it was started with. */
@@ -194,7 +315,10 @@ const run = async (message: string) => {
           .map((arg) => arg.slice(5)),
         thinking: str(values.thinking) ?? null,
         skills: Array.isArray(values.skill) ? values.skill : [],
-        extension: str(values.extension) !== undefined,
+        extensions,
+        ...(process.env["NEST_MCP_ISOLATED"] === undefined
+          ? {}
+          : { isolated: process.env["NEST_MCP_ISOLATED"] }),
         prompts: history(),
       }),
     );
@@ -223,7 +347,8 @@ process.stdin.on("data", (chunk: string) => {
           sessionFile,
           sessionId: `id-${process.pid}`,
           model: { provider: model.split("/")[0], id: model.split("/").slice(1).join("/") },
-          thinkingLevel: "medium",
+          // The level it was started at, else its default.
+          thinkingLevel: str(values.thinking) ?? "medium",
         });
         break;
       case "get_available_models":
@@ -241,6 +366,29 @@ process.stdin.on("data", (chunk: string) => {
         });
         break;
       case "prompt":
+        images = imagesOf(record);
+        // As a permission extension may: it asks before Pi accepts the prompt.
+        if (String(record["message"]) === "preflight") {
+          send({
+            type: "extension_ui_request",
+            id: "ui-pre",
+            method: "confirm",
+            title: "Start?",
+          });
+          dialogs.set("ui-pre", (answer) => {
+            respond({ disposition: "started" });
+            void (async () => {
+              send({ type: "agent_start" });
+              say(
+                answer["cancelled"] === true
+                  ? "preflight cancelled"
+                  : `preflight confirmed: ${String(answer["confirmed"])}`,
+              );
+              send({ type: "agent_settled" });
+            })();
+          });
+          break;
+        }
         respond({ disposition: "started" });
         void run(String(record["message"]));
         break;
@@ -276,12 +424,25 @@ process.stdin.on("data", (chunk: string) => {
           break;
         }
         respond({ disposition: "queued" });
+        images = [...images, ...imagesOf(record)];
         if (steered === undefined) {
           queued.push(String(record["message"]));
         } else {
           steered(String(record["message"]));
         }
         break;
+      case "compact": {
+        // As Pi does: its compaction events, then the answer, which has its result too.
+        const result = {
+          summary: `Summary${typeof record["customInstructions"] === "string" ? ` (${record["customInstructions"]})` : ""}.`,
+          tokensBefore: 9000,
+          estimatedTokensAfter: 1000,
+        };
+        send({ type: "compaction_start", reason: "manual" });
+        send({ type: "compaction_end", result });
+        respond(result);
+        break;
+      }
       case "clear_queue":
         respond({ steering: queued, followUp: [] });
         queued = [];

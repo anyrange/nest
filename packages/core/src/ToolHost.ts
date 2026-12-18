@@ -30,7 +30,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { withCauses } from "./errorText.ts";
 import type { McpEndpoint, Outcome, ToolSet } from "./Harness.ts";
 import * as Schemas from "./Schemas.ts";
-import { specOf } from "./Tool.ts";
+import { outcomeOf, specOf } from "./Tool.ts";
 import type { Services, Tool } from "./Tool.ts";
 
 export type { Descriptor, Outcome, ToolSet } from "./Harness.ts";
@@ -40,9 +40,6 @@ export type { Descriptor, Outcome, ToolSet } from "./Harness.ts";
  * command it ran printed. The agent asked for it; it is not a client of Nest's HTTP routes.
  */
 const messageOf = (error: unknown): string => withCauses(error);
-
-const textOf = (value: unknown): string =>
-  typeof value === "string" ? value : value === undefined ? "Done." : JSON.stringify(value);
 
 /**
  * Serves tools as a tool set. `provide` gives a call the services its tool needs; a failure or a
@@ -66,27 +63,12 @@ export const toolSet = (
       if (tool === undefined) {
         return Effect.succeed({ text: `There is no tool named ${name}.`, isError: true });
       }
-      const output = tool.output;
       return tool.input.decode(input).pipe(
         Effect.mapError((issues) => `The input does not match the tool's schema:\n${issues}`),
         Effect.flatMap((decoded) =>
           provide(tool.run(decoded.value)).pipe(Effect.mapError(messageOf)),
         ),
-        Effect.flatMap((value) =>
-          output === undefined
-            ? Effect.succeed<Outcome>({ text: textOf(value), isError: false })
-            : output.toJson(value).pipe(
-                Effect.mapError(
-                  (issues) => new Error(`${name} answered with an invalid output:\n${issues}`),
-                ),
-                Effect.orDie,
-                Effect.map((structured): Outcome => ({
-                  text: JSON.stringify(structured, null, 2),
-                  isError: false,
-                  structured,
-                })),
-              ),
-        ),
+        Effect.flatMap((value) => outcomeOf(name, value, tool.output)),
         Effect.catchCause((cause) => {
           if (Cause.hasInterruptsOnly(cause)) {
             return Effect.interrupt;
@@ -102,6 +84,34 @@ export const toolSet = (
         Effect.withSpan(`Tool.${name}`),
       );
     },
+  };
+};
+
+/** A tool set whose tools can be replaced while a session has it, or an MCP server serves it. */
+export interface DynamicToolSet extends ToolSet {
+  /**
+   * Serves `tools` from now on. A call in progress goes on with the tool it began with. An agent
+   * lists its tools as its session starts and is not told of a change, so swap in tools of the
+   * same names and schemas (with what is behind them new), or open a new session.
+   */
+  readonly swap: (tools: ToolSet) => Effect.Effect<void>;
+}
+
+/**
+ * A tool set that starts as `initial` and can be swapped for another in place. `list` is read
+ * each time: pass the set itself on, as a copy (`{ ...set }`) keeps the list it was made with.
+ */
+export const dynamicToolSet = (initial: ToolSet): DynamicToolSet => {
+  let current = initial;
+  return {
+    get list() {
+      return current.list;
+    },
+    call: (name, input) => Effect.suspend(() => current.call(name, input)),
+    swap: (tools) =>
+      Effect.sync(() => {
+        current = tools;
+      }),
   };
 };
 
@@ -156,7 +166,7 @@ const answer = (tools: ToolSet, message: Message): Effect.Effect<unknown> => {
       return tools.call(name, params?.["arguments"] ?? {}).pipe(
         Effect.map((outcome) =>
           result({
-            content: [{ type: "text", text: outcome.text }],
+            content: outcome.content ?? [{ type: "text", text: outcome.text }],
             ...(outcome.structured === undefined ? {} : { structuredContent: outcome.structured }),
             isError: outcome.isError,
           }),

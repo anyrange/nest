@@ -20,6 +20,7 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 
+import * as Attachments from "../Attachments.ts";
 import * as Events from "../Events.ts";
 import * as Storage from "../Storage.ts";
 import * as Store from "../Store.ts";
@@ -1027,28 +1028,68 @@ const open = (
       changes: () =>
         readNumber(reader.get("SELECT data_version AS value FROM pragma_data_version")).value ?? 0,
       close: () => undefined,
+      ownedPaths: ownedPathsOf(filename),
     } satisfies Store.Driver;
   });
 
-/** The store in the SQLite file `options.filename`. */
+/** SQLite's own name for a database with no file, which a store cannot be: see `layer`. */
+const IN_MEMORY = ":memory:";
+
+const inMemoryRefused = (): Store.StoreError =>
+  new Store.StoreError({
+    operation: "open",
+    reason: "invalid",
+    detail:
+      'a SQLite store needs a file, not ":memory:", as its worker and clients each open it; ' +
+      "for a store in memory, use memory() from nest/storage/memory",
+  });
+
+/**
+ * The store in the SQLite file `options.filename`. `:memory:` is refused: each of the store's
+ * connections to it would be a database of its own.
+ */
 export const layer = (options: Options): Layer.Layer<Store.Store, Store.StoreError> =>
-  Layer.effect(
-    Store.Store,
-    Effect.flatMap(
-      open(
-        options.filename,
-        options.busyTimeout === undefined
-          ? BUSY_MILLIS
-          : Duration.toMillis(Duration.fromInputUnsafe(options.busyTimeout)),
-      ),
-      (driver) => Store.make(driver, options),
-    ),
-  );
+  options.filename === IN_MEMORY
+    ? Layer.effect(Store.Store, Effect.fail(inMemoryRefused()))
+    : Layer.effect(
+        Store.Store,
+        Effect.flatMap(
+          open(
+            options.filename,
+            options.busyTimeout === undefined
+              ? BUSY_MILLIS
+              : Duration.toMillis(Duration.fromInputUnsafe(options.busyTimeout)),
+          ),
+          (driver) => Store.make(driver, options),
+        ),
+      );
+
+/** Where what messages carry is kept: the directory `<file>-attachments`, beside the store's file. */
+export const attachmentsDir = (filename: string): string => `${resolve(filename)}-attachments`;
+
+/**
+ * The files a store in `filename` keeps itself in: the database, its write-ahead log and shared
+ * memory, and the directory of attachments beside them. Absolute.
+ */
+export const ownedPathsOf = (filename: string): ReadonlyArray<string> => {
+  const file = resolve(filename);
+  return [file, `${file}-wal`, `${file}-shm`, attachmentsDir(filename)];
+};
 
 /**
  * The store in a SQLite file: `createNest({ storage: sqlite(".nest/nest.db") })`. The file and
- * its directory are made when Nest starts. Several processes may open it: one is the worker,
- * the others its clients.
+ * its directory are made when Nest starts, and `nest.db-attachments` beside it with the first
+ * attachment. Several processes may open it: one is the worker, the others its clients.
+ * `:memory:` fails when Nest starts, having written nothing: `memory()` from
+ * `nest/storage/memory` is the store in memory.
  */
 export const sqlite = (filename: string, options: Store.Options = {}): Storage.Storage =>
-  Storage.make("sqlite", true, layer({ ...options, filename }));
+  filename === IN_MEMORY
+    ? Storage.make("sqlite", true, layer({ ...options, filename }), () => Attachments.memory(), [])
+    : Storage.make(
+        "sqlite",
+        true,
+        layer({ ...options, filename }),
+        () => Attachments.directory(attachmentsDir(filename)),
+        ownedPathsOf(filename),
+      );

@@ -25,13 +25,56 @@ export type Effort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | (
 /** A model of a list: `harness/model`, or that with an effort. */
 export type Entry = string | { readonly model: string; readonly effort?: Effort | undefined };
 
+/** The value of a model's setting: a choice's `id`, on or off, or a number. */
+export const OptionValue = Schema.Union([Schema.String, Schema.Boolean, Schema.Finite]);
+export type OptionValue = typeof OptionValue.Type;
+
 /**
- * A model's settings, as a dispatch gives them beside `model`: the ones the catalog lists for it
- * (`effort` is the one Nest sets today).
+ * A model's settings, as a dispatch gives them beside `model`: the ones the catalog lists for it.
+ * The common ones have a name of their own, and `extra` has any other by the `id` the catalog
+ * gives it.
  */
 export interface Options {
   readonly effort?: Effort | undefined;
+  /** The mode its session works in, as its harness names its modes (`plan`). */
+  readonly mode?: string | undefined;
+  /** Faster answers from the same model, where its harness sells them. */
+  readonly fastMode?: boolean | undefined;
+  /** The provider's service tier, as it names it (`flex`, `priority`). */
+  readonly serviceTier?: string | undefined;
+  /** Whether the model thinks before it answers, where that is on or off. */
+  readonly thinking?: boolean | undefined;
+  readonly extra?: Readonly<Record<string, OptionValue>> | undefined;
 }
+
+/** `Options`, as a request or a log has them. */
+export const OptionsSchema = Schema.Struct({
+  effort: Schema.optional(Schema.String),
+  mode: Schema.optional(Schema.String),
+  fastMode: Schema.optional(Schema.Boolean),
+  serviceTier: Schema.optional(Schema.String),
+  thinking: Schema.optional(Schema.Boolean),
+  extra: Schema.optional(Schema.Record(Schema.String, OptionValue)),
+});
+
+/**
+ * The settings of `options` that have an `id` of their own, by it, as a session is given them:
+ * all but the effort, which goes with the model, and the mode, which is the session's.
+ */
+export const settingsOf = (
+  options: Options | undefined,
+): Readonly<Record<string, OptionValue>> | undefined => {
+  if (options === undefined) {
+    return undefined;
+  }
+  const settings = {
+    ...options.extra,
+    ...(options.fastMode === undefined ? {} : { fastMode: options.fastMode }),
+    ...(options.serviceTier === undefined ? {} : { serviceTier: options.serviceTier }),
+    ...(options.thinking === undefined ? {} : { thinking: options.thinking }),
+  };
+  return Object.keys(settings).length === 0 ? undefined : settings;
+};
 
 /** An entry as a run's log keeps it. */
 export const EntrySchema = Schema.Union([

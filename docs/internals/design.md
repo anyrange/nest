@@ -70,34 +70,39 @@ the package manager.
 
 ### The core's modules
 
-| Module                                                | What it is                                                                                                      |
-| ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `Nest.ts`                                             | The `Nest` service and its layer: options, the role, and each method as a call into the modules below           |
-| `Runtime.ts`                                          | What the modules share: the store, the harnesses, the agents, the live feed, this process's sessions            |
-| `Commands.ts`                                         | What any process may write, each one transaction: dispatch, cancel, answer, steer, thread and workspace changes |
-| `Queries.ts`                                          | What any process may read: runs, threads, transcripts, the event feed, export                                   |
-| `Steers.ts`                                           | A steer as a stored operation: asking for one, the worker's delivery, and each way it settles                   |
-| `Worker.ts`                                           | The worker: its lease, taking queued runs, the outbox, recovery                                                 |
-| `Attempt.ts`                                          | Running one run: its workspace, models in order, sessions, turns, results, failover and pauses                  |
-| `Agents.ts`                                           | An agent's resolved options for a run: models, access, tools, workspace                                         |
-| `Handoff.ts`                                          | The session a run goes on in, and what it is told of the thread it missed                                       |
-| `History.ts`                                          | A turn's input as text, and a thread's title                                                                    |
-| `Policy.ts`                                           | The access policy that answers permission requests in `auto` mode                                               |
-| `Errors.ts`                                           | The tagged errors                                                                                               |
-| `Workspace.ts`                                        | Workspaces: choices, worktrees and their mirrors, `exec` on the host                                            |
-| `Store.ts`, `Events.ts`, `Projection.ts`              | The store's contract, the events, and the fold from events to threads, runs, requests and steers                |
-| `storage/memory.ts`, `storage/sqlite.ts`              | The two stores                                                                                                  |
-| `Auth.ts`, `SignIns.ts`                               | The sign-in contract (`Harness.auth`) and its schemas; the sign-ins under way, one for each harness             |
-| `Harness.ts`, `Harnesses.ts`                          | The harness contract; Nest's harnesses by name, each built on first use, changed live                           |
-| `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts` | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds       |
-| `Agent.ts`, `Tool.ts`, `ToolHost.ts`, `Skills.ts`     | Agents, tools, serving tools to a session, skills                                                               |
-| `Toolkit.ts`, `Toolkits.ts`                           | The toolkit contract and the caller's scope; the built-in `orchestration` and `schedules` toolkits              |
-| `Delegation.ts`                                       | What an agent inside a run may reach and start, its tree's limits, suspending a run that waits, notify          |
-| `Schedules.ts`                                        | Schedules: making, changing, pausing, resuming, triggering and reading them                                     |
-| `Recurrence.ts`                                       | When one fires: intervals, cron on a zone's clock, and what missed times come to. Pure                          |
-| `Firing.ts`                                           | The worker's part: firing a due one, starting what waited, telling its `notify` thread                          |
-| `Executions.ts`                                       | What follows a scheduled run's end: its execution, a retry, the failures counted, a schedule's stop             |
-| `Http.ts`                                             | The HTTP routes and their helpers                                                                               |
+| Module                                                | What it is                                                                                                                 |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `Nest.ts`                                             | The `Nest` service and its layer: options, the role, and each method as a call into the modules below                      |
+| `Runtime.ts`                                          | What the modules share: the store, the harnesses, the agents, the live feed, this process's sessions                       |
+| `Commands.ts`                                         | What any process may write, each one transaction: dispatch, cancel, interrupt, answer, steer, thread and workspace changes |
+| `Queries.ts`                                          | What any process may read: runs, threads, transcripts, timelines, the event feed, export                                   |
+| `Threads.ts`                                          | A thread's operations over its session and files: fork, compact, rollback, diffs, and removal with its checkpoints         |
+| `Timeline.ts`                                         | A thread as a chat shows it, folded from its events (`buildTimeline`, `applyEvent`). Pure, and no Node                     |
+| `Attachments.ts`                                      | The bytes messages carry, by id: in memory, or in a directory. No Node until a directory is used                           |
+| `Checkpoints.ts`                                      | A working tree's files as a commit under `refs/nest/checkpoints/<id>`: capture, restore, diff                              |
+| `Snapshots.ts`                                        | The schemas of a diff and a checkpoint, with nothing of Node, for a client                                                 |
+| `Steers.ts`                                           | A steer as a stored operation: asking for one, the worker's delivery, and each way it settles                              |
+| `Worker.ts`                                           | The worker: its lease, taking queued runs, the outbox, recovery                                                            |
+| `Attempt.ts`                                          | Running one run: its workspace, models in order, sessions, turns, results, failover and pauses                             |
+| `Agents.ts`                                           | An agent's resolved options for a run: models, access, tools, workspace                                                    |
+| `Handoff.ts`                                          | The session a run goes on in, and what it is told of the thread it missed                                                  |
+| `History.ts`                                          | A turn's input as text, and a thread's title                                                                               |
+| `Policy.ts`                                           | The access policy that answers permission requests in `auto` mode                                                          |
+| `Errors.ts`                                           | The tagged errors                                                                                                          |
+| `Workspace.ts`                                        | Workspaces: choices, worktrees and their mirrors, `exec` on the host, `diff`                                               |
+| `Store.ts`, `Events.ts`, `Projection.ts`              | The store's contract, the events, and the fold from events to threads, runs, requests and steers                           |
+| `storage/memory.ts`, `storage/sqlite.ts`              | The two stores                                                                                                             |
+| `Auth.ts`, `SignIns.ts`                               | The sign-in contract (`Harness.auth`) and its schemas; the sign-ins under way, one for each harness                        |
+| `Harness.ts`, `Harnesses.ts`                          | The harness contract; Nest's harnesses by name, each built on first use, changed live                                      |
+| `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts` | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds                  |
+| `Agent.ts`, `Tool.ts`, `ToolHost.ts`, `Skills.ts`     | Agents, tools, serving tools to a session, skills                                                                          |
+| `Toolkit.ts`, `Toolkits.ts`                           | The toolkit contract and the caller's scope; the built-in `orchestration` and `schedules` toolkits                         |
+| `Delegation.ts`                                       | What an agent inside a run may reach and start, its tree's limits, suspending a run that waits, notify                     |
+| `Schedules.ts`                                        | Schedules: making, changing, pausing, resuming, triggering and reading them                                                |
+| `Recurrence.ts`                                       | When one fires: intervals, cron on a zone's clock, and what missed times come to. Pure                                     |
+| `Firing.ts`                                           | The worker's part: firing a due one, starting what waited, telling its `notify` thread                                     |
+| `Executions.ts`                                       | What follows a scheduled run's end: its execution, a retry, the failures counted, a schedule's stop                        |
+| `Http.ts`                                             | The HTTP routes and their helpers                                                                                          |
 
 ## The store
 
@@ -116,7 +121,7 @@ The `Store` service is the record of everything: there is no other state on disk
   rebuilt: the worker's lease and each run's, the outbox (a cancel for the worker, a paused run's
   resume at its reset), workspace records, idempotency and key lookups. The saved default model is
   kept beside it: a setting, with no event.
-- Deltas (`message.delta`, `reasoning.delta`, `tool.updated`) are never stored. The worker's
+- Deltas (`message.delta`, `reasoning.delta`, `tool.output.delta`, `tool.updated`) are never stored. The worker's
   process publishes them on its live feed; `nest.events()` merges them into the stored feed, after
   the stored event they followed.
 
@@ -233,10 +238,21 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
   runs out of process mounts them (`mountMcp`) on a localhost HTTP server with a per-session bearer
   token (in the `Authorization` header, never in a URL or an argument); an in-process one
   (`inProcessTools`) calls them directly. The same `ToolHost` serves `@anyrange/nest/mcp`.
+- **Sessions outlive runs**: a thread's session stays open in the worker between its runs. Its tool
+  set is a `ToolHost.dynamicToolSet`, which the next run swaps for its own (a dispatch's tools are
+  new closures each time) when the names and schemas are the ones the agent was told. What a
+  session was told once as it opened (its tool names, toolkits, instructions and their mode, model
+  settings, MCP servers) is its toolkits' `key`: a run with another closes it and opens one,
+  resuming the harness's own. A run's `context` and mode are not in it: the context is each
+  message's own, and an open session changes mode. An idle session closes after
+  `sessionIdleTimeout`, and the least lately used idle one when `maxLiveSessions` would be passed;
+  the next run resumes it by its ID.
 - **Capabilities**: the core reads what a harness and its sessions can do (`structuredOutput`,
-  `nativeSkills`, `inProcessTools`, `subagents`; `resume`, `steer`, `attachments`), never which harness it is,
-  and makes up for what one lacks: `submit_result`, a skills listing, a steer queued as the next
-  message, attachments as lines of text.
+  `nativeSkills`, `inProcessTools`, `subagents`; `resume`, `steer`, `attachments`, `compaction`,
+  `fork`, `modes`, `questions`, `externalMcp`), never which harness it is, and makes up for what one
+  lacks: `submit_result`, a skills listing, a steer queued as the next message, attachments as lines
+  of text, a fork told the thread. What it cannot make up for (a compaction) is
+  `UnsupportedCapability`, and what a session runs without (a mode, an MCP server) a `notice`.
 - **Access**: what an agent may do is its harness's own sandbox and tool list, set from the
   agent's `access`, `permissions`, `network` and `shell`
   ([agents.md](../guide/agents.md#access-and-permissions)). Nest runs no command for an agent.
@@ -245,7 +261,15 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
   own only to a client that says it takes them, which also changes when a prompt is answered; so
   a session with subagents is on a second adapter process, and every other is as it was.
 - **Child environment**: harness processes and `workspace.exec` commands inherit Nest's
-  environment less `NEST_TOKEN`, `NEST_MCP_TOKEN`, `NEST_MCP_URL` and `NEST_MCP_HEADERS`.
+  environment less `NEST_TOKEN`, `NEST_MCP_TOKEN`, `NEST_MCP_URL`, `NEST_MCP_HEADERS` and
+  `NEST_EXTRA_MCP_SERVERS`. A harness that needs an MCP address gets its own, set for its process
+  alone after this.
+- **The host's MCP servers** (`mcpServers`) are connected to by the harness's agent, not by Nest:
+  their tools run outside Nest's process and are not recorded. Nest's and an agent's are values of
+  the process; a dispatch's are recorded with its run, so the HTTP routes take none without
+  `raiseAccess`.
+- **Attachments' bytes** are kept apart from the store (`Attachments.ts`), in a directory outside
+  any workspace, and an event names them by id. Inline `data` is the exception, recorded as given.
 - **Workspaces**: harness processes run on the host, with their own logins, with `cwd` the run's
   workspace ([workspaces.md](../guide/workspaces.md)). A worktree keeps the agent's edits out of your
   checkout; it is not isolation.
@@ -363,6 +387,20 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
   two machines, where a page that answers to `localhost` cannot finish; `browser: "local"` asks for
   it.
 - **The default agent has a stable name**, `default`, recorded on its threads like any other.
+- **A checkpoint is a commit no branch has.** `refs/nest/checkpoints/<id>`, made through a copy of
+  the index, so the user's branch, `HEAD` and staging never change; the thread's stream records it
+  (`checkpoint.captured`), and deleting the thread deletes its refs. A restore that would overwrite
+  files no checkpoint holds is refused unless forced.
+- **A rollback keeps the runs it takes back.** `thread.rolled_back` marks them; the timeline and the
+  handoff leave them out, and the next run begins a new session told what came before them, as a
+  harness cannot forget part of a session.
+- **A fork goes on in the harness's copy only when the copy is exact**: the source's last run
+  succeeded and is the one forked from. Otherwise the new thread is told what was said.
+- **An interrupt ends a turn, not a run.** `run.interrupt_requested` is stored for the worker, which
+  asks the harness to end the turn by itself and stops it after 20 seconds; the run succeeds with
+  what was said, and the session stays.
+- **A question is a request** of kind `question`, answered from any process as an approval is. It is
+  offered only with `permissions: "ask"`, as under `auto` nobody would answer.
 
 ## Honest limits
 
@@ -404,8 +442,6 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 
 ## Left out on purpose
 
-Machines linked to each other and thread handoff; thread fork and rollback; working-tree
-checkpoints; attachment storage; history compaction; a Postgres store and several workers;
+Machines linked to each other and thread handoff; a Postgres store and several workers;
 workflow graphs and agents messaging peers; a sandbox of Nest's own (when there is one, it will
-be a toolkit paired with `access: "none"`, so nothing above changes); `question` requests, which
-no harness raises yet.
+be a toolkit paired with `access: "none"`, so nothing above changes).

@@ -3,6 +3,7 @@
 // `scripted` takes an async script, for tests of the plain API; `scriptedEffect` an Effect one,
 // with `layer` to run Nest on it. Either harness goes to either API.
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as JsonSchema from "effect/JsonSchema";
 import * as Layer from "effect/Layer";
@@ -14,9 +15,17 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Access from "@nest/core/Access";
 import { runStandalone } from "@nest/core/adapter";
 import * as Auth from "@nest/core/Auth";
-import { define, FailureKind, HarnessError, turn as turnOf } from "@nest/core/Harness";
+import {
+  ContentBlock,
+  contentText,
+  define,
+  FailureKind,
+  HarnessError,
+  turn as turnOf,
+} from "@nest/core/Harness";
 import type {
   Attachment,
+  CompactionResult,
   Decision,
   Definition,
   Harness,
@@ -25,6 +34,8 @@ import type {
   McpEndpoint,
   PermissionRequest,
   PlanUsage,
+  QuestionAnswer,
+  QuestionRequest,
   Reply,
   Session,
   SessionEvent,
@@ -54,6 +65,15 @@ export interface ScriptedTurn {
   readonly resumed: boolean;
   /** This session's turns before this one. */
   readonly index: number;
+  /**
+   * The messages the session heard before this one, its forks' included: what a real harness's
+   * session would remember.
+   */
+  readonly history: ReadonlyArray<string>;
+  /** The mode the session is in now, as it was opened with or `setMode` changed it. */
+  readonly mode: string | undefined;
+  /** The session as it was opened: its context, MCP servers, model options and the rest. */
+  readonly options: SessionOptions;
   /** The result's JSON Schema, for a harness made with `structuredOutput`. */
   readonly output: JsonSchema.JsonSchema | undefined;
   readonly tools: Effect.Effect<ReadonlyArray<Descriptor>>;
@@ -70,7 +90,23 @@ export interface ScriptedTurn {
   readonly ask: (
     request: Omit<PermissionRequest, "id" | "allowAlways"> & { readonly allowAlways?: boolean },
   ) => Effect.Effect<Decision | undefined>;
-  /** Adds an event to the turn, such as a tool call. */
+  /**
+   * Asks the user questions as a harness with `questions` does: the request and its answer are
+   * events of the turn. `undefined` when the session has nobody to ask, or the turn ended first.
+   */
+  readonly question: (
+    request: Omit<QuestionRequest, "id"> & { readonly id?: string },
+  ) => Effect.Effect<QuestionAnswer | undefined>;
+  /**
+   * Waits until the turn is asked to end where it is (`run.interrupt()`). The turn then ends
+   * by itself with what it said so far, unless the script answers first.
+   */
+  readonly interrupted: Effect.Effect<void>;
+  /**
+   * Adds an event to the turn: a tool call (with its `locations`, `diffs` and `content`), what it
+   * prints (`tool.output.delta`), a plan (`plan.updated`), the session's commands
+   * (`commands.updated`), a compaction, usage.
+   */
   readonly emit: (event: SessionEvent) => void;
   /** Some of the assistant's message, or of its reasoning. */
   readonly say: (text: string, kind?: "message" | "reasoning") => void;
@@ -175,6 +211,27 @@ export interface ScriptedOptions {
    * has no tools of its own, so it holds every access by its tool list.
    */
   readonly access?: (access: Access.Settings) => Access.Holding;
+  /**
+   * Whether a session compacts its context when told to (`threads.compact`), and what that comes
+   * to: `true` for `{ summary: "Compacted." }`, or a function of the session and the
+   * instructions. Default false.
+   */
+  readonly compaction?:
+    | boolean
+    | ((session: string, instructions: string | undefined) => CompactionResult);
+  /** Whether a session can be copied (`threads.fork`): the copy remembers what it heard. Default false. */
+  readonly fork?: boolean;
+  /**
+   * The modes a session takes (`mode`, `setMode`), or `true` for any. Default: none. A mode it
+   * does not have fails `setMode`.
+   */
+  readonly modes?: boolean | ReadonlyArray<string>;
+  /** Whether its agent can ask the user questions (`question`). Default true. */
+  readonly questions?: boolean;
+  /** Whether its agent connects to the host's MCP servers (`mcpServers`). Default false. */
+  readonly externalMcp?: boolean;
+  /** Whether a turn can be asked to end where it is (`run.interrupt()`). Default true. */
+  readonly interrupt?: boolean;
 }
 
 /**
@@ -192,6 +249,16 @@ export interface Scripted {
   readonly prompts: Array<string>;
   /** Every steer a turn took, in order. */
   readonly steers: Array<string>;
+  /** Every session closed, by its ID, in order. */
+  readonly closed: Array<string>;
+  /** Every compaction, in order: the session, and the instructions it was given. */
+  readonly compactions: Array<{ readonly session: string; readonly instructions?: string }>;
+  /** Every fork, in order: the session copied, and the copy. */
+  readonly forks: Array<{ readonly from: string; readonly to: string }>;
+  /** Every change of mode, in order: the session, and the mode. */
+  readonly modes: Array<{ readonly session: string; readonly mode: string }>;
+  /** Every turn asked to end where it was, by its session. */
+  readonly interrupts: Array<string>;
 }
 
 // What the MCP client reads of the server's answers.
@@ -212,7 +279,7 @@ const ToolsList = Schema.Struct({
   ),
 });
 const ToolResult = Schema.Struct({
-  content: Schema.Array(Schema.Struct({ text: Schema.String })),
+  content: Schema.Array(ContentBlock),
   isError: Schema.optional(Schema.Boolean),
   structuredContent: Schema.optional(Schema.Unknown),
 });
@@ -254,26 +321,49 @@ export const mcpClient = (endpoint: McpEndpoint) => {
       Effect.andThen(initialized, rpc("tools/call", { name, arguments: input })).pipe(
         Effect.flatMap(Schema.decodeUnknownEffect(ToolResult)),
         Effect.orDie,
-        Effect.map((result): Outcome => ({
-          text: result.content.map((part) => part.text).join(""),
-          isError: result.isError === true,
-          ...(result.structuredContent === undefined
-            ? {}
-            : { structured: result.structuredContent }),
-        })),
+        Effect.map((result): Outcome => {
+          // Text alone is the outcome's text, as one block or several; anything else is `content`.
+          const texts = result.content.every((block) => block.type === "text");
+          return {
+            text: texts
+              ? result.content.map((block) => (block.type === "text" ? block.text : "")).join("")
+              : contentText(result.content),
+            isError: result.isError === true,
+            ...(result.structuredContent === undefined
+              ? {}
+              : { structured: result.structuredContent }),
+            ...(texts ? {} : { content: result.content }),
+          };
+        }),
       ),
   }));
 };
+
+/** A session's operation the scripted harness could not do. */
+const unable = (operation: string) =>
+  new HarnessError({ kind: "provider", harness: "Scripted", reason: "failed", operation });
 
 export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): Scripted => {
   const opened: Array<SessionOptions> = [];
   const prompts: Array<string> = [];
   const steers: Array<string> = [];
-  const known = new Set<string>();
+  const closed: Array<string> = [];
+  const compactions: Array<{ readonly session: string; readonly instructions?: string }> = [];
+  const forks: Array<{ readonly from: string; readonly to: string }> = [];
+  const modeChanges: Array<{ readonly session: string; readonly mode: string }> = [];
+  const interrupts: Array<string> = [];
+  /** What each session heard, by its ID: a resumed or forked one goes on with it. */
+  const heard = new Map<string, Array<string>>();
   let next = 0;
   const steering = options.steer ?? true;
   const discovery = options.discovery;
-
+  const compaction = options.compaction ?? false;
+  const forking = options.fork ?? false;
+  const modes = options.modes ?? false;
+  const questions = options.questions ?? true;
+  const externalMcp = options.externalMcp ?? false;
+  const interrupting = options.interrupt ?? true;
+  const hasMode = (mode: string) => modes === true || (modes !== false && modes.includes(mode));
   const harness: Harness = {
     label: "Scripted",
     capabilities: {
@@ -285,6 +375,11 @@ export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): S
       resume: options.resume ?? true,
       steer: steering !== false,
       attachments: options.attachments ?? true,
+      compaction: compaction !== false,
+      fork: forking,
+      modes: modes !== false,
+      questions,
+      externalMcp,
     },
     ...(options.planUsage === undefined ? {} : { planUsage: Effect.succeed(options.planUsage) }),
     ...(discovery === undefined
@@ -295,15 +390,105 @@ export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): S
     ...(options.auth === undefined ? {} : { auth: authOf(options.auth) }),
     access: options.access ?? Access.toolsOnly,
     open: (session) =>
-      Effect.sync((): Session => {
+      Effect.gen(function* () {
+        if (session.mode !== undefined && modes !== false && !hasMode(session.mode)) {
+          return yield* new HarnessError({
+            kind: "provider",
+            harness: "Scripted",
+            reason: "access_not_held",
+            issue: `it has no mode "${session.mode}".`,
+          });
+        }
         opened.push(session);
         const resumed =
-          (options.resume ?? true) && session.resume !== undefined && known.has(session.resume);
+          (options.resume ?? true) && session.resume !== undefined && heard.has(session.resume);
         const id = resumed ? session.resume : `scripted-${++next}`;
-        known.add(id);
+        const history = heard.get(id) ?? [];
+        heard.set(id, history);
         let index = 0;
-        // The steers of the turn in progress, while there is one.
+        let mode = modes === false ? undefined : session.mode;
+        // Closed by `close` or by its scope, whichever comes first.
+        let open = true;
+        const close = Effect.sync(() => {
+          if (open) {
+            open = false;
+            closed.push(id);
+          }
+        });
+        yield* Effect.addFinalizer(() => close);
+        // The steers of the turn in progress, while there is one, and its interrupt.
         let inbox: Queue.Queue<Input> | undefined;
+        let stop: Deferred.Deferred<void> | undefined;
+        const prompt = ({ text: prompt, attachments }: Input) =>
+          turnOf(
+            { session: id, model: session.model },
+            Effect.fnUntraced(
+              function* (turn) {
+                prompts.push(prompt);
+                const before = [...history];
+                history.push(prompt);
+                const steered = yield* Queue.unbounded<Input>();
+                const stopping = yield* Deferred.make<void>();
+                inbox = steered;
+                stop = stopping;
+                const ask = session.ask;
+                const answering = script({
+                  prompt,
+                  attachments,
+                  model: session.model,
+                  effort: session.effort,
+                  cwd: session.cwd,
+                  instructions: session.instructions,
+                  session: id,
+                  resumed,
+                  index: index++,
+                  history: before,
+                  mode,
+                  options: session,
+                  output: session.output,
+                  tools: Effect.succeed(session.tools.list),
+                  callTool: session.tools.call,
+                  steered: Queue.take(steered),
+                  ask: (request) => turn.ask(session.permit, { allowAlways: false, ...request }),
+                  question: (request) =>
+                    ask === undefined || !questions
+                      ? Effect.succeed(undefined)
+                      : turn.question(ask, request),
+                  interrupted: Deferred.await(stopping),
+                  emit: (event) => {
+                    turn.endText();
+                    turn.emit(event);
+                  },
+                  say: (text, kind = "message") => turn.text(kind, text),
+                });
+                // Asked to end where it is, the turn ends by itself with what it said so far.
+                const answer = yield* Effect.raceFirst(
+                  answering,
+                  Deferred.await(stopping).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        turn.endText();
+                        return turn.lastMessage();
+                      }),
+                    ),
+                  ),
+                );
+                const reply = typeof answer === "string" ? { text: answer } : answer;
+                // The reply is the last message, as with a real harness.
+                turn.endText();
+                if (reply.text !== turn.lastMessage()) {
+                  turn.text("message", reply.text);
+                }
+                return reply;
+              },
+              Effect.ensuring(
+                Effect.sync(() => {
+                  inbox = undefined;
+                  stop = undefined;
+                }),
+              ),
+            ),
+          );
         return {
           id,
           resumed,
@@ -312,51 +497,13 @@ export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): S
             resume: options.resume ?? true,
             steer: steering !== false,
             attachments: options.attachments ?? true,
+            ...(compaction === false ? {} : { compaction: true }),
+            ...(forking ? { fork: true } : {}),
+            ...(modes === false ? {} : { modes: true }),
+            ...(questions && session.ask !== undefined ? { questions: true } : {}),
+            ...(externalMcp ? { externalMcp: true } : {}),
           },
-          prompt: ({ text: prompt, attachments }: Input) =>
-            turnOf(
-              { session: id, model: session.model },
-              Effect.fnUntraced(
-                function* (turn) {
-                  prompts.push(prompt);
-                  const steered = yield* Queue.unbounded<Input>();
-                  inbox = steered;
-                  const answer = yield* script({
-                    prompt,
-                    attachments,
-                    model: session.model,
-                    effort: session.effort,
-                    cwd: session.cwd,
-                    instructions: session.instructions,
-                    session: id,
-                    resumed,
-                    index: index++,
-                    output: session.output,
-                    tools: Effect.succeed(session.tools.list),
-                    callTool: session.tools.call,
-                    steered: Queue.take(steered),
-                    ask: (request) => turn.ask(session.permit, { allowAlways: false, ...request }),
-                    emit: (event) => {
-                      turn.endText();
-                      turn.emit(event);
-                    },
-                    say: (text, kind = "message") => turn.text(kind, text),
-                  });
-                  const reply = typeof answer === "string" ? { text: answer } : answer;
-                  // The reply is the last message, as with a real harness.
-                  turn.endText();
-                  if (reply.text !== turn.lastMessage()) {
-                    turn.text("message", reply.text);
-                  }
-                  return reply;
-                },
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    inbox = undefined;
-                  }),
-                ),
-              ),
-            ),
+          prompt,
           ...(steering === false
             ? {}
             : {
@@ -373,13 +520,86 @@ export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): S
                     return "accepted" as const;
                   }),
               }),
+          ...(compaction === false
+            ? {}
+            : {
+                compact: (asked?: { readonly instructions?: string }) =>
+                  Effect.suspend(() => {
+                    if (inbox !== undefined) {
+                      return Effect.fail(unable("compact"));
+                    }
+                    const instructions = asked?.instructions;
+                    compactions.push({
+                      session: id,
+                      ...(instructions === undefined ? {} : { instructions }),
+                    });
+                    return Effect.succeed(
+                      compaction === true
+                        ? { summary: "Compacted." }
+                        : compaction(id, instructions),
+                    );
+                  }),
+              }),
+          ...(forking
+            ? {
+                fork: () =>
+                  Effect.sync(() => {
+                    const copy = `scripted-${++next}`;
+                    heard.set(copy, [...history]);
+                    forks.push({ from: id, to: copy });
+                    return { id: copy };
+                  }),
+              }
+            : {}),
+          ...(interrupting
+            ? {
+                interrupt: () =>
+                  Effect.suspend(() => {
+                    if (stop === undefined) {
+                      return Effect.void;
+                    }
+                    interrupts.push(id);
+                    return Effect.asVoid(Deferred.succeed(stop, undefined));
+                  }),
+              }
+            : {}),
+          ...(modes === false
+            ? {}
+            : {
+                setMode: (wanted: string) =>
+                  Effect.suspend(() => {
+                    if (!hasMode(wanted)) {
+                      return Effect.fail(
+                        new HarnessError({
+                          kind: "provider",
+                          harness: "Scripted",
+                          reason: "access_not_held",
+                          issue: `it has no mode "${wanted}".`,
+                        }),
+                      );
+                    }
+                    mode = wanted;
+                    modeChanges.push({ session: id, mode: wanted });
+                    return Effect.void;
+                  }),
+              }),
           cancel: Effect.void,
-          close: Effect.void,
-        };
+          close,
+        } satisfies Session;
       }),
   };
 
-  return { harness: define(Effect.succeed(harness)), opened, prompts, steers };
+  return {
+    harness: define(Effect.succeed(harness)),
+    opened,
+    prompts,
+    steers,
+    closed,
+    compactions,
+    forks,
+    modes: modeChanges,
+    interrupts,
+  };
 };
 
 /**
@@ -445,6 +665,12 @@ export interface Turn {
   readonly resumed: boolean;
   /** This session's turns before this one. */
   readonly index: number;
+  /** The messages the session heard before this one, its forks' included. */
+  readonly history: ReadonlyArray<string>;
+  /** The mode the session is in now. */
+  readonly mode: string | undefined;
+  /** The session as it was opened: its context, MCP servers, model options and the rest. */
+  readonly options: SessionOptions;
   /** The result's JSON Schema, for a harness made with `structuredOutput`. */
   readonly output: JsonSchema.JsonSchema | undefined;
   /** Aborted when the turn is cancelled or times out. */
@@ -465,7 +691,22 @@ export interface Turn {
   ask(
     request: Omit<PermissionRequest, "id" | "allowAlways"> & { readonly allowAlways?: boolean },
   ): Promise<Decision | undefined>;
-  /** Adds an event to the turn, such as a tool call. */
+  /**
+   * Asks the user questions, as a harness with `questions` does. `undefined` when the session has
+   * nobody to ask, or the turn ended first.
+   */
+  question(
+    request: Omit<QuestionRequest, "id"> & { readonly id?: string },
+  ): Promise<QuestionAnswer | undefined>;
+  /**
+   * Settles once the turn is asked to end where it is (`run.interrupt()`). The turn then ends by
+   * itself with what it said so far, unless the script answers first.
+   */
+  interrupted(): Promise<void>;
+  /**
+   * Adds an event to the turn: a tool call (with its `locations`, `diffs` and `content`), what it
+   * prints, a plan, the session's commands, usage.
+   */
   emit(event: SessionEvent): void;
   /** Some of the assistant's message, or of its reasoning. */
   say(text: string, kind?: "message" | "reasoning"): void;
@@ -507,12 +748,17 @@ export const scripted = (script: AsyncScript, options: ScriptedOptions = {}): Sc
             session: turn.session,
             resumed: turn.resumed,
             index: turn.index,
+            history: turn.history,
+            mode: turn.mode,
+            options: turn.options,
             output: turn.output,
             signal,
             tools: () => runStandalone(turn.tools),
             callTool: (name, input) => runStandalone(turn.callTool(name, input)),
             steered: () => runStandalone(turn.steered),
             ask: (request) => runStandalone(turn.ask(request)),
+            question: (request) => runStandalone(turn.question(request)),
+            interrupted: () => runStandalone(turn.interrupted, { signal }),
             emit: turn.emit,
             say: turn.say,
           }),

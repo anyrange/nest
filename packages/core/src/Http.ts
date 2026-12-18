@@ -2,10 +2,12 @@
 // `yield* Nest`; these helpers answer with runs and map Nest's errors to statuses.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import { isAbsolute } from "node:path";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as ByteSize from "effect/ByteSize";
 import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -24,8 +26,11 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { withCauses } from "./errorText.ts";
 import { InvalidDispatch, ScheduleError, ThreadError, UnknownRun } from "./Errors.ts";
 import * as Access from "./Access.ts";
+import type * as Agent from "./Agent.ts";
 import * as Agents from "./Agents.ts";
+import * as Attachments from "./Attachments.ts";
 import * as Auth from "./Auth.ts";
+import * as Checkpoints from "./Checkpoints.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as Models from "./Models.ts";
@@ -33,8 +38,53 @@ import { Nest } from "./Nest.ts";
 import type { Run, RunResult } from "./Nest.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Store from "./Store.ts";
+import * as Workspace from "./Workspace.ts";
 
-/** What the dispatch routes take. */
+/** Whether a duration's words name one Nest can wait for: finite, and not below zero. */
+const isWaitable = (input: Duration.Input): boolean =>
+  Option.match(Duration.fromInput(input), {
+    onNone: () => false,
+    onSome: (duration) => Duration.isFinite(duration) && !Duration.isNegative(duration),
+  });
+
+/**
+ * A duration in JSON that a dispatch takes: milliseconds, or a number and its unit
+ * (`"90 seconds"`, `"1 hour"`). One that is negative, endless or not in those words (`".5
+ * seconds"`, `"1e3 seconds"`) is refused (`400`).
+ */
+const DurationInput = Schema.Union([
+  Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  Schema.TemplateLiteral([
+    Schema.Number,
+    " ",
+    Schema.Literals([
+      "nano",
+      "nanos",
+      "micro",
+      "micros",
+      "milli",
+      "millis",
+      "second",
+      "seconds",
+      "minute",
+      "minutes",
+      "hour",
+      "hours",
+      "day",
+      "days",
+      "week",
+      "weeks",
+    ]),
+  ]).check(
+    Schema.makeFilter((text) =>
+      isWaitable(text)
+        ? undefined
+        : 'a duration is a whole or decimal number of no less than 0 and its unit, such as "90 seconds"',
+    ),
+  ),
+]);
+
+/** What the dispatch routes take: `Nest.dispatch`'s options, as JSON, but its tools. */
 export const DispatchBody = Schema.Struct({
   message: Schema.String.check(Schema.isMinLength(1)),
   /** The thread to continue, by its id. */
@@ -42,21 +92,49 @@ export const DispatchBody = Schema.Struct({
   /** The thread's key: the thread of the agent in the project with it, made when none has it. */
   key: Schema.optional(Schema.String),
   project: Schema.optional(Schema.String),
+  /** Files, resources, or attachments Nest keeps (`{ id }` from `POST /attachments`). */
   attachments: Schema.optional(Schema.Array(Harness.Attachment)),
   /** The creation data, for a thread this dispatch creates. */
   data: Schema.optional(Schema.Unknown),
   /** The thread's title, for a thread this dispatch creates. */
   title: Schema.optional(Schema.String),
+  /** Where the run works: a worktree of Nest's repository, unless the server lets it raise. */
+  workspace: Schema.optional(Events.WorkspaceChoice),
+  /** Where the agent works, from the workspace's directory: within it, unless allowed. */
+  cwd: Schema.optional(Schema.String),
+  /** The commit, branch or tag the run's worktree is put at. */
+  ref: Schema.optional(Schema.String),
+  /** The host's toolkits switched on (their options, or `true`) or off (`false`). */
+  toolkits: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   idempotencyKey: Schema.optional(Schema.String),
+  /** `retry` (the default): a run that failed releases its key. `once`: it holds it whatever. */
+  idempotency: Schema.optional(Schema.Literals(["retry", "once"])),
   /** Cancels the thread's unfinished runs dispatched with the same key. */
   supersede: Schema.optional(Schema.String),
+  /** Who dispatches it. */
+  actor: Schema.optional(Events.Actor),
   /** The model, as `harness/model`, with `options`: `GET /catalog` lists them. */
   model: Schema.optional(Schema.String),
-  options: Schema.optional(Schema.Struct({ effort: Schema.optional(Schema.String) })),
+  /** The model's settings, as the catalog lists them: `{ effort, mode, fastMode, ... }`. */
+  options: Schema.optional(Models.OptionsSchema),
   /** A failover list, instead of `model`. */
   models: Schema.optional(Schema.Array(Models.EntrySchema)),
+  /** The mode the harness works in, as it names its modes. */
+  mode: Schema.optional(Schema.String),
   /** Instructions for the run, after the agent's own. */
   instructions: Schema.optional(Schema.String),
+  /** What the instructions do to the harness's own system prompt. */
+  instructionsMode: Schema.optional(Schema.Literals(["append", "replace"])),
+  /** What the host knows of the moment, for the agent to read with this message alone. */
+  context: Schema.optional(Schema.String),
+  /** MCP servers for the harness's agent: only where the server lets a dispatch raise access. */
+  mcpServers: Schema.optional(Schema.Array(Harness.McpServerConfig)),
+  /** Whether the workspace's files are kept before and after the run. */
+  checkpoints: Schema.optional(Schema.Boolean),
+  /** How long each turn may take. */
+  turnTimeout: Schema.optional(DurationInput),
+  /** How long a turn may go without a word from its harness; 0 never. */
+  idleTimeout: Schema.optional(DurationInput),
   /** What the harness's own tools may do: a level, or `{ level?, network?, shell?, enforce? }`. */
   access: Schema.optional(Events.AccessChoice),
   /** How permission requests are answered: `auto`, or `ask` for an approval. */
@@ -93,7 +171,8 @@ const scheduleSettings = {
   access: Events.AccessChoice,
   permissions: Access.Permissions,
   model: Schema.String,
-  options: Schema.Struct({ effort: Schema.optional(Schema.String) }),
+  /** The model's settings, as the catalog lists them: `{ effort, mode, fastMode, ... }`. */
+  options: Models.OptionsSchema,
   models: Schema.Array(Models.EntrySchema),
   instructions: Schema.String,
   workspace: Events.WorkspaceChoice,
@@ -145,24 +224,167 @@ export const SteerBody = Schema.Struct({
 /** What `POST /runs/:id/cancel` takes. */
 export const CancelBody = Schema.Struct({ reason: Schema.optional(Schema.String) });
 
-/** What `POST /requests/:id` takes: the answer. */
-export const AnswerBody = Harness.Decision;
+/**
+ * What `POST /requests/:id` takes: the answer, a decision (`{ outcome, reason? }`) to an approval,
+ * answers (`{ answers, cancelled? }`) to a question.
+ */
+export const AnswerBody = Harness.RequestAnswer;
+
+/** The longest `GET /events` holds deltas back to join them (`coalesceMs`). */
+export const MAX_COALESCE_MILLIS = 1000;
 
 /** What `GET /events` reads from its query. */
 export const EventsQuery = Schema.Struct({
-  after: Schema.optional(Schema.NumberFromString),
+  /** After this `gseq`, or `now`: the store's head, so none of what is stored is sent again. */
+  after: Schema.optional(
+    Schema.Union([
+      Schema.Literal("now"),
+      Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+    ]),
+  ),
   project: Schema.optional(Schema.String),
   thread: Schema.optional(Schema.String),
   run: Schema.optional(Schema.String),
   /** Event types, separated by commas. */
   types: Schema.optional(Schema.String),
+  /**
+   * Joins the deltas of a message, of reasoning or of a tool's output that come within so many
+   * milliseconds, one after another, of one item of a run: 0 (the default) to 1000.
+   */
+  coalesceMs: Schema.optional(
+    Schema.NumberFromString.check(
+      Schema.isInt(),
+      Schema.isBetween({ minimum: 0, maximum: MAX_COALESCE_MILLIS }),
+    ),
+  ),
+});
+
+/** A switch in a query: `true` or `1`, `false` or `0`. */
+const Flag = Schema.Literals(["true", "false", "1", "0"]);
+const flag = (value: typeof Flag.Type | undefined): boolean | undefined =>
+  value === undefined ? undefined : value === "true" || value === "1";
+
+/** How many, in a query: a whole number, 1 or more. */
+const Count = Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
+
+/** What `GET /threads` reads from its query. */
+export const ThreadsQuery = Schema.Struct({
+  project: Schema.optional(Schema.String),
+  agent: Schema.optional(Schema.String),
+  /** Archived threads too. */
+  archived: Schema.optional(Flag),
+  limit: Schema.optional(Count),
+});
+
+/** What `PATCH /threads/:id` takes: a new title, and whether it is archived. */
+export const ThreadChanges = Schema.Struct({
+  title: Schema.optional(Schema.String.check(Schema.isMinLength(1))),
+  archived: Schema.optional(Schema.Boolean),
+  actor: Schema.optional(Events.Actor),
+});
+
+/** What `DELETE /threads/:id` and `DELETE /workspaces/:id` read from their query. */
+export const ForceQuery = Schema.Struct({ force: Schema.optional(Flag) });
+
+/** What `GET /threads/:id/timeline` reads from its query. */
+export const TimelineQuery = Schema.Struct({
+  limit: Schema.optional(Count),
+  beforeRun: Schema.optional(Schema.String),
+  includeSubagentItems: Schema.optional(Flag),
+});
+
+/** What `POST /threads/:id/fork` takes. */
+export const ForkBody = Schema.Struct({
+  fromRun: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  actor: Schema.optional(Events.Actor),
+});
+
+/** What `POST /threads/:id/compact` takes. */
+export const CompactBody = Schema.Struct({ instructions: Schema.optional(Schema.String) });
+
+/** What `POST /threads/:id/rollback` takes. */
+export const RollbackBody = Schema.Struct({
+  toRun: Schema.optional(Schema.String),
+  checkpoint: Schema.optional(Schema.String),
+  force: Schema.optional(Schema.Boolean),
+  actor: Schema.optional(Events.Actor),
+});
+
+/** What the diff routes read from their query. */
+export const DiffQuery = Schema.Struct({
+  fromRef: Schema.optional(Schema.String),
+  toRef: Schema.optional(Schema.String),
+  ignoreWhitespace: Schema.optional(Flag),
+  maxPatchBytes: Schema.optional(Count),
+  includeUntracked: Schema.optional(Flag),
+});
+
+/** What `GET /runs` reads from its query. */
+export const RunsQuery = Schema.Struct({
+  project: Schema.optional(Schema.String),
+  agent: Schema.optional(Schema.String),
+  thread: Schema.optional(Schema.String),
+  parentRun: Schema.optional(Schema.String),
+  rootRun: Schema.optional(Schema.String),
+  /** Run states, separated by commas. */
+  states: Schema.optional(Schema.String),
+  /** Dispatched at or after this ISO time. */
+  since: Schema.optional(Schema.String),
+  limit: Schema.optional(Count),
+});
+
+/** What `GET /runs/:id/events` reads from its query. */
+export const RunEventsQuery = Schema.Struct({
+  /** After this `seq` of the run's. */
+  after: Schema.optional(
+    Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  ),
+  limit: Schema.optional(Count),
+});
+
+/** What `POST /runs/:id/interrupt` takes. */
+export const InterruptBody = Schema.Struct({
+  actor: Schema.optional(Events.Actor),
+  reason: Schema.optional(Schema.String),
+});
+
+/** What `GET /requests` reads from its query. */
+export const RequestsQuery = Schema.Struct({
+  project: Schema.optional(Schema.String),
+  thread: Schema.optional(Schema.String),
+  run: Schema.optional(Schema.String),
+});
+
+/** What `GET /workspaces` reads from its query. */
+export const WorkspacesQuery = Schema.Struct({
+  project: Schema.optional(Schema.String),
+  thread: Schema.optional(Schema.String),
+});
+
+/** What `PUT /default-model` takes. */
+export const DefaultModelBody = Schema.Struct({
+  model: Schema.String.check(Schema.isMinLength(1)),
+  options: Schema.optional(Models.OptionsSchema),
+});
+
+/**
+ * What `POST /attachments` takes as JSON: the bytes as text (`bytes`, read as `encoding`, `utf8`
+ * unless said) or in base64 (`data`), one of them. Any other body is the bytes themselves.
+ */
+export const AttachmentBody = Schema.Struct({
+  bytes: Schema.optional(Schema.String),
+  data: Schema.optional(Schema.String),
+  encoding: Schema.optional(Schema.Literals(["utf8", "base64"])),
+  mediaType: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
 });
 
 /**
  * Who may call Nest's routes, and what they may ask. Every route needs the token unless `token`
  * is `false`; a request that carries a browser's `Origin` is refused unless the origin is
  * allowed; one whose `Host` the server does not answer for is refused; a body that is not
- * `application/json` is refused.
+ * `application/json` is refused, but the bytes `POST /attachments` keeps.
  */
 export interface Options {
   /**
@@ -180,7 +402,9 @@ export interface Options {
   readonly allowedHosts?: ReadonlyArray<string> | "all" | undefined;
   /**
    * The browser origins a request may come from (`https://app.example`, exactly). A request with
-   * any other `Origin` is refused (`403`), so a web page cannot use Nest's routes. Default: none.
+   * any other `Origin` is refused (`403`), so a web page cannot use Nest's routes. One that is
+   * allowed is answered with CORS headers, and its preflight (`OPTIONS`) with `204` before the
+   * token is looked at, as a browser sends none with it. Default: none.
    */
   readonly allowedOrigins?: ReadonlyArray<string> | undefined;
   /**
@@ -190,6 +414,11 @@ export interface Options {
    * always taken.
    */
   readonly raiseAccess?: boolean | undefined;
+  /**
+   * How often `GET /events` sends a comment (`: keepalive`) to keep a quiet connection open
+   * through proxies, in milliseconds. Default 15,000; 0 sends none.
+   */
+  readonly sseHeartbeatMillis?: number | undefined;
 }
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
@@ -295,6 +524,12 @@ const jsonBody = (request: HttpServerRequest.HttpServerRequest): boolean => {
   return !hasWebBody(request.source);
 };
 
+/** What a route lets through that others refuse. */
+export interface Allowances {
+  /** A body of any type: the bytes `POST /attachments` keeps. */
+  readonly rawBody?: boolean | undefined;
+}
+
 /**
  * Why a request is refused, as its response, or `undefined` to let it through. `Host` and
  * `Origin` first (a browser's request goes no further), then the token, then the body's type.
@@ -305,6 +540,7 @@ export const refusal = (
   request: HttpServerRequest.HttpServerRequest,
   options: Options,
   checks: "all" | "boundary" = "all",
+  allowances: Allowances = {},
 ): HttpServerResponse.HttpServerResponse | undefined => {
   if (!hostAllowed(hostOf(request), options.allowedHosts)) {
     return refuse(403, "This host is not allowed: give it in allowedHosts (--allowed-host).");
@@ -331,22 +567,64 @@ export const refusal = (
       "www-authenticate": 'Bearer realm="nest"',
     });
   }
-  if (BODY_METHODS.has(request.method) && !jsonBody(request)) {
+  if (allowances.rawBody !== true && BODY_METHODS.has(request.method) && !jsonBody(request)) {
     return refuse(415, "The body must be application/json.");
   }
   return undefined;
 };
 
+/** The methods and headers a browser may send to an allowed origin's routes. */
+const CORS_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
+const CORS_HEADERS =
+  "Authorization, Content-Type, Last-Event-ID, X-Attachment-Name, Idempotency-Key";
+
+/** The CORS headers of a response to an allowed origin. */
+const corsHeaders = (origin: string): Record<string, string> => ({
+  "access-control-allow-origin": origin,
+  vary: "Origin",
+});
+
+/** The answer to an allowed origin's preflight. */
+const preflight = (origin: string) =>
+  HttpServerResponse.empty({
+    status: 204,
+    headers: {
+      ...corsHeaders(origin),
+      "access-control-allow-methods": CORS_METHODS,
+      "access-control-allow-headers": CORS_HEADERS,
+      "access-control-max-age": "86400",
+    },
+  });
+
 /**
  * Route middleware that refuses what `refusal` refuses: `checks: "all"` for Nest's routes and
  * `/mcp`, `"boundary"` (`Host` and `Origin` only) for an app's routes that authenticate
  * themselves. Provide it to the routes: `Layer.provide(myRoutes, Http.guard(options))`.
+ *
+ * A request from an allowed origin is answered with CORS headers, and its preflight (`OPTIONS`)
+ * with `204` once `Host` and `Origin` are checked: a browser sends no token with one.
  */
-export const guard = (options: Options, checks: "all" | "boundary" = "all") =>
+export const guard = (
+  options: Options,
+  checks: "all" | "boundary" = "all",
+  allowances: Allowances = {},
+) =>
   HttpRouter.middleware((handler) =>
-    Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
-      const refused = refusal(request, options, checks);
-      return refused === undefined ? handler : Effect.succeed(refused);
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const outside = refusal(request, options, "boundary");
+      if (outside !== undefined) {
+        return outside;
+      }
+      // Past the boundary, an `Origin` is an allowed one.
+      const origin = request.headers["origin"];
+      if (origin !== undefined && request.method === "OPTIONS") {
+        return preflight(origin);
+      }
+      const response = refusal(request, options, checks, allowances) ?? (yield* handler);
+      return origin === undefined
+        ? response
+        : HttpServerResponse.setHeaders(response, corsHeaders(origin));
     }),
   ).layer;
 
@@ -370,6 +648,10 @@ const STATUS: Readonly<Record<string, number>> = {
   UnknownHarness: 404,
   SchemaError: 400,
   RequestParseError: 400,
+  // An answer its request does not take: a decision to a question, or answers to an approval.
+  InvalidAnswer: 400,
+  // The thread's harness cannot do what was asked (compact its context, fork its session).
+  UnsupportedCapability: 501,
 };
 
 /**
@@ -386,9 +668,74 @@ const SAFE = new Set([
   "StoreError",
   "ScheduleError",
   "AuthError",
+  "CheckpointError",
+  "AttachmentError",
 ]);
 
+const CHECKPOINT_STATUS: Readonly<Record<Checkpoints.CheckpointError["reason"], number>> = {
+  missing_checkpoint: 404,
+  unsafe_restore: 409,
+  not_a_repo: 400,
+  git_failed: 500,
+};
+
+const ATTACHMENT_STATUS: Readonly<Record<Attachments.AttachmentProblem, number>> = {
+  not_found: 404,
+  too_large: 413,
+  invalid_id: 400,
+  invalid_data: 400,
+  io_failed: 500,
+};
+
+const WORKSPACE_STATUS: Readonly<Partial<Record<Workspace.WorkspaceError["reason"], number>>> = {
+  not_found: 404,
+  in_use: 409,
+  uncommitted: 409,
+  not_git: 400,
+  invalid_ref: 400,
+  invalid_repository: 400,
+};
+
+/**
+ * What a client reads of a checkpoint's, an attachment's or a workspace's error: words of its
+ * reason alone. Their own messages name the directory, the attachment store's or the
+ * workspace's path on the server, which a request over HTTP is not told.
+ */
+const CHECKPOINT_MESSAGE: Readonly<Record<Checkpoints.CheckpointError["reason"], string>> = {
+  missing_checkpoint: "There is no such checkpoint.",
+  unsafe_restore:
+    "Restoring the checkpoint would overwrite or delete files no checkpoint holds (ignored ones, or a nested repository): restore it with force to lose them. A path the checkpoint excluded is never deleted, forced or not.",
+  not_a_repo: "The workspace is not in a git working tree, so it has no checkpoints.",
+  git_failed: "Git failed on a checkpoint.",
+};
+
+const ATTACHMENT_MESSAGE: Readonly<Record<Attachments.AttachmentProblem, string>> = {
+  not_found: "There is no such attachment.",
+  too_large: "The attachment is larger than the store takes.",
+  invalid_id: "That is not an attachment's id (att_...).",
+  invalid_data:
+    "The attachment's data is not valid: give its bytes as text in `bytes`, or in base64 in `data` (one of them), and its media type as type/subtype.",
+  io_failed: "The attachment could not be read or kept.",
+};
+
+const WORKSPACE_MESSAGE: Readonly<Record<Workspace.WorkspaceError["reason"], string>> = {
+  not_found: "There is no such workspace.",
+  not_git: "The directory is not in a git repository, so it cannot have worktrees.",
+  command_failed: "A command the workspace needs failed.",
+  uncommitted:
+    "Its worktree has uncommitted changes, so it was kept (remove it with force to lose them).",
+  in_use: "A run that has not ended works in it.",
+  invalid_ref: "That is not a ref the worktree can be put at.",
+  invalid_repository:
+    "A repository URL must not carry a credential; give it with `auth`, or let git's credential helper or the environment give it.",
+  auth: "The credential for its repository could not be had.",
+  io: "A directory could not be read or made.",
+};
+
 const isThreadError = Schema.is(ThreadError);
+const isCheckpointError = Schema.is(Checkpoints.CheckpointError);
+const isAttachmentError = Schema.is(Attachments.AttachmentError);
+const isWorkspaceError = Schema.is(Workspace.WorkspaceError);
 const isScheduleError = Schema.is(ScheduleError);
 const isAuthError = Schema.is(Auth.AuthError);
 const isHarnessError = Schema.is(Harness.HarnessError);
@@ -420,10 +767,27 @@ export const errorResponse = (error: unknown): HttpServerResponse.HttpServerResp
     const kind = error.kind;
     status = kind === "cancelled" ? 503 : kind === "timeout" || kind === "idle" ? 504 : 502;
   }
-  return HttpServerResponse.jsonUnsafe(
-    safe ? { error: error.message, tag } : { error: "Internal error" },
-    { status },
-  );
+  if (isCheckpointError(error)) {
+    status = CHECKPOINT_STATUS[error.reason];
+  }
+  if (isAttachmentError(error)) {
+    status = ATTACHMENT_STATUS[error.reason];
+  }
+  if (isWorkspaceError(error)) {
+    status = WORKSPACE_STATUS[error.reason] ?? 500;
+  }
+  const message = isCheckpointError(error)
+    ? CHECKPOINT_MESSAGE[error.reason]
+    : isAttachmentError(error)
+      ? ATTACHMENT_MESSAGE[error.reason]
+      : isWorkspaceError(error)
+        ? WORKSPACE_MESSAGE[error.reason]
+        : safe
+          ? error.message
+          : "Internal error";
+  return HttpServerResponse.jsonUnsafe(safe ? { error: message, tag } : { error: message }, {
+    status,
+  });
 };
 
 /**
@@ -489,46 +853,150 @@ const bodyOf = <A, RD>(schema: Schema.ConstraintDecoder<A, RD>) =>
     Effect.provideService(HttpIncomingMessage.MaxBodySize, MAX_BODY),
   );
 
+/** A body that may be left out, or empty: `{}` then. */
+const optionalBodyOf = <S extends Schema.Top>(schema: S) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const text = yield* request.text.pipe(
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, MAX_BODY),
+    );
+    return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(
+      text.trim() === "" ? "{}" : text,
+    );
+  });
+
 const param = (name: string) => Effect.map(HttpRouter.params, (params) => params[name] ?? "");
+
+/** Where a dispatch sends its run, or what it gives it, beyond what its agent has. */
+const reachRaised = (
+  agent: string,
+  named: Agent.Spec,
+  body: Pick<typeof DispatchBody.Type, "workspace" | "cwd" | "mcpServers" | "toolkits">,
+): string | undefined => {
+  const { workspace, cwd } = body;
+  if (
+    workspace !== undefined &&
+    workspace !== "worktree" &&
+    !(typeof workspace === "object" && "kind" in workspace && workspace.repository === undefined) &&
+    !(workspace === "current" && (named.workspace ?? "current") === "current")
+  ) {
+    return `workspace ${JSON.stringify(workspace)} is another than ${agent}'s own; a worktree of Nest's repository is all that may be asked for.`;
+  }
+  if (cwd !== undefined && (isAbsolute(cwd) || cwd.split(/[\\/]/).includes(".."))) {
+    return `cwd ${JSON.stringify(cwd)} is outside the run's workspace.`;
+  }
+  if (body.mcpServers !== undefined && body.mcpServers.length > 0) {
+    return "MCP servers run programs, or reach servers, that the agent was not given.";
+  }
+  const switched = Object.entries(body.toolkits ?? {})
+    .filter(([, given]) => given !== false)
+    .map(([name]) => name);
+  if (switched.length > 0) {
+    return `toolkits ${switched.join(", ")} would be switched on, or changed, for ${agent}.`;
+  }
+  return undefined;
+};
+
+/** What a run is given beyond its agent's own: its access and approvals, and where it works. */
+type Reach = Parameters<typeof reachRaised>[2] & {
+  readonly access?: Events.RunAccess | undefined;
+  readonly permissions?: Access.Permissions | undefined;
+};
+
+/** The refusal of a request that asks for more than the agent's own access. */
+const accessRaised = (agent: string, raised: string) =>
+  new InvalidDispatch({
+    reason: "access_raised",
+    agent,
+    issues: `${raised} A request over HTTP may lower an agent's access, not raise it, unless the server allows it (raiseAccess).`,
+  });
+
+/** Why a run with these settings is more than its agent's own, in words; none when it is not. */
+const raisedOver = (agent: string, named: Agent.Spec, reach: Reach): string | undefined =>
+  (reach.access === undefined && reach.permissions === undefined
+    ? undefined
+    : Agents.raisedBy(named, { access: reach.access, permissions: reach.permissions })) ??
+  reachRaised(agent, named, reach);
 
 /**
  * Refuses a request that asks for more than the agent's own access, unless the server allows it
- * (`raiseAccess`): `POST /dispatch`'s rule. A schedule is held to it as it is in all, by
- * `Schedules`.
+ * (`raiseAccess`): `POST /dispatch`'s rule. It may not send the run elsewhere either: another
+ * directory, a worktree of another repository, a `cwd` outside its workspace, MCP servers or
+ * toolkits of its own. A schedule is held to it as it is in all, by `Schedules`.
  */
 const checkRaise = (
   options: Options,
   nest: Nest["Service"],
   agent: string,
-  body: {
+  body: Parameters<typeof reachRaised>[2] & {
     readonly access?: Events.AccessChoice | undefined;
     readonly permissions?: Access.Permissions | undefined;
   },
 ) => {
-  if (
-    options.raiseAccess === true ||
-    (body.access === undefined && body.permissions === undefined)
-  ) {
+  const named = nest.agents.get(agent);
+  if (options.raiseAccess === true || named === undefined) {
     return Effect.void;
   }
-  const named = nest.agents.get(agent);
-  const raised =
-    named === undefined
-      ? undefined
-      : Agents.raisedBy(named, {
-          access: Events.runAccessOf(body.access),
-          permissions: body.permissions,
-        });
+  const raised = raisedOver(agent, named, {
+    ...body,
+    access: Events.runAccessOf(body.access),
+  });
+  return raised === undefined ? Effect.void : Effect.fail(accessRaised(agent, raised));
+};
+
+/**
+ * Refuses a steer, unless the server allows raising access, to a run that has more than its
+ * agent's own: its words would reach a session (or, once it has ended, a follow-up that keeps its
+ * settings) that a request over HTTP could not have dispatched. A run whose agent is gone is
+ * refused as well, as nothing is left to hold it to.
+ */
+const checkSteer = (options: Options, nest: Nest["Service"], run: Store.Run) => {
+  if (options.raiseAccess === true) {
+    return Effect.void;
+  }
+  const named = nest.agents.get(run.agent);
+  if (named === undefined) {
+    return Effect.fail(
+      accessRaised(run.agent, `${run.agent}, the agent of ${run.id}, is not known here.`),
+    );
+  }
+  if (run.tools !== undefined && run.tools.length > 0) {
+    return Effect.fail(
+      accessRaised(
+        run.agent,
+        `Run ${run.id} was dispatched with private tools, which HTTP cannot reach without raiseAccess.`,
+      ),
+    );
+  }
+  if (run.cwd !== undefined && run.restrictCwd !== true) {
+    return Effect.fail(
+      accessRaised(
+        run.agent,
+        `Run ${run.id} was dispatched with an unrestricted cwd, which HTTP cannot reach without raiseAccess.`,
+      ),
+    );
+  }
+  const raised = raisedOver(run.agent, named, {
+    access: run.access,
+    permissions: run.permissions,
+    workspace: run.workspace,
+    cwd: run.cwd,
+    mcpServers: run.mcpServers,
+    toolkits: run.toolkits,
+  });
   return raised === undefined
     ? Effect.void
-    : Effect.fail(
-        new InvalidDispatch({
-          reason: "access_raised",
-          agent,
-          issues: `${raised} A request over HTTP may lower an agent's access, not raise it, unless the server allows it (raiseAccess).`,
-        }),
-      );
+    : Effect.fail(accessRaised(run.agent, `Run ${run.id} was dispatched with more: ${raised}`));
 };
+
+/** An object without its `undefined` fields, as an optional field must be left out. */
+const definedOf = <T extends Record<string, unknown>>(
+  fields: T,
+): { [K in keyof T]?: Exclude<T[K], undefined> } =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the entries left are those whose value is not undefined.
+  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as {
+    [K in keyof T]?: Exclude<T[K], undefined>;
+  };
 
 const dispatchFromRequest = (options: Options) =>
   Effect.gen(function* () {
@@ -538,22 +1006,12 @@ const dispatchFromRequest = (options: Options) =>
     const body = yield* bodyOf(DispatchBody);
     const idempotencyKey = body.idempotencyKey ?? request.headers["idempotency-key"];
     yield* checkRaise(options, nest, agent, body);
+    // The worker holds a `cwd` to the workspace it acquires, through any link in it, as the check
+    // above can only look at its words.
+    const restrictCwd = options.raiseAccess !== true && body.cwd !== undefined ? true : undefined;
     return yield* nest.dispatch(agent, {
+      ...definedOf({ ...body, idempotencyKey, restrictCwd }),
       message: body.message,
-      ...(body.thread === undefined ? {} : { thread: body.thread }),
-      ...(body.key === undefined ? {} : { key: body.key }),
-      ...(body.project === undefined ? {} : { project: body.project }),
-      ...(body.attachments === undefined ? {} : { attachments: body.attachments }),
-      ...(body.data === undefined ? {} : { data: body.data }),
-      ...(body.title === undefined ? {} : { title: body.title }),
-      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-      ...(body.supersede === undefined ? {} : { supersede: body.supersede }),
-      ...(body.model === undefined ? {} : { model: body.model }),
-      ...(body.options === undefined ? {} : { options: body.options }),
-      ...(body.models === undefined ? {} : { models: body.models }),
-      ...(body.instructions === undefined ? {} : { instructions: body.instructions }),
-      ...(body.access === undefined ? {} : { access: body.access }),
-      ...(body.permissions === undefined ? {} : { permissions: body.permissions }),
     });
   });
 
@@ -571,6 +1029,164 @@ const sse = (event: Events.FeedEvent): Uint8Array =>
   encoder.encode(
     `${Events.isLive(event) ? "" : `id: ${event.gseq}\n`}event: ${event.event.type}\ndata: ${JSON.stringify(event)}\n\n`,
   );
+
+/** The comment `GET /events` sends to keep a quiet connection open. */
+const KEEPALIVE = encoder.encode(": keepalive\n\n");
+
+const DEFAULT_HEARTBEAT_MILLIS = 15_000;
+
+/** The event types `coalesceMs` joins. */
+const DELTAS = new Set(["message.delta", "reasoning.delta", "tool.output.delta"]);
+
+/** What a delta joins another by: its run, type, item, agent and stream; none for another event. */
+const deltaKey = (event: Events.FeedEvent): string | undefined => {
+  if (!Events.isLive(event) || !DELTAS.has(event.event.type)) {
+    return undefined;
+  }
+  const { type, item, agent, stream, text } = event.event;
+  return typeof text === "string"
+    ? JSON.stringify([event.run, type, item, agent, stream])
+    : undefined;
+};
+
+/** How many stored events `GET /events` reads at a time while it catches up. */
+const CATCH_UP_PAGE = 1000;
+
+/**
+ * The stored events that match, after `after` up to `head` (the store's head when the feed was
+ * asked for), page by page: what the feed sends before it says it is in sync.
+ */
+const storedUntil = (
+  nest: Nest["Service"],
+  filter: Omit<Store.EventFilter, "after">,
+  after: number,
+  head: number,
+): Stream.Stream<Events.FeedEvent, Store.StoreError> =>
+  after >= head
+    ? Stream.empty
+    : Stream.paginate(after, (from) =>
+        Effect.map(
+          nest.readEvents({ ...filter, after: from, limit: CATCH_UP_PAGE }),
+          (page): readonly [ReadonlyArray<Events.FeedEvent>, Option.Option<number>] => {
+            const kept = page.filter((event) => event.gseq <= head);
+            const next = page.at(-1)?.gseq;
+            return [
+              kept,
+              next !== undefined && next < head && page.length === CATCH_UP_PAGE
+                ? Option.some(next)
+                : Option.none(),
+            ];
+          },
+        ),
+      );
+
+/** Joins the deltas that follow one another of one item: one event, with all their text. */
+const coalesce = (events: ReadonlyArray<Events.FeedEvent>): Array<Events.FeedEvent> => {
+  const joined: Array<Events.FeedEvent> = [];
+  let lastKey: string | undefined;
+  for (const event of events) {
+    const key = deltaKey(event);
+    const last = joined.at(-1);
+    if (key !== undefined && key === lastKey && last !== undefined && Events.isLive(last)) {
+      joined[joined.length - 1] = {
+        ...event,
+        event: {
+          ...last.event,
+          text: `${String(last.event["text"])}${String(event.event["text"])}`,
+        },
+      };
+    } else {
+      joined.push(event);
+    }
+    lastKey = key;
+  }
+  return joined;
+};
+
+/** The longest file name a download's `Content-Disposition` gives, in characters. */
+const MAX_FILENAME = 200;
+
+/**
+ * A file name as `Content-Disposition`'s `filename*` takes it: well formed (a lone surrogate, which
+ * `encodeURIComponent` throws on, made U+FFFD) and no longer than `MAX_FILENAME`.
+ */
+const dispositionName = (name: string): string =>
+  encodeURIComponent(Array.from(name.toWellFormed()).slice(0, MAX_FILENAME).join(""));
+
+/** The headers of an attachment's bytes: never rendered as a page of Nest's origin. */
+const attachmentHeaders = (meta: Attachments.AttachmentMeta): Record<string, string> => {
+  const type = (meta.mediaType.split(";")[0] ?? "").trim().toLowerCase();
+  const active =
+    type === "image/svg+xml" ||
+    type === "text/html" ||
+    type === "application/xhtml+xml" ||
+    type === "application/xml" ||
+    type === "text/xml" ||
+    type.endsWith("+xml");
+  return {
+    "x-content-type-options": "nosniff",
+    "cache-control": "private, immutable",
+    ...(active
+      ? {
+          "content-disposition":
+            meta.name === undefined
+              ? "attachment"
+              : `attachment; filename*=UTF-8''${dispositionName(meta.name)}`,
+          "content-security-policy": "sandbox",
+        }
+      : {}),
+  };
+};
+
+/** The largest JSON body `POST /attachments` reads: the largest attachment, in base64. */
+const MAX_ATTACHMENT_JSON = ByteSize.bytes(
+  Math.ceil(Attachments.DEFAULT_MAX_BYTES / 3) * 4 + 64 * 1024,
+);
+
+/** What `POST /attachments` keeps: a JSON body's, or the body's bytes themselves. */
+const attachmentFromRequest = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const type = (request.headers["content-type"] ?? "").trim();
+  if (/^application\/json\s*(;|$)/i.test(type)) {
+    const body = yield* HttpServerRequest.schemaBodyJson(AttachmentBody).pipe(
+      Effect.provideService(HttpIncomingMessage.MaxBodySize, MAX_ATTACHMENT_JSON),
+    );
+    const about = definedOf({ mediaType: body.mediaType, name: body.name });
+    if (body.data !== undefined && body.bytes === undefined) {
+      return { ...about, bytes: body.data, encoding: "base64" } satisfies Attachments.PutInput;
+    }
+    if (body.bytes !== undefined && body.data === undefined) {
+      return {
+        ...about,
+        bytes: body.bytes,
+        encoding: body.encoding ?? "utf8",
+      } satisfies Attachments.PutInput;
+    }
+    return yield* new Attachments.AttachmentError({
+      reason: "invalid_data",
+      detail:
+        "Give the attachment's bytes as text in `bytes`, or in base64 in `data`: one of them.",
+    });
+  }
+  const bytes = yield* request.arrayBuffer.pipe(
+    Effect.provideService(
+      HttpIncomingMessage.MaxBodySize,
+      ByteSize.bytes(Attachments.DEFAULT_MAX_BYTES),
+    ),
+  );
+  const header = request.headers["x-attachment-name"];
+  let name = header;
+  try {
+    name = header === undefined ? undefined : decodeURIComponent(header);
+  } catch {
+    // Not percent-encoded: the header as it is.
+  }
+  const mediaType = type === "" || /^application\/octet-stream\s*$/i.test(type) ? undefined : type;
+  return {
+    ...definedOf({ mediaType, name }),
+    bytes: new Uint8Array(bytes),
+  } satisfies Attachments.PutInput;
+});
 
 /** What is asked of the schedule `:id`: `204`, or what came of it. */
 const scheduleFromRequest = (
@@ -591,6 +1207,375 @@ const scheduleFromRequest = (
     }),
   );
 
+/** A diff's options, from its query. */
+const diffFromQuery = Effect.map(
+  HttpServerRequest.schemaSearchParams(DiffQuery),
+  (query): Workspace.DiffOptions =>
+    definedOf({
+      fromRef: query.fromRef,
+      toRef: query.toRef,
+      ignoreWhitespace: flag(query.ignoreWhitespace),
+      maxPatchBytes: query.maxPatchBytes,
+      includeUntracked: flag(query.includeUntracked),
+    }),
+);
+
+const json = (body: unknown, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
+const noContent = () => HttpServerResponse.empty({ status: 204 });
+
+/** The thread `:id`, with its runs and transcript; `ThreadError` `not_found` when there is none. */
+const threadFromRequest = Effect.gen(function* () {
+  const nest = yield* Nest;
+  const id = yield* param("id");
+  const found = yield* nest.threads.read(id);
+  return Option.isNone(found)
+    ? yield* new ThreadError({ thread: id, reason: "not_found" })
+    : found.value;
+});
+
+const decodeStates = Schema.decodeUnknownEffect(Schema.Array(Events.RunState));
+
+const threadRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    "/threads",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const query = yield* HttpServerRequest.schemaSearchParams(ThreadsQuery);
+        return json(
+          yield* nest.threads.list(
+            definedOf({
+              project: query.project,
+              agent: query.agent,
+              archived: flag(query.archived),
+              limit: query.limit,
+            }),
+          ),
+        );
+      }),
+    ),
+  ),
+  HttpRouter.add("GET", "/threads/:id", respond(Effect.map(threadFromRequest, (one) => json(one)))),
+  HttpRouter.add(
+    "PATCH",
+    "/threads/:id",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        const changes = yield* bodyOf(ThreadChanges);
+        const by = definedOf({ actor: changes.actor });
+        if (changes.title !== undefined) {
+          yield* nest.threads.rename(id, changes.title, by);
+        }
+        if (changes.archived !== undefined) {
+          yield* (changes.archived ? nest.threads.archive : nest.threads.unarchive)(id, by);
+        }
+        return json((yield* threadFromRequest).thread);
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "DELETE",
+    "/threads/:id",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        const query = yield* HttpServerRequest.schemaSearchParams(ForceQuery);
+        yield* nest.threads.remove(id, definedOf({ force: flag(query.force) }));
+        return noContent();
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/threads/:id/timeline",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        const query = yield* HttpServerRequest.schemaSearchParams(TimelineQuery);
+        return json(
+          yield* nest.threads.timeline(
+            id,
+            definedOf({
+              limit: query.limit,
+              beforeRun: query.beforeRun,
+              includeSubagentItems: flag(query.includeSubagentItems),
+            }),
+          ),
+        );
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/threads/:id/fork",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        const body = yield* optionalBodyOf(ForkBody);
+        return json(yield* nest.threads.fork(id, definedOf(body)), 201);
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/threads/:id/compact",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        const body = yield* optionalBodyOf(CompactBody);
+        return json(yield* nest.threads.compact(id, definedOf(body)));
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/threads/:id/rollback",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        const body = yield* optionalBodyOf(RollbackBody);
+        return json(yield* nest.threads.rollback(id, definedOf(body)));
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/threads/:id/diff",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        return json(yield* nest.threads.diff(id, yield* diffFromQuery));
+      }),
+    ),
+  ),
+);
+
+const runRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    "/runs",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const query = yield* HttpServerRequest.schemaSearchParams(RunsQuery);
+        const states =
+          query.states === undefined
+            ? undefined
+            : yield* decodeStates(
+                query.states
+                  .split(",")
+                  .map((state) => state.trim())
+                  .filter((state) => state !== ""),
+              );
+        return json(
+          yield* nest.runs.list(
+            definedOf({
+              project: query.project,
+              agent: query.agent,
+              thread: query.thread,
+              parentRun: query.parentRun,
+              rootRun: query.rootRun,
+              states,
+              since: query.since,
+              limit: query.limit,
+            }),
+          ),
+        );
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/runs/:id/events",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        const query = yield* HttpServerRequest.schemaSearchParams(RunEventsQuery);
+        if (Option.isNone(yield* nest.runs.read(id))) {
+          return yield* new UnknownRun({ run: id });
+        }
+        return json(yield* nest.runs.events(id, definedOf(query)));
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/runs/:id/diff",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        return json(yield* nest.runs.diff(id, yield* diffFromQuery));
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/runs/:id/interrupt",
+    respond(
+      Effect.gen(function* () {
+        const run = yield* runFromRequest;
+        const body = yield* optionalBodyOf(InterruptBody);
+        return json({ interrupted: yield* run.interrupt(definedOf(body)) });
+      }),
+    ),
+  ),
+);
+
+const workspaceRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    "/workspaces",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const query = yield* HttpServerRequest.schemaSearchParams(WorkspacesQuery);
+        return json(yield* nest.workspaces.list(definedOf(query)));
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "DELETE",
+    "/workspaces/:id",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        const query = yield* HttpServerRequest.schemaSearchParams(ForceQuery);
+        yield* nest.workspaces.remove(id, definedOf({ force: flag(query.force) }));
+        return noContent();
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/workspaces/:id/diff",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        return json(yield* nest.workspaces.diff(id, yield* diffFromQuery));
+      }),
+    ),
+  ),
+);
+
+const modelRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    "/default-model",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const saved = yield* nest.defaultModel.get;
+        return Option.isNone(saved)
+          ? json({ error: "No default model is saved.", tag: "NoDefaultModel" }, 404)
+          : json(saved.value);
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "PUT",
+    "/default-model",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const body = yield* bodyOf(DefaultModelBody);
+        return json(yield* nest.defaultModel.set(body.model, body.options));
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "DELETE",
+    "/default-model",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        yield* nest.defaultModel.clear;
+        return noContent();
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/harnesses",
+    respond(
+      Effect.flatMap(Nest, (nest) => Effect.map(nest.harnesses.names, (names) => json(names))),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/plan-usage/:harness",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        return json(yield* nest.planUsage(yield* param("harness")));
+      }),
+    ),
+  ),
+);
+
+const attachmentRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    "/attachments",
+    respond(
+      Effect.flatMap(Nest, (nest) => Effect.map(nest.attachments.list(), (all) => json(all))),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/attachments/:id",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        const found = yield* nest.attachments.get(id);
+        if (Option.isNone(found)) {
+          return yield* new Attachments.AttachmentError({
+            reason: "not_found",
+            detail: `There is no attachment ${id}.`,
+            id,
+          });
+        }
+        const { meta, bytes } = found.value;
+        return HttpServerResponse.uint8Array(bytes, {
+          contentType: meta.mediaType,
+          headers: attachmentHeaders(meta),
+        });
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "DELETE",
+    "/attachments/:id",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        if (yield* nest.attachments.remove(id)) {
+          return noContent();
+        }
+        return yield* new Attachments.AttachmentError({
+          reason: "not_found",
+          detail: `There is no attachment ${id}.`,
+          id,
+        });
+      }),
+    ),
+  ),
+);
+
 /**
  * Nest's own routes, for any agent, behind `guard(options)`: the token, the allowed hosts and
  * origins, JSON bodies.
@@ -609,15 +1594,38 @@ const scheduleFromRequest = (
  *   `/resume` and `/trigger` (`/disable` and `/enable` are the first two, by their first names).
  * - `GET /runs/:id`: `202 { run, thread, state }` until the run ends, then its result or error.
  * - `POST /runs/:id/steer` `{ message, attachments?, idempotencyKey? }`: `{ outcome, steer }`,
- *   and `run` for `queued`. `GET /runs/:id/steers` and `GET /steers/:id`: the steers as stored.
+ *   and `run` for `queued`; refused (`400`), unless `raiseAccess`, for a run dispatched with more
+ *   than its agent's own. `GET /runs/:id/steers` and `GET /steers/:id`: the steers as stored.
  * - `POST /runs/:id/cancel` `{ reason? }`: `204` once it is cancelled.
- * - `POST /requests/:id` `{ outcome, reason? }` answers a request: `204`.
- * - `GET /events?after&project&thread&run&types`: the events as server-sent events, each stored
- *   one with its `gseq` as its id, so a client that reconnects with `Last-Event-ID` misses none.
+ * - `POST /runs/:id/interrupt` `{ actor?, reason? }`: ends the turn in progress where it is,
+ *   `{ interrupted }`.
+ * - `GET /runs?project&agent&thread&parentRun&rootRun&states&since&limit`, `GET
+ *   /runs/:id/events?after&limit` (its stored events), `GET /runs/:id/diff` (`DiffQuery`).
+ * - `GET /threads?project&agent&archived&limit`, `GET /threads/:id` (with its runs and its
+ *   transcript), `PATCH /threads/:id` `{ title?, archived? }`, `DELETE /threads/:id?force`,
+ *   `GET /threads/:id/timeline?limit&beforeRun&includeSubagentItems`, `POST
+ *   /threads/:id/fork` `{ fromRun?, title? }` (`201`), `/compact` `{ instructions? }` and
+ *   `/rollback` `{ toRun?, checkpoint?, force? }`, and `GET /threads/:id/diff?fromRef&toRef&
+ *   ignoreWhitespace&maxPatchBytes&includeUntracked`.
+ * - `GET /requests?project&thread&run`: the requests waiting. `POST /requests/:id` answers one,
+ *   an approval with `{ outcome, reason? }`, a question with `{ answers, cancelled? }`: `204`.
+ * - `GET /workspaces?project&thread`, `DELETE /workspaces/:id?force`, `GET
+ *   /workspaces/:id/diff` (`DiffQuery`).
+ * - `GET`, `PUT` `{ model, options? }` and `DELETE /default-model`; `GET /harnesses` (their
+ *   names); `GET /plan-usage/:harness`.
+ * - `POST /attachments`: JSON (`AttachmentBody`), or the bytes themselves with their
+ *   `Content-Type` and an `X-Attachment-Name`: `201` with what is kept. `GET /attachments`, `GET
+ *   /attachments/:id` (the bytes, never rendered as a page of Nest's) and `DELETE
+ *   /attachments/:id`.
+ * - `GET /events?after&project&thread&run&types&coalesceMs`: the events as server-sent events,
+ *   each stored one with its `gseq` as its id, so a client that reconnects with `Last-Event-ID`
+ *   misses none, a comment (`: sync <gseq>`) once it has sent what was stored when it was asked
+ *   for, and a comment every so often (`sseHeartbeatMillis`) to keep it open. `after=now` starts
+ *   at the store's head. `GET /events/head`: `{ gseq }`, the store's head.
  */
 export const routes = (options: Options = {}) => {
   const dispatched = dispatchFromRequest(options);
-  return Layer.mergeAll(
+  const own = Layer.mergeAll(
     HttpRouter.add(
       "POST",
       "/agents/:agent/dispatch",
@@ -747,8 +1755,14 @@ export const routes = (options: Options = {}) => {
       "/runs/:id/steer",
       respond(
         Effect.gen(function* () {
+          const nest = yield* Nest;
           const run = yield* runFromRequest;
           const body = yield* bodyOf(SteerBody);
+          const stored = yield* nest.runs.read(run.id);
+          if (Option.isNone(stored)) {
+            return yield* new UnknownRun({ run: run.id });
+          }
+          yield* checkSteer(options, nest, stored.value);
           const request = yield* HttpServerRequest.HttpServerRequest;
           const idempotencyKey = body.idempotencyKey ?? request.headers["idempotency-key"];
           const outcome = yield* run.steer(body.message, {
@@ -815,40 +1829,103 @@ export const routes = (options: Options = {}) => {
     ),
     HttpRouter.add(
       "GET",
+      "/requests",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const query = yield* HttpServerRequest.schemaSearchParams(RequestsQuery);
+          return HttpServerResponse.jsonUnsafe(yield* nest.requests.list(definedOf(query)));
+        }),
+      ),
+    ),
+    threadRoutes,
+    runRoutes,
+    workspaceRoutes,
+    modelRoutes,
+    attachmentRoutes,
+    // A preflight is answered by the guard; this is for an `OPTIONS` without an `Origin`.
+    HttpRouter.add(
+      "OPTIONS",
+      "*",
+      HttpServerResponse.empty({ status: 204, headers: { allow: CORS_METHODS } }),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/events/head",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          return json({ gseq: yield* nest.eventsHead });
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
       "/events",
       respond(
         Effect.gen(function* () {
           const nest = yield* Nest;
           const request = yield* HttpServerRequest.HttpServerRequest;
           const query = yield* HttpServerRequest.schemaSearchParams(EventsQuery);
+          // What is stored now: the feed says when it has sent all of it that matches.
+          const head = yield* nest.eventsHead;
           const last = Number(request.headers["last-event-id"]);
-          const after = Number.isSafeInteger(last) && last >= 0 ? last : query.after;
+          const after =
+            Number.isSafeInteger(last) && last >= 0
+              ? last
+              : query.after === "now"
+                ? head
+                : (query.after ?? 0);
           const types = query.types
             ?.split(",")
             .map((type) => type.trim())
             .filter((type) => type !== "");
-          const feed = nest
-            .events({
-              ...(after === undefined ? {} : { after }),
-              ...(query.project === undefined ? {} : { project: query.project }),
-              ...(query.thread === undefined ? {} : { thread: query.thread }),
-              ...(query.run === undefined ? {} : { run: query.run }),
-              ...(types === undefined || types.length === 0 ? {} : { types }),
-            })
-            .pipe(
-              Stream.map(sse),
-              Stream.catch((error) =>
-                Stream.fromEffect(
-                  Effect.as(
-                    Effect.logWarning(`Nest: an event feed failed: ${withCauses(error)}`),
-                    encoder.encode(
-                      `event: error\ndata: ${JSON.stringify({ error: error.message })}\n\n`,
-                    ),
+          const filter = definedOf({
+            project: query.project,
+            thread: query.thread,
+            run: query.run,
+            types: types === undefined || types.length === 0 ? undefined : types,
+          });
+          const coalesceMs = query.coalesceMs ?? 0;
+          const joined = (events: Stream.Stream<Events.FeedEvent, Store.StoreError>) =>
+            coalesceMs === 0
+              ? events
+              : events.pipe(
+                  Stream.groupedWithin(256, coalesceMs),
+                  Stream.map(coalesce),
+                  Stream.flattenIterable,
+                );
+          const feed = Stream.concat(
+            Stream.map(storedUntil(nest, filter, after, head), sse),
+            Stream.concat(
+              Stream.make(encoder.encode(`: sync ${head}\n\n`)),
+              Stream.map(joined(nest.events({ ...filter, after: Math.max(after, head) })), sse),
+            ),
+          ).pipe(
+            Stream.catch((error) =>
+              Stream.fromEffect(
+                Effect.as(
+                  Effect.logWarning(`Nest: an event feed failed: ${withCauses(error)}`),
+                  encoder.encode(
+                    `event: error\ndata: ${JSON.stringify({ error: error.message })}\n\n`,
                   ),
                 ),
               ),
-            );
-          return HttpServerResponse.stream(feed, {
+            ),
+          );
+          const heartbeat = options.sseHeartbeatMillis ?? DEFAULT_HEARTBEAT_MILLIS;
+          const body =
+            heartbeat > 0
+              ? Stream.merge(
+                  feed,
+                  Stream.tick(heartbeat).pipe(
+                    Stream.drop(1),
+                    Stream.map(() => KEEPALIVE),
+                  ),
+                  { haltStrategy: "left" },
+                )
+              : feed;
+          return HttpServerResponse.stream(body, {
             contentType: "text/event-stream",
             headers: { "cache-control": "no-cache", connection: "keep-alive" },
           });
@@ -856,6 +1933,19 @@ export const routes = (options: Options = {}) => {
       ),
     ),
   ).pipe(Layer.provide(guard(options)));
+  // The bytes it keeps are the body, of whatever type.
+  const upload = HttpRouter.add(
+    "POST",
+    "/attachments",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const input = yield* attachmentFromRequest;
+        return HttpServerResponse.jsonUnsafe(yield* nest.attachments.put(input), { status: 201 });
+      }),
+    ),
+  ).pipe(Layer.provide(guard(options, "all", { rawBody: true })));
+  return Layer.mergeAll(own, upload);
 };
 
 /** Serves `routes` on Node's HTTP server, with `Nest` in context. */

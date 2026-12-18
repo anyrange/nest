@@ -8,7 +8,9 @@ import type * as PubSub from "effect/PubSub";
 import type * as HttpClient from "effect/http/HttpClient";
 
 import type * as Agents from "./Agents.ts";
+import type * as Attachments from "./Attachments.ts";
 import type * as Catalog from "./Catalog.ts";
+import type { CompactError } from "./Errors.ts";
 import type * as Events from "./Events.ts";
 import type * as Harness from "./Harness.ts";
 import type * as Harnesses from "./Harnesses.ts";
@@ -32,11 +34,25 @@ export interface Config {
   readonly turnTimeoutMillis: number;
   /** How long a turn may go without a harness event; 0 never. */
   readonly idleTimeoutMillis: number;
+  /** How long a harness may take to open a session; 0 as long as it takes. */
+  readonly openTimeoutMillis: number;
+  /**
+   * The files and directories Nest keeps its own state in (the store's database and its journal,
+   * the attachments' directory), absolute: a checkpoint never holds them, so a rollback never
+   * writes over them.
+   */
+  readonly ownedPaths: ReadonlyArray<string>;
   readonly maxPauseMillis: number;
   /** How long the worker's lease, and each of its runs', lasts unless renewed. */
   readonly leaseMillis: number;
   /** The most runs the worker works at once; `Infinity` for no limit. */
   readonly maxConcurrentRuns: number;
+  /** How long a session no run uses stays open; 0 until something else closes it. */
+  readonly sessionIdleMillis: number;
+  /** The most sessions open at once, as far as idle ones can be closed; `Infinity` for any. */
+  readonly maxLiveSessions: number;
+  /** What every run's session is given, beneath its agent's and its dispatch's. */
+  readonly session: Agents.SessionDefaults;
 }
 
 /** A cancel: who, why, and the run that replaced it for a supersede. */
@@ -44,6 +60,12 @@ export interface Cancel {
   readonly by: Events.Actor | undefined;
   readonly reason: string | undefined;
   readonly supersededBy: string | undefined;
+}
+
+/** An interrupt of a run's turn: who, and why. */
+export interface Interrupt {
+  readonly by: Events.Actor | undefined;
+  readonly reason: string | undefined;
 }
 
 /** A wait `wait_children` armed on a turn, for the turn's end. */
@@ -57,6 +79,38 @@ export interface Local {
   readonly wake: () => void;
   /** Stops a run this process runs, settling it cancelled; false when it runs none such. */
   readonly stop: (run: string, cancel: Cancel) => Effect.Effect<boolean>;
+  /**
+   * Ends the turn in progress of a run this process runs, where it is: the run then ends with
+   * what it has. False when it has no such turn. The turn records the request
+   * (`run.interrupt_requested`) first, unless it is `recorded` already (asked through the outbox).
+   */
+  readonly interrupt: (
+    run: string,
+    interrupt: Interrupt,
+    recorded?: boolean,
+  ) => Effect.Effect<boolean>;
+  /**
+   * Copies the session of the thread `from` on its harness, as it is now, for the thread `to`:
+   * the copy's model and id, and the id of the session it is `of`. `undefined` when the thread
+   * has none open between turns, or its harness cannot.
+   */
+  readonly forkSession: (
+    from: string,
+    to: string,
+  ) => Effect.Effect<
+    { readonly model: string; readonly id: string; readonly of: string } | undefined
+  >;
+  /**
+   * Compacts the context of a thread's session between its turns, opening it again when it was
+   * closed. Nothing comes of it for a thread with no session to go on in. `request` is the one of
+   * another process it answers: the worker then writes its event, fenced on its lease; without
+   * one, `compaction.completed` is written here.
+   */
+  readonly compact: (
+    thread: string,
+    instructions: string | undefined,
+    request?: string,
+  ) => Effect.Effect<Harness.CompactionResult, CompactError>;
   /** Closes the sessions of threads, before their workspace goes. */
   readonly closeThreads: (threads: ReadonlyArray<string>) => Effect.Effect<void>;
   /** Closes the idle sessions on harnesses since replaced or removed, which then stop. */
@@ -89,6 +143,8 @@ export interface Runtime {
   /** The toolkits, built-in and the host's, by name. */
   readonly toolkits: ReadonlyMap<string, Toolkit.Kit<Runtime>>;
   readonly store: Store.Store["Service"];
+  /** What messages carry, by id. */
+  readonly attachments: Attachments.Attachments;
   /** The live events of this process's runs: deltas the store does not keep. */
   readonly live: PubSub.PubSub<Events.Live>;
   readonly worktrees: Workspace.Worktrees;

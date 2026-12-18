@@ -6,6 +6,7 @@ import * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
 
 import type { Enforce, Level, Permissions } from "./Access.ts";
+import type { McpServerConfig } from "./Harness.ts";
 import type * as Models from "./Models.ts";
 import * as Schemas from "./Schemas.ts";
 import type { Tool } from "./Tool.ts";
@@ -151,7 +152,23 @@ export interface Spec extends Any {
   readonly idleTimeout: number | undefined;
   /** The toolkits switched on for its runs, by name, with their options. */
   readonly toolkits: ToolkitOptions;
+  /** The host's MCP servers its harness's agent connects to, beside Nest's own. */
+  readonly mcpServers: ReadonlyArray<McpServerConfig>;
+  /** The mode its sessions work in, as its harness names its modes. Default: Nest's. */
+  readonly mode: string | undefined;
+  /** What its instructions do to the harness's own system prompt. Default: Nest's, else `append`. */
+  readonly instructionsMode: InstructionsMode | undefined;
+  /** What its agent reads beside its instructions, with every message. */
+  readonly context: string | undefined;
+  /** Whether its workspace's files are kept before and after each run. Default: Nest's. */
+  readonly checkpoints: boolean | undefined;
 }
+
+/**
+ * What instructions do to the harness's own system prompt: `append` adds to it, `replace` takes
+ * its place, where the harness can.
+ */
+export type InstructionsMode = "append" | "replace";
 
 /** What happens to an agent's interrupted run: its own choice, else by its access. */
 export const onInterruptedOf = (agent: Pick<Spec, "access" | "onInterrupted">): OnInterrupted =>
@@ -251,6 +268,33 @@ export interface Options<R, D> {
    * `schedules` (schedule runs), or a host's own, each with its options (or `true`).
    */
   readonly toolkits?: Toolkits<DataOf<D>>;
+  /**
+   * MCP servers its harness's agent connects to itself, beside Nest's own tools, for a harness
+   * with `externalMcp`: `{ name, transport: "stdio", command }` or `{ name, transport: "http",
+   * url }`. Their tools do not go through Nest, which neither sees nor records the servers'
+   * `env` and `headers`.
+   */
+  readonly mcpServers?: ReadonlyArray<McpServerConfig>;
+  /**
+   * The mode its sessions work in, as its harness names its modes (`plan`), for a harness with
+   * `modes`. It never gives the agent more than its `access`. Default: Nest's, else the harness's.
+   */
+  readonly mode?: string;
+  /**
+   * What its instructions do to the harness's own system prompt: `append` (the default) adds to
+   * it, `replace` takes its place, where the harness can.
+   */
+  readonly instructionsMode?: InstructionsMode;
+  /**
+   * What the agent reads beside its instructions with every message: facts, not rules. A
+   * dispatch's `context` is for what changes from one message to the next.
+   */
+  readonly context?: string;
+  /**
+   * Whether its workspace's files are kept before and after each run, to go back to
+   * (`threads.rollback`), where it is in a git repository. Default: Nest's, else no.
+   */
+  readonly checkpoints?: boolean;
 }
 
 /**
@@ -362,6 +406,11 @@ const build = (options: Options<Schemas.Any | undefined, Schemas.Any | undefined
         ? undefined
         : Duration.toMillis(Duration.fromInputUnsafe(options.idleTimeout)),
     toolkits: options.toolkits ?? {},
+    mcpServers: options.mcpServers ?? [],
+    mode: options.mode,
+    instructionsMode: options.instructionsMode,
+    context: options.context,
+    checkpoints: options.checkpoints,
   };
 };
 

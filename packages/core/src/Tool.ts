@@ -6,11 +6,14 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
+import * as Predicate from "effect/Predicate";
 
 import type * as Events from "./Events.ts";
-import type * as Harness from "./Harness.ts";
+import * as Harness from "./Harness.ts";
 import * as Schemas from "./Schemas.ts";
 import type * as Workspace from "./Workspace.ts";
+
+export { ContentBlock } from "./Harness.ts";
 
 /** What a tool's run knows of the call it answers. */
 export class ToolContext extends Context.Service<
@@ -47,6 +50,118 @@ export type Services = Harness.Services | HttpClient.HttpClient | ToolContext;
 /** A schema Nest can decode a model's input with: an Effect Schema, or any Standard Schema. */
 export type InputSchema = Schemas.Any;
 
+// --- rich answers --------------------------------------------------------------------------------
+
+// A symbol, which no JSON has: a tool that returns what a model or a server gave it cannot be
+// made to answer with blocks.
+const ResultTypeId: unique symbol = Symbol.for("nest/Tool/RichResult");
+
+/**
+ * An answer of content blocks, as `Tool.result` makes one: what a tool returns to show the agent
+ * an image, audio or a resource. Any other value a tool returns is told as text.
+ */
+export interface RichResult {
+  readonly [ResultTypeId]: typeof ResultTypeId;
+  readonly content: ReadonlyArray<Harness.ContentBlock>;
+  /** The typed answer, for MCP's `structuredContent`: checked by the tool's `output`, if any. */
+  readonly structured?: unknown;
+  /** Whether the call failed: the agent is told so, and may correct it. */
+  readonly isError: boolean;
+}
+
+/** An answer of content blocks: `Tool.result([Tool.text("Before:"), Tool.image(png, "image/png")])`. */
+export const result = (
+  blocks: ReadonlyArray<Harness.ContentBlock>,
+  options: { readonly structured?: unknown; readonly isError?: boolean } = {},
+): RichResult => ({
+  [ResultTypeId]: ResultTypeId,
+  content: blocks,
+  isError: options.isError ?? false,
+  ...(options.structured === undefined ? {} : { structured: options.structured }),
+});
+
+/** An answer of these blocks and nothing else: `return Tool.content(Tool.image(png, "image/png"))`. */
+export const content = (...blocks: ReadonlyArray<Harness.ContentBlock>): RichResult =>
+  result(blocks);
+
+export const isRichResult = (value: unknown): value is RichResult =>
+  Predicate.hasProperty(value, ResultTypeId);
+
+/** A block of text, for `Tool.result`. */
+export const text = (value: string): Harness.ContentBlock => ({ type: "text", text: value });
+
+/** An image, its bytes in base64, for `Tool.result`. */
+export const image = (data: string, mimeType: string): Harness.ContentBlock => ({
+  type: "image",
+  data,
+  mimeType,
+});
+
+/** Audio, its bytes in base64, for `Tool.result`. */
+export const audio = (data: string, mimeType: string): Harness.ContentBlock => ({
+  type: "audio",
+  data,
+  mimeType,
+});
+
+/** A resource with its contents, `text` or (in base64) `blob`, for `Tool.result`. */
+export const resource = (contents: {
+  readonly uri: string;
+  readonly mimeType?: string;
+  readonly text?: string;
+  readonly blob?: string;
+}): Harness.ContentBlock => ({ type: "resource", resource: contents });
+
+/** A link to a resource the agent may read, for `Tool.result`. */
+export const resourceLink = (link: {
+  readonly uri: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly mimeType?: string;
+}): Harness.ContentBlock => ({ ...link, type: "resource_link" });
+
+const textOf = (value: unknown): string =>
+  typeof value === "string" ? value : value === undefined ? "Done." : JSON.stringify(value);
+
+/**
+ * What an agent is told of the value a tool named `name` answered with: a `RichResult`'s blocks,
+ * a string as it is, anything else as JSON. With an `output`, the value (or a rich one's
+ * `structured`) is checked by it first; one that does not match is the tool's bug, and a defect.
+ */
+export const outcomeOf = (
+  name: string,
+  value: unknown,
+  output: Schemas.Codec | undefined,
+): Effect.Effect<Harness.Outcome> => {
+  const rich = isRichResult(value) ? value : undefined;
+  const isError = rich?.isError ?? false;
+  // Without blocks, a rich answer is its structured one alone.
+  const blocks =
+    rich === undefined || rich.content.length === 0
+      ? undefined
+      : { text: Harness.contentText(rich.content), content: rich.content };
+  const plain = rich === undefined ? value : rich.structured;
+  // A failed call has no typed answer to check.
+  if (output === undefined || isError) {
+    return Effect.succeed({
+      ...(blocks ?? { text: textOf(plain) }),
+      isError,
+      ...(rich?.structured === undefined ? {} : { structured: rich.structured }),
+    });
+  }
+  return output.toJson(plain).pipe(
+    Effect.mapError((issues) => new Error(`${name} answered with an invalid output:\n${issues}`)),
+    Effect.orDie,
+    Effect.map((structured) => ({
+      ...(blocks ?? { text: JSON.stringify(structured, null, 2) }),
+      isError,
+      structured,
+    })),
+  );
+};
+
+// --- tools ---------------------------------------------------------------------------------------
+
 const TypeId = "~nest/Tool";
 
 /** A tool, as `Tool.make` or `defineTool` made it. `I` is its input. */
@@ -65,8 +180,9 @@ export interface Spec extends Tool {
   /** The output's codec, for a tool whose answer is typed (MCP's `structuredContent`). */
   readonly output: Schemas.Codec | undefined;
   /**
-   * Answers a call. What it succeeds with is what the agent is told: a string as it is, anything
-   * else as JSON. A failure is told to the agent as an error it can correct.
+   * Answers a call. What it succeeds with is what the agent is told: a string as it is, a
+   * `RichResult` as its blocks, anything else as JSON. A failure is told to the agent as an error
+   * it can correct.
    */
   readonly run: (input: unknown) => Effect.Effect<unknown, unknown, Services>;
 }
@@ -113,7 +229,7 @@ export const make: {
       readonly output: O;
       readonly run: (
         input: Schemas.TypeOf<S>,
-      ) => Effect.Effect<Schemas.InputOf<O>, unknown, Services>;
+      ) => Effect.Effect<Schemas.InputOf<O> | RichResult, unknown, Services>;
     },
   ): Tool<Schemas.TypeOf<S>>;
   <S extends InputSchema>(
@@ -210,13 +326,14 @@ export interface Definition<S extends InputSchema, O extends InputSchema | undef
   /** For a typed answer: the agent gets it as MCP's `structuredContent`, and as JSON text. */
   readonly output?: O;
   /**
-   * Answers a call. What it returns is what the agent is told: a string as it is, anything else
-   * as JSON. What it throws is told to the agent as an error it can correct.
+   * Answers a call. What it returns is what the agent is told: a string as it is, a `RichResult`
+   * as its blocks, anything else as JSON. What it throws is told to the agent as an error it can
+   * correct.
    */
   readonly run: (
     input: Schemas.TypeOf<S>,
     context: CallContext,
-  ) => Promise<O extends InputSchema ? Schemas.InputOf<O> : unknown>;
+  ) => Promise<O extends InputSchema ? Schemas.InputOf<O> | RichResult : unknown>;
 }
 
 /** Defines a tool whose `run` is an async function. */

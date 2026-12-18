@@ -12,10 +12,13 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as Access from "./Access.ts";
+import type * as Agent from "./Agent.ts";
 import * as Agents from "./Agents.ts";
 import * as Commands from "./Commands.ts";
 import { withCauses } from "./errorText.ts";
 import * as Events from "./Events.ts";
+import type * as Harness from "./Harness.ts";
+import type * as Models from "./Models.ts";
 import { accessOf } from "./Policy.ts";
 import type { ArmedWait, Runtime } from "./Runtime.ts";
 import * as Store from "./Store.ts";
@@ -387,6 +390,34 @@ export const reachableThreads = (rt: Runtime, scope: Toolkit.AgentCaller) =>
 
 // --- starting a child ----------------------------------------------------------------------------
 
+/** An agent's access held to its parent's: the lower level, and the network and shell both have. */
+const clampedAccess = (agent: Agent.Spec, parent: Harness.Access): Events.RunAccess => {
+  const own = Agents.settingsOf(agent, "auto");
+  const level = Access.lower(own.level, parent.level);
+  return {
+    level,
+    network: own.network && parent.network,
+    shell: level !== "none" && own.shell && parent.shell,
+  };
+};
+
+/** A model entry's model, with no effort. */
+const nameOf = (entry: Models.Entry) => (typeof entry === "string" ? entry : entry.model);
+
+/**
+ * The models a child takes from its parent: the parent's list, the model it runs on now first,
+ * with the effort each had. None when the parent has none recorded.
+ */
+const modelsOf = (parent: Store.Run): ReadonlyArray<Models.Entry> | undefined => {
+  if (parent.models.length === 0) {
+    return undefined;
+  }
+  const current = parent.models.find((entry) => nameOf(entry) === parent.model);
+  return current === undefined
+    ? parent.models
+    : [current, ...parent.models.filter((entry) => entry !== current)];
+};
+
 export interface ChildRequest {
   /** A new thread of this agent, or ... */
   readonly agent?: string | undefined;
@@ -450,11 +481,11 @@ export const startChild = (
       return yield* Effect.fail(`There is no agent ${agent}.`);
     }
     const permissions = parent.permissions === "ask" ? "ask" : named.permissions;
-    if (exceeds(accessOf(named, permissions), scope.access)) {
-      return yield* Effect.fail(
-        `Refused: ${agent}'s access (${named.access}) is above yours (${scope.access.level}): a child never has more access than its parent.`,
-      );
-    }
+    // A child never has more access than its parent: an agent whose own is above it runs with
+    // the parent's instead, as its ceiling holds it, rather than being refused.
+    const clamped = exceeds(accessOf(named, permissions), scope.access)
+      ? clampedAccess(named, scope.access)
+      : undefined;
     if (request.thread === undefined) {
       const make = orchestration.agents.get(agent);
       data = yield* Effect.try({
@@ -463,7 +494,10 @@ export const startChild = (
       });
     }
     const cause = causeOf(rt, parent);
-    const plan = yield* Commands.prepare(
+    // An agent with no models of its own runs on its parent's, as the parent runs: not on Nest's
+    // default, which may be another model altogether.
+    const inherited = (named.models ?? []).length === 0 ? modelsOf(parent) : undefined;
+    const prepared = yield* Commands.prepare(
       rt,
       agent,
       {
@@ -472,11 +506,19 @@ export const startChild = (
         message: request.message,
         ...(request.title === undefined ? {} : { title: request.title }),
         ...(data === undefined ? {} : { data }),
+        ...(inherited === undefined ? {} : { models: inherited }),
+        ...(clamped === undefined ? {} : { access: clamped }),
         permissions,
         actor: scope.actor,
       },
       cause?.ceiling,
     );
+    const plan: Commands.Plan =
+      inherited !== undefined &&
+      prepared.modelOptions === undefined &&
+      parent.modelOptions !== undefined
+        ? { ...prepared, modelOptions: parent.modelOptions }
+        : prepared;
     return yield* rt.store.transaction((tx) =>
       Effect.gen(function* () {
         const live = yield* tx.runs.get(scope.run);

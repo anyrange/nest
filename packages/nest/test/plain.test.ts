@@ -8,7 +8,18 @@ import { fileURLToPath } from "node:url";
 import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { accept, createNest, defineAgent, defineTool, NestError, reject } from "@nest/core";
+import {
+  accept,
+  createNest,
+  defineAgent,
+  defineTool,
+  image,
+  NestError,
+  reject,
+  resource,
+  result,
+  text,
+} from "@nest/core";
 import type { FeedEvent, Nest, StandardSchemaV1 } from "@nest/core";
 import { claude } from "@nest/provider-acp";
 import * as GitHub from "@nest/channel-github";
@@ -847,6 +858,100 @@ describe("steering and attachments, plainly", () => {
     } finally {
       await taking.close();
       await listing.close();
+    }
+  });
+});
+
+describe("rich tool results and kept attachments, plainly", () => {
+  const pixel = Buffer.from("png bytes").toString("base64");
+
+  const screenshot = defineTool({
+    name: "screenshot",
+    description: "Shows the page.",
+    input: z.object({ page: z.string() }),
+    run: async ({ page }) =>
+      result(
+        [
+          text(`The ${page} page:`),
+          image(pixel, "image/png"),
+          resource({ uri: `file:///${page}.log`, mimeType: "text/plain", text: "ok" }),
+        ],
+        { structured: { page } },
+      ),
+  });
+
+  const looking = defineAgent({
+    name: "looking",
+    instructions: "Look at the page.",
+    tools: [screenshot],
+  });
+
+  /** Calls the tool, and tells what it was given: the outcome, and the attachments. */
+  const telling = async (turn: Turn) => {
+    const outcome = await turn.callTool("screenshot", { page: "home" });
+    return JSON.stringify({ outcome, attachments: turn.attachments });
+  };
+
+  it("gives a tool's blocks to the harness, and kept bytes by their id", async () => {
+    const plain = await createNest({
+      harnesses: { s: scripted(telling).harness },
+      models: ["s"],
+      agents: [looking],
+    });
+    try {
+      const kept = await plain.attachments.put({ bytes: "Some notes.", name: "notes.md" });
+      assert.deepInclude(await plain.attachments.meta(kept.id), {
+        name: "notes.md",
+        mediaType: "text/markdown",
+      });
+      assert.strictEqual(
+        Buffer.from((await plain.attachments.get(kept.id))?.bytes ?? []).toString(),
+        "Some notes.",
+      );
+      assert.deepStrictEqual(
+        (await plain.attachments.list()).map(({ id }) => id),
+        [kept.id],
+      );
+      const run = await plain.dispatch(looking, {
+        key: thread(),
+        message: "look",
+        attachments: [{ id: kept.id }, { data: pixel, mediaType: "image/png" }],
+      });
+      const settled = await run.wait();
+      assert.strictEqual(settled.status, "succeeded");
+      const told = JSON.parse(settled.status === "succeeded" ? settled.text : "{}");
+      assert.deepStrictEqual(told.outcome.content, [
+        { type: "text", text: "The home page:" },
+        { type: "image", data: pixel, mimeType: "image/png" },
+        {
+          type: "resource",
+          resource: { uri: "file:///home.log", mimeType: "text/plain", text: "ok" },
+        },
+      ]);
+      assert.deepStrictEqual(told.outcome.structured, { page: "home" });
+      assert.isFalse(told.outcome.isError);
+      assert.include(told.outcome.text, "The home page:");
+      assert.deepStrictEqual(told.attachments, [
+        {
+          data: Buffer.from("Some notes.").toString("base64"),
+          mediaType: "text/markdown",
+          name: "notes.md",
+        },
+        { data: pixel, mediaType: "image/png" },
+      ]);
+      assert.isTrue(await plain.attachments.remove(kept.id));
+      assert.isUndefined(await plain.attachments.get(kept.id));
+      await plain
+        .dispatch(looking, { key: thread(), message: "look", attachments: [{ id: kept.id }] })
+        .then(
+          () => assert.fail("A dispatch naming a removed attachment was taken."),
+          (error: unknown) => {
+            assert.instanceOf(error, NestError);
+            assert.match(String(error), /attachment/);
+          },
+        );
+    } finally {
+      await plain.close();
     }
   });
 });

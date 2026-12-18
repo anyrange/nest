@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
+import type { ContentBlock } from "@nest/core/Harness";
 import * as Schemas from "@nest/core/Schemas";
 import { mcpClient } from "../src/testing.ts";
 import * as Tool from "@nest/core/Tool";
@@ -33,9 +34,44 @@ const echo = Tool.make("echo", {
   run: ({ text }) => Effect.succeed(text),
 });
 
+/** One pixel of PNG, in base64. */
+const pixel = "iVBORw0KGodAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+
+const shot = Tool.make("shot", {
+  description: "Shows the page, with its text and its log",
+  input: Schema.Struct({}),
+  run: () =>
+    Effect.succeed(
+      Tool.result(
+        [
+          Tool.text("Before:"),
+          Tool.image(pixel, "image/png"),
+          Tool.resource({ uri: "file:///log.txt", mimeType: "text/plain", text: "ok" }),
+        ],
+        { structured: { width: 1 } },
+      ),
+    ),
+});
+
+const both = Tool.make("both", {
+  description: "Answers in two text blocks, or as an error",
+  input: Schema.Struct({ fail: Schema.Boolean }),
+  run: ({ fail }) =>
+    Effect.succeed(
+      fail
+        ? Tool.result([Tool.text("No page.")], { isError: true })
+        : Tool.content(Tool.text("one "), Tool.text("two")),
+    ),
+});
+
 // The tools here use none of a tool's services.
 const adder = ToolHost.toolSet(
   [add, failing, echo],
+  <A, E>(effect: Effect.Effect<A, E, unknown>) => effect as Effect.Effect<A, E>,
+);
+
+const rich = ToolHost.toolSet(
+  [shot, both],
   <A, E>(effect: Effect.Effect<A, E, unknown>) => effect as Effect.Effect<A, E>,
 );
 
@@ -150,6 +186,46 @@ describe("tools", () => {
           yield* Scope.close(scope, Exit.void);
           const gone = yield* post(endpoint.url, ping, endpoint.headers);
           assert.strictEqual(gone.status, 404);
+        }),
+      );
+
+      it.effect("a rich result keeps its blocks, in process and over MCP", () =>
+        Effect.gen(function* () {
+          const blocks: ReadonlyArray<ContentBlock> = [
+            { type: "text", text: "Before:" },
+            { type: "image", data: pixel, mimeType: "image/png" },
+            {
+              type: "resource",
+              resource: { uri: "file:///log.txt", mimeType: "text/plain", text: "ok" },
+            },
+          ];
+          // In process, the outcome is the blocks, their text, and the structured answer.
+          const called = yield* rich.call("shot", {});
+          assert.deepStrictEqual(called.content, blocks);
+          assert.deepStrictEqual(called.structured, { width: 1 });
+          assert.isFalse(called.isError);
+          assert.include(called.text, "Before:");
+          // Over MCP, the same blocks reach the client, with the structured answer beside them.
+          const host = yield* ToolHost.ToolHost;
+          const client = yield* mcpClient(yield* host.mount(rich));
+          const served = yield* client.callTool("shot", {});
+          assert.deepStrictEqual(served.content, blocks);
+          assert.deepStrictEqual(served.structured, { width: 1 });
+          assert.strictEqual(served.text, called.text);
+          // Text alone is text, from several blocks; an error made rich is still an error.
+          assert.deepStrictEqual(yield* client.callTool("both", { fail: false }), {
+            text: "one two",
+            isError: false,
+          });
+          assert.deepStrictEqual(yield* client.callTool("both", { fail: true }), {
+            text: "No page.",
+            isError: true,
+          });
+          const inProcess = yield* rich.call("both", { fail: false });
+          assert.deepStrictEqual(inProcess.content, [
+            { type: "text", text: "one " },
+            { type: "text", text: "two" },
+          ]);
         }),
       );
 

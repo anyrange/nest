@@ -2,6 +2,8 @@
 // as it appends, and again by a rebuild. It reads only the event and what was folded before it,
 // never a clock, so a rebuild from the same events gives the same rows. A rule an event breaks is
 // a problem the backend turns into an error, and its transaction rolls back.
+import * as Predicate from "effect/Predicate";
+
 import * as Events from "./Events.ts";
 import type { Request, Run, Steer, Thread, ThreadStatus } from "./Store.ts";
 
@@ -42,7 +44,13 @@ export interface Owner {
 }
 
 const RUN_TYPES =
-  /^(run|attempt|request|session|problem|turn|message|reasoning|tool|subagent|usage|context)\./;
+  /^(?:(?:run|attempt|request|session|problem|turn|message|reasoning|tool|subagent|context|permission|question|plan|commands|compaction|result)\.|usage$)/;
+
+/** Those that may be on either stream: a session is compacted between its runs too. */
+const EITHER_TYPES: ReadonlySet<string> = new Set(["compaction.completed", "compaction.failed"]);
+
+/** How many of a thread's checkpoints its row has: the newest. Its events have them all. */
+export const MAX_CHECKPOINTS = 200;
 
 /**
  * The thread and run an event belongs to, from its stream: a thread's first event and a run's
@@ -56,7 +64,7 @@ export const ownerOf = (
   seq: number,
 ): Owner | Problem => {
   if (stream.kind === "thread") {
-    if (RUN_TYPES.test(fields.type) && !Events.THREAD_EVENTS.has(fields.type)) {
+    if (RUN_TYPES.test(fields.type) && !EITHER_TYPES.has(fields.type)) {
       return invalid(`a ${fields.type} event belongs on a run's stream, not thread ${stream.id}'s`);
     }
     if (event?.type === "thread.created") {
@@ -208,6 +216,66 @@ const applySteer = (
   return undefined;
 };
 
+/** Takes runs back: the conversation goes on from `event.run`, as if they had not been. */
+const rollBack = (
+  view: View,
+  thread: Thread,
+  next: Mutable<Thread>,
+  event: typeof Events.ThreadRolledBack.Type,
+): Problem | undefined => {
+  const target = event.run === undefined ? undefined : view.run(event.run);
+  if (event.run !== undefined && target?.thread !== thread.id) {
+    return invalid(`thread ${thread.id} has no run ${event.run} to go back to`);
+  }
+  for (const id of event.runs) {
+    const run = view.run(id);
+    if (run?.thread !== thread.id) {
+      return invalid(`thread ${thread.id} has no run ${id} to take back`);
+    }
+    if (!Events.isSettled(run.state)) {
+      return invalid(`run ${id} has not ended: it cannot be taken back`);
+    }
+  }
+  next.rolledBackRuns = [...new Set([...(thread.rolledBackRuns ?? []), ...event.runs])];
+  if (event.run === undefined) {
+    delete next.lastRun;
+  } else {
+    next.lastRun = event.run;
+  }
+  delete next.contextUsed;
+  delete next.contextSize;
+  foldContext(next, target?.usage);
+  next.status = statusOf(view, next);
+  return undefined;
+};
+
+/**
+ * Where a checkpoint was taken, as far as its event says: the workspace, its directory and the
+ * repository that holds the ref. An older event says none of it.
+ */
+const whereOf = (
+  event: typeof Events.CheckpointCaptured.Type,
+): { workspace?: string; path?: string; repository?: string } => {
+  const where: { workspace?: string; path?: string; repository?: string } = {};
+  for (const key of ["workspace", "path", "repository"] as const) {
+    const value = Predicate.hasProperty(event, key) ? event[key] : undefined;
+    if (typeof value === "string") {
+      where[key] = value;
+    }
+  }
+  return where;
+};
+
+/** The context window as a run's last turn left it, for what it says of it. */
+const foldContext = (next: Mutable<Thread>, usage: Events.UsageTotals | undefined): void => {
+  if (usage?.contextUsed !== undefined) {
+    next.contextUsed = usage.contextUsed;
+  }
+  if (usage?.contextSize !== undefined) {
+    next.contextSize = usage.contextSize;
+  }
+};
+
 const applyThread = (
   view: View,
   stored: Events.Stored,
@@ -267,6 +335,41 @@ const applyThread = (
     case "thread.deleted":
       next.deletedAt = at;
       break;
+    case "thread.forked":
+      if (thread.runs > 0 || thread.forkedFrom !== undefined) {
+        return invalid(`thread ${thread.id} has begun already: it cannot be made a fork`);
+      }
+      next.forkedFrom = {
+        thread: event.from,
+        ...(event.run === undefined ? {} : { run: event.run }),
+        ...(event.session === undefined ? {} : { session: event.session }),
+      };
+      break;
+    case "checkpoint.captured":
+      next.checkpoints = [
+        // One captured again under its id replaces the one before.
+        ...(thread.checkpoints ?? []).filter(({ checkpoint }) => checkpoint !== event.checkpoint),
+        {
+          checkpoint: event.checkpoint,
+          ...(event.run === undefined ? {} : { run: event.run }),
+          ...(event.turn === undefined ? {} : { turn: event.turn }),
+          ...(event.when === undefined ? {} : { when: event.when }),
+          ...(event.commit === undefined ? {} : { commit: event.commit }),
+          ...whereOf(event),
+          at,
+        },
+      ].slice(-MAX_CHECKPOINTS);
+      break;
+    case "compaction.completed":
+      foldContext(next, { contextUsed: event.afterTokens });
+      break;
+    case "thread.rolled_back": {
+      const problem = rollBack(view, thread, next, event);
+      if (problem !== undefined) {
+        return problem;
+      }
+      break;
+    }
     case "steer.requested":
     case "steer.delivering":
     case "steer.settled": {
@@ -326,6 +429,7 @@ const started = (
     ...(event.idempotencyKey === undefined ? {} : { idempotencyKey: event.idempotencyKey }),
     ...(event.supersede === undefined ? {} : { supersede: event.supersede }),
     ...(event.cwd === undefined ? {} : { cwd: event.cwd }),
+    ...(event.restrictCwd === true ? { restrictCwd: true } : {}),
     ...(event.workspace === undefined ? {} : { workspace: event.workspace }),
     ...(event.ref === undefined ? {} : { ref: event.ref }),
     ...(event.turnTimeout === undefined ? {} : { turnTimeout: event.turnTimeout }),
@@ -334,6 +438,12 @@ const started = (
     ...(event.limits === undefined ? {} : { limits: event.limits }),
     ...(event.notify === true ? { notify: true } : {}),
     ...(event.instructions === undefined ? {} : { instructions: event.instructions }),
+    ...(event.instructionsMode === undefined ? {} : { instructionsMode: event.instructionsMode }),
+    ...(event.context === undefined ? {} : { context: event.context }),
+    ...(event.mode === undefined ? {} : { mode: event.mode }),
+    ...(event.modelOptions === undefined ? {} : { modelOptions: event.modelOptions }),
+    ...(event.mcpServers === undefined ? {} : { mcpServers: event.mcpServers }),
+    ...(event.checkpoints === undefined ? {} : { checkpoints: event.checkpoints }),
     ...(event.access === undefined ? {} : { access: event.access }),
     ...(event.ceiling === undefined ? {} : { ceiling: event.ceiling }),
     ...(event.tools === undefined ? {} : { tools: event.tools }),
@@ -381,6 +491,7 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
       }
       next.state = "running";
       next.attempts = run.attempts + 1;
+      next.startedAt = run.startedAt ?? at;
       next.model = event.model;
       next.session = event.session;
       delete next.settings;
@@ -543,6 +654,14 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
       break;
   }
   view.putRun(next);
+  if (event.type === "run.succeeded") {
+    const thread = view.thread(run.thread);
+    if (thread !== undefined && event.usage !== undefined) {
+      const told: Mutable<Thread> = { ...thread };
+      foldContext(told, event.usage);
+      view.putThread(told);
+    }
+  }
   restatus(view, run.thread, settled ? at : undefined);
   return undefined;
 };

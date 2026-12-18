@@ -14,8 +14,8 @@ import * as Workspace from "./Workspace.ts";
  * What is wrong with what Nest was given: an agent without a name (`no_name`) or instructions
  * (`no_instructions`), a name that is not one (`bad_agent_name`), two agents of one name
  * (`duplicate_agent`), tools that break a rule (`bad_tools`), a workspace that is not one
- * (`bad_workspace`), a limit that is not a whole number of at least 1 (`bad_limit`), or something
- * that is not a harness or storage value.
+ * (`bad_workspace`), a limit that is not a whole number of at least 1 (`bad_limit`), MCP servers
+ * that are not ones (`bad_mcp_servers`), or something that is not a harness or storage value.
  */
 export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("InvalidOptions", {
   reason: Schema.Literals([
@@ -33,6 +33,7 @@ export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("Invali
     "bad_toolkit",
     "bad_harness_name",
     "bad_limit",
+    "bad_mcp_servers",
   ]),
   agent: Schema.optional(Schema.String),
   name: Schema.optional(Schema.String),
@@ -65,6 +66,8 @@ export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("Invali
         return `"${this.name ?? ""}" is not a project name: use letters, digits, ., _ and -.`;
       case "bad_harness_name":
         return `"${this.name ?? ""}" is not a harness name: use letters, digits, ., _ and -.`;
+      case "bad_mcp_servers":
+        return `${this.agent === undefined ? "Nest's MCP servers" : agent}: ${this.problem ?? "the MCP servers are not valid."}`;
       case "bad_limit":
         return `${this.name ?? "A limit"} is a whole number, 1 or more; leave it out for no limit.`;
       default:
@@ -98,6 +101,59 @@ export class UnknownRequest extends Schema.TaggedError<UnknownRequest>()("Unknow
 }) {
   override get message(): string {
     return `No request ${this.request} is waiting for an answer.`;
+  }
+}
+
+/**
+ * An answer that does not fit its request: a decision for a question, answers for an approval, or
+ * a question answered with what it does not offer (`issues`).
+ */
+export class InvalidAnswer extends Schema.TaggedError<InvalidAnswer>()("InvalidAnswer", {
+  request: Schema.String,
+  /** What the request asks. */
+  kind: Events.RequestKind,
+  issues: Schema.optional(Schema.String),
+}) {
+  override get message(): string {
+    const wants =
+      this.kind === "approval"
+        ? "a decision ({ outcome })"
+        : "answers to its questions ({ answers })";
+    return `Request ${this.request} takes ${wants}${this.issues === undefined ? "." : `: ${this.issues}`}`;
+  }
+}
+
+/** What a session is asked for that not every harness does (`Harness.SessionCapabilities`). */
+export const OptionalCapability = Schema.Literals([
+  "compaction",
+  "fork",
+  "interrupt",
+  "modes",
+  "questions",
+  "externalMcp",
+]);
+export type OptionalCapability = typeof OptionalCapability.Type;
+
+const CAPABILITY_TEXT: Readonly<Record<OptionalCapability, string>> = {
+  compaction: "compact a session's context",
+  fork: "fork a session",
+  interrupt: "end a turn early without cancelling it",
+  modes: "change a session's mode",
+  questions: "ask the user questions",
+  externalMcp: "connect to other MCP servers",
+};
+
+/** A harness was asked for something it does not do. */
+export class UnsupportedCapability extends Schema.TaggedError<UnsupportedCapability>()(
+  "UnsupportedCapability",
+  {
+    /** The harness's label, such as `Claude Code`. */
+    harness: Schema.String,
+    capability: OptionalCapability,
+  },
+) {
+  override get message(): string {
+    return `${this.harness} cannot ${CAPABILITY_TEXT[this.capability]}.`;
   }
 }
 
@@ -210,7 +266,10 @@ export class WorkerUnavailable extends Schema.TaggedError<WorkerUnavailable>()(
  * - `invalid_tools`: the agent's tools for this thread (`issues`).
  * - `invalid_workspace`: a workspace that is not one, or a worktree id Nest does not know.
  * - `invalid_ref`: a ref that starts with `-`, or one given for a run with no worktree.
- * - `invalid_attachments`: attachments that are not a list of `{ path }` or `{ url }`.
+ * - `invalid_attachments`: attachments that are not a list of `{ path }`, `{ url }`,
+ *   `{ data, mediaType }` or `{ id }`.
+ * - `invalid_mcp_servers`: MCP servers that are not ones, or two of one name, or one named `nest`.
+ * - `invalid_mode`: a mode the harness does not have, or one for a harness that has none.
  * - `access_not_held`: under `enforce: "strict"`, no harness of the models can hold the agent's
  *   access (`issues` says why for each).
  * - `invalid_toolkits`: a toolkit the dispatch names that Nest does not have, or its options.
@@ -238,6 +297,8 @@ export const DispatchProblem = Schema.Literals([
   "tools_need_worker",
   "invalid_access",
   "access_raised",
+  "invalid_mcp_servers",
+  "invalid_mode",
 ]);
 export type DispatchProblem = typeof DispatchProblem.Type;
 
@@ -294,6 +355,10 @@ export class InvalidDispatch extends Schema.TaggedError<InvalidDispatch>()("Inva
         return `The attachments are not valid:\n${this.issues ?? ""}`;
       case "invalid_toolkits":
         return `${agent}: ${this.issues ?? "the toolkits are not valid."}`;
+      case "invalid_mcp_servers":
+        return `The MCP servers are not valid: ${this.issues ?? "each needs a name of its own, and a command or a url."}`;
+      case "invalid_mode":
+        return `${agent}: ${this.issues ?? "the mode is not one its harness has."}`;
       case "access_not_held":
         return `${agent}: no harness of its models can hold its access (${this.issues ?? ""}). Choose a model whose harness holds it, or set enforce: "best".`;
       default:
@@ -389,6 +454,15 @@ export type RunError =
   | Workspace.WorkspaceError
   | Store.StoreError;
 
+/** Why a thread's context was not compacted. */
+export type CompactError =
+  | ThreadError
+  | UnsupportedCapability
+  | UnknownHarness
+  | InvalidDispatch
+  | Harness.HarnessError
+  | Store.StoreError;
+
 /** How a run's error is stored. */
 const StoredError = Schema.Union([
   UnknownAgent,
@@ -433,6 +507,28 @@ export const readError = (stored: unknown): RunError =>
     decodeError(stored),
     (): RunError =>
       new Harness.HarnessError({ kind: "provider", harness: "Nest", reason: "failed" }),
+  );
+
+/** How the error of a compaction is told to the process that asked for it. */
+const StoredCompactError = Schema.Union([
+  ThreadError,
+  UnsupportedCapability,
+  UnknownHarness,
+  InvalidDispatch,
+  Harness.HarnessError,
+  Store.StoreError,
+]);
+const encodeCompactError = Schema.encodeSync(StoredCompactError);
+const decodeCompactError = Schema.decodeUnknownOption(StoredCompactError);
+
+// oxlint-disable-next-line quality/no-unknown-returns -- the encoded error, JSON, for `compaction.failed`.
+export const storeCompactError = (error: CompactError): unknown =>
+  withoutCauses(encodeCompactError(error));
+
+export const readCompactError = (stored: unknown): CompactError =>
+  Option.getOrElse(
+    decodeCompactError(stored),
+    () => new Harness.HarnessError({ kind: "provider", harness: "Nest", reason: "failed" }),
   );
 
 /** A stored run error's message, as its class builds it from its fields. */

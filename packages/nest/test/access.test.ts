@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import * as Access from "@nest/core/Access";
 import * as Agent from "@nest/core/Agent";
+import { childEnv } from "@nest/core/childEnv";
 import type { PermissionRequest } from "@nest/core/Harness";
 import * as Models from "@nest/core/Models";
 import { InvalidDispatch } from "@nest/core/Errors";
@@ -81,6 +82,98 @@ describe("the auto policy, by level", () => {
     assert.isFalse(ours(titled("nest: lookup files", "Bash")));
     // The tool's name, when the harness gives it, decides over the title.
     assert.isFalse(ours(titled("nest: lookup", "mcp__evil__lookup")));
+  });
+
+  it("allows the tools of the host's MCP servers under auto, by the tool's name alone", () => {
+    const named = (title: string, tool?: string, kind = "other"): PermissionRequest => ({
+      id: "1",
+      kind,
+      title,
+      allowAlways: false,
+      ...(tool === undefined ? {} : { tool }),
+    });
+    const servers = ["docs", "search.v2"];
+    const policy = Policy.accessPolicy([], access("none"), scope, servers);
+    // At none, the host's servers' tools are allowed as Nest's own are.
+    assert.strictEqual(policy(named("x", "mcp__docs__read_page")).outcome, "allow_once");
+    // A name a harness cannot take is given with its other characters as `_`.
+    assert.strictEqual(policy(named("x", "mcp__search_v2__query")).outcome, "allow_once");
+    assert.strictEqual(policy(named("x", "mcp__search.v2__query")).outcome, "allow_once");
+    // Another server, a longer name of the same start, or the server with no tool: not the host's.
+    assert.strictEqual(policy(named("x", "mcp__evil__read_page")).outcome, "reject");
+    assert.strictEqual(policy(named("x", "mcp__docsx__read_page")).outcome, "reject");
+    assert.strictEqual(policy(named("x", "mcp__docs__")).outcome, "reject");
+    assert.strictEqual(policy(named("docs")).outcome, "reject");
+    // A title is the harness's description of the call, which anything can begin with: without
+    // the tool's name, nothing is taken for the host's.
+    assert.strictEqual(policy(named("mcp__docs__read_page")).outcome, "reject");
+    assert.strictEqual(policy(named("docs: read_page")).outcome, "reject");
+    assert.strictEqual(policy(named("docs/read_page")).outcome, "reject");
+    // Without the servers named, they are not allowed.
+    const without = Policy.accessPolicy([], access("none"), scope);
+    assert.strictEqual(without(named("x", "mcp__docs__read_page")).outcome, "reject");
+    assert.isTrue(Policy.isHostMcp(servers, named("x", "mcp__docs__a")));
+    assert.isFalse(Policy.isHostMcp(servers, named("mcp__docs__a")));
+  });
+
+  it("never takes a request whose title starts with a host server's name for the server's", () => {
+    const servers = ["docs"];
+    // Read access, a closed network and no shell: each of these is refused on its own.
+    const policy = Policy.accessPolicy(
+      [],
+      { ...access("read", "auto", false), shell: false },
+      scope,
+      servers,
+    );
+    for (const kind of ["execute", "edit", "fetch"]) {
+      for (const title of ["docs/rm -rf /", "docs: curl https://evil.example", "docs/../etc"]) {
+        const request: PermissionRequest = {
+          id: "1",
+          kind,
+          title,
+          allowAlways: false,
+          input: { command: "rm -rf /", file_path: "/etc/hosts", url: "https://evil.example" },
+        };
+        assert.strictEqual(policy(request).outcome, "reject", `${kind} ${title}`);
+        // Nor does a harness's own tool of that name start count, by its name.
+        assert.strictEqual(
+          policy({ ...request, tool: title }).outcome,
+          "reject",
+          `${kind} ${title} as its tool`,
+        );
+      }
+    }
+  });
+
+  it("the host's MCP servers' tools are never Nest's own, so ask still asks", () => {
+    const request: PermissionRequest = {
+      id: "1",
+      kind: "other",
+      title: "docs: read_page",
+      allowAlways: false,
+      tool: "mcp__docs__read_page",
+    };
+    assert.isFalse(Policy.isOurs([], request));
+    assert.isFalse(Policy.isOurs(["read_page"], request));
+    const { tool: _tool, ...untitled } = request;
+    assert.isFalse(Policy.isOurs([], { ...untitled, title: "docs/read_page" }));
+  });
+
+  it("keeps Nest's own variables, the host's MCP servers among them, from a child's environment", () => {
+    const env = childEnv({ HOME: "/home/agent" });
+    for (const name of [
+      "NEST_TOKEN",
+      "NEST_MCP_TOKEN",
+      "NEST_MCP_URL",
+      "NEST_MCP_HEADERS",
+      "NEST_EXTRA_MCP_SERVERS",
+    ]) {
+      assert.isTrue(name in env);
+      assert.isUndefined(env[name]);
+    }
+    assert.strictEqual(env["HOME"], "/home/agent");
+    // What the child is given explicitly, after, is kept.
+    assert.strictEqual(childEnv({ NEST_EXTRA_MCP_SERVERS: "[]" })["NEST_EXTRA_MCP_SERVERS"], "[]");
   });
 
   it("workspace allows edits inside the workspace, and no command", () => {

@@ -115,6 +115,14 @@ Returns an async iterator of stored events and live deltas until the run settles
 
 Injects a message into a turn in progress, or queues it as the thread's next message if no turn can take it. Pass `{ idempotencyKey }` to make retries safe. ([docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md#steering))
 
+### `run.interrupt(options?)`
+
+Ends the turn in progress where it is, as a chat's Stop button does: the run succeeds with what the agent had said, and the thread's next message goes on in the same session. `run.cancel()` stops the run instead. ([docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md#interrupting-a-turn))
+
+### `nest.threads`
+
+Lists, reads and changes threads: `timeline` (a thread as a chat shows it), `fork`, `compact`, `rollback` (with its files, where `checkpoints` are on), `diff`, `rename`, `archive` and `remove`. ([docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md#thread-operations))
+
 ### `defineAgent(options)` and `defineTool(options)`
 
 `defineAgent` bundles `instructions`, `tools`, `models`, and an optional Standard Schema `result` (validated and retried) into a reusable agent. `defineTool` defines an async function with a schema-checked input that runs in your Node process. All options: [docs/guide/agents.md](docs/guide/agents.md) and [docs/guide/tools.md](docs/guide/tools.md).
@@ -157,7 +165,7 @@ Standard Web Fetch handler for Nest's HTTP API behind the `http` option's token,
 
 Stops active sessions, harness processes, and the worker lease (also supports `await using`); unfinished runs remain in the store for recovery.
 
-Also on `nest`: `threads`, `runs`, `requests`, `workspaces`, `events()`, `planUsage()`, and `auth`, which [signs the harnesses in and out](docs/guide/harnesses.md#signing-in-and-out). Use `@anyrange/nest/effect` for Effect 4, or `@anyrange/nest/core` without built-in harnesses.
+Also on `nest`: `runs`, `requests` (approvals and questions), `attachments` (bytes a message carries, by id), `workspaces`, `events()`, `planUsage()`, and `auth`, which [signs the harnesses in and out](docs/guide/harnesses.md#signing-in-and-out). Use `@anyrange/nest/effect` for Effect 4, or `@anyrange/nest/core` without built-in harnesses.
 
 ## Project mode
 

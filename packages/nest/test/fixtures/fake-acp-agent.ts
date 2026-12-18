@@ -3,8 +3,11 @@
 // the `_session/steering` extension the Claude and Codex adapters share. With
 // `options`, it answers `session/options`; with `auth`, `auth/status` with that state. With `login`
 // it is signed in by `authenticate`, after a page it asks the client to open (at that address) and
-// FAKE_ACP_STATE, a file, then holds whether it is; `logout` writes there too.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+// FAKE_ACP_STATE, a file, then holds whether it is; `logout` writes there too. With `prompts` it says
+// which content blocks a prompt may have; with `fork`, `override`, `fast`, `plan` and `commands` it
+// forks sessions, takes a system prompt in place of its own, has a fast mode, a plan mode, and
+// announces its commands (`/compact` among them) as each session opens.
+import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -22,10 +25,28 @@ const caps = JSON.parse(process.env["FAKE_ACP_CAPS"] ?? "{}") as {
   modes?: string;
   /** The mode `set_mode` leaves it in, whatever was asked, as an agent that clamps it does. */
   clamp?: string;
+  /** The content blocks a prompt may have beside text and links. */
+  prompts?: { image?: boolean; audio?: boolean; embeddedContext?: boolean };
+  /** Whether it forks sessions (`session/fork`). */
+  fork?: boolean;
+  /** Whether a system prompt may take the place of its own (`mode: override`). */
+  override?: boolean;
+  /** Whether its sessions have a fast mode, a `boolean` option. */
+  fast?: boolean;
+  /** Whether it has a `plan` mode beside the others. */
+  plan?: boolean;
+  /** Whether each session announces its commands, `/compact` among them. */
+  commands?: boolean;
 };
 
 interface FakeSession {
   systemPrompt: string | undefined;
+  /** How the system prompt was given: `append` or `override`. */
+  systemPromptMode: string | undefined;
+  /** Whether fast mode is on. */
+  fast: boolean;
+  /** The prompt's blocks that are neither text nor links: their type and what they are. */
+  blocks: Array<string>;
   mcp: Array<acp.McpServer>;
   model: string;
   effort: string | undefined;
@@ -55,6 +76,11 @@ let next = 0;
 let subagents = false;
 /** The sessions it was told to cancel, in order. */
 const cancels: Array<string> = [];
+/** The sessions it was told to close, in order. */
+const closes: Array<string> = [];
+/** How the client answered a permission asked after the client stopped waiting for its turn. */
+let late: string | undefined;
+let compactions = 0;
 
 const MODELS = [
   { value: "default", name: "Default (recommended)" },
@@ -62,8 +88,8 @@ const MODELS = [
   { value: "opus", name: "Opus" },
 ];
 
-/** Opus has an effort setting; the others have none. */
-const configOptions = (session: { model: string; effort: string | undefined }) =>
+/** Opus has an effort setting; the others have none. With `caps.fast`, every model has fast mode. */
+const configOptions = (session: { model: string; effort: string | undefined; fast?: boolean }) =>
   [
     {
       id: "model",
@@ -89,6 +115,17 @@ const configOptions = (session: { model: string; effort: string | undefined }) =
           },
         ]
       : []),
+    ...(caps.fast === true
+      ? [
+          {
+            id: "fast_mode",
+            name: "Fast mode",
+            category: "speed",
+            type: "boolean",
+            currentValue: session.fast ?? false,
+          },
+        ]
+      : []),
   ] as Array<acp.SessionConfigOption>;
 
 /** What a new session starts with. The modes are the Claude adapter's two and Codex's. */
@@ -102,6 +139,7 @@ const newSession = {
       { id: "read-only", name: "Read-only" },
       { id: "workspace-write", name: "Workspace access" },
       { id: "agent-full-access", name: "Full access" },
+      ...(caps.plan === true ? [{ id: "plan", name: "Plan" }] : []),
     ],
   },
 };
@@ -122,6 +160,30 @@ const offered = () => {
 
 const textOf = (prompt: Array<acp.ContentBlock>) =>
   prompt.map((block) => (block.type === "text" ? block.text : "")).join("");
+
+/** The blocks that are neither text nor links: an image, a sound, a resource with its contents. */
+const blocksOf = (prompt: Array<acp.ContentBlock>) =>
+  prompt.flatMap((block) => {
+    switch (block.type) {
+      case "image":
+      case "audio":
+        return [`${block.type} ${block.mimeType} ${block.data.length}`];
+      case "resource":
+        return [
+          `resource ${block.resource.uri} ${block.resource.mimeType ?? ""} ${
+            "text" in block.resource ? `text:${block.resource.text}` : "blob"
+          }`.trim(),
+        ];
+      default:
+        return [];
+    }
+  });
+
+/** The commands a session announces with `caps.commands`. */
+const COMMANDS = [
+  { name: "compact", description: "Compact the conversation", input: { hint: "<instructions>" } },
+  { name: "review", description: "Review the changes" },
+];
 
 const linksOf = (prompt: Array<acp.ContentBlock>) =>
   prompt.flatMap((block) =>
@@ -148,7 +210,11 @@ const callMcp = async (session: FakeSession, name: string, input: unknown) => {
       body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
     });
 
-    return ((await response.json()) as { result: { content: Array<{ text: string }> } }).result;
+    return (
+      (await response.json()) as {
+        result: { content: Array<{ type: string; text?: string; mimeType?: string }> };
+      }
+    ).result;
   };
 
   await rpc(
@@ -158,7 +224,12 @@ const callMcp = async (session: FakeSession, name: string, input: unknown) => {
   );
   const result = await rpc("tools/call", { name, arguments: input }, 2);
 
-  return result.content[0]?.text ?? "";
+  // What is not text is told by its type, as a model is shown it.
+  return result.content
+    .map((block) =>
+      block.type === "text" ? (block.text ?? "") : `[${block.type} ${block.mimeType ?? ""}]`,
+    )
+    .join("");
 };
 
 const signed = (how: string) => {
@@ -177,8 +248,12 @@ acp
       agentCapabilities: {
         loadSession: false,
         mcpCapabilities: { http: caps.http ?? true },
+        ...(caps.prompts === undefined ? {} : { promptCapabilities: caps.prompts }),
         sessionCapabilities: {
-          ...(caps.systemPrompt === false ? {} : { systemPrompt: {} }),
+          ...(caps.systemPrompt === false
+            ? {}
+            : { systemPrompt: caps.override === true ? { mode: { override: {} } } : {} }),
+          ...(caps.fork === true ? { fork: {} } : {}),
           ...(caps.resume === false ? {} : { resume: {} }),
           close: {},
           ...(caps.options === true ? { options: {} } : {}),
@@ -217,7 +292,7 @@ acp
     signed("out");
     return {};
   })
-  .onRequest(acp.methods.agent.session.new, (context) => {
+  .onRequest(acp.methods.agent.session.new, async (context) => {
     const state = process.env["FAKE_ACP_STATE"];
     if (caps.login !== undefined && state !== undefined) {
       if (!existsSync(state) || readFileSync(state, "utf8") === "out") {
@@ -230,6 +305,9 @@ acp
       systemPrompt: context.params.systemPrompt?.content
         .map((block) => (block.type === "text" ? block.text : ""))
         .join(""),
+      systemPromptMode: context.params.systemPrompt?.mode,
+      fast: false,
+      blocks: [],
       mcp: context.params.mcpServers,
       model: "default",
       effort: undefined,
@@ -241,6 +319,13 @@ acp
       links: [],
       steered: undefined,
     });
+    if (caps.commands === true) {
+      // As the adapters do: the commands come before the answer that opened the session.
+      await context.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: { sessionUpdate: "available_commands_update", availableCommands: COMMANDS },
+      });
+    }
 
     return { sessionId, ...offered() };
   })
@@ -264,6 +349,8 @@ acp
 
     if (context.params.configId === "effort") {
       session.effort = String(context.params.value);
+    } else if (context.params.configId === "fast_mode") {
+      session.fast = context.params.value === true;
     } else {
       // As the Claude adapter does: an id it does not list is found, or refused.
       const wanted = String(context.params.value);
@@ -290,7 +377,22 @@ acp
 
     return {};
   })
-  .onRequest(acp.methods.agent.session.close, () => ({}))
+  .onRequest(acp.methods.agent.session.close, (context) => {
+    closes.push(context.params.sessionId);
+    return {};
+  })
+  // A copy that goes on as the session is now, under an ID of its own.
+  .onRequest(acp.methods.agent.session.fork, (context) => {
+    const session = sessionOf(context.params.sessionId);
+    const sessionId = `fake-${++next}`;
+    sessions.set(sessionId, {
+      ...session,
+      prompts: [...session.prompts, `(forked from ${context.params.sessionId})`],
+      cancelled: undefined,
+      steered: undefined,
+    });
+    return { sessionId, configOptions: configOptions(session) };
+  })
   .onRequest(
     "_session/steering",
     (params) =>
@@ -334,6 +436,48 @@ acp
 
     session.prompts.push(text);
     session.links = linksOf(context.params.prompt);
+    session.blocks = blocksOf(context.params.prompt);
+    const update = (value: Record<string, unknown>) =>
+      context.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: value as acp.SessionUpdate,
+      });
+
+    // As the adapters do: a compaction is a command, told of by `compaction_update`, its summary
+    // in chunks. `/compact refuse` is refused by the model; `/compact quiet` says nothing of one.
+    if (text.startsWith("/compact")) {
+      const instructions = text.slice("/compact ".length);
+      if (instructions === "refuse") {
+        return { stopReason: "refusal" };
+      }
+      if (instructions === "quiet") {
+        return { stopReason: "end_turn" };
+      }
+      const compactionId = `compaction-${++compactions}`;
+      await update({ sessionUpdate: "usage_update", used: 9000, size: 200_000 });
+      await update({ sessionUpdate: "compaction_update", compactionId, status: "in_progress" });
+      await update({
+        sessionUpdate: "compaction_summary_chunk",
+        compactionId,
+        content: { type: "text", text: "Summary" },
+      });
+      if (instructions !== "") {
+        await update({
+          sessionUpdate: "compaction_summary_chunk",
+          compactionId,
+          content: { type: "text", text: ` (${instructions})` },
+        });
+      }
+      await update({
+        sessionUpdate: "compaction_summary_chunk",
+        compactionId,
+        content: { type: "text", text: "." },
+      });
+      await update({ sessionUpdate: "compaction_update", compactionId, status: "completed" });
+      await update({ sessionUpdate: "usage_update", used: 1000, size: 200_000 });
+
+      return { stopReason: "end_turn" };
+    }
 
     const command = text.split("\n").at(-1) ?? "";
 
@@ -349,7 +493,107 @@ acp
     }
 
     if (command === "crash") {
+      // Why, on stderr, with a credential in it, as a program's own error may have.
+      writeSync(2, "\u001b[31mfatal:\u001b[0m the agent broke (api_key=sk-fake0123456789abcdef)\n");
       process.exit(3);
+    }
+
+    // Takes no notice of a cancel: it says something, asks leave and calls a tool well after
+    // the client stopped waiting, and answers later still.
+    if (command === "ignore-cancel") {
+      await say("Busy.");
+      await new Promise<void>((resolve) => {
+        session.cancelled = resolve;
+      });
+      await sleep(5600);
+      await say("late output");
+      await update({
+        sessionUpdate: "tool_call",
+        toolCallId: "call-late",
+        title: "Late tool",
+        kind: "edit",
+        status: "in_progress",
+      });
+      const permission = await context.client.request(
+        acp.methods.client.session.requestPermission,
+        {
+          sessionId,
+          toolCall: { toolCallId: "call-late", title: "Write late.txt", kind: "edit" },
+          options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+        },
+      );
+      late = permission.outcome.outcome;
+      await sleep(2000);
+
+      return { stopReason: "end_turn" };
+    }
+
+    // A tool call whose updates replace what it had: its input, where it works (with none),
+    // what it shows (its diff gone), and its output before it ends.
+    if (command === "replace-tool") {
+      await update({
+        sessionUpdate: "tool_call",
+        toolCallId: "call-r",
+        title: "Edit a.ts",
+        kind: "edit",
+        status: "in_progress",
+        rawInput: { path: "a.ts" },
+        locations: [{ path: "a.ts", line: 1 }],
+        content: [
+          { type: "diff", path: "a.ts", oldText: "a", newText: "b" },
+          { type: "content", content: { type: "text", text: "first" } },
+        ],
+      });
+      await update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-r",
+        rawInput: { path: "b.ts" },
+        locations: [],
+        content: [{ type: "content", content: { type: "text", text: "second" } }],
+      });
+      await update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-r",
+        rawOutput: { written: 1 },
+      });
+      await update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-r",
+        status: "completed",
+      });
+      await say("Replaced.");
+
+      return { stopReason: "end_turn" };
+    }
+
+    // Compacts by itself in a turn: a summary given, cleared, then sent in chunks; its end is
+    // told twice.
+    if (command === "compact-itself") {
+      const compactionId = `compaction-${++compactions}`;
+      await update({
+        sessionUpdate: "compaction_update",
+        compactionId,
+        status: "in_progress",
+        summary: [{ type: "text", text: "Wrong." }],
+      });
+      await update({
+        sessionUpdate: "compaction_update",
+        compactionId,
+        status: "in_progress",
+        summary: null,
+      });
+      for (const piece of ["What came", " before."]) {
+        await update({
+          sessionUpdate: "compaction_summary_chunk",
+          compactionId,
+          content: { type: "text", text: piece },
+        });
+      }
+      await update({ sessionUpdate: "compaction_update", compactionId, status: "completed" });
+      await update({ sessionUpdate: "compaction_update", compactionId, status: "completed" });
+      await say("Compacted.");
+
+      return { stopReason: "end_turn" };
     }
 
     if (command === "wait") {
@@ -358,6 +602,116 @@ acp
       });
 
       return { stopReason: "cancelled" };
+    }
+
+    // Says something, then works until it is told to stop: what it said is what it has.
+    if (command === "partial") {
+      await say("Half way there.");
+      await new Promise<void>((resolve) => {
+        session.cancelled = resolve;
+      });
+
+      return { stopReason: "cancelled" };
+    }
+
+    // A plan, the session's commands, and a tool call that shows where it works, what it changes
+    // and what it prints as it runs.
+    if (command === "rich") {
+      await update({
+        sessionUpdate: "plan",
+        entries: [
+          { content: "Read the code", status: "completed", priority: "high" },
+          { content: "Fix the bug", status: "in_progress", priority: "medium" },
+          { content: "Test it", status: "pending", priority: "low" },
+        ],
+      });
+      await update({ sessionUpdate: "available_commands_update", availableCommands: COMMANDS });
+      await update({
+        sessionUpdate: "tool_call",
+        toolCallId: "call-rich",
+        title: "Edit src/app.ts",
+        kind: "edit",
+        status: "in_progress",
+        rawInput: { path: "src/app.ts" },
+        locations: [{ path: "src/app.ts", line: 3 }],
+      });
+      await update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-rich",
+        _meta: { terminal_output_delta: { data: "compiling " } },
+      });
+      await update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-rich",
+        _meta: { terminal_output_delta: { data: "done\n" } },
+      });
+      await update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-rich",
+        status: "completed",
+        content: [
+          { type: "diff", path: "src/app.ts", oldText: "let a = 1;", newText: "const a = 1;" },
+          { type: "content", content: { type: "text", text: "Edited." } },
+        ],
+      });
+      await say("Planned.");
+
+      return { stopReason: "end_turn" };
+    }
+
+    // Asks the user to fill in a form: a choice, a yes or no, and a text.
+    if (command === "question") {
+      const answer = await context.client.request(acp.methods.client.elicitation.create, {
+        sessionId,
+        mode: "form",
+        message: "How should it go?",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            color: {
+              type: "string",
+              title: "Color",
+              description: "Which color?",
+              oneOf: [
+                { const: "red", title: "Red" },
+                { const: "blue", title: "Blue" },
+              ],
+            },
+            sure: { type: "boolean", title: "Sure", description: "Are you sure?" },
+          },
+        },
+      } as acp.CreateElicitationRequest);
+      await say(`answered: ${JSON.stringify(answer)}`);
+
+      return { stopReason: "end_turn" };
+    }
+
+    // Asks leave to write a long file: its input is longer than an event keeps.
+    if (command.startsWith("bigedit:")) {
+      const path = command.slice("bigedit:".length);
+      const permission = await context.client.request(
+        acp.methods.client.session.requestPermission,
+        {
+          sessionId,
+          toolCall: {
+            toolCallId: "call-big",
+            title: `Write ${path}`,
+            kind: "edit",
+            rawInput: { path, content: "x".repeat(10_000) },
+          },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "reject", name: "Reject", kind: "reject_once" },
+          ],
+        },
+      );
+      await say(
+        permission.outcome.outcome === "selected" && permission.outcome.optionId === "allow"
+          ? "written"
+          : "write refused",
+      );
+
+      return { stopReason: "end_turn" };
     }
 
     if (command === "await-steer") {
@@ -661,8 +1015,24 @@ acp
         mcp: session.mcp.map((server) => ("url" in server ? "http" : "stdio")),
         meta: session.meta,
         ...(cancels.length === 0 ? {} : { cancels }),
+        ...(closes.length === 0 ? {} : { closed: closes }),
+        ...(late === undefined ? {} : { late }),
         ...(subagents ? { subagents } : {}),
         ...(session.links.length === 0 ? {} : { links: session.links }),
+        ...(session.blocks.length === 0 ? {} : { blocks: session.blocks }),
+        ...(session.mcp.every((server) => server.name === "nest")
+          ? {}
+          : { servers: session.mcp.map((server) => server.name) }),
+        ...(session.systemPromptMode === undefined || session.systemPromptMode === "append"
+          ? {}
+          : { systemPromptMode: session.systemPromptMode }),
+        ...(caps.fast === true ? { fast: session.fast } : {}),
+        ...Object.fromEntries(
+          ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "FAKE_ACCOUNT"].flatMap((name) => {
+            const value = process.env[name];
+            return value === undefined ? [] : [[name, value]];
+          }),
+        ),
       }),
     );
 

@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as Access from "./Access.ts";
+import * as Harness from "./Harness.ts";
 import * as Models from "./Models.ts";
 
 // --- identity ----------------------------------------------------------------------------------
@@ -85,7 +86,10 @@ export const Origin = Schema.Union([
 ]);
 export type Origin = typeof Origin.Type;
 
-/** A file or a page a message refers to: a reference, never the bytes. */
+/**
+ * What a message carries or refers to: a file, a page, the bytes themselves in base64, or bytes
+ * Nest keeps, by their id.
+ */
 export const Attachment = Schema.Union([
   Schema.Struct({
     path: Schema.String,
@@ -96,6 +100,18 @@ export const Attachment = Schema.Union([
     url: Schema.String,
     mediaType: Schema.optional(Schema.String),
     name: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    data: Schema.String,
+    mediaType: Schema.String,
+    name: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    id: Schema.String,
+    mediaType: Schema.optional(Schema.String),
+    name: Schema.optional(Schema.String),
+    /** In bytes. */
+    size: Schema.optional(Schema.Number),
   }),
 ]);
 export type Attachment = typeof Attachment.Type;
@@ -172,11 +188,17 @@ export const TurnInput = Schema.Union([
 ]);
 export type TurnInput = typeof TurnInput.Type;
 
-/** What a request asks: an approval (what harnesses raise today), or a question for the user. */
+/**
+ * What a request asks: an approval (its payload a `PermissionRequest`, its answer a `Decision`),
+ * or a question for the user (a `QuestionRequest`, and a `QuestionAnswer`).
+ */
 export const RequestKind = Schema.Literals(["approval", "question"]);
 export type RequestKind = typeof RequestKind.Type;
 
-/** What a run used, summed over its turns: tokens and cost, as far as its harnesses report. */
+/**
+ * What a run used, summed over its turns: tokens and cost, as far as its harnesses report. The
+ * context window's are not summed: they are the last turn's.
+ */
 export const UsageTotals = Schema.Struct({
   inputTokens: Schema.optional(Schema.Number),
   outputTokens: Schema.optional(Schema.Number),
@@ -184,6 +206,9 @@ export const UsageTotals = Schema.Struct({
   cachedWriteTokens: Schema.optional(Schema.Number),
   reasoningTokens: Schema.optional(Schema.Number),
   totalTokens: Schema.optional(Schema.Number),
+  /** The tokens in the context window after its last turn, and the window's size. */
+  contextUsed: Schema.optional(Schema.Number),
+  contextSize: Schema.optional(Schema.Number),
   cost: Schema.optional(Schema.Struct({ amount: Schema.Number, currency: Schema.String })),
 });
 export type UsageTotals = typeof UsageTotals.Type;
@@ -307,6 +332,59 @@ export const ThreadDeleted = Schema.Struct({
   by: Schema.optional(Actor),
 });
 
+/**
+ * The thread began as a copy of another (`from`), as it was after its run `run`: on the new
+ * thread's stream, after its `thread.created`.
+ */
+export const ThreadForked = Schema.Struct({
+  type: Schema.Literal("thread.forked"),
+  from: Schema.String,
+  /** The last run of `from` the copy has. Left out, it has none. */
+  run: Schema.optional(Schema.String),
+  /** The harness's own copy of the session, for the first run to go on in, and whose it is. */
+  session: Schema.optional(Schema.Struct({ model: Schema.String, id: Schema.String })),
+  by: Schema.optional(Actor),
+});
+
+/**
+ * The files of the thread's workspace were kept as they were, to go back to. On the thread's
+ * stream, as it may come after its run has ended.
+ */
+export const CheckpointCaptured = Schema.Struct({
+  type: Schema.Literal("checkpoint.captured"),
+  checkpoint: Schema.String,
+  /** The run it was taken for, and that run's turn, from 0. */
+  run: Schema.optional(Schema.String),
+  turn: Schema.optional(Schema.Int),
+  /** Whether it has the files from before that turn, or run, or from after it. */
+  when: Schema.optional(Schema.Literals(["before", "after"])),
+  /** The commit that holds the files, where git does. */
+  commit: Schema.optional(Schema.String),
+  /**
+   * Where it was taken, as the run had it then: its worktree's id (none for a directory of the
+   * host's), the directory, and the repository that holds its ref (git's common directory). A
+   * rollback, a diff and a removal go there, not to wherever the thread works now.
+   */
+  workspace: Schema.optional(Schema.String),
+  path: Schema.optional(Schema.String),
+  repository: Schema.optional(Schema.String),
+});
+
+/**
+ * The thread went back to where it was after its run `run`: the runs after it (`runs`) are no
+ * longer part of the conversation, though their events stay.
+ */
+export const ThreadRolledBack = Schema.Struct({
+  type: Schema.Literal("thread.rolled_back"),
+  /** The last run it still has. Left out, it has none. */
+  run: Schema.optional(Schema.String),
+  /** The runs taken back, oldest first. */
+  runs: Schema.Array(Schema.String),
+  /** The checkpoint its files were put back to. Left out, they were not touched. */
+  checkpoint: Schema.optional(Schema.String),
+  by: Schema.optional(Actor),
+});
+
 // --- run events --------------------------------------------------------------------------------
 
 /** The limits of a tree of runs, as a child inherits them from the run that started it. */
@@ -401,10 +479,31 @@ export const RunStarted = Schema.Struct({
   notify: Schema.optional(Schema.Boolean),
   /** Instructions the dispatch gave: the agent's own, then these. */
   instructions: Schema.optional(Schema.String),
+  /** What those instructions do to the harness's own system prompt. Default: `append`. */
+  instructionsMode: Schema.optional(Schema.Literals(["append", "replace"])),
+  /** What the host knew of the moment, for the agent to read beside its instructions. */
+  context: Schema.optional(Schema.String),
+  /** The mode the dispatch asked for, as the harness names its modes. */
+  mode: Schema.optional(Schema.String),
+  /** The model's settings the dispatch gave, by their `id`, beside the effort `models` has. */
+  modelOptions: Schema.optional(Schema.Record(Schema.String, Models.OptionValue)),
+  /**
+   * The MCP servers the dispatch gave, over its agent's. They are kept, and read back by every
+   * feed, as they are, `env` and `headers` too: one with a secret belongs on the agent, whose
+   * servers are not recorded.
+   */
+  mcpServers: Schema.optional(Schema.Array(Harness.McpServerConfig)),
+  /** Whether its workspace's files are kept before it and after it, when the dispatch said. */
+  checkpoints: Schema.optional(Schema.Boolean),
   /** The access the dispatch asked for, over its agent's. */
   access: Schema.optional(RunAccess),
   /** For a run another run caused: the most it may do, whatever its agent says now. */
   ceiling: Schema.optional(Ceiling),
+  /**
+   * Its `cwd` stays inside its workspace with symbolic links resolved: set for a caller that may
+   * not raise access (HTTP without `raiseAccess`). One that leads out fails the run.
+   */
+  restrictCwd: Schema.optional(Schema.Boolean),
   /**
    * The names of tools the dispatch gave, which live in the process that dispatched it: a run
    * another process takes up fails without them.
@@ -546,6 +645,15 @@ export const RequestCancelled = Schema.Struct({
   reason: Schema.optional(Schema.String),
 });
 
+/** Someone asked the turn in progress to end where it was. Its run is not cancelled by it. */
+export const TurnInterrupted = Schema.Struct({
+  type: Schema.Literal("turn.interrupted"),
+  /** The harness's id of the turn. */
+  turn: Schema.String,
+  by: Schema.optional(Actor),
+  reason: Schema.optional(Schema.String),
+});
+
 // --- Nest's events that fold into nothing ------------------------------------------------------
 
 /** A turn began, with its index in the run (from 0) and what it was given. */
@@ -587,7 +695,15 @@ export const ContextHandoff = Schema.Struct({
 export const AttemptFailed = Schema.Struct({
   type: Schema.Literal("attempt.failed"),
   model: Schema.String,
-  error: Schema.Struct({ kind: Schema.String, reason: Schema.String, message: Schema.String }),
+  error: Schema.Struct({
+    kind: Schema.String,
+    reason: Schema.String,
+    message: Schema.String,
+    /** The code the harness's process ended with, where it ended with one. */
+    exitCode: Schema.optional(Schema.Int),
+    /** The end of what it said of its failure, cleaned and bounded (`Harness.failureDetail`). */
+    detail: Schema.optional(Schema.String),
+  }),
 });
 
 /**
@@ -694,9 +810,33 @@ export const RunCancelRequested = Schema.Struct({
   supersededBy: Schema.optional(Schema.String),
 });
 
+/** Someone asked the worker to end the run's turn where it is; `turn.interrupted` says it was. */
+export const RunInterruptRequested = Schema.Struct({
+  type: Schema.Literal("run.interrupt_requested"),
+  by: Schema.optional(Actor),
+  reason: Schema.optional(Schema.String),
+});
+
 /**
- * An event no store keeps: a piece of a message or of reasoning as it comes, from the worker
- * that runs the run, to a feed of that process.
+ * A thread's context was compacted between its runs (on the thread's stream) or in one (on the
+ * run's, as its harness says it). `request` is the one of another process it answers.
+ */
+export const CompactionCompleted = Schema.Struct({
+  ...Harness.CompactionCompleted.fields,
+  request: Schema.optional(Schema.String),
+});
+
+/** A compaction another process asked for did not come about: on the thread's stream. */
+export const CompactionFailed = Schema.Struct({
+  type: Schema.Literal("compaction.failed"),
+  request: Schema.String,
+  /** The error, encoded with its own schema, without its cause. */
+  error: Schema.Unknown,
+});
+
+/**
+ * An event no store keeps: a piece of a message, of reasoning or of what a tool call prints, as
+ * it comes, from the worker that runs the run, to a feed of that process.
  */
 export const Live = Schema.Struct({
   live: Schema.Literal(true),
@@ -732,6 +872,11 @@ export const Event = Schema.Union([
   ThreadArchived,
   ThreadUnarchived,
   ThreadDeleted,
+  ThreadForked,
+  ThreadRolledBack,
+  CheckpointCaptured,
+  CompactionCompleted,
+  CompactionFailed,
   SteerRequested,
   SteerDelivering,
   SteerSettled,
@@ -749,6 +894,7 @@ export const Event = Schema.Union([
   RequestOpened,
   RequestResolved,
   RequestCancelled,
+  TurnInterrupted,
 ]);
 export type Event = typeof Event.Type;
 
@@ -759,6 +905,9 @@ export const THREAD_EVENTS: ReadonlySet<string> = new Set([
   "thread.archived",
   "thread.unarchived",
   "thread.deleted",
+  "thread.forked",
+  "thread.rolled_back",
+  "checkpoint.captured",
   "steer.requested",
   "steer.delivering",
   "steer.settled",

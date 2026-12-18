@@ -3,6 +3,9 @@
 // written to the store as they come, the result taken and checked, and a pause when every model
 // is cooling after a usage limit. What it returns is the answer, or the time to resume at; the
 // worker settles the run.
+import { realpathSync } from "node:fs";
+import * as NodePath from "node:path";
+
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -19,9 +22,18 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Access from "./Access.ts";
 import * as Agent from "./Agent.ts";
 import * as Agents from "./Agents.ts";
+import type * as Attachments from "./Attachments.ts";
+import * as Checkpoints from "./Checkpoints.ts";
+import * as Commands from "./Commands.ts";
 import * as Delegation from "./Delegation.ts";
 import { withCauses } from "./errorText.ts";
-import { InvalidDispatch, NoResult, ThreadError, UnknownAgent } from "./Errors.ts";
+import {
+  InvalidDispatch,
+  NoResult,
+  ThreadError,
+  UnknownAgent,
+  UnsupportedCapability,
+} from "./Errors.ts";
 import type { RunError } from "./Errors.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
@@ -30,7 +42,7 @@ import * as Handoff from "./Handoff.ts";
 import * as History from "./History.ts";
 import * as Models from "./Models.ts";
 import { accessOf, accessPolicy, holdingOf, isOurs } from "./Policy.ts";
-import type { ArmedWait, Runtime } from "./Runtime.ts";
+import type { ArmedWait, Interrupt, Runtime } from "./Runtime.ts";
 import * as Schemas from "./Schemas.ts";
 import * as Skills from "./Skills.ts";
 import type * as Steers from "./Steers.ts";
@@ -72,6 +84,71 @@ const inWords = (millis: number): string => {
 export const timeLimitLine = (startedAt: number, limitMillis: number): string =>
   `You have ${inWords(limitMillis)} for this message: it started at ${new Date(startedAt).toISOString()}, and the turn is stopped at ${new Date(startedAt + limitMillis).toISOString()}.`;
 
+/** What the host knows of the moment, as the message it was given with starts with it. */
+const contextBlock = (context: string): string =>
+  [
+    "<context>",
+    "What the application knows of the moment: facts to use, not a request.",
+    "",
+    context.replaceAll("</context>", "</ context>"),
+    "</context>",
+  ].join("\n");
+
+/**
+ * How long the whole handshake of an interrupt may take, the harness's answer to the ask
+ * included, before the turn is stopped.
+ */
+const INTERRUPT_GRACE = Duration.seconds(20);
+
+/** How long the end of a stopped turn's message may take to be written. */
+const FLUSH_TIMEOUT = Duration.seconds(5);
+
+/**
+ * The largest input of a permission request a caller is asked about, as JSON: one larger cannot
+ * be inspected, and is refused rather than shown cut.
+ */
+export const MAX_APPROVAL_INPUT = 256 * 1024;
+
+/** A path with its symbolic links resolved, as far as it exists: one not there yet, by its parent. */
+const realOf = (file: string): string => {
+  try {
+    return realpathSync.native(file);
+  } catch {
+    const parent = NodePath.dirname(file);
+    return parent === file ? file : NodePath.join(realOf(parent), NodePath.basename(file));
+  }
+};
+
+/**
+ * The repository that holds a directory's checkpoint refs: its main working tree, or the bare
+ * repository its worktree was made from. Its worktree may be gone when its checkpoints go.
+ */
+const repositoryOf = (dir: string) =>
+  Workspace.runGit(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).pipe(
+    Effect.map(({ stdout }) => {
+      const common = stdout.trim();
+      return common === ""
+        ? undefined
+        : NodePath.basename(common) === ".git"
+          ? NodePath.dirname(common)
+          : common;
+    }),
+    Effect.orElseSucceed(() => undefined),
+  );
+
+/** Whether `file` is `dir` or inside it. */
+const isInside = (file: string, dir: string): boolean => {
+  const relative = NodePath.relative(dir, file);
+  return relative === "" || (!relative.startsWith("..") && !NodePath.isAbsolute(relative));
+};
+
+/** A message that is a harness's command (`/compact`): nothing may come before it. */
+const isSlashCommand = (input: Events.TurnInput): boolean =>
+  input.kind === "message" && input.text.startsWith("/");
+
+/** How long a session may take to copy itself. */
+const FORK_TIMEOUT = Duration.minutes(1);
+
 /** Before the message of a run picked up after its worker died in the middle of its turn. */
 const RESUMED_NOTE =
   "Your answer to the message below was cut off: the process running you stopped. Answer it again from the start; anything you did before may already show in the workspace.";
@@ -82,8 +159,13 @@ const unfinishedNote = (model: string, reason: string) =>
 
 const isHarnessError = Schema.is(Harness.HarnessError);
 const decodeDecision = Schema.decodeUnknownOption(Harness.Decision);
+const decodeQuestionAnswer = Schema.decodeUnknownOption(Harness.QuestionAnswer);
+const decodeContent = Schema.decodeUnknownOption(Schema.Array(Harness.ContentBlock));
+const decodeDiffs = Schema.decodeUnknownOption(Schema.Array(Harness.ToolDiff));
+const decodePermission = Schema.decodeUnknownOption(Harness.PermissionRequested);
 const decodeResolved = Schema.decodeUnknownOption(Events.RequestResolved);
 const decodePaused = Schema.decodeUnknownOption(Events.RunPaused);
+const decodeStarted = Schema.decodeUnknownOption(Events.RunStarted);
 const encodeHandoff = Schema.encodeSync(Events.ContextHandoff);
 const encodeTurnStarted = Schema.encodeSync(Events.TurnStarted);
 
@@ -122,6 +204,7 @@ interface LiveTurn {
   wait: ArmedWait | undefined;
   readonly fence: Fence;
   readonly permit: Harness.SessionOptions["permit"];
+  readonly ask: NonNullable<Harness.SessionOptions["ask"]>;
   readonly report: (problem: string, details: string | undefined) => Effect.Effect<void>;
   /** Stores one of the run's events, fenced on its lease. */
   readonly record: (event: Events.Fields) => Effect.Effect<void>;
@@ -195,8 +278,16 @@ interface LiveSession {
   readonly native: boolean;
   /** Nest's own tools in it, which are always allowed. */
   readonly tools: ReadonlyArray<string>;
-  /** Its toolkits' tools and the dispatch's toolkit options, as a key: another run reuses it only with the same. */
+  /** Its tools as its agent was told of them, which is once: by name, with what each takes. */
+  readonly toolShape: string;
+  /** What serves its tools: another run's, of the same shape, take their place. */
+  readonly toolSet: ToolHost.DynamicToolSet;
+  /** What else it was opened with, as a key: another run reuses it only with the same. */
   readonly kits: string;
+  /** The mode it was asked to work in. */
+  mode: string | undefined;
+  /** When a run last let go of it. */
+  lastUsedAt: number;
   /** Whether no message has been sent in it yet. */
   fresh: boolean;
   turn: LiveTurn | undefined;
@@ -210,6 +301,18 @@ const sameAccess = (a: Harness.Access, b: Harness.Access) =>
   a.network === b.network &&
   a.shell === b.shell;
 
+const reject = (reason: string): Harness.Decision => ({ outcome: "reject", reason });
+/** What a question nobody answers comes to. */
+const UNANSWERED: Harness.QuestionAnswer = { answers: {}, cancelled: true };
+
+/** The harness returns the result of this agent itself. */
+const isNative = (agent: Agents.Named, harness: Harness.Harness) =>
+  harness.capabilities.structuredOutput && agent.result !== undefined;
+
+/** A tool set as an agent knows it: the tools' names, with what each takes. */
+const shapeOf = ({ list }: Harness.ToolSet) =>
+  JSON.stringify(list.map(({ name, inputSchema }) => [name, inputSchema]));
+
 const sum = (a: number | undefined, b: number | undefined) =>
   a === undefined ? b : b === undefined ? a : a + b;
 
@@ -222,7 +325,10 @@ const USAGE_KEYS = [
   "totalTokens",
 ] as const;
 
-/** A run's usage: its turns' last `usage` events, summed. */
+/**
+ * A run's usage: its turns' last `usage` events, summed, but for the context window, which is as
+ * its last turn left it.
+ */
 export const usageOf = (events: ReadonlyArray<Events.Stored>): Events.UsageTotals | undefined => {
   let totals: { -readonly [K in keyof Events.UsageTotals]: Events.UsageTotals[K] } | undefined;
   for (const { event } of events) {
@@ -250,27 +356,48 @@ export const usageOf = (events: ReadonlyArray<Events.Stored>): Events.UsageTotal
     if (total !== undefined) {
       next.cost = total;
     }
+    const contextUsed = usage.value.contextUsed ?? totals?.contextUsed;
+    const contextSize = usage.value.contextSize ?? totals?.contextSize;
+    if (contextUsed !== undefined) {
+      next.contextUsed = contextUsed;
+    }
+    if (contextSize !== undefined) {
+      next.contextSize = contextSize;
+    }
     totals = next;
   }
   return totals;
 };
 
-/** The events of a turn the store does not keep: they only show text as it comes. */
-const LIVE_ONLY = new Set([
-  "message.started",
-  "message.delta",
-  "reasoning.started",
-  "reasoning.delta",
-]);
+/** What a tool call's events say it touches, changes and shows, as far as each is there. */
+interface ToolDetails {
+  readonly locations?: unknown;
+  readonly content?: ReadonlyArray<Harness.ContentBlock>;
+  readonly diffs?: ReadonlyArray<Harness.ToolDiff>;
+}
+
+/** An event's details, bounded: what cannot be read is left out. */
+const detailsOf = (event: Events.Fields): ToolDetails => {
+  const content = Option.getOrUndefined(decodeContent(event["content"]));
+  const diffs = Option.getOrUndefined(decodeDiffs(event["diffs"]));
+  return {
+    ...(event["locations"] === undefined ? {} : { locations: event["locations"] }),
+    ...(content === undefined ? {} : { content: Harness.boundedContent(content) }),
+    ...(diffs === undefined ? {} : { diffs: Harness.boundedDiffs(diffs) }),
+  };
+};
 
 /**
  * What a run's events go through: the store, one event a transaction, by its rules (deltas only
- * live, a tool's updates folded into its `tool.completed`, a turn's last usage, inputs and outputs
- * bounded), and the live bus.
+ * live, a tool's updates folded into its `tool.completed`, a turn's last usage, inputs, outputs
+ * and contents bounded), and the live bus.
  */
 const recorder = (rt: Omit<Runtime, "local">, run: Store.Run, fence: Fence) => {
   let usage: typeof Harness.Usage.Type | undefined;
-  const tools = new Map<string, { tool?: string; input?: unknown; updated: boolean }>();
+  const tools = new Map<
+    string,
+    { tool?: string; input?: unknown; updated: boolean; details: ToolDetails }
+  >();
   // The run's last stored event, which a live one comes after.
   let after = run.gseq;
   // Fenced on the run's lease, and tried again while the store fails: an event is not dropped.
@@ -307,6 +434,7 @@ const recorder = (rt: Omit<Runtime, "local">, run: Store.Run, fence: Fence) => {
       case "message.delta":
       case "reasoning.started":
       case "reasoning.delta":
+      case "tool.output.delta":
         return publish(event);
       case "usage": {
         const decoded = Schema.decodeUnknownOption(Harness.Usage)(event);
@@ -323,17 +451,25 @@ const recorder = (rt: Omit<Runtime, "local">, run: Store.Run, fence: Fence) => {
           ...(typeof tool === "string" ? { tool } : {}),
           ...(input === undefined ? {} : { input }),
           updated: false,
+          details: {},
         });
-        const { input: _input, ...rest } = event;
-        return write([{ ...rest, ...(input === undefined ? {} : { input }) }]);
+        const {
+          input: _input,
+          locations: _places,
+          content: _content,
+          diffs: _diffs,
+          ...rest
+        } = event;
+        return write([{ ...rest, ...(input === undefined ? {} : { input }), ...detailsOf(event) }]);
       }
       case "tool.updated": {
         const item = String(event["item"]);
-        const known = tools.get(item) ?? { updated: false };
+        const known = tools.get(item) ?? { updated: false, details: {} };
         if (event["input"] !== undefined) {
           known.input = Harness.bounded(event["input"]);
           known.updated = true;
         }
+        known.details = { ...known.details, ...detailsOf(event) };
         tools.set(item, known);
         return publish(event);
       }
@@ -342,7 +478,13 @@ const recorder = (rt: Omit<Runtime, "local">, run: Store.Run, fence: Fence) => {
         const known = tools.get(item);
         tools.delete(item);
         const output = Harness.bounded(event["output"]);
-        const { output: _output, ...rest } = event;
+        const {
+          output: _output,
+          locations: _places,
+          content: _content,
+          diffs: _diffs,
+          ...rest
+        } = event;
         return write([
           {
             ...rest,
@@ -351,17 +493,44 @@ const recorder = (rt: Omit<Runtime, "local">, run: Store.Run, fence: Fence) => {
               : { tool: known.tool }),
             ...(known?.updated === true && known.input !== undefined ? { input: known.input } : {}),
             ...(output === undefined ? {} : { output }),
+            ...known?.details,
+            ...detailsOf(event),
           },
         ]);
       }
+      case "permission.requested": {
+        // The policy read the whole input: what is kept of it is bounded.
+        const asked = decodePermission(event);
+        return write([
+          Option.isNone(asked)
+            ? event
+            : { type: event.type, request: boundedRequest(asked.value.request) },
+        ]);
+      }
+      case "compaction.completed": {
+        // What the turn said of its window before no longer holds.
+        const used = event["afterTokens"];
+        if (usage !== undefined && typeof used === "number") {
+          usage = { ...usage, contextUsed: used };
+        }
+        return write([event]);
+      }
       case "turn.completed":
+      case "turn.interrupted":
       case "attempt.failed":
         return write([...takeUsage(), event]);
       default:
         return write([event]);
     }
   };
-  return { record, isLiveOnly: (type: string) => LIVE_ONLY.has(type) };
+  return { record };
+};
+
+/** A permission request as it is kept: its input bounded. */
+const boundedRequest = (request: Harness.PermissionRequest): Harness.PermissionRequest => {
+  const { input: _input, ...rest } = request;
+  const input = Harness.bounded(request.input);
+  return { ...rest, ...(input === undefined ? {} : { input }) };
 };
 
 export interface ExecuteOptions {
@@ -390,6 +559,13 @@ export interface Executor {
   readonly closeThreads: (threads: ReadonlyArray<string>) => Effect.Effect<void>;
   /** Closes the sessions open on a harness since replaced or removed that no run is using. */
   readonly closeRetired: Effect.Effect<void>;
+  /** Closes the sessions no run has used for `sessionIdleMillis`. */
+  readonly closeIdle: Effect.Effect<void>;
+  /** When the next session is closed for that (epoch milliseconds); none is `undefined`. */
+  readonly nextIdle: () => number | undefined;
+  readonly interrupt: Runtime["local"]["interrupt"];
+  readonly forkSession: Runtime["local"]["forkSession"];
+  readonly compact: Runtime["local"]["compact"];
   /** Arms a wait on a run's turn in progress here; false when there is none, or one is armed. */
   readonly armWait: Runtime["local"]["armWait"];
 }
@@ -412,9 +588,60 @@ export const make = Effect.fnUntraced(function* (
   const { store, config } = rt;
 
   const live = new Map<string, LiveSession>();
-  const waiters = new Map<string, Deferred.Deferred<Harness.Decision>>();
+  /** What each open request does with its answer, as the store's feed gives it. */
+  const waiters = new Map<string, (response: unknown) => Effect.Effect<void>>();
   /** The threads a run is being executed on: their sessions are in use, between turns too. */
   const working = new Set<string>();
+  /** The threads whose session is being compacted, copied or closed: a run waits for it. */
+  const tending = new Map<string, Deferred.Deferred<void>>();
+  /** How many sessions are being opened: they count among the open ones. */
+  let opening = 0;
+  /**
+   * What ends the turn in progress of each run here, where it is: there only while a turn is in
+   * progress. It records the request on the run first, unless it is `recorded` already.
+   */
+  const interrupts = new Map<
+    string,
+    (interrupt: Interrupt, recorded: boolean) => Effect.Effect<boolean>
+  >();
+
+  const isIdle = (thread: string) => !working.has(thread) && !tending.has(thread);
+
+  /** Does something with a thread's session while no run uses it: the next one waits for it. */
+  const tend = <A, E, R>(thread: string, effect: Effect.Effect<A, E, R>) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const done = Deferred.makeUnsafe<void>();
+        tending.set(thread, done);
+        return done;
+      }),
+      () => effect,
+      (done) =>
+        Effect.suspend(() => {
+          tending.delete(thread);
+          return Deferred.succeed(done, undefined);
+        }),
+    );
+
+  /** Has a thread for a run, once nothing else is done with its session. */
+  const using = <A, E, R>(thread: string, effect: Effect.Effect<A, E, R>) =>
+    Effect.uninterruptibleMask((restore) => {
+      const take: Effect.Effect<void> = Effect.suspend(() => {
+        const busy = tending.get(thread);
+        if (busy !== undefined) {
+          return Effect.andThen(restore(Deferred.await(busy)), take);
+        }
+        working.add(thread);
+        return Effect.void;
+      });
+      return Effect.andThen(
+        take,
+        Effect.ensuring(
+          restore(effect),
+          Effect.sync(() => working.delete(thread)),
+        ),
+      );
+    });
 
   const closeLive = (thread: string) =>
     Effect.suspend(() => {
@@ -426,25 +653,54 @@ export const make = Effect.fnUntraced(function* (
       return Scope.close(current.scope, Exit.void);
     });
 
-  /** Asks a caller: a request in the store, answered from any process. */
-  const ask = (
+  /** Closes threads' sessions, those still idle: a thread's next run waits for its own to go. */
+  const closeAll = (threads: ReadonlyArray<string>) =>
+    Effect.forEach(
+      threads,
+      (thread) =>
+        Effect.suspend(() => (isIdle(thread) ? tend(thread, closeLive(thread)) : Effect.void)),
+      { discard: true, concurrency: "unbounded" },
+    );
+
+  /**
+   * Closes idle sessions, the least lately used first, until `room` more fit under
+   * `maxLiveSessions`, as far as idle ones can go.
+   */
+  const trimTo = (room: number) =>
+    Effect.suspend(() => {
+      const over = live.size + opening + room - config.maxLiveSessions;
+      if (over <= 0) {
+        return Effect.void;
+      }
+      const idle = [...live]
+        .filter(([thread]) => isIdle(thread))
+        .toSorted(([, a], [, b]) => a.lastUsedAt - b.lastUsedAt)
+        .slice(0, over);
+      return closeAll(idle.map(([thread]) => thread));
+    });
+
+  /** Makes room for one session more. */
+  const makeRoom = trimTo(1);
+
+  /**
+   * Asks a caller: a request in the store, answered from any process, and its answer as `read`
+   * takes it, or `failed` when the request could not be stored.
+   */
+  const askCaller = <A>(
     run: Store.Run,
-    request: Harness.PermissionRequest,
     fence: Fence,
-  ): Effect.Effect<Harness.Decision> =>
+    request: { readonly kind: Events.RequestKind; readonly payload: unknown },
+    read: (response: unknown) => A,
+    failed: (why: string) => A,
+  ): Effect.Effect<A> =>
     Effect.suspend(() => {
       const id = Events.makeId("req");
-      const decided = Deferred.makeUnsafe<Harness.Decision>();
-      waiters.set(id, decided);
+      const decided = Deferred.makeUnsafe<A>();
+      waiters.set(id, (response) => Effect.asVoid(Deferred.succeed(decided, read(response))));
       const opened = fence((tx) =>
         Store.keyNotTaken(
           tx.append(Events.runStream(run.id), [
-            Events.encode({
-              type: "request.opened",
-              request: id,
-              kind: "approval",
-              payload: request,
-            }),
+            Events.encode({ type: "request.opened", request: id, ...request }),
           ]),
         ),
       );
@@ -463,15 +719,42 @@ export const make = Effect.fnUntraced(function* (
       return opened.pipe(
         Effect.andThen(Deferred.await(decided)),
         Effect.catch((error) =>
-          Effect.succeed<Harness.Decision>({
-            outcome: "reject",
-            reason: `The request could not be stored: ${error.message}`,
-          }),
+          Effect.succeed(failed(`The request could not be stored: ${error.message}`)),
         ),
         Effect.onInterrupt(() => cancelled),
         Effect.ensuring(Effect.sync(() => waiters.delete(id))),
       );
     });
+
+  const approve = (run: Store.Run, request: Harness.PermissionRequest, fence: Fence) => {
+    // The caller decides on what the tool would be given, all of it: an input too large to read
+    // is refused, never shown cut (the `permission.requested` event keeps a bounded copy).
+    const size = (JSON.stringify(request.input) ?? "").length;
+    if (size > MAX_APPROVAL_INPUT) {
+      return Effect.succeed(
+        reject(
+          `The request's input is ${size} characters long, more than ${MAX_APPROVAL_INPUT} that can be shown for approval.`,
+        ),
+      );
+    }
+    return askCaller<Harness.Decision>(
+      run,
+      fence,
+      { kind: "approval", payload: request },
+      (response) =>
+        Option.getOrElse(decodeDecision(response), () => reject("The answer was not a decision.")),
+      reject,
+    );
+  };
+
+  const question = (run: Store.Run, request: Harness.QuestionRequest, fence: Fence) =>
+    askCaller<Harness.QuestionAnswer>(
+      run,
+      fence,
+      { kind: "question", payload: request },
+      (response) => Option.getOrElse(decodeQuestionAnswer(response), () => UNANSWERED),
+      () => UNANSWERED,
+    );
 
   const resolved = (stored: Events.Stored) =>
     Effect.suspend(() => {
@@ -479,16 +762,55 @@ export const make = Effect.fnUntraced(function* (
       if (Option.isNone(event)) {
         return Effect.void;
       }
-      const waiting = waiters.get(event.value.request);
-      if (waiting === undefined) {
-        return Effect.void;
-      }
-      const decision = Option.getOrElse(
-        decodeDecision(event.value.response),
-        (): Harness.Decision => ({ outcome: "reject", reason: "The answer was not a decision." }),
-      );
-      return Deferred.succeed(waiting, decision).pipe(Effect.asVoid);
+      return waiters.get(event.value.request)?.(event.value.response) ?? Effect.void;
     });
+
+  /**
+   * The bytes of the attachments Nest keeps, for a session that takes attachments: whatever names
+   * one by its id has what it is of instead. Each is read once, however often the message names
+   * it, and the message holds no more than `Commands.MAX_ATTACHMENTS` of them, nor more than
+   * `Commands.MAX_ATTACHMENT_BYTES` in all, every reference counted.
+   */
+  const withBytes = Effect.fnUntraced(function* (
+    attachments: ReadonlyArray<Harness.Attachment>,
+  ): Effect.fn.Return<ReadonlyArray<Harness.Attachment>, string> {
+    const tooMany = Commands.attachmentsProblem(attachments.length, 0);
+    if (tooMany !== undefined) {
+      return yield* Effect.fail(tooMany);
+    }
+    const read = new Map<string, Attachments.AttachmentBase64>();
+    const given: Array<Harness.Attachment> = [];
+    let bytes = 0;
+    for (const attachment of attachments) {
+      let one = attachment;
+      if ("id" in attachment) {
+        const kept =
+          read.get(attachment.id) ??
+          Option.getOrUndefined(
+            yield* rt.attachments
+              .readBase64(attachment.id)
+              .pipe(Effect.mapError((error) => error.message)),
+          );
+        if (kept === undefined) {
+          return yield* Effect.fail(`attachment ${attachment.id} is no longer there.`);
+        }
+        read.set(attachment.id, kept);
+        const name = attachment.name ?? kept.meta.name;
+        one = {
+          data: kept.data,
+          mediaType: attachment.mediaType ?? kept.meta.mediaType,
+          ...(name === undefined ? {} : { name }),
+        };
+      }
+      bytes += Commands.attachmentBytes(one);
+      given.push(one);
+      const tooLarge = Commands.attachmentsProblem(given.length, bytes);
+      if (tooLarge !== undefined) {
+        return yield* Effect.fail(tooLarge);
+      }
+    }
+    return given;
+  });
 
   /** The thread's workspace for the run: chosen, made or found again, and recorded. */
   const workspaceFor = Effect.fnUntraced(function* (
@@ -590,42 +912,33 @@ export const make = Effect.fnUntraced(function* (
     return Workspace.onHost(spawner, path, { id, kind: "worktree", path: made.path });
   });
 
-  const sessionFor = Effect.fnUntraced(function* (
-    agent: Agents.Named,
-    run: Store.Run,
-    data: unknown,
-    model: Usable,
-    cwd: string,
-    workspace: Workspace.Workspace,
-    /** The harness's session on the thread to go on in, here or by its id. */
-    resume: string | undefined,
-    access: Harness.Access,
-    kits: {
+  /** What a run's session is opened with, but for the model. */
+  interface Setup {
+    readonly agent: Agents.Named;
+    readonly run: Store.Run;
+    readonly data: unknown;
+    readonly cwd: string;
+    readonly workspace: Workspace.Workspace;
+    readonly access: Harness.Access;
+    readonly settings: Agents.SessionSettings;
+    readonly kits: {
       readonly set: Harness.ToolSet | undefined;
       readonly key: string;
       readonly instructions: ReadonlyArray<string>;
-    },
-  ) {
-    const existing = live.get(run.thread);
-    if (
-      existing !== undefined &&
-      existing.session.id === resume &&
-      existing.kits === kits.key &&
-      existing.model === model.ref &&
-      existing.slot === model.on.slot &&
-      existing.effort === model.effort &&
-      sameAccess(existing.access, access) &&
-      existing.enforce === agent.enforce &&
-      existing.cwd === cwd &&
-      existing.workspace === workspace.path
-    ) {
-      return existing;
-    }
-    yield* closeLive(run.thread);
+    };
+  }
 
-    const harness = model.on.harness;
+  /**
+   * A run's tools for a session: its agent's, its dispatch's and its toolkits', and the ones that
+   * answer and report for the run. `current` is the session, once it is open.
+   */
+  const toolsFor = Effect.fnUntraced(function* (
+    { agent, run, data, workspace, kits }: Setup,
+    native: boolean,
+    activity: Activity,
+    current: () => LiveSession | undefined,
+  ) {
     const result = agent.result;
-    const native = harness.capabilities.structuredOutput && result !== undefined;
     const submits = result !== undefined && !native;
     const own_ = agent.tools(data);
     const problem = Tool.problemOf(own_);
@@ -636,20 +949,21 @@ export const make = Effect.fnUntraced(function* (
         issues: problem,
       });
     }
-    let entry: LiveSession | undefined;
     const reportTool = Tool.make(Tool.REPORT_PROBLEM, {
       description: REPORT_PROBLEM_DESCRIPTION,
       input: Schema.Struct({
         problem: Schema.String.check(Schema.isMinLength(1)),
         details: Schema.optional(Schema.String),
       }),
-      run: ({ problem: reported, details }) =>
-        entry?.turn === undefined
+      run: ({ problem: reported, details }) => {
+        const turn = current()?.turn;
+        return turn === undefined
           ? Effect.succeed("No turn is running, so the problem was not recorded.")
           : Effect.as(
-              entry.turn.report(reported, details),
+              turn.report(reported, details),
               "Recorded. Go on with your task as far as you can.",
-            ),
+            );
+      },
     });
     const tools = agent.reportProblems ? [...own_, reportTool] : own_;
     const kitSet = kits.set;
@@ -662,12 +976,9 @@ export const make = Effect.fnUntraced(function* (
       });
     }
 
-    const scope = yield* Scope.fork(nestScope);
-    // The session outlives the run, and holds its harness until it closes.
-    yield* Scope.provide(model.on.keep, scope);
     // What a tool call knows: the turn it is part of, read when it is called.
     const context = Effect.sync(() => {
-      const turn = entry?.turn;
+      const turn = current()?.turn;
       const origin = (turn?.run ?? run).origin;
       return Tool.ToolContext.of({
         agent: agent.name,
@@ -710,15 +1021,16 @@ export const make = Effect.fnUntraced(function* (
             call: (name, input) =>
               name !== Tool.SUBMIT_RESULT
                 ? own.call(name, input)
-                : entry?.turn?.wait !== undefined
+                : current()?.turn?.wait !== undefined
                   ? Effect.succeed({
                       text: `Refused: you armed a wait with wait_children. End your turn now: your next turn starts with your children's outcomes, and you submit your result after them.`,
                       isError: true,
                     })
                   : result.decode(input).pipe(
                       Effect.map((value) => {
-                        if (entry?.turn !== undefined) {
-                          entry.turn.submitted = Option.some(value);
+                        const turn = current()?.turn;
+                        if (turn !== undefined) {
+                          turn.submitted = Option.some(value);
                         }
                         return { text: "Result received. You are done.", isError: false };
                       }),
@@ -732,54 +1044,172 @@ export const make = Effect.fnUntraced(function* (
           }
         : undefined;
     const untracked = submit ?? own;
-    // A call of one of Nest's tools is a wait that is not the harness's: the idle timer stops.
-    const activity: Activity = { last: 0, busy: 0 };
-    const set: Harness.ToolSet = {
-      list: untracked.list,
-      call: (name, input) => busyWhile(activity, untracked.call(name, input)),
+    return {
+      /** The agent's own, by name: what its subagents have too. */
+      own: own_.map((tool) => tool.name),
+      // A call of one of Nest's tools is a wait that is not the harness's: the idle timer stops.
+      set: {
+        list: untracked.list,
+        call: (name, input) => busyWhile(activity, untracked.call(name, input)),
+      } satisfies Harness.ToolSet,
     };
+  });
+
+  /** Puts an open session in the mode a run asks for; `false` when it cannot be. */
+  const setMode = (entry: LiveSession, mode: string | undefined) => {
+    if (entry.mode === mode) {
+      return Effect.succeed(true);
+    }
+    const { session } = entry;
+    // With no mode asked for, the harness's own is not known: a new session starts in it.
+    if (
+      mode === undefined ||
+      session.capabilities.modes !== true ||
+      session.setMode === undefined
+    ) {
+      return Effect.succeed(false);
+    }
+    return session.setMode(mode).pipe(
+      Effect.map(() => {
+        entry.mode = mode;
+        return true;
+      }),
+      Effect.catch((error) =>
+        Effect.as(
+          Effect.logWarning(`Nest: the session's mode was not changed: ${withCauses(error)}`),
+          false,
+        ),
+      ),
+    );
+  };
+
+  const sessionFor = Effect.fnUntraced(function* (
+    setup: Setup,
+    model: Usable,
+    /** The harness's session on the thread to go on in, here or by its id. */
+    resume: string | undefined,
+  ) {
+    const { agent, run, cwd, workspace, access, settings, kits } = setup;
+    const harness = model.on.harness;
+    const native = isNative(agent, harness);
+    const existing = live.get(run.thread);
+    if (
+      existing !== undefined &&
+      existing.session.isClosed?.() !== true &&
+      existing.session.id === resume &&
+      existing.kits === kits.key &&
+      existing.model === model.ref &&
+      existing.slot === model.on.slot &&
+      existing.effort === model.effort &&
+      sameAccess(existing.access, access) &&
+      existing.enforce === agent.enforce &&
+      existing.cwd === cwd &&
+      existing.workspace === workspace.path
+    ) {
+      // Its tools are this run's from now on: the dispatch's are new closures by the same names.
+      const { set } = yield* toolsFor(setup, native, existing.activity, () => existing);
+      if (existing.toolShape === shapeOf(set) && (yield* setMode(existing, settings.mode))) {
+        yield* existing.toolSet.swap(set);
+        return existing;
+      }
+    }
+    yield* closeLive(run.thread);
+
+    let entry: LiveSession | undefined;
+    const activity: Activity = { last: 0, busy: 0 };
+    const { own, set } = yield* toolsFor(setup, native, activity, () => entry);
+    const toolSet = ToolHost.dynamicToolSet(set);
     const names = set.list.map((tool) => tool.name);
-    const policy = accessPolicy(names, access, {
-      cwd,
-      roots: [cwd, workspace.path],
-      skills: agent.skills,
-    });
+    const mcpNames = setup.settings.mcpServers.map((server) => server.name);
+    const policy = accessPolicy(
+      names,
+      access,
+      {
+        cwd,
+        roots: [cwd, workspace.path],
+        skills: agent.skills,
+      },
+      mcpNames,
+    );
     const instructions = [
       agent.instructions ?? "",
       agent.skills.length === 0 || harness.capabilities.nativeSkills
         ? undefined
         : Skills.listing(agent.skills),
       ...kits.instructions,
-      submits ? RESULT_INSTRUCTIONS : undefined,
+      agent.result !== undefined && !native ? RESULT_INSTRUCTIONS : undefined,
     ]
       .filter((part) => part !== undefined)
       .join("\n\n");
 
-    const opened = yield* harness
+    yield* makeRoom;
+    const scope = yield* Scope.fork(nestScope);
+    // The session outlives the run, and holds its harness until it closes.
+    yield* Scope.provide(model.on.keep, scope);
+    const open = harness
       .open({
         cwd,
         model: model.model,
         instructions,
-        tools: set,
-        mountMcp: set.list.length > 0 ? host.mount(set) : Effect.succeed(undefined),
-        output: native && result !== undefined ? result.jsonSchema : undefined,
+        ...(settings.instructionsMode === undefined
+          ? {}
+          : { instructionsMode: settings.instructionsMode }),
+        tools: toolSet,
+        mountMcp: set.list.length > 0 ? host.mount(toolSet) : Effect.succeed(undefined),
+        ...(settings.mcpServers.length === 0 ? {} : { mcpServers: settings.mcpServers }),
+        output: native ? agent.result?.jsonSchema : undefined,
         resume,
         access,
         enforce: agent.enforce,
         // A subagent has the agent's own tools: not the ones that answer or report for the run,
         // nor its toolkits', which start runs.
-        subagents:
-          agent.subagents === true ? { tools: own_.map((tool) => tool.name) } : agent.subagents,
+        subagents: agent.subagents === true ? { tools: own } : agent.subagents,
         effort: model.effort,
+        ...(settings.mode === undefined ? {} : { mode: settings.mode }),
+        ...(settings.modelOptions === undefined ? {} : { modelOptions: settings.modelOptions }),
         skills: agent.skills,
         // The turn's choice; between turns, the agent's access.
         permit: (request) =>
           entry?.turn === undefined ? Effect.succeed(policy(request)) : entry.turn.permit(request),
+        // Only where a caller answers: with `auto` nobody may be there, and the turn would wait.
+        ...(access.permissions === "ask"
+          ? {
+              ask: (request: Harness.QuestionRequest) =>
+                entry?.turn === undefined ? Effect.succeed(UNANSWERED) : entry.turn.ask(request),
+            }
+          : {}),
       })
       .pipe(
+        // A harness that never finishes starting fails the attempt, and the next model is tried.
+        Effect.timeoutOrElse({
+          duration:
+            config.openTimeoutMillis > 0
+              ? Duration.millis(config.openTimeoutMillis)
+              : Duration.infinity,
+          orElse: () =>
+            Effect.fail(
+              new Harness.HarnessError({
+                kind: "timeout",
+                harness: harness.label,
+                reason: "no_answer",
+                operation: "session/open",
+                timeoutMillis: config.openTimeoutMillis,
+              }),
+            ),
+        }),
         Scope.provide(scope),
         Effect.onError(() => Scope.close(scope, Exit.void)),
       );
+    const opened = yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        opening += 1;
+      }),
+      () => open,
+      () =>
+        Effect.sync(() => {
+          opening -= 1;
+        }),
+    );
 
     entry = {
       model: model.ref,
@@ -793,19 +1223,166 @@ export const make = Effect.fnUntraced(function* (
       scope,
       native,
       tools: names,
+      toolShape: shapeOf(set),
+      toolSet,
       kits: kits.key,
+      mode: settings.mode,
       fresh: true,
       turn: undefined,
       activity,
+      lastUsedAt: yield* Clock.currentTimeMillis,
     };
     live.set(run.thread, entry);
     model.on.slot.opened(run.thread, opened.id);
     return entry;
   });
 
+  /**
+   * A run's toolkits, served to its agent: each call reads the scope again from the session's
+   * turn, and refuses once the run it is part of is no longer running.
+   */
+  const kitsFor = (
+    { agent, run, data, workspace, access, settings }: Omit<Setup, "cwd" | "kits">,
+    turnIndex: number,
+    /** What the worker does when a call finds the run's lease another worker's. */
+    lost: Effect.Effect<void>,
+  ): Setup["kits"] => {
+    const switched = Delegation.toolkitsOf(agent, run);
+    const toolkits = full().toolkits;
+    const mounted = [...switched].flatMap(([name, kitOptions]) => {
+      const kit = toolkits.get(name);
+      return kit === undefined ? [] : [{ kit, options: kitOptions }];
+    });
+    const scopeFor = (current: Store.Run, index: number): Toolkit.AgentCaller => ({
+      kind: "agent",
+      project: current.project,
+      agent: agent.name,
+      thread: current.thread,
+      run: current.id,
+      turn: index,
+      data,
+      workspace,
+      access,
+      rootRun: current.rootRun,
+      depth: current.depth,
+      limits: Delegation.limitsOf(current, switched.get(Delegation.ORCHESTRATION)),
+      actor: { kind: "agent", id: current.id, label: agent.name },
+    });
+    const liveScope = Effect.gen(function* () {
+      const turn = live.get(run.thread)?.turn;
+      if (turn === undefined) {
+        return yield* Effect.fail(NO_TURN);
+      }
+      const [now, lease] = yield* Effect.all([
+        store.runs.get(turn.run.id).pipe(Effect.orElseSucceed(() => Option.none<Store.Run>())),
+        store.runs.lease(turn.run.id).pipe(Effect.orElseSucceed(() => Option.none())),
+      ]);
+      if (Option.isNone(now) || now.value.state !== "running") {
+        return yield* Effect.fail(
+          `Refused: run ${turn.run.id} is ${Option.isNone(now) ? "gone" : now.value.state}; its tools are called only while it runs.`,
+        );
+      }
+      if (Option.isNone(lease) || lease.value.owner !== owner) {
+        yield* lost;
+        return yield* Effect.fail(`Refused: run ${turn.run.id} is no longer held by this worker.`);
+      }
+      return scopeFor(now.value, turn.index);
+    });
+    const firstScope = scopeFor(run, turnIndex);
+    const set =
+      mounted.length === 0
+        ? undefined
+        : Toolkit.serve({ mounted, scope: firstScope, live: liveScope, rt: full() });
+    return {
+      set,
+      // What a session is told once, as it opens. Not the context, which is each message's own,
+      // nor the mode, which an open session may be able to change.
+      key: JSON.stringify([
+        set?.list.map((each) => each.name) ?? [],
+        run.toolkits ?? {},
+        agent.instructions ?? "",
+        settings.instructionsMode ?? "append",
+        settings.modelOptions ?? {},
+        settings.mcpServers,
+      ]),
+      instructions: mounted.flatMap(({ kit, options: kitOptions }) => {
+        const text = kit.instructions(firstScope, kitOptions);
+        return text === undefined || text === "" ? [] : [text];
+      }),
+    };
+  };
+
+  /**
+   * Keeps the files of a run's workspace as they are, before or after it: noted on its thread's
+   * stream, with where it was taken. Nest's own files (the store's database, its journal, the
+   * attachments) are never in one, so a rollback never writes over them. A directory in no git
+   * repository has nothing to keep them with, and one that could not be kept stops no run.
+   */
+  const checkpoint = (
+    run: Store.Run,
+    workspace: Workspace.Workspace,
+    when: "before" | "after",
+    fence: Fence,
+  ) =>
+    Effect.gen(function* () {
+      const id = Events.makeId("cp");
+      const dir = workspace.path;
+      const root = yield* Workspace.repositoryRoot(dir);
+      const { commit } = yield* Checkpoints.capture(dir, {
+        id,
+        message: `nest: ${when} ${run.id}`,
+        excludePaths: ownedIn(root),
+      });
+      const repository = yield* repositoryOf(dir);
+      yield* fence((tx) =>
+        Store.keyNotTaken(
+          tx.append(Events.threadStream(run.thread), [
+            Events.encode({
+              type: "checkpoint.captured",
+              checkpoint: id,
+              run: run.id,
+              when,
+              commit,
+              ...(workspace.id === undefined ? {} : { workspace: workspace.id }),
+              path: dir,
+              ...(repository === undefined ? {} : { repository }),
+            }),
+          ]),
+        ),
+      );
+    }).pipe(
+      Effect.provideContext(rt.services),
+      Effect.catch((error) =>
+        (error._tag === "CheckpointError" && error.reason === "not_a_repo") ||
+        error._tag === "WorkspaceError"
+          ? Effect.logDebug(`Nest: no checkpoint ${when} ${run.id}: ${error.message}`)
+          : Effect.logWarning(`Nest: no checkpoint ${when} ${run.id}: ${withCauses(error)}`),
+      ),
+    );
+
+  /** Nest's own files that are in the repository `root`, from its root, as a capture leaves out. */
+  const ownedIn = (root: string): ReadonlyArray<string> => {
+    const real = realOf(root);
+    return config.ownedPaths.flatMap((owned) => {
+      const relative = NodePath.relative(real, realOf(owned));
+      return relative === "" || relative.startsWith("..") || NodePath.isAbsolute(relative)
+        ? []
+        : [relative.split(NodePath.sep).join("/")];
+    });
+  };
+
   const execute = Effect.fnUntraced(function* (
     run: Store.Run,
     options: ExecuteOptions,
+    {
+      stopping,
+      ending,
+    }: {
+      /** Ends the run's turn in progress, and every later one of it, where it is. */
+      readonly stopping: Deferred.Deferred<Interrupt>;
+      /** What is done once the run has its answer, or has failed. */
+      readonly ending: { after: Effect.Effect<void> };
+    },
   ): Effect.fn.Return<Outcome, RunError, Scope.Scope> {
     const fence: Fence = (f) =>
       Store.retryTransient(
@@ -849,9 +1426,26 @@ export const make = Effect.fnUntraced(function* (
     const data = yield* Agents.decodeData(agent, thread.id, thread.data);
     const workspace = yield* workspaceFor(agent, run, thread, data, options.retained, fence);
     const cwd = path.resolve(workspace.path, run.cwd ?? ".");
+    const ownEvents = yield* store.stream(Events.runStream(run.id));
+    // A caller that may not raise access keeps the agent in its workspace: a symbolic link out of
+    // it is followed before it is allowed.
+    const restricted =
+      run.restrictCwd === true ||
+      ownEvents.some(
+        ({ event }) =>
+          event.type === "run.started" &&
+          Option.exists(decodeStarted(event), (started) => started.restrictCwd === true),
+      );
+    if (restricted && !isInside(realOf(cwd), realOf(workspace.path))) {
+      return yield* new InvalidDispatch({
+        reason: "invalid_workspace",
+        agent: agent.name,
+        issues: `its cwd (${run.cwd ?? "."}) leads out of its workspace.`,
+      });
+    }
     const timeoutMillis = run.turnTimeout ?? config.turnTimeoutMillis;
     const idleMillis = run.idleTimeout ?? agent.idleTimeout ?? config.idleTimeoutMillis;
-    const ownEvents = yield* store.stream(Events.runStream(run.id));
+    const settings = Agents.sessionSettingsOf(config.session, agent, run);
     // The input of its next turn: the children it waited for, once it has, else its message. A
     // turn that went on at once with its children's outcomes makes them the input a fallback
     // model is given.
@@ -908,67 +1502,13 @@ export const make = Effect.fnUntraced(function* (
 
     const actorOf = run.origin.kind === "caller" ? run.origin.actor : undefined;
 
-    // Its toolkits, served to the agent: each call reads the scope again from the session's
-    // turn, and refuses once the run it is part of is no longer running.
-    const switched = Delegation.toolkitsOf(agent, run);
-    const toolkits = full().toolkits;
-    const mounted = [...switched].flatMap(([name, kitOptions]) => {
-      const kit = toolkits.get(name);
-      return kit === undefined ? [] : [{ kit, options: kitOptions }];
-    });
-    const scopeFor = (current: Store.Run, index: number): Toolkit.AgentCaller => ({
-      kind: "agent",
-      project: current.project,
-      agent: agent.name,
-      thread: current.thread,
-      run: current.id,
-      turn: index,
-      data,
-      workspace,
-      access,
-      rootRun: current.rootRun,
-      depth: current.depth,
-      limits: Delegation.limitsOf(current, switched.get(Delegation.ORCHESTRATION)),
-      actor: { kind: "agent", id: current.id, label: agent.name },
-    });
-    const liveScope = Effect.gen(function* () {
-      const turn = live.get(run.thread)?.turn;
-      if (turn === undefined) {
-        return yield* Effect.fail(NO_TURN);
-      }
-      const [now, lease] = yield* Effect.all([
-        store.runs.get(turn.run.id).pipe(Effect.orElseSucceed(() => Option.none<Store.Run>())),
-        store.runs.lease(turn.run.id).pipe(Effect.orElseSucceed(() => Option.none())),
-      ]);
-      if (Option.isNone(now) || now.value.state !== "running") {
-        return yield* Effect.fail(
-          `Refused: run ${turn.run.id} is ${Option.isNone(now) ? "gone" : now.value.state}; its tools are called only while it runs.`,
-        );
-      }
-      if (Option.isNone(lease) || lease.value.owner !== owner) {
-        yield* options.lost;
-        return yield* Effect.fail(`Refused: run ${turn.run.id} is no longer held by this worker.`);
-      }
-      return scopeFor(now.value, turn.index);
-    });
-    const firstScope = scopeFor(run, turnIndex);
-    const kitSet =
-      mounted.length === 0
-        ? undefined
-        : Toolkit.serve({ mounted, scope: firstScope, live: liveScope, rt: full() });
-    const kits = {
-      set: kitSet,
-      key: JSON.stringify([
-        kitSet?.list.map((each) => each.name) ?? [],
-        run.toolkits ?? {},
-        agent.instructions ?? "",
-        run.tools ?? [],
-      ]),
-      instructions: mounted.flatMap(({ kit, options: kitOptions }) => {
-        const text = kit.instructions(firstScope, kitOptions);
-        return text === undefined || text === "" ? [] : [text];
-      }),
-    };
+    const kits = kitsFor(
+      { agent, run, data, workspace, access, settings },
+      turnIndex,
+      options.lost,
+    );
+    const setup: Setup = { agent, run, data, cwd, workspace, access, settings, kits };
+    const isStopping = () => Deferred.isDoneUnsafe(stopping);
     const runCheck = (value: unknown, attempt: number, final: boolean) =>
       Effect.suspend(() =>
         agent.check === undefined
@@ -1020,22 +1560,18 @@ export const make = Effect.fnUntraced(function* (
         const last = yield* Handoff.heldBy(thread, model);
         const held =
           last !== undefined && model.on.slot.owns(run.thread, last.session) ? last : undefined;
-        const entry = yield* sessionFor(
-          agent,
-          run,
-          data,
-          model,
-          cwd,
-          workspace,
-          held?.session,
+        const entry = yield* sessionFor(setup, model, held?.session);
+        const mcpNames = setup.settings.mcpServers.map((server) => server.name);
+        const policy = accessPolicy(
+          entry.tools,
           access,
-          kits,
+          {
+            cwd,
+            roots: [cwd, workspace.path],
+            skills: agent.skills,
+          },
+          mcpNames,
         );
-        const policy = accessPolicy(entry.tools, access, {
-          cwd,
-          roots: [cwd, workspace.path],
-          skills: agent.skills,
-        });
         const turn: LiveTurn = {
           run,
           id: undefined,
@@ -1043,10 +1579,13 @@ export const make = Effect.fnUntraced(function* (
           submitted: Option.none(),
           wait: undefined,
           fence,
+          // Under `ask`, only Nest's own tools go without asking: another MCP server's are the
+          // caller's to allow, as any tool of the harness's.
           permit: (request) =>
             run.permissions === "auto" || isOurs(entry.tools, request)
               ? Effect.succeed(policy(request))
-              : busyWhile(entry.activity, ask(run, request, fence)),
+              : busyWhile(entry.activity, approve(run, request, fence)),
+          ask: (request) => busyWhile(entry.activity, question(run, request, fence)),
           record: events.record,
           report: (problem, details) =>
             events.record(
@@ -1105,20 +1644,65 @@ export const make = Effect.fnUntraced(function* (
             notice: `${model.ref} has no subagents Nest can allow: the agent runs without them.`,
           });
         }
+        const does = entry.session.capabilities;
+        if (settings.mcpServers.length > 0 && does.externalMcp !== true) {
+          yield* events.record({
+            type: "session.updated",
+            notice: `${model.ref} cannot connect to other MCP servers: the agent runs without ${settings.mcpServers.map(({ name }) => name).join(", ")}.`,
+          });
+        }
+        if (settings.mode !== undefined && does.modes !== true) {
+          yield* events.record({
+            type: "session.updated",
+            notice: `${model.ref} has no modes: the agent does not run in "${settings.mode}".`,
+          });
+        }
 
         // The reset time of a usage limit, where the harness showed it in the turn's usage.
         let resetsAt: number | undefined;
         let input: Events.TurnInput = firstInput;
         const activity = entry.activity;
+        // The turn in progress, by its harness's id, and the last message said in it: what an
+        // interrupt leaves of it.
+        let current: string | undefined;
+        let saying:
+          | { readonly item: string; readonly text: string; readonly open: boolean }
+          | undefined;
+        // Where each delta's text starts in its item's: numbered here, whatever the harness says.
+        const offsets = new Map<string, number>();
+        const numbered = (event: Harness.SessionEvent): Harness.SessionEvent => {
+          if (
+            event.type !== "message.delta" &&
+            event.type !== "reasoning.delta" &&
+            event.type !== "tool.output.delta"
+          ) {
+            return event;
+          }
+          const key = `${event.type}:${event.item}`;
+          const offset = offsets.get(key) ?? 0;
+          offsets.set(key, offset + event.text.length);
+          return { ...event, offset };
+        };
         // Every event the harness sends is a word from it: the idle timer starts again.
-        const observe = (event: Harness.SessionEvent) =>
+        const observe = (given: Harness.SessionEvent) =>
           Effect.flatMap(Clock.currentTimeMillis, (now) => {
+            const event = numbered(given);
             activity.last = now;
             if (event.type === "usage" && event.limit?.resetsAt !== undefined) {
               resetsAt = event.limit.resetsAt;
             }
+            if (
+              (event.type === "message.delta" || event.type === "message.completed") &&
+              event.agent === undefined
+            ) {
+              const before =
+                event.type === "message.delta" && saying?.item === event.item ? saying.text : "";
+              const open = event.type === "message.delta";
+              saying = { item: event.item, text: `${before}${event.text}`, open };
+            }
             if (event.type === "turn.started") {
               turn.id = event.turn;
+              current = event.turn;
               turn.index = turnIndex;
               const index = turnIndex;
               turnIndex += 1;
@@ -1126,17 +1710,134 @@ export const make = Effect.fnUntraced(function* (
             }
             return events.record(event);
           });
+        // Once the run is interrupted: the harness ends the turn by itself, where it can, or the
+        // turn is stopped, which cancels it on the harness. What it said is its reply.
+        // The whole handshake is bounded: a harness slow to take the ask holds the turn up no
+        // longer than one that took it and goes on.
+        const interrupted = Effect.gen(function* () {
+          yield* Deferred.await(stopping);
+          const ask = entry.session.interrupt;
+          if (ask !== undefined) {
+            yield* Effect.result(ask()).pipe(
+              Effect.flatMap((asked) => (asked._tag === "Success" ? Effect.never : Effect.void)),
+              Effect.timeoutOption(INTERRUPT_GRACE),
+            );
+          }
+          return { text: saying?.text ?? "" } satisfies Harness.Reply;
+        });
+        const noteInterrupt = Effect.gen(function* () {
+          const { by, reason } = yield* Deferred.await(stopping);
+          if (saying?.open === true) {
+            // Its harness did not complete it: what was said is kept, for who reads the thread
+            // and as what its session heard.
+            const { item, text } = saying;
+            saying = { item, text, open: false };
+            yield* events.record({ type: "message.completed", item, text });
+          }
+          const why = {
+            ...(by === undefined ? {} : { by }),
+            ...(reason === undefined ? {} : { reason }),
+          };
+          // Before the harness began its turn, `run.interrupt_requested` says it all.
+          if (current !== undefined) {
+            yield* events.record(
+              Events.encode({ type: "turn.interrupted", turn: current, ...why }),
+            );
+          }
+        });
+        // A stopped turn (a cancel, the run's lease lost) keeps what its message said so far, for
+        // who reads the thread again: written as the message's end, briefly.
+        const flushSaying = Effect.suspend(() => {
+          if (saying?.open !== true) {
+            return Effect.void;
+          }
+          const { item, text } = saying;
+          saying = { item, text, open: false };
+          return events
+            .record({ type: "message.completed", item, text })
+            .pipe(Effect.timeout(FLUSH_TIMEOUT), Effect.exit, Effect.asVoid);
+        });
+        // Takes an interrupt while a turn is in progress, recorded on the run in its own fenced
+        // transaction before the turn is told.
+        const takeInterrupt = (interrupt: Interrupt, recorded: boolean) =>
+          Effect.gen(function* () {
+            if (Deferred.isDoneUnsafe(stopping)) {
+              return true;
+            }
+            if (!recorded) {
+              const written = yield* Effect.exit(
+                fence((tx) =>
+                  Store.keyNotTaken(
+                    tx.append(Events.runStream(run.id), [
+                      {
+                        type: "run.interrupt_requested",
+                        ...(interrupt.by === undefined ? {} : { by: interrupt.by }),
+                        ...(interrupt.reason === undefined ? {} : { reason: interrupt.reason }),
+                      },
+                    ]),
+                  ),
+                ),
+              );
+              if (written._tag === "Failure") {
+                return false;
+              }
+            }
+            return yield* Deferred.succeed(stopping, interrupt);
+          });
+        const prompt = Effect.fnUntraced(function* (given: Events.TurnInput, prefix = "") {
+          input = given;
+          current = undefined;
+          saying = undefined;
+          const native = entry.session.capabilities.attachments;
+          const attachments = native
+            ? yield* withBytes(History.attachmentsOf(given)).pipe(
+                Effect.mapError(
+                  (issues) =>
+                    new InvalidDispatch({
+                      reason: "invalid_attachments",
+                      agent: agent.name,
+                      issues,
+                    }),
+                ),
+              )
+            : [];
+          if (isStopping()) {
+            yield* noteInterrupt;
+            return { text: "" } satisfies Harness.Reply;
+          }
+          const reply: Harness.Reply = yield* Effect.acquireUseRelease(
+            Effect.sync(() => {
+              interrupts.set(run.id, takeInterrupt);
+            }),
+            () =>
+              Effect.raceFirst(
+                converse(`${prefix}${History.textOf(given, !native)}`, attachments),
+                interrupted,
+              ),
+            () =>
+              Effect.sync(() => {
+                if (interrupts.get(run.id) === takeInterrupt) {
+                  interrupts.delete(run.id);
+                }
+              }),
+          ).pipe(
+            Effect.onInterrupt(() => flushSaying),
+            Effect.catch((error) =>
+              isStopping() && error.kind === "cancelled"
+                ? Effect.succeed<Harness.Reply>({ text: saying?.text ?? "" })
+                : Effect.fail(error),
+            ),
+          );
+          if (isStopping()) {
+            yield* noteInterrupt;
+          }
+          return reply;
+        });
+
         // A turn that outlasts its time is interrupted, which cancels it on the harness. A
         // session that takes no attachments gets them as lines of the text.
-        const prompt = (given: Events.TurnInput, prefix = "") => {
-          input = given;
-          const attachments = History.attachmentsOf(given);
-          const native = entry.session.capabilities.attachments;
-          const text = `${prefix}${History.textOf(given, !native)}`;
-          const turned = Harness.runTurn(
-            entry.session.prompt({ text, attachments: native ? attachments : [] }),
-            observe,
-          );
+        const converse = (text: string, attachments: ReadonlyArray<Harness.Attachment>) => {
+          const turned = Harness.runTurn(entry.session.prompt({ text, attachments }), observe);
           // A turn whose harness goes quiet is stopped too, unless the idle time is 0.
           return Effect.flatMap(Clock.currentTimeMillis, (now) => {
             activity.last = now;
@@ -1177,10 +1878,11 @@ export const make = Effect.fnUntraced(function* (
             let answered = yield* prompt(given, prefix);
             for (;;) {
               const armed = turn.wait;
-              if (armed === undefined) {
+              turn.wait = undefined;
+              // An interrupted run does not wait for its children either: it ends with what it has.
+              if (armed === undefined || isStopping()) {
                 return answered;
               }
-              turn.wait = undefined;
               const next = yield* fence((tx) =>
                 Delegation.suspendOrContinue(tx, run.id, armed, owner),
               );
@@ -1192,9 +1894,16 @@ export const make = Effect.fnUntraced(function* (
             }
           });
         const startedAt = yield* Clock.currentTimeMillis;
+        // A harness's command (`/compact`) is one only at the very start of its message: neither
+        // the time limit nor the context goes before it.
+        const command = isSlashCommand(firstInput);
         const first = yield* promptThrough(
           firstInput,
-          `${timeLimitLine(startedAt, timeoutMillis)}\n\n${told.text}${note}`,
+          command
+            ? `${told.text}${note}`
+            : `${timeLimitLine(startedAt, timeoutMillis)}\n\n${
+                settings.context === undefined ? "" : `${contextBlock(settings.context)}\n\n`
+              }${told.text}${note}`,
         );
         if (first === undefined) {
           yield* closeLive(run.thread);
@@ -1235,7 +1944,8 @@ export const make = Effect.fnUntraced(function* (
         // One loop for every reason to send a result back: none given, its schema, its check.
         const answers = agent.resultRetries + 1;
         for (let index = 1; ; index++) {
-          const final = index >= answers;
+          // An interrupted run is not asked again.
+          const final = index >= answers || isStopping();
           const got = yield* Effect.result(accept());
           let rejected: {
             readonly by: "missing" | "schema" | "check";
@@ -1330,17 +2040,28 @@ export const make = Effect.fnUntraced(function* (
                     : events.record({
                         type: "attempt.failed",
                         model: model.ref,
-                        error: { kind: error.kind, reason: error.reason, message: error.message },
+                        error: {
+                          kind: error.kind,
+                          reason: error.reason,
+                          message: error.message,
+                          ...(error.exitCode === undefined ? {} : { exitCode: error.exitCode }),
+                          ...(error.detail === undefined ? {} : { detail: error.detail }),
+                        },
                       }),
                 ),
               )
             : Effect.void,
         ),
       Effect.ensuring(
-        Effect.sync(() => {
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
           const current = live.get(run.thread);
           if (current !== undefined) {
             current.turn = undefined;
+            current.lastUsedAt = now;
+            if (current.session.isClosed?.() === true) {
+              yield* closeLive(run.thread);
+            }
           }
         }),
       ),
@@ -1366,6 +2087,13 @@ export const make = Effect.fnUntraced(function* (
     const pausedAt = yield* pauseFor;
     if (pausedAt !== undefined) {
       return { kind: "paused", until: pausedAt } satisfies Outcome;
+    }
+    if (settings.checkpoints) {
+      // One that goes on after a wait or its worker's end has its files from before already.
+      if (turnIndex === 0) {
+        yield* checkpoint(run, workspace, "before", fence);
+      }
+      ending.after = checkpoint(run, workspace, "after", fence);
     }
     // A toolkit's cleanup is the worker's, once the run has ended (a `run.release` row).
     const outcome = yield* Effect.result(failover.run(usable, attempt));
@@ -1408,22 +2136,230 @@ export const make = Effect.fnUntraced(function* (
           if (entry.turn !== turn || turn.id !== id) {
             return Effect.succeed("declined" as const);
           }
-          return steer({
-            text: History.textOf(input, !session.capabilities.attachments),
-            attachments: session.capabilities.attachments ? History.attachmentsOf(input) : [],
-          });
+          const takes = session.capabilities.attachments;
+          return withBytes(takes ? History.attachmentsOf(input) : []).pipe(
+            Effect.matchEffect({
+              // The next message says what is missing.
+              onFailure: () => Effect.succeed("declined" as const),
+              onSuccess: (attachments) =>
+                entry.turn !== turn || turn.id !== id
+                  ? Effect.succeed("declined" as const)
+                  : steer({ text: History.textOf(input, !takes), attachments }),
+            }),
+          );
         }),
     };
   };
 
+  /** Closes a session once no run uses it, if it is still one nobody does. */
+  const closeIdle = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    const due = [...live].filter(
+      ([thread, { lastUsedAt }]) => isIdle(thread) && now - lastUsedAt >= config.sessionIdleMillis,
+    );
+    // Apart from the caller, which a harness slow to stop must not hold up.
+    if (config.sessionIdleMillis > 0 && due.length > 0) {
+      yield* Effect.forkIn(closeAll(due.map(([thread]) => thread)), nestScope);
+    }
+  });
+
+  const forkSession: Executor["forkSession"] = (from, to) =>
+    Effect.suspend(() => {
+      const entry = live.get(from);
+      const session = entry?.session;
+      if (
+        entry === undefined ||
+        !isIdle(from) ||
+        session?.capabilities.fork !== true ||
+        session.fork === undefined
+      ) {
+        return Effect.succeed(undefined);
+      }
+      return tend(from, session.fork()).pipe(
+        Effect.timeout(FORK_TIMEOUT),
+        Effect.map(({ id }) => {
+          entry.slot.opened(to, id);
+          return { model: entry.model, id, of: session.id };
+        }),
+        Effect.catch((error) =>
+          Effect.as(
+            Effect.logWarning(
+              `Nest: ${entry.model} did not copy its session, so the copy of the thread is told it instead: ${withCauses(error)}`,
+            ),
+            undefined,
+          ),
+        ),
+      );
+    });
+
+  /**
+   * The thread's session as its last run left it, opened again when it was closed; none when
+   * there is none to go on with. It is opened as that run had it, but for its dispatch's tools,
+   * which are gone: no turn runs in it here, and a run that needs other ones opens its own.
+   */
+  const sessionOf = Effect.fnUntraced(function* (thread: Store.Thread) {
+    const run = (yield* store.runs.list({ thread: thread.id, order: "desc" })).find(
+      (each) => each.session !== undefined && !Store.isRolledBack(thread, each.id),
+    );
+    const given = run === undefined ? undefined : rt.agents.get(run.agent);
+    if (run === undefined || given === undefined) {
+      return undefined;
+    }
+    const models = yield* Agents.parseModels(given.name, run.models);
+    const model = models.find(({ ref }) => ref === run.model);
+    if (model === undefined) {
+      return undefined;
+    }
+    const on = yield* rt.harnesses.use(model.harness);
+    const held = yield* Handoff.heldBy(Handoff.threadOf(store, run), model);
+    if (held === undefined || !on.slot.owns(thread.id, held.session)) {
+      return undefined;
+    }
+    const { harness } = on;
+    const open = live.get(thread.id);
+    if (open?.session.id === held.session) {
+      return { session: open.session, harness };
+    }
+    if (harness.capabilities.compaction === false) {
+      return yield* new UnsupportedCapability({ harness: harness.label, capability: "compaction" });
+    }
+    const agent = Agents.effective(given, run);
+    const data = yield* Agents.decodeData(agent, thread.id, thread.data);
+    const place = yield* Agents.placeOf(agent, { root: config.root, path }, thread, run);
+    if (place === undefined) {
+      return undefined;
+    }
+    const workspace = Workspace.onHost(spawner, path, place);
+    const access = accessOf(agent, run.permissions);
+    const settings = Agents.sessionSettingsOf(config.session, agent, run);
+    const opened = yield* sessionFor(
+      {
+        agent,
+        run,
+        data,
+        cwd: path.resolve(place.path, run.cwd ?? "."),
+        workspace,
+        access,
+        settings,
+        kits: kitsFor({ agent, run, data, workspace, access, settings }, 0, Effect.void),
+      },
+      { ...model, on },
+      held.session,
+    );
+    if (opened.session.resumed) {
+      return { session: opened.session, harness };
+    }
+    // Its harness no longer has the session, and gave a new one: there is nothing in it.
+    yield* closeLive(thread.id);
+    return undefined;
+  });
+
+  const compact: Executor["compact"] = Effect.fn("Nest.compact")(
+    function* (id, instructions, request) {
+      const thread = Option.getOrUndefined(yield* store.threads.get(id));
+      if (thread === undefined || thread.deletedAt !== undefined) {
+        return yield* new ThreadError({
+          thread: id,
+          reason: thread === undefined ? "not_found" : "deleted",
+        });
+      }
+      // Another process's request is answered by the worker, fenced on its lease (`Worker`).
+      const compacted = (result: Harness.CompactionResult) =>
+        request !== undefined
+          ? Effect.void
+          : Store.retryTransient(
+              Store.keyNotTaken(
+                store.transaction((tx) =>
+                  tx.append(Events.threadStream(id), [
+                    Events.encode({ type: "compaction.completed", ...result }),
+                  ]),
+                ),
+              ),
+            );
+      const work = Effect.gen(function* () {
+        const held = yield* sessionOf(thread);
+        if (held === undefined) {
+          return {};
+        }
+        const { session, harness } = held;
+        if (session.capabilities.compaction !== true || session.compact === undefined) {
+          return yield* new UnsupportedCapability({
+            harness: harness.label,
+            capability: "compaction",
+          });
+        }
+        const result = yield* session
+          .compact(instructions === undefined ? undefined : { instructions })
+          .pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(config.turnTimeoutMillis),
+              orElse: () =>
+                Effect.fail(
+                  new Harness.HarnessError({
+                    kind: "timeout",
+                    harness: harness.label,
+                    reason: "timeout",
+                    timeoutMillis: config.turnTimeoutMillis,
+                  }),
+                ),
+            }),
+            // As after a turn that failed: the next run opens it again.
+            Effect.tapError(() => closeLive(id)),
+          );
+        const now = yield* Clock.currentTimeMillis;
+        const entry = live.get(id);
+        if (entry !== undefined) {
+          entry.lastUsedAt = now;
+        }
+        yield* compacted(result);
+        return result;
+      });
+      if (!isIdle(id)) {
+        return yield* new ThreadError({ thread: id, reason: "busy" });
+      }
+      return yield* tend(id, Effect.scoped(work));
+    },
+  );
+
   return {
     execute: (run, options) =>
-      Effect.acquireUseRelease(
-        Effect.sync(() => working.add(run.thread)),
-        () => execute(run, options),
-        () => Effect.sync(() => working.delete(run.thread)),
-      ),
+      Effect.suspend(() => {
+        const stopping = Deferred.makeUnsafe<Interrupt>();
+        const ending = { after: Effect.void };
+        return using(
+          run.thread,
+          execute(run, options, { stopping, ending }).pipe(
+            Effect.tap((outcome) =>
+              outcome.kind === "answered" ? Effect.suspend(() => ending.after) : Effect.void,
+            ),
+            Effect.tapError(() => Effect.suspend(() => ending.after)),
+          ),
+        ).pipe(
+          Effect.ensuring(
+            Effect.suspend(() => {
+              interrupts.delete(run.id);
+              // Its session is idle now: those over `maxLiveSessions` go, apart from the run,
+              // which a harness slow to stop must not hold up.
+              return Effect.asVoid(Effect.forkIn(trimTo(0), nestScope));
+            }),
+          ),
+        );
+      }),
     resolved,
+    interrupt: (run, interrupt, recorded = false) =>
+      Effect.suspend(() => {
+        const take = interrupts.get(run);
+        return take === undefined ? Effect.succeed(false) : take(interrupt, recorded);
+      }),
+    forkSession,
+    compact,
+    closeIdle,
+    nextIdle: () => {
+      const idle = [...live].filter(([thread]) => isIdle(thread));
+      return config.sessionIdleMillis === 0 || idle.length === 0
+        ? undefined
+        : Math.min(...idle.map(([, { lastUsedAt }]) => lastUsedAt)) + config.sessionIdleMillis;
+    },
     steerTarget,
     closeThreads: (threads) => Effect.forEach(threads, closeLive, { discard: true }),
     closeRetired: Effect.suspend(() =>

@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -21,6 +22,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { childEnv } from "./childEnv.ts";
 import type * as Events from "./Events.ts";
+import type { DiffFile, DiffResult } from "./Snapshots.ts";
 
 // --- errors ------------------------------------------------------------------------------------
 
@@ -117,6 +119,27 @@ export interface Workspace {
     options?: ExecOptions,
   ) => Effect.Effect<ExecResult, WorkspaceError>;
 }
+
+// --- changes -----------------------------------------------------------------------------------
+
+export { DiffFile, DiffResult } from "./Snapshots.ts";
+
+export interface DiffOptions {
+  /** The commit, branch or tag to compare from. Default `HEAD`. */
+  readonly fromRef?: string | undefined;
+  /** The commit, branch or tag to compare to. Default: the working tree. */
+  readonly toRef?: string | undefined;
+  readonly ignoreWhitespace?: boolean | undefined;
+  /** Default 256,000. */
+  readonly maxPatchBytes?: number | undefined;
+  /** Whether files that are new and not in the index count, in the working tree. Default `true`. */
+  readonly includeUntracked?: boolean | undefined;
+  /** Files and directories to leave out, from the repository's root. */
+  readonly excludePaths?: ReadonlyArray<string> | undefined;
+}
+
+/** What `diff` and the checkpoints need of the host. */
+export type Services = ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path;
 
 // --- choices -----------------------------------------------------------------------------------
 
@@ -997,3 +1020,368 @@ export const makeWorktrees: Effect.Effect<
 
   return { acquire, uncommitted, head, report, remove };
 });
+
+// --- diffs -------------------------------------------------------------------------------------
+
+const MAX_PATCH_BYTES = 256_000;
+const MAX_STDERR = 8000;
+
+/**
+ * Variables that point git at another repository or index, or change how it reads paths: Nest may
+ * itself be started by a git hook, which sets them.
+ */
+const GIT_REPOSITORY_ENV: Readonly<Record<string, undefined>> = {
+  GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+  GIT_COMMON_DIR: undefined,
+  GIT_DIR: undefined,
+  GIT_GLOB_PATHSPECS: undefined,
+  GIT_ICASE_PATHSPECS: undefined,
+  GIT_INDEX_FILE: undefined,
+  GIT_LITERAL_PATHSPECS: undefined,
+  GIT_NAMESPACE: undefined,
+  GIT_NOGLOB_PATHSPECS: undefined,
+  GIT_OBJECT_DIRECTORY: undefined,
+  GIT_PREFIX: undefined,
+  GIT_WORK_TREE: undefined,
+};
+
+/**
+ * The user's configuration that would let a command on a copied index run their hooks, disturb the
+ * files their own index shares, or fail over line endings.
+ */
+const GIT_CONFIG = [
+  "core.hooksPath=/dev/null",
+  "core.fsmonitor=false",
+  "core.splitIndex=false",
+  "splitIndex.sharedIndexExpire=never",
+  "core.ignoreStat=false",
+  "core.safecrlf=false",
+  "core.quotePath=false",
+].flatMap((setting) => ["-c", setting]);
+
+export interface GitOptions {
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  readonly stdin?: string | undefined;
+  /** Stops git once it has printed more than this. Default: all of it is read. */
+  readonly maxBytes?: number | undefined;
+  /** The exit codes that are answers rather than failures. Default only `0`. */
+  readonly exitCodes?: ReadonlyArray<number> | undefined;
+  readonly timeout?: Duration.Input | undefined;
+}
+
+export interface GitOutput {
+  readonly exitCode: number;
+  /** Its stdout alone, as printed. */
+  readonly stdout: string;
+  readonly truncated: boolean;
+}
+
+/** Runs git in `dir` for its stdout, whole and untrimmed, where `run` keeps the end of both. */
+export const runGit = (
+  dir: string,
+  args: ReadonlyArray<string>,
+  options: GitOptions = {},
+): Effect.Effect<GitOutput, WorkspaceError, ChildProcessSpawner.ChildProcessSpawner> => {
+  const failed = (cause: unknown) =>
+    new WorkspaceError({ workspace: dir, reason: "command_failed", command: "git", cause });
+  const maxBytes = options.maxBytes ?? Number.POSITIVE_INFINITY;
+  return Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const handle = yield* spawner.spawn(
+      ChildProcess.make("git", ["-C", dir, ...GIT_CONFIG, ...args], {
+        // Without optional locks, reading never rewrites the user's index.
+        env: childEnv({
+          ...GIT_REPOSITORY_ENV,
+          ...GIT_ENV,
+          GIT_OPTIONAL_LOCKS: "0",
+          ...options.env,
+        }),
+        extendEnv: true,
+        stdin: options.stdin === undefined ? "ignore" : Stream.succeed(Buffer.from(options.stdin)),
+        forceKillAfter: Duration.seconds(2),
+      }),
+    );
+    let stderr = "";
+    const errors = yield* handle.stderr.pipe(
+      Stream.decodeText(),
+      Stream.runForEach((chunk) =>
+        Effect.sync(() => {
+          stderr = (stderr + chunk).slice(-MAX_STDERR);
+        }),
+      ),
+      Effect.ignore,
+      Effect.forkScoped,
+    );
+    const chunks: Array<Uint8Array> = [];
+    let bytes = 0;
+    yield* handle.stdout.pipe(
+      Stream.runForEachWhile((chunk) =>
+        Effect.sync(() => {
+          chunks.push(chunk);
+          bytes += chunk.length;
+          return bytes <= maxBytes;
+        }),
+      ),
+    );
+    if (bytes > maxBytes) {
+      const stdout = Buffer.concat(chunks).subarray(0, maxBytes).toString("utf8");
+      return { exitCode: 0, stdout, truncated: true };
+    }
+    const exitCode = Number(yield* handle.exitCode);
+    yield* Fiber.join(errors);
+    if (!(options.exitCodes ?? [0]).includes(exitCode)) {
+      return yield* Effect.fail(
+        new Error(`git ${args.join(" ")} exited with ${exitCode}: ${stderr.trim()}`),
+      );
+    }
+    return { exitCode, stdout: Buffer.concat(chunks).toString("utf8"), truncated: false };
+  }).pipe(
+    Effect.scoped,
+    Effect.timeoutOrElse({
+      duration: options.timeout ?? DEFAULT_TIMEOUT,
+      orElse: () => Effect.fail(new Error(`git ${args.join(" ")} timed out.`)),
+    }),
+    Effect.mapError(failed),
+  );
+};
+
+/** The root of the working tree `dir` is in, or a `WorkspaceError` with the reason `not_git`. */
+export const repositoryRoot = (dir: string) =>
+  runGit(dir, ["rev-parse", "--show-toplevel"]).pipe(
+    Effect.map(({ stdout }) => stdout.replace(/\r?\n$/, "")),
+    Effect.mapError(
+      (cause) => new WorkspaceError({ workspace: dir, reason: "not_git", command: "git", cause }),
+    ),
+  );
+
+/** The commit a ref names, or a `WorkspaceError` with the reason `invalid_ref`. */
+export const commitAt = (root: string, ref: string) => {
+  const invalid = (cause?: unknown) =>
+    new WorkspaceError({ workspace: root, reason: "invalid_ref", name: ref, cause });
+  return ref === "" || ref.startsWith("-")
+    ? Effect.fail(invalid())
+    : runGit(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).pipe(
+        Effect.map(({ stdout }) => stdout.trim()),
+        Effect.mapError(invalid),
+      );
+};
+
+/** The commit `HEAD` is at: none in a repository without commits. */
+export const headCommit = (root: string) =>
+  runGit(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { exitCodes: [0, 1] }).pipe(
+    Effect.map(({ stdout }) => (stdout === "" ? undefined : stdout.trim())),
+  );
+
+/** The pathspecs, from the root, of everything but `excludePaths`. */
+export const everythingBut = (excludePaths: ReadonlyArray<string> = []): ReadonlyArray<string> => [
+  "--",
+  ".",
+  ...excludePaths.flatMap((given) => {
+    const excluded = given.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+    return excluded === "" ? [] : [`:(top,exclude,literal)${excluded}`];
+  }),
+];
+
+/** The paths of git's `-z` output. */
+export const pathsOf = ({ stdout }: GitOutput): ReadonlyArray<string> =>
+  stdout.split("\0").filter((entry) => entry !== "");
+
+const isWorkspaceError = Schema.is(WorkspaceError);
+
+/**
+ * A copy of the index, removed with the scope, as the environment of the commands that use it:
+ * they can change it, and the user's own index is never written.
+ */
+export const copiedIndex = Effect.fnUntraced(
+  function* (root: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "nest-index-" });
+    const copy = path.join(directory, "index");
+    const { stdout } = yield* runGit(root, ["rev-parse", "--git-path", "index"]);
+    const index = path.resolve(root, stdout.replace(/\r?\n$/, ""));
+    // A repository nothing was ever added to has none.
+    if (yield* fs.exists(index)) {
+      const modified = Option.getOrUndefined((yield* fs.stat(index)).mtime)?.getTime() ?? 0;
+      yield* fs.copyFile(index, copy);
+      // Git reads again what changed no earlier than its index was written, as its time alone does
+      // not tell. A copy that looked newer would hide those changes.
+      const before = new Date(Math.max(modified - 1000, 0));
+      yield* fs.utimes(copy, before, before);
+    }
+    return { GIT_INDEX_FILE: copy };
+  },
+  (effect, root) =>
+    Effect.mapError(effect, (cause) =>
+      isWorkspaceError(cause)
+        ? cause
+        : new WorkspaceError({ workspace: root, reason: "io", cause }),
+    ),
+);
+
+/** `text` up to its last whole line within `maxBytes`, or its last whole character. */
+const cut = (text: string, maxBytes: number): string => {
+  const bytes = Buffer.from(text).subarray(0, maxBytes);
+  const line = bytes.lastIndexOf("\n") + 1;
+  return line > 0
+    ? bytes.subarray(0, line).toString("utf8")
+    : bytes.toString("utf8").replace(/\uFFFD$/, "");
+};
+
+const DIFF_STATUS: Readonly<Record<string, DiffFile["status"]>> = {
+  A: "added",
+  C: "copied",
+  D: "deleted",
+  R: "renamed",
+};
+
+/** The files of `git diff --raw --numstat -z`: every raw record comes before the counts. */
+const diffFiles = (
+  output: string,
+  untracked: ReadonlySet<string>,
+  ignoreWhitespace: boolean,
+): ReadonlyArray<DiffFile> => {
+  const records = output.split("\0");
+  const changes = new Map<string, { status: string; oldPath?: string; sameMode: boolean }>();
+  const counts = new Map<string, readonly [additions: string, deletions: string]>();
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index] ?? "";
+    if (record.startsWith(":")) {
+      const [oldMode = "", newMode = "", , , status = ""] = record.slice(1).split(" ");
+      const first = records[++index] ?? "";
+      const moved = /^[RC]/.test(status);
+      const path = moved ? (records[++index] ?? "") : first;
+      // An unmerged path has a record of its own (`U`) beside the one for its change.
+      if (status !== "U" || !changes.has(path)) {
+        changes.set(path, {
+          status: status.slice(0, 1),
+          ...(moved ? { oldPath: first } : {}),
+          sameMode: oldMode === newMode,
+        });
+      }
+    } else {
+      const [additions = "", deletions, ...rest] = record.split("\t");
+      if (deletions !== undefined) {
+        const named = rest.join("\t");
+        // A moved file's two paths are records of their own.
+        index += named === "" ? 2 : 0;
+        counts.set(named === "" ? (records[index] ?? "") : named, [additions, deletions]);
+      }
+    }
+  }
+  return [...changes].flatMap(([path, { status, oldPath, sameMode }]) => {
+    const count = counts.get(path);
+    const [additions, deletions] = count ?? ["0", "0"];
+    const nothing = additions === "0" && deletions === "0";
+    // Git lists a file whose whitespace alone changed, though `-w` leaves it out of the patch.
+    if (ignoreWhitespace && status === "M" && sameMode && nothing) {
+      return [];
+    }
+    return [
+      {
+        path,
+        ...(oldPath === undefined ? {} : { oldPath }),
+        status:
+          status === "A" && untracked.has(path) ? "untracked" : (DIFF_STATUS[status] ?? "modified"),
+        additions: Number.parseInt(additions, 10) || 0,
+        deletions: Number.parseInt(deletions, 10) || 0,
+        binary: additions === "-",
+      } satisfies DiffFile,
+    ];
+  });
+};
+
+/**
+ * What changed in the repository `dir` is in, from one commit to another, or to its working tree:
+ * staged or not, and with the files git does not know yet. All of the repository, also when `dir`
+ * is a directory of it. A new file is `renamed` when it is a deleted one moved. A repository
+ * nested in this one is left out, and so is what changed inside a submodule. It writes nothing.
+ */
+export const diff: (
+  dir: string,
+  options?: DiffOptions,
+) => Effect.Effect<DiffResult, WorkspaceError, Services> = Effect.fn("Workspace.diff")(function* (
+  dir: string,
+  options: DiffOptions = {},
+) {
+  const root = yield* repositoryRoot(dir);
+  const base =
+    options.fromRef === undefined
+      ? yield* headCommit(root)
+      : yield* commitAt(root, options.fromRef);
+  const head = options.toRef === undefined ? undefined : yield* commitAt(root, options.toRef);
+  const hashOfNothing = (type: "blob" | "tree") =>
+    runGit(root, ["hash-object", "-t", type, "--stdin"]).pipe(
+      Effect.map(({ stdout }) => stdout.trim()),
+    );
+  const from = base ?? (yield* hashOfNothing("tree"));
+  const scope = everythingBut(options.excludePaths);
+
+  let env: Readonly<Record<string, string>> = {};
+  let untracked: ReadonlySet<string> = new Set();
+  if (head === undefined) {
+    env = yield* copiedIndex(root);
+    const others = yield* runGit(
+      root,
+      ["ls-files", "--others", "--exclude-standard", "-z", ...scope],
+      { env },
+    );
+    // A nested repository is listed as a directory.
+    untracked = new Set(pathsOf(others).filter((file) => !file.endsWith("/")));
+    let compared = untracked;
+    if (options.includeUntracked === false && untracked.size > 0) {
+      // What `from` has is no new file: a checkpoint records the untracked ones.
+      const recorded = new Set(
+        pathsOf(yield* runGit(root, ["ls-tree", "-r", "--name-only", "-z", from])),
+      );
+      compared = new Set([...untracked].filter((file) => recorded.has(file)));
+    }
+    if (compared.size > 0) {
+      // Entered in the copy as empty files, which git then compares with what is on disk.
+      const empty = yield* hashOfNothing("blob");
+      yield* runGit(root, ["update-index", "--add", "--replace", "-z", "--index-info"], {
+        env,
+        stdin: [...compared].map((file) => `100644 ${empty} 0\t${file}\0`).join(""),
+      });
+    }
+  }
+
+  const command = (format: ReadonlyArray<string>) => [
+    "diff",
+    ...format,
+    ...(options.ignoreWhitespace === true ? ["-w"] : []),
+    // The same output whatever the user's configuration has.
+    "--find-renames",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-relative",
+    "--ignore-submodules=dirty",
+    "--submodule=short",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    from,
+    ...(head === undefined ? [] : [head]),
+    ...scope,
+  ];
+  const maxBytes = Math.max(0, Math.floor(options.maxPatchBytes ?? MAX_PATCH_BYTES));
+  const [listed, patch] = yield* Effect.all(
+    [
+      runGit(root, command(["--raw", "--numstat", "-z"]), { env }),
+      runGit(root, command(["--patch", "--unified=3"]), { env, maxBytes }),
+    ],
+    { concurrency: 2 },
+  );
+  const files = diffFiles(listed.stdout, untracked, options.ignoreWhitespace === true);
+  // Bytes that are no UTF-8 grow when they are decoded, so what git printed may still be too long.
+  const truncated = patch.truncated || Buffer.byteLength(patch.stdout) > maxBytes;
+  return {
+    ...(base === undefined ? {} : { base }),
+    ...(head === undefined ? {} : { head }),
+    files,
+    patch: truncated ? cut(patch.stdout, maxBytes) : patch.stdout,
+    truncated,
+    totalAdditions: files.reduce((total, file) => total + file.additions, 0),
+    totalDeletions: files.reduce((total, file) => total + file.deletions, 0),
+  };
+}, Effect.scoped);
