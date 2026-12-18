@@ -1020,7 +1020,13 @@ export const heldBack = Effect.fnUntraced(function* (
     thread,
     run,
   ).pipe(Effect.orElseSucceed(() => undefined));
-  return place !== undefined && paths.has(workingTreeRoot(place.path));
+  if (place === undefined) {
+    return false;
+  }
+  if (paths.has(workingTreeRoot(place.path))) {
+    return true;
+  }
+  return run.cwd !== undefined && paths.has(workingTreeRoot(NodePath.resolve(place.path, run.cwd)));
 });
 
 /** How long a cancel waits to see the run end. */

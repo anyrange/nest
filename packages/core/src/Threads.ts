@@ -284,7 +284,14 @@ const openIn = Effect.fnUntraced(function* (rt: Runtime, id: string, dir: string
       continue;
     }
     const there = yield* directoryOf(rt, thread, run).pipe(Effect.orElseSucceed(() => undefined));
-    if (there !== undefined && Commands.workingTreeRoot(there) === root) {
+    if (there === undefined) {
+      continue;
+    }
+    const cwdRoot =
+      run.cwd === undefined
+        ? undefined
+        : Commands.workingTreeRoot(Context.get(rt.services, Path.Path).resolve(there, run.cwd));
+    if (Commands.workingTreeRoot(there) === root || cwdRoot === root) {
       others.push(run);
     }
   }
@@ -439,11 +446,37 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
       if (dir === undefined) {
         return yield* missing(rt.config.root);
       }
-      // A working tree the hold does not cover is written to only with nothing else at work in it.
-      if (holdPath !== undefined && Commands.workingTreeRoot(dir) !== holdPath) {
+      const targetRoot = Commands.workingTreeRoot(dir);
+      // A working tree the hold does not cover must be reserved transactionally before restoring.
+      if (holdPath !== undefined && targetRoot !== holdPath) {
         return yield* busy;
       }
       if (holdPath === undefined) {
+        yield* Store.keyNotTaken(
+          rt.store.transaction((tx) =>
+            Effect.gen(function* () {
+              const activeHolds = yield* Commands.rollbackHolds(tx, tx.now);
+              if (activeHolds.some((hold) => hold.thread !== id && hold.path === targetRoot)) {
+                return yield* busy;
+              }
+              const key = Commands.rollbackKey(id);
+              const existingHold = yield* tx.outbox.byKey(key);
+              if (Option.isSome(existingHold)) {
+                yield* tx.outbox.remove(existingHold.value.id);
+              }
+              yield* tx.outbox.add({
+                kind: Commands.ROLLBACK,
+                payload: {
+                  thread: id,
+                  path: targetRoot,
+                  expiresAt: tx.now + HOLD_MILLIS,
+                } satisfies Commands.RollbackHold,
+                runAt: Store.PARKED_AT,
+                dedupeKey: key,
+              });
+            }),
+          ),
+        );
         for (const other of (yield* openIn(rt, id, dir)).others) {
           if (yield* atWork(rt, other)) {
             return yield* busy;
