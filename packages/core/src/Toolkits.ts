@@ -614,33 +614,40 @@ const readRun = Toolkit.builtin({
 const answerRequest = Toolkit.builtin({
   name: "answer_request",
   description:
-    "Answers a request a run waits on (see pending in read_run or wait_run), whichever process runs it: allow_once, allow_always (for the rest of the session, where the harness can; otherwise once) or reject, with an optional reason.",
+    "Answers a request a run waits on (see pending in read_run or wait_run), whichever process runs it. An approval takes an outcome: allow_once, allow_always (for the rest of the session, where the harness can; otherwise once) or reject, with an optional reason. A question takes answers: by each question's id, an option's id, the text written where the question takes one, or a list of them where several may be chosen; or outcome \"reject\" to decline to answer.",
   input: Schema.Struct({
     request: NonEmpty,
-    outcome: Schema.Literals(["allow_once", "allow_always", "reject"]),
+    outcome: Schema.optional(Schema.Literals(["allow_once", "allow_always", "reject"])),
     reason: Schema.optional(Schema.String),
+    answers: Schema.optional(Harness.QuestionAnswer.fields.answers),
   }),
   output: Schema.Struct({ request: Schema.String, outcome: Schema.String }),
   audience: "client",
   effect: "write",
-  run: ({ request, outcome, reason }, call, rt: Rt) =>
+  run: ({ request, outcome, reason, answers }, call, rt: Rt) =>
     Effect.gen(function* () {
+      const found = Option.getOrUndefined(yield* rt.store.requests.get(request));
       // A client limited to a project answers only that project's requests.
       const own = call.scope.project;
-      if (own !== undefined) {
-        const found = Option.getOrUndefined(yield* rt.store.requests.get(request));
-        if (found === undefined || found.project !== own) {
-          return yield* Effect.fail(`No request ${request} is waiting for an answer.`);
-        }
+      if (found === undefined || (own !== undefined && found.project !== own)) {
+        return yield* Effect.fail(`No request ${request} is waiting for an answer.`);
       }
-      const decision = { outcome, ...(reason === undefined ? {} : { reason }) };
+      if ((outcome === undefined) === (answers === undefined)) {
+        return yield* Effect.fail("Give an outcome, or the answers to a question: one of them.");
+      }
+      const response =
+        answers !== undefined
+          ? { answers }
+          : found.kind === "question" && outcome === "reject"
+            ? { answers: {}, cancelled: true }
+            : { outcome, ...(reason === undefined ? {} : { reason }) };
       yield* Commands.answer(
         rt,
         request,
-        decision,
+        response,
         call.scope.kind === "client" ? { actor: call.scope.actor } : {},
       ).pipe(Effect.mapError((error) => error.message));
-      return { request, outcome };
+      return { request, outcome: outcome ?? "answered" };
     }),
 });
 

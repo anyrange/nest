@@ -65,28 +65,34 @@ typed, or its name.
 
 ### `dispatch` options
 
-| Option           | Type                                        | Description                                                                                               |
-| ---------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `message`        | `string`                                    | Required. The message                                                                                     |
-| `thread`         | `string`                                    | The thread, by its id                                                                                     |
-| `key`            | `string`                                    | The thread by a key of yours: the one that has it, or a new one that takes it                             |
-| `project`        | `string`                                    | The project a new thread is in, and where a key is looked up. Default: Nest's `project`                   |
-| `attachments`    | `Array<{ path \| url, mediaType?, name? }>` | Files and URLs the message refers to ([below](#attachments))                                              |
-| `title`          | `string`                                    | The thread's title when this dispatch creates it. Default: the message's first line                       |
-| `data`           | the agent's `data` input                    | Creation data, recorded when this dispatch creates the thread and ignored after                           |
-| `workspace`      | `WorkspaceChoice`                           | Where this run works, instead of the thread's or the agent's ([workspaces.md](workspaces.md))             |
-| `ref`            | `string`                                    | The commit, branch or tag the run's worktree is put at                                                    |
-| `cwd`            | `string`                                    | Where the agent works, from the workspace                                                                 |
-| `models`         | `Array<string \| { model, effort }>`        | Instead of the agent's models                                                                             |
-| `permissions`    | `"auto" \| "ask"`                           | Instead of the agent's                                                                                    |
-| `turnTimeout`    | `number` (ms)                               | Instead of Nest's (30 minutes)                                                                            |
-| `idleTimeout`    | `number` (ms)                               | How long a turn may go without a harness event, instead of the agent's or Nest's (10 minutes); `0` never  |
-| `idempotencyKey` | `string`                                    | A second dispatch with the same key gets the first one's run ([below](#idempotency))                      |
-| `idempotency`    | `"retry" \| "once"`                         | How long the key's run holds it. Default `retry`                                                          |
-| `supersede`      | `string`                                    | Cancels the thread's unfinished runs dispatched with the same key ([below](#supersede))                   |
-| `actor`          | `Actor`                                     | Who dispatches it. Default: Nest's `actor`                                                                |
-| `toolkits`       | `{ [name]: options \| boolean }`            | Toolkits switched on (JSON options, or `true`) or off (`false`) for this run ([toolkits.md](toolkits.md)) |
-| `signal`         | `AbortSignal`                               | Aborting it cancels the run                                                                               |
+| Option             | Type                                 | Description                                                                                                               |
+| ------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `message`          | `string`                             | Required. The message                                                                                                     |
+| `thread`           | `string`                             | The thread, by its id                                                                                                     |
+| `key`              | `string`                             | The thread by a key of yours: the one that has it, or a new one that takes it                                             |
+| `project`          | `string`                             | The project a new thread is in, and where a key is looked up. Default: Nest's `project`                                   |
+| `attachments`      | `Array<Attachment>`                  | Files, URLs, stored ids or bytes the message carries ([below](#attachments))                                              |
+| `title`            | `string`                             | The thread's title when this dispatch creates it. Default: the message's first line                                       |
+| `data`             | the agent's `data` input             | Creation data, recorded when this dispatch creates the thread and ignored after                                           |
+| `workspace`        | `WorkspaceChoice`                    | Where this run works, instead of the thread's or the agent's ([workspaces.md](workspaces.md))                             |
+| `ref`              | `string`                             | The commit, branch or tag the run's worktree is put at                                                                    |
+| `cwd`              | `string`                             | Where the agent works, from the workspace                                                                                 |
+| `models`           | `Array<string \| { model, effort }>` | Instead of the agent's models                                                                                             |
+| `instructions`     | `string`                             | Added after the agent's own                                                                                               |
+| `instructionsMode` | `"append" \| "replace"`              | What the instructions do to the harness's own system prompt, instead of the agent's ([below](#what-a-session-is-given))   |
+| `context`          | `string`                             | What you know of the moment, for this message alone ([below](#what-a-session-is-given))                                   |
+| `mode`             | `string`                             | The mode the harness works in (`plan`), instead of the agent's ([below](#what-a-session-is-given))                        |
+| `mcpServers`       | `McpServerConfig[]`                  | MCP servers for the harness's agent, over the agent's ([tools.md](tools.md#mcp-servers-of-your-own))                      |
+| `checkpoints`      | `boolean`                            | Keep the workspace's files before and after this run, instead of the agent's ([workspaces.md](workspaces.md#checkpoints)) |
+| `permissions`      | `"auto" \| "ask"`                    | Instead of the agent's                                                                                                    |
+| `turnTimeout`      | `number` (ms)                        | Instead of Nest's (30 minutes)                                                                                            |
+| `idleTimeout`      | `number` (ms)                        | How long a turn may go without a harness event, instead of the agent's or Nest's (10 minutes); `0` never                  |
+| `idempotencyKey`   | `string`                             | A second dispatch with the same key gets the first one's run ([below](#idempotency))                                      |
+| `idempotency`      | `"retry" \| "once"`                  | How long the key's run holds it. Default `retry`                                                                          |
+| `supersede`        | `string`                             | Cancels the thread's unfinished runs dispatched with the same key ([below](#supersede))                                   |
+| `actor`            | `Actor`                              | Who dispatches it. Default: Nest's `actor`                                                                                |
+| `toolkits`         | `{ [name]: options \| boolean }`     | Toolkits switched on (JSON options, or `true`) or off (`false`) for this run ([toolkits.md](toolkits.md))                 |
+| `signal`           | `AbortSignal`                        | Aborting it cancels the run                                                                                               |
 
 An `Actor` is `{ kind: "user" | "agent" | "service" | "system", id, label? }`. It is recorded on
 a dispatch, a cancel, an answer and a change to a thread. A run records its `origin`
@@ -123,6 +129,42 @@ A thread's status follows its earliest run that has not ended (the one holding i
 `queued`, `running`, `waiting_approval`, `paused`; else how its last run ended: `idle`, `failed`,
 `interrupted`.
 
+## What a session is given
+
+Beside its model, a run's session is given these, each from the dispatch, else the agent, else
+Nest (`createNest` and `layer` take every one):
+
+- `instructionsMode`: `"append"` (the default) adds the instructions to the harness's own system
+  prompt; `"replace"` takes its place, where the harness can (an ACP agent that allows an override,
+  Pi's `--system-prompt`), and appends where it cannot. Nest's own lines (the skills, a toolkit's,
+  `submit_result`) are still in the instructions.
+- `context`: facts for the agent to read beside its instructions, not rules. Nest's, the agent's and
+  the dispatch's are joined, in that order. A dispatch's is what changes from one message to the
+  next (the file open, what is selected): it is given with this message alone, recorded with the run,
+  and never makes the thread begin a new session.
+- `mode`: the mode its harness works in, by the harness's name for it (`plan`), for a harness with
+  `modes`. It never gives more than `access`: one that would is refused. `options.mode` is the same
+  setting ([models.md](models.md#model-settings)); a dispatch that gives both, differently, is
+  refused (`invalid_mode`). An open session changes mode between turns.
+- `mcpServers` and `checkpoints`: [tools.md](tools.md#mcp-servers-of-your-own),
+  [workspaces.md](workspaces.md#checkpoints).
+
+## Sessions between runs
+
+A thread's session stays open after its run, in the worker, so the next message goes on in it at
+once. A run reuses it when it is on the same harness and model, with the same effort, access,
+workspace, instructions, toolkits, model settings and MCP servers, and tools of the same names and
+schemas ([tools.md](tools.md#tools-that-change-between-runs)); otherwise the session is closed and
+opened again, resuming the harness's own where it can.
+
+| Option (`createNest`, `layer`) | Default    | What it does                                                                                                                                                                                                                              |
+| ------------------------------ | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessionIdleTimeout`           | 5 minutes  | How long a session no run uses stays open, its process with it (ms; a `Duration.Input` in Effect); `0` keeps each until Nest stops                                                                                                        |
+| `openTimeout`                  | 90 seconds | How long a harness may take to open a session (start its process, sign in, load the session) before the attempt fails (`HarnessError`, `timeout`) and the next model is tried (ms; a `Duration.Input` in Effect); `0` as long as it takes |
+| `maxLiveSessions`              | `32`       | The most open at once: one more closes the idle one least lately used. One a run works in is never closed for it                                                                                                                          |
+
+A closed session is not lost: the thread's next run resumes it by its ID.
+
 ## How many run at once
 
 By default the worker runs the first run of every thread at once. `maxConcurrentRuns` (an option of
@@ -149,11 +191,11 @@ const nest = await createNest({ maxConcurrentRuns: 4 });
 ## Events
 
 A run's events are stored as it goes: `run.started`, `attempt.started`, `turn.started`,
-`context.handoff`, `message.completed`, `tool.started`, `tool.completed`, `request.opened`, `request.resolved`,
+`context.handoff`, `message.completed`, `tool.started`, `tool.completed`, `plan.updated`, `request.opened`, `request.resolved`,
 `subagent.updated`, `usage`, `turn.completed`, `run.succeeded`, and the rest ([harnesses.md](harnesses.md#session-events)).
 Each stored event has its stream's `seq` and a global `gseq`, the order of the whole store.
 
-Deltas (`message.delta`, `reasoning.delta`, `tool.updated`) are never stored. They are live, from
+Deltas (`message.delta`, `reasoning.delta`, `tool.output.delta`, `tool.updated`) are never stored. They are live, from
 the process that runs the run, and reach readers in that process (and through `nest serve`'s SSE
 route).
 
@@ -183,7 +225,8 @@ fields with its `type`; `@anyrange/nest/schemas` has the Effect Schemas to decod
 | `run.status()`                                               | The run as the store has it: state, input, model, ref, attempts, usage, result or error                                  |
 | `run.steer(text, { attachments?, actor?, idempotencyKey? })` | Adds a message to the turn in progress, from any process, or queues it as the thread's next message ([below](#steering)) |
 | `run.cancel({ actor?, reason? })`                            | Cancels it, from any process                                                                                             |
-| `run.requests.pending()` / `answer(id, d)`                   | Its requests waiting for an answer ([below](#requests))                                                                  |
+| `run.interrupt({ actor?, reason? })`                         | Ends the turn in progress where it is, from any process ([below](#interrupting-a-turn))                                  |
+| `run.requests.pending()` / `answer(id, a)`                   | Its requests waiting for an answer ([below](#requests))                                                                  |
 | `nest.run(id)`                                               | A run by its id, whichever process dispatched it; `undefined` for none                                                   |
 
 Across the whole store:
@@ -197,6 +240,7 @@ Across the whole store:
 | `nest.runs.events(id, { after?, limit? })`                                 | A run's stored events, after `after` (a `seq`)                                                                                          |
 | `nest.runs.follow(id, { after?, signal? })`                                | `run.events()` by id                                                                                                                    |
 | `nest.runs.list({ project?, agent?, thread?, states?, since?, limit? })`   | Runs, newest first                                                                                                                      |
+| `nest.runs.diff(id, options?)`                                             | What the run changed in its files ([workspaces.md](workspaces.md#what-changed))                                                         |
 
 A client that reconnects with the last `gseq` it has goes on without repeats or gaps. Order is
 the store's: a stored event comes after every stored event before it. A live delta is not in that
@@ -249,25 +293,85 @@ if (steered.outcome === "queued") {
 
 Claude Code and Codex (through their adapters' `_session/steering`) and Pi steer natively. Over
 HTTP it is `POST /runs/:id/steer`, over MCP `steer_run`, from the CLI `nest steer <run> <message>`.
+Over HTTP a steer is held to what the caller could dispatch: without `raiseAccess`, one to a run
+dispatched with more than its agent's own access, approvals or reach is refused (`400`), running
+or ended ([http.md](../integrations/http.md#who-may-call-them)).
+
+## Interrupting a turn
+
+`run.interrupt()` ends the turn in progress where it is, as a person's Stop does in a chat: the
+run ends with what its agent had said so far, and the thread goes on.
+
+```ts
+const stopped = await run.interrupt({ reason: "user pressed stop" }); // false: no turn to end
+```
+
+- The run settles `succeeded`, its `text` what the agent had said; a message cut off is stored
+  whole as far as it went. An agent that owes a typed result fails with `no_result`.
+- The session stays open: the thread's next message goes on in it. `run.cancel()` stops the run
+  instead, settling it `cancelled`.
+- The harness is asked to end the turn by itself (ACP's `session/cancel`, Pi's `abort`). One that
+  has not in 20 seconds is stopped as a cancel stops it.
+- Runs it started go on. A run that is queued, paused, waiting for its children or ended has no
+  turn: it is left as it is, and `interrupt` returns `false`.
+- It works from any process: the event `run.interrupt_requested` is stored, and the worker ends
+  the turn, with `turn.interrupted`. Over HTTP it is `POST /runs/:id/interrupt`.
 
 ## Attachments
 
-`attachments` are references, never bytes: `{ path }` for a file (from the agent's working
-directory when relative) or `{ url }`, each with an optional `mediaType` and `name`. Nest checks
-their shape (`InvalidDispatch`, `invalid_attachments`), records them in the run's input, and sends
-them with the message:
+A message's `attachments` are what it refers to or carries, each with an optional `mediaType` and
+`name`:
 
-- A harness whose session takes attachments gets them in its own form: every ACP agent as
-  `resource_link` content blocks (a path as a `file:` URI).
-- Any other (Pi) gets them as lines after the message:
+| Form                  | What it is                                                                                               |
+| --------------------- | -------------------------------------------------------------------------------------------------------- |
+| `{ path }`            | A file, from the agent's working directory when relative. The agent reads it                             |
+| `{ url }`             | A resource, which the agent reads where it runs                                                          |
+| `{ id }`              | Bytes Nest keeps (`nest.attachments.put`), by their id: recorded with their type and `size`              |
+| `{ data, mediaType }` | The bytes themselves, in base64. The run's events then hold them: prefer `{ id }` for more than a little |
+
+Nest checks them (`InvalidDispatch`, `invalid_attachments`: a bad shape, a `data` that is not
+base64, an `id` it does not have), records them in the run's input, and sends them with the
+message:
+
+- A harness whose session takes attachments gets them in its own form, with the bytes of an `id`
+  read for it: an ACP agent a path or URL as a `resource_link`, and bytes as an `image`, `audio`
+  or embedded `resource` where it takes one; Pi an image's bytes
+  ([harnesses.md](harnesses.md#built-in-harnesses)).
+- What a harness does not take is listed after the message, never with its bytes:
 
 ```
 Attached:
 - plan.md (text/markdown): docs/plan.md
 - Screenshot: https://example.com/shot.png
+- log.txt (text/plain): stored as att_kZ0qg3MI8D4H, 18211 bytes
 ```
 
-The CLI takes `--attach <path|url>` (repeated), HTTP and MCP an `attachments` array.
+A steer takes the same `attachments`. The CLI takes `--attach <path|url>` (repeated), HTTP and MCP
+an `attachments` array.
+
+### Keeping bytes (`nest.attachments`)
+
+```ts
+const shot = await nest.attachments.put({ bytes: png, name: "shot.png" }); // { id, name, mediaType, size, sha256, createdAt }
+await nest.dispatch({ message: "What is wrong here?", attachments: [{ id: shot.id }] });
+
+await nest.attachments.get(shot.id); // { meta, bytes }, or undefined
+await nest.attachments.meta(shot.id); // the meta alone, or undefined
+await nest.attachments.list(); // oldest first
+await nest.attachments.remove(shot.id); // whether there was one
+```
+
+- `put({ bytes, encoding?, mediaType?, name? })` takes a `Uint8Array` or a string (`utf8`, or
+  `base64` with `encoding`). Without a `mediaType` it is told from the bytes (PNG, JPEG, GIF, WebP,
+  PDF, SVG, JSON), else from the name's extension, else `application/octet-stream`. Of a path in
+  `name`, the last part is kept.
+- One is at most 25 MiB.
+- Where they are kept is Nest's `attachments` option, a directory (from `cwd` when relative),
+  outside any workspace an agent may write to. By default they are beside a SQLite store's file
+  (`nest.db-attachments`), and in memory (250 MiB in all) for a store in memory. In
+  `@anyrange/nest/effect` it may also be a store of your own (`Attachments.Attachments`).
+- A run reads one as it sends it: one removed by then is refused (`invalid_attachments`).
+- Over HTTP: `POST /attachments` and the rest ([http.md](../integrations/http.md#attachments)).
 
 ## Changing models on a thread
 
@@ -329,19 +433,91 @@ error, for the rest of that run, or after two such failures in a row.
 const threads = await nest.threads.list({ project, agent: "triage" }); // most recently changed first
 const archived = await nest.threads.list({ archived: true });
 const detail = await nest.threads.read(id); // { thread, runs, transcript }, or undefined
+const page = await nest.threads.timeline(id, { limit: 20 }); // as a chat shows it
 
+await nest.threads.rename(id, "Parser crash");
+await nest.threads.fork(id, { fromRun, title }); // a new thread that goes on from there
+await nest.threads.compact(id, { instructions }); // a smaller context for its session
+await nest.threads.rollback(id, { toRun }); // back to after a run
+await nest.threads.diff(id); // what it changed in its files
 await nest.threads.archive(id);
 await nest.threads.unarchive(id);
 await nest.threads.remove(id, { force: false });
 ```
 
 - `threads.remove` deletes the thread: its key is free again, its worktree goes when no other
-  thread works in it, and its events stay. It throws `ThreadError` (`busy`) while it has runs that
+  thread works in it, the checkpoints kept for it go, and its events stay. It throws `ThreadError` (`busy`) while it has runs that
   have not ended, and `WorkspaceError` (`uncommitted`) for a worktree with uncommitted changes;
   `{ force: true }` cancels the runs and loses the changes.
 - Dispatching to an archived thread runs; the thread stays archived. Dispatching to a deleted one
   is a `ThreadError` (`deleted`).
 - Archiving or deleting a thread disables its schedules.
+
+### The timeline
+
+`nest.threads.timeline(id, { limit?, beforeRun?, includeSubagentItems? })` is a thread as a chat
+shows it, from the stored events: its runs, oldest first, each with its prompt and attachments,
+its state, model, effort and mode, its usage, and its `items` in order: `message`, `reasoning`,
+`tool` (with its output, locations, diffs and content), `subagent`, `plan`, `request`,
+`compaction`, `checkpoint`, `steer`, `handoff` and `problem`. Runs taken back by a rollback are
+left out.
+
+- With `limit`, the newest runs; `hasMore` says there are older ones, which `beforeRun: nextCursor`
+  reads. `totalRuns` counts them all.
+- `after` is the `gseq` of the last event folded in. `Timeline.applyEvent(timeline, event)` in
+  `@anyrange/nest/effect` folds one more, stored or live, so a client keeps it current from
+  `nest.events({ thread, after })`. It is pure, and loads in a browser.
+- `@anyrange/nest/schemas` has `ThreadTimeline`, `TimelineRun`, `TimelineItem` and each item's
+  schema. Over HTTP: `GET /threads/:id/timeline`.
+
+### Forking a thread
+
+`nest.threads.fork(id, { fromRun?, title?, actor? })` makes a new thread that goes on as this one
+was after `fromRun` (by default its last run that ended): the same agent, data, project and
+workspace, no key. The thread forked is not changed.
+
+- Where its harness can copy the session (`fork`), and a copy would have just what was said up to
+  `fromRun` (it succeeded, and is the thread's last run), the new thread's first run goes on in the
+  harness's own copy.
+- Otherwise its first run begins a new session, told what was said up to `fromRun`
+  ([Changing models on a thread](#changing-models-on-a-thread)).
+- A worktree kept for the thread is shared by both; one kept for each run is not. The new thread's
+  `thread.forked` event names the thread and run it came from. A `fromRun` that has not ended is
+  `ThreadError` (`busy`).
+
+### Compacting a thread
+
+`nest.threads.compact(id, { instructions? })` has the harness make the context of the thread's
+session smaller, between its runs, and returns what it says of it: `{ beforeTokens?, afterTokens?,
+summary? }`, or `{}` when the thread has no session to go on in.
+
+- It fails with `UnsupportedCapability` where the harness has no `compaction`, and `ThreadError`
+  (`busy`) while a run of the thread has not ended.
+- `instructions` say what the summary should keep, for a harness that takes them.
+- It works from any process: the worker, which holds the session, compacts it. The session's
+  `compaction.completed` is on the timeline. A harness that compacts by itself as its context fills
+  reports the same event.
+
+### Rolling a thread back
+
+`nest.threads.rollback(id, { toRun?, checkpoint?, force?, actor? })` takes the thread back to where
+it was after `toRun`, or at a `checkpoint`; with neither, to before its last run:
+
+- The runs after it stay in the store, and are no longer part of the conversation: the timeline
+  leaves them out, and the next run begins a new session, told what came before them.
+- Where checkpoints were kept ([workspaces.md](workspaces.md#checkpoints)), the workspace's files
+  go back to the one of that moment. **Without `force`, that discards** every edit made since and
+  deletes every file made since, tracked or untracked, that git does not ignore (the checkpoints
+  after it still hold them; `nest.threads.diff` shows what would go first).
+- It refuses, with nothing changed, while a run of the thread has not ended (`ThreadError`,
+  `busy`), and where what no checkpoint holds is in the way of a file it must write or delete: an
+  ignored file, or a repository nested in the workspace (`CheckpointError`, `unsafe_restore`).
+  `force` cancels those runs and deletes those files. A path the checkpoint excluded is never
+  deleted, even with `force`.
+- It returns `{ thread, runs, run?, checkpoint? }`: the runs taken back, the last run the thread
+  still has, and the checkpoint its files went back to. A `toRun` or `checkpoint` the thread does
+  not have is `UnknownRun` or `CheckpointError` (`missing_checkpoint`).
+- Its event is `thread.rolled_back`.
 
 ## Schedules
 
@@ -478,6 +654,14 @@ suspends as `waiting_children`), reads and cancels them: [orchestration.md](orch
 `nest.runs.children(id)` lists a run's children, and `nest.runs.list({ parentRun })` or
 `{ rootRun }` a run's children or its whole tree.
 
+- A child of an agent with no `models` of its own runs on its parent's: the parent's list, the
+  model the parent runs on now first, with each one's effort and the parent's model settings
+  (`mode`, `fastMode`, ...), not on Nest's default model. An agent with models of its own keeps
+  them.
+- A child never has more access than its parent. A child agent whose own access is above the
+  parent's runs at the parent's instead (the lower level; the network and a shell only where both
+  have them), rather than being refused, and its `permissions` are `ask` where the parent's are.
+
 ## Requests
 
 With `permissions: "ask"`, what the harness asks leave to do opens a request, and the turn waits
@@ -490,14 +674,39 @@ const [request] = await run.requests.pending();
 await run.requests.answer(request.id, { outcome: "allow_once" }); // or "allow_always" | "reject"
 ```
 
-- A request has Nest's own id (`req_...`), its `kind` (`approval`), and the harness's question as
-  its `payload`. Its events are `request.opened`, `request.resolved` and `request.cancelled`.
+- A request has Nest's own id (`req_...`), its `kind` (`approval` or `question`), and the
+  harness's request as its `payload`. Its events are `request.opened`, `request.resolved` and
+  `request.cancelled`.
 - `nest.requests.list({ project?, thread?, run? })` lists every open one;
-  `nest.requests.answer(id, decision)` answers one, from any process.
-- A request answered twice, or one that is not open, is an `UnknownRequest`.
+  `nest.requests.answer(id, answer)` answers one, from any process.
+- A request answered twice, or one that is not open, is an `UnknownRequest`; an answer of the
+  wrong kind, or one its questions do not take, is `InvalidAnswer`.
 - A turn that ends, is cancelled or times out cancels its open requests.
 - `POST /requests/:id` over HTTP, `answer_request` over MCP,
   `nest answer <request> allow|allow-always|reject` from the CLI.
+
+### Questions
+
+With `permissions: "ask"`, an agent whose harness has `questions` may ask the person something: a
+request of kind `question`, whose `payload` is a `QuestionRequest`, with one or more questions,
+each answered from its `options` or in free text ([harnesses.md](harnesses.md#question-types)).
+The answer is a `QuestionAnswer`, by each question's `id`:
+
+```ts
+const [request] = await run.requests.pending();
+
+if (request.kind === "question") {
+  await run.requests.answer(request.id, { answers: { scope: "parser", tests: ["unit", "e2e"] } });
+  // or decline: { answers: {}, cancelled: true }
+}
+```
+
+- An answer is a `RequestAnswer`: a `Decision` (`{ outcome }`) for an approval, a `QuestionAnswer`
+  (`{ answers, cancelled? }`) for a question. One with both is neither.
+- An option is named by its `id`; a list answers a `multiSelect` question; text answers one
+  without options, or with `allowFreeText`.
+- Under `auto` nobody is there to answer, so the session is given no way to ask.
+- Over MCP, `answer_request` takes `answers`, or `outcome: "reject"` to decline.
 
 ## Supersede
 

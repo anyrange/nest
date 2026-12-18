@@ -396,9 +396,6 @@ const descriptorOf = <Rt>(each: KitTool<Rt>): Descriptor => ({
   annotations: each.annotations,
 });
 
-const textOf = (value: unknown): string =>
-  typeof value === "string" ? value : value === undefined ? "Done." : JSON.stringify(value);
-
 /** Answers one call of a tool: decoded, run, its output checked, a failure told as an error. */
 export const callTool = <Rt>(
   each: KitTool<Rt>,
@@ -411,22 +408,7 @@ export const callTool = <Rt>(
     Effect.flatMap((decoded) =>
       each.run(decoded.value, call, rt).pipe(Effect.mapError((error) => withCauses(error))),
     ),
-    Effect.flatMap((value) => {
-      const output = each.output;
-      return output === undefined
-        ? Effect.succeed<Outcome>({ text: textOf(value), isError: false })
-        : output.toJson(value).pipe(
-            Effect.mapError(
-              (issues) => new Error(`${each.name} answered with an invalid output:\n${issues}`),
-            ),
-            Effect.orDie,
-            Effect.map((structured): Outcome => ({
-              text: JSON.stringify(structured, null, 2),
-              isError: false,
-              structured,
-            })),
-          );
-    }),
+    Effect.flatMap((value) => Tool.outcomeOf(each.name, value, each.output)),
     Effect.catchCause((cause) => {
       if (Cause.hasInterruptsOnly(cause)) {
         return Effect.interrupt;

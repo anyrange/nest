@@ -1054,6 +1054,58 @@ describe("what an agent inside a run reaches", () => {
     }),
   );
 
+  it.live(
+    "a child of an agent with no models runs on its parent's, and with no more than its access",
+    () =>
+      Effect.gen(function* () {
+        const open = yield* Deferred.make<void>();
+        yield* Deferred.succeed(open, undefined);
+        const script: Script = (turn) => {
+          switch (roleOf(turn)) {
+            case "worker":
+              return workerScript(turn, { open });
+            default:
+              return isChildren(turn.prompt)
+                ? Effect.succeed(tally(turn.prompt))
+                : fanOut(turn, "worker", ["a"]);
+          }
+        };
+        // Nest's own models are `s`; the parent is dispatched on `t`.
+        const s = scriptedEffect(script);
+        const t = scriptedEffect(script);
+        return yield* Effect.gen(function* () {
+          const nest = yield* Nest.Nest;
+          // The worker's own access (read) is above the parent's: it is held to it.
+          const run = yield* nest.dispatch("lead", {
+            message: "fan out",
+            model: "t",
+            options: { effort: "high" },
+            access: "none",
+          });
+          assert.strictEqual((yield* run.await).text, "1 succeeded, 0 failed");
+          const [child] = yield* nest.runs.children(run.id);
+          const parent = Option.getOrThrow(yield* nest.runs.read(run.id));
+          assert.isDefined(child);
+          assert.strictEqual(child?.state, "succeeded");
+          assert.strictEqual(child?.model, parent.model);
+          assert.deepStrictEqual(child?.models, parent.models);
+          assert.deepInclude(child?.access, { level: "none" });
+          // Only `t` ran a turn: none fell back to Nest's own model.
+          assert.isAbove(t.prompts.length, 1);
+          assert.strictEqual(s.prompts.length, 0);
+        }).pipe(
+          Effect.provide(
+            layer({
+              agents,
+              harnesses: { s: s.harness, t: t.harness },
+              models: ["s"],
+              maxPause: 0,
+            }),
+          ),
+        );
+      }),
+  );
+
   it.effect("a child never has more access than its parent, and its agents must exist", () =>
     Effect.gen(function* () {
       const harness = scriptedEffect(() => Effect.succeed("never"));

@@ -25,7 +25,34 @@ The order is yours first, then the built-ins you did not name (`claude`, `codex`
 
 Each harness is built once, the first time something needs it (a run on it, a dispatch that checks its access, the catalog), and shared by all of them. A built-in's code is not loaded until then: a Nest that runs on Claude Code never loads Pi's, and one not installed costs a lookup on `PATH` when the catalog asks.
 
-Harnesses start lazily on the first session and stop when Nest closes, or once they were replaced or removed and nothing uses them. Child processes inherit Nest's environment with Nest's own MCP credentials (`NEST_TOKEN`, `NEST_MCP_TOKEN`, `NEST_MCP_URL`, `NEST_MCP_HEADERS`) stripped.
+Harnesses start lazily on the first session and stop when Nest closes, or once they were replaced or removed and nothing uses them. Child processes inherit Nest's environment with Nest's own MCP credentials (`NEST_TOKEN`, `NEST_MCP_TOKEN`, `NEST_MCP_URL`, `NEST_MCP_HEADERS`, `NEST_EXTRA_MCP_SERVERS`) stripped.
+
+A thread's session stays open between its runs, its process with it, so the next message goes on at once. One that no run uses for `sessionIdleTimeout` (default 5 minutes; `0` keeps each until Nest stops) is closed, and the thread's next run resumes it. `maxLiveSessions` (default 32) is the most open at once: one more closes the idle one least lately used. A session a run works in is never closed for it.
+
+Opening a session (starting the harness's process, its sign-in, loading the session) may take `openTimeout` at most (default 90 seconds; ms in `@anyrange/nest`, a `Duration.Input` in `@anyrange/nest/effect`; `0` as long as it takes). One that takes longer fails the attempt (`HarnessError`, `timeout`), and the run goes on to its next model, so a harness that hangs as it starts does not hold a run until its turn's limit.
+
+## Several accounts
+
+Two harnesses of one kind may run side by side, each with its own sign-in, settings and sessions: give each its own home and a `label` to tell them apart in messages.
+
+```ts
+const nest = await createNest({
+  harnesses: {
+    "claude-work": claude({ homeDir: "~/.claude-work", label: "Claude Code (work)" }),
+    "codex-ci": codex({ homeDir: "/srv/codex-ci", env: { CODEX_API_KEY: key } }),
+    "pi-team": pi({ agentDir: "/srv/pi-team", label: "Pi (team)" }),
+  },
+});
+```
+
+| Harness    | Home option | What it sets                                                 |
+| ---------- | ----------- | ------------------------------------------------------------ |
+| `claude()` | `homeDir`   | `CLAUDE_CONFIG_DIR`, instead of `~/.claude`                  |
+| `codex()`  | `homeDir`   | `CODEX_HOME`, instead of `~/.codex`; made if it is not there |
+| `pi()`     | `agentDir`  | `PI_CODING_AGENT_DIR`, instead of `~/.pi/agent`              |
+| `acp()`    | —           | Its own `env`, as the agent reads it                         |
+
+`~` is the machine's user's home, and a relative path is from Nest's directory. `discover`, `auth` and `planUsage` run in the same home, so the catalog, a sign-in and the plan's usage are of that account.
 
 ## Changing harnesses while Nest runs
 
@@ -66,9 +93,19 @@ The catalog lists each harness's (`nest.catalog()`, `GET /catalog`, `list_harnes
 | `subagents`        | yes        | no        | no            | no     |
 | `resume`           | yes        | yes       | its handshake | yes    |
 | `steer`            | yes        | yes       | its handshake | yes    |
-| `attachments`      | yes        | yes       | yes           | no     |
+| `attachments`      | yes        | yes       | yes           | yes    |
 
-`scripted()` (`@anyrange/nest/testing`) calls the tool set in process (`inProcessTools`), and takes each of the others as an option: `structuredOutput` and `nativeSkills` default to no, `subagents`, `resume`, `steer` and `attachments` to yes.
+What else their sessions do, which a thread's operations and a dispatch's options need:
+
+| Capability    | `claude()` | `codex()` | `acp()`       | `pi()` |
+| ------------- | ---------- | --------- | ------------- | ------ |
+| `compaction`  | yes        | yes       | its handshake | yes    |
+| `fork`        | yes        | yes       | its handshake | yes    |
+| `modes`       | yes        | yes       | its handshake | no     |
+| `questions`   | yes        | yes       | its handshake | yes    |
+| `externalMcp` | yes        | yes       | yes           | yes    |
+
+`scripted()` (`@anyrange/nest/testing`) calls the tool set in process (`inProcessTools`), and takes each of the first grid's others as an option: `structuredOutput` and `nativeSkills` default to no, `subagents`, `resume`, `steer` and `attachments` to yes. Of the second grid's, `questions` defaults to yes and the rest to no ([testing.md](../integrations/testing.md)).
 
 - **`structuredOutput`**: the harness takes the result's JSON Schema (`SessionOptions.output`) and returns the result itself; otherwise Nest adds `submit_result`.
 - **`nativeSkills`**: the harness gives the agent its skill folders itself; otherwise Nest lists them in the instructions.
@@ -76,7 +113,12 @@ The catalog lists each harness's (`nest.catalog()`, `GET /catalog`, `list_harnes
 - **`subagents`**: the harness carries out an agent's `subagents`: it can allow subagents of its own with no more than the agent has, and reports what each does ([agents.md](agents.md#subagents)). Codex has subagents, but none Nest controls.
 - **`resume`**: a later session goes on with this one by its ID. A generic ACP agent can when it answers `initialize` with `session/resume` or `session/load`.
 - **`steer`**: `run.steer` can add to the turn in progress (Claude Code and Codex through `_session/steering`; a generic ACP agent when its `initialize` advertises it) ([runs-and-threads.md](runs-and-threads.md#steering)); without it a steer is queued as the next message.
-- **`attachments`**: the session takes attachments in its own form (an ACP agent as `resource_link`s); without it Nest lists them in the prompt's text ([runs-and-threads.md](runs-and-threads.md#attachments)).
+- **`attachments`**: the session takes attachments in its own form (an ACP agent as content blocks, Pi images as bytes); without it Nest lists them in the prompt's text ([runs-and-threads.md](runs-and-threads.md#attachments)).
+- **`compaction`**: the session makes its context smaller when told to, between turns (`nest.threads.compact`); without it, that is `UnsupportedCapability` ([runs-and-threads.md](runs-and-threads.md#compacting-a-thread)).
+- **`fork`**: the session can be copied, and a forked thread's first run goes on in the copy; without it the fork is told what was said ([runs-and-threads.md](runs-and-threads.md#forking-a-thread)).
+- **`modes`**: the session takes a `mode` (`plan`), and changes it between turns. Without it a mode asked for is not set, and the run says so with a `session.updated` `notice`.
+- **`questions`**: the agent can ask the person a question, which opens a request of kind `question` ([runs-and-threads.md](runs-and-threads.md#questions)). Only with `permissions: "ask"`: under `auto` nobody is there to answer, and the session is given no way to ask.
+- **`externalMcp`**: the agent connects to the host's own MCP servers (`mcpServers`) beside Nest's ([tools.md](tools.md#mcp-servers-of-your-own)). A server the session cannot reach (an HTTP one where an ACP agent takes only stdio) is left out, with a `notice`.
 
 ## Built-in harnesses
 
@@ -100,13 +142,28 @@ Runs any agent speaking the [Agent Client Protocol](https://agentclientprotocol.
 | `label`   | `string`                 | Display label for logs/errors                                                                       |
 | `mode`    | `string`                 | ACP session mode applied to every session (if supported by agent); `codex()` sets its own by access |
 
+`claude()` also takes:
+
+| Option             | Type      | Default | Description                                                                                                                                                                                           |
+| ------------------ | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `homeDir`          | `string`  | —       | Its `CLAUDE_CONFIG_DIR`: where it keeps its sign-in, settings and sessions ([several accounts](#several-accounts))                                                                                    |
+| `builtinSubagents` | `boolean` | `false` | Below `full`, an agent with `subagents: true` gets Claude Code's own kinds (Explore, Plan, ...) instead of the one Nest defines. Claude Code picks their tools, and they reach every tool Nest serves |
+
+`codex()` also takes `homeDir`, its `CODEX_HOME`.
+
 Behavior details:
 
 - **Models**: The suffix after `<harness>/` matches against the adapter's model option value, name, or words of them. `claude()` lists the ids models run as (`claude-opus-5-5`), with Claude Code's short names (`opus`) as `aliases`, and its adapter finds the one for an id. Unknown models fail with the available list.
 - **Tools**: Served with `mountMcp` and connected over HTTP MCP when supported, otherwise via a stdio MCP bridge.
 - **Steering**: ACP has no way to add to a turn in progress. An agent whose `initialize` answer has `_meta.steering.supported: true` (the Claude adapter from 0.115.0 and the Codex adapter from 2.13.0 do) takes `_session/steering`, which Nest sends with `idleBehavior: "promptRequired"`: `injected` is accepted; `promptRequired` (no turn running) or an error is declined, and Nest queues the text; no answer, because the agent's process ended, is `uncertain`.
-- **Attachments**: Sent as `resource_link` content blocks, which every ACP agent takes: a path as a `file:` URI (from the session's directory when relative), a URL as it is, with `name` and `mimeType`.
+- **Attachments**: A path or a URL is a `resource_link` content block, which every ACP agent takes: a path as a `file:` URI (from the session's directory when relative), a URL as it is, with `name` and `mimeType`. Bytes (inline `data`, or a stored `id`, which Nest reads) go as an `image` or `audio` block, or an embedded `resource`, where the agent's `promptCapabilities` take them; otherwise a text file's text goes in the message, and any other is named there.
 - **Sessions**: Resumed across turns and processes via `session/resume` (fallback `session/load`).
+- **Instructions**: Sent as the session's `systemPrompt` where the agent takes one, appended to its own; `instructionsMode: "replace"` overrides its own where the agent allows it.
+- **Modes**: `mode` (`plan`) is the session's mode or its mode config option. A mode that would give more than `access` is refused: Claude Code takes `default`, `plan` and `dontAsk` at any level, `acceptEdits` only at `workspace` with `auto`, and any at `full` with `auto`. Codex's `plan` is a mode of its own, apart from the sandbox modes Nest sets by access.
+- **Questions**: An agent's form (`elicitation/create`, `session/elicitation`; Claude Code's `AskUserQuestion`) is put to the caller as a request of kind `question`, with `permissions: "ask"`. Without it the agent is told it has nobody to ask.
+- **Compaction and fork**: ACP has no request to compact: an agent that has a `/compact` command (both adapters) is sent one between turns, and says what came of it with `compaction_update`. `session/fork` copies a session.
+- **Interrupting**: `run.interrupt()` sends `session/cancel` and keeps the session: the turn ends with what the agent had said.
+- **MCP servers**: The host's `mcpServers` are passed with `session/new` beside Nest's. Every agent takes stdio; an `http` server only where `mcpCapabilities.http` says so.
 - **Mode**: The session mode (`mode`, or the one `claude()` and `codex()` set by access) is what makes permission requests reach Nest, so it is part of holding the access. An agent that lacks the mode, or reports another one (`current_mode_update`) as it sets it, fails the open under `enforce: "strict"` (`HarnessError`, `access_not_held`; failover tries the next model); under `best` the session opens and its first turn says so with a `session.updated` `notice`.
 - **Effort**: Set via the session's `thought_level` / `effort` / `reasoning_effort` config option. Unsupported effort levels emit a `session.updated` `notice` and fall back to the agent default.
 - **What it runs on**: The first turn emits `session.updated` with the model option's value and display name and the effort option's current value and display name (`{ model: "opus", modelName: "Opus 5.5", effort: "medium", effortName: "Medium" }`), whether asked for or the agent's default; again whenever a `config_option_update` changes them. No `effort` means the model has no effort setting.
@@ -118,21 +175,26 @@ Runs [Pi](https://pi.dev) in RPC mode (`pi --mode rpc`), spawning one process pe
 
 `PiOptions`:
 
-| Option    | Type                     | Default | Description                          |
-| --------- | ------------------------ | ------- | ------------------------------------ |
-| `command` | `string`                 | `"pi"`  | Executable path                      |
-| `args`    | `string[]`               | `[]`    | Arguments placed before Nest's flags |
-| `env`     | `Record<string, string>` | —       | Additional environment variables     |
-| `label`   | `string`                 | `"Pi"`  | Display label                        |
+| Option     | Type                     | Default | Description                                                                                                    |
+| ---------- | ------------------------ | ------- | -------------------------------------------------------------------------------------------------------------- |
+| `command`  | `string`                 | `"pi"`  | Executable path                                                                                                |
+| `args`     | `string[]`               | `[]`    | Arguments placed before Nest's flags                                                                           |
+| `agentDir` | `string`                 | —       | Its `PI_CODING_AGENT_DIR`: its sign-ins, settings, models and sessions ([several accounts](#several-accounts)) |
+| `env`      | `Record<string, string>` | —       | Additional environment variables                                                                               |
+| `label`    | `string`                 | `"Pi"`  | Display label, to tell one `pi()` from another                                                                 |
 
 Behavior details:
 
 - **Models**: Use Pi's `provider/id` format (e.g. `pi/openrouter/anthropic/claude-haiku-4.5`), or `pi` for Pi's default. Run `pi --list-models` to list available IDs.
-- **Access**: below `full`, Pi runs with its level's tools (`--no-tools` at `none`, `--tools read,grep,find,ls` at `read`, with `edit,write` at `workspace`, each with `mcp__nest__*` when Nest serves tools) and `--no-extensions --no-context-files --no-approve`, and `--no-mcp` when Nest serves no tools (when it does, the `--tools` allowlist leaves out every other MCP server's tools). Pi has no sandbox, so it does not hold `workspace` ([agents.md](agents.md#what-holds-it)). Extension `confirm` dialogs route to `permit`; other dialogs are cancelled.
+- **Access**: below `full`, Pi runs with its level's tools (`--no-tools` at `none`, `--tools read,grep,find,ls` at `read`, with `edit,write` at `workspace`, each with `mcp__nest__*` when Nest serves tools and `mcp__<server>__*` for each of the host's `mcpServers`) and `--no-extensions --no-context-files --no-approve`, and `--no-mcp` when there is no MCP server (when there is, the `--tools` allowlist leaves out every other MCP server's tools). `--no-extensions` also turns off Pi's own MCP support, so Nest loads it back (`--extension builtin:mcp`) with its own. Pi has no sandbox, so it does not hold `workspace` ([agents.md](agents.md#what-holds-it)). Extension `confirm` dialogs route to `permit`.
+- **Questions**: An extension's `select`, `input` and `editor` dialogs are a request of kind `question`, with `permissions: "ask"`; without it, and outside a turn, they are cancelled.
 - **Skills**: Passed natively via `--skill <path>`.
-- **Tools**: Served with `mountMcp`, and registered by the extension Nest loads (`--extension`) from `NEST_MCP_URL` and `NEST_MCP_HEADERS`, which Nest sets for that process alone.
+- **Instructions**: `--append-system-prompt`, or `--system-prompt` with `instructionsMode: "replace"`.
+- **Tools**: Served with `mountMcp`, and registered by the extension Nest loads (`--extension`) from `NEST_MCP_URL` and `NEST_MCP_HEADERS`, and the host's `mcpServers` from `NEST_EXTRA_MCP_SERVERS` (renamed to what Pi takes: letters, digits, `_` and `-`), which Nest sets for that process alone and the extension removes before a command can read them.
 - **Steering**: Pi's RPC `steer` command, read after the turn's current tool calls and before its next model call. A steer Pi answers after the run has settled is taken back out of Pi's queue (`clear_queue`) and declined, so it is queued as the thread's next message instead. A steer Pi never answers is `uncertain`.
-- **Attachments**: Not taken: Pi's RPC takes images only as base64 bytes, not references. Nest lists them in the prompt's text.
+- **Attachments**: An image's bytes (inline `data`, or a stored `id`) go to Pi's RPC as an image. Pi takes no other kind, nor a reference: Nest lists the rest in the prompt's text.
+- **Compaction, fork and interrupting**: Pi's RPC `compact` (a model's summary, given 10 minutes); a fork copies the session file with a Pi started for nothing else (`--fork`); `run.interrupt()` aborts the turn and keeps the session.
+- **Modes**: None. A `mode` asked for is not set, with a `notice`.
 - **Effort**: Passed via `--thinking` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
 - **Sessions**: Persisted via Pi's session file and resumed with `--session`.
 - **Debug logging**: `NEST_DEBUG=pi` logs RPC records to stderr.
@@ -148,9 +210,16 @@ A run's events are the harness's `SessionEvent` items plus Nest's own. Item IDs 
 | `message.started`, `reasoning.started`     | `item`, `agent?`                                                                                                                                                  |
 | `message.delta`, `reasoning.delta`         | `item`, `agent?`, `text` (live only; never stored)                                                                                                                |
 | `message.completed`, `reasoning.completed` | `item`, `agent?`, `text`                                                                                                                                          |
-| `tool.started`                             | `item`, `agent?`, `title`, `kind`, `tool?`, `input?`                                                                                                              |
-| `tool.updated`                             | `item`, `agent?`, `title?`, `kind?`, `input?`                                                                                                                     |
-| `tool.completed`                           | `item`, `agent?`, `title`, `kind`, `status` (`completed` \| `failed`), `output?`                                                                                  |
+| `tool.started`                             | `item`, `agent?`, `title`, `kind`, `tool?`, `input?`, `locations?`, `diffs?`, `content?`                                                                          |
+| `tool.updated`                             | `item`, `agent?`, `title?`, `kind?`, `input?`, `locations?`, `diffs?`, `content?`                                                                                 |
+| `tool.output.delta`                        | `item`, `agent?`, `stream?` (`stdout` \| `stderr`), `text` (live only; never stored)                                                                              |
+| `tool.completed`                           | `item`, `agent?`, `title`, `kind`, `status` (`completed` \| `failed`), `output?`, `locations?`, `diffs?`, `content?`                                              |
+| `plan.updated`                             | `agent?`, `steps?` (`{ id?, text, status, priority? }`), `markdown?`: the whole plan, which a later one replaces                                                  |
+| `commands.updated`                         | `commands` (`{ name, description?, hint? }`): the session's slash commands, all of them                                                                           |
+| `compaction.completed`                     | `beforeTokens?`, `afterTokens?`, `summary?`: asked for, or the harness's own as its context filled                                                                |
+| `question.requested`                       | `request` (`QuestionRequest`: `{ id, title?, questions }`)                                                                                                        |
+| `question.resolved`                        | `request` (ID), `answer` (`QuestionAnswer`), `by?`                                                                                                                |
+| `question.cancelled`                       | `request` (ID)                                                                                                                                                    |
 | `subagent.updated`                         | `agent`, `launch?`, `title?`, `description?`, `prompt?`, `state?` (`running` \| `idle`), `stopReason?` (`end_turn`, `error`, `cancelled`), `error?`               |
 | `permission.requested`                     | `request` (`PermissionRequest`)                                                                                                                                   |
 | `permission.resolved`                      | `request` (ID), `decision`                                                                                                                                        |
@@ -160,7 +229,7 @@ A run's events are the harness's `SessionEvent` items plus Nest's own. Item IDs 
 
 An event with an `agent` is a subagent's, by the ID its harness gave it; without one it is the session's own agent's ([agents.md](agents.md#subagents)). `subagent.updated` says the rest of it, each one replacing the fields it has: `title` and `state: "running"` when it starts, `launch` (the tool call that launched it) and `prompt`, then `state: "idle"` with its `stopReason` and, where it failed, `error`. Claude Code does not show the launching call itself as a tool call, unless it was refused. A subagent's messages are never the reply. One still running when its turn or run ends, however it ends, is stored as `idle` and `cancelled` just before.
 
-Tool `input` and `output` are truncated to 8,000 characters of JSON if larger. Nest adds `attempt.started`, `context.handoff` (what the session was told of the thread it missed: [Changing models on a thread](runs-and-threads.md#changing-models-on-a-thread)), `attempt.failed`, `turn.steered` (`turn`, `text`: a steer the turn in progress took), `request.opened`, `request.resolved`, `request.cancelled`, `result.rejected`, `problem.reported`, `run.paused`, and `run.resumed` around turns. The store keeps a tool's updates folded into its `tool.completed` and a turn's last `usage`; `message.started`, `reasoning.started`, the deltas and `tool.updated` are live only ([runs-and-threads.md](runs-and-threads.md#events)).
+A tool call's `locations` are the places in files it reads or changes (`{ path, line?, endLine? }`), its `diffs` the changes it makes (`{ path, oldText?, newText? }`), and its `content` what it shows besides (text, images, links: MCP's content blocks). Tool `input` and `output` are truncated to 8,000 characters of JSON if larger; so is each text of `diffs` and `content`, of which the first 50 are kept, and an image, audio or file larger than that is kept without its bytes. Nest adds `attempt.started`, `context.handoff` (what the session was told of the thread it missed: [Changing models on a thread](runs-and-threads.md#changing-models-on-a-thread)), `attempt.failed`, `turn.steered` (`turn`, `text`: a steer the turn in progress took), `turn.interrupted`, `request.opened`, `request.resolved`, `request.cancelled`, `result.rejected`, `problem.reported`, `run.paused`, and `run.resumed` around turns, and on the thread `checkpoint.captured`, `thread.forked` and `thread.rolled_back`. The store keeps a tool's updates folded into its `tool.completed` and a turn's last `usage`; `message.started`, `reasoning.started`, the deltas and `tool.updated` are live only ([runs-and-threads.md](runs-and-threads.md#events)).
 
 ## Plan usage
 
@@ -213,7 +282,7 @@ A custom harness tells its own by giving its `Harness` a `planUsage` Effect (`Ha
 
 ## Discovery and the catalog
 
-A built harness's `discover` (`Harness.build(definition)` in `@anyrange/nest/effect`) says what it is without a model turn, and never fails: whether it is installed and its version, whether it is signed in (`signed_in`, `signed_out` or `unknown`), why it cannot run (`unavailable`: `not_installed`, `signed_out` or `failed`, with a message), its models, the model a ref without one runs (`defaultModel`), and how the models were read (`source`). Each model is `{ id, label, description?, options }`, where `id` is what a model ref takes after `harness/` and `options` its settings, each with its values and, where the harness says before a session, its default. `effort`, the one Nest sets, is the only one listed today.
+A built harness's `discover` (`Harness.build(definition)` in `@anyrange/nest/effect`) says what it is without a model turn, and never fails: whether it is installed and its version, whether it is signed in (`signed_in`, `signed_out` or `unknown`), why it cannot run (`unavailable`: `not_installed`, `signed_out` or `failed`, with a message), its models, the model a ref without one runs (`defaultModel`), and how the models were read (`source`). Each model is `{ id, label, description?, aliases?, options }`, where `id` is what a model ref takes after `harness/` and `options` its settings (`ModelSetting`: `effort`, `mode`, `fastMode`, `serviceTier`, `thinking` or the harness's own), each with its `kind`, `role`, values and, where the harness says before a session, its default ([models.md](models.md#model-settings)).
 
 | Harness    | Version, sign-in                                                                           | Models                                                                                                                                                                                    |
 | ---------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -312,6 +381,11 @@ interface Harness {
     readonly resume?: boolean;
     readonly steer?: boolean;
     readonly attachments?: boolean;
+    readonly compaction?: boolean;
+    readonly fork?: boolean;
+    readonly modes?: boolean;
+    readonly questions?: boolean;
+    readonly externalMcp?: boolean;
   };
   readonly open: (options: SessionOptions) => Effect<Session, HarnessError, Scope>;
   readonly planUsage?: Effect<PlanUsage>; // never fails: `available: false` says why
@@ -339,6 +413,12 @@ interface Session {
     readonly resume: boolean;
     readonly steer: boolean;
     readonly attachments: boolean;
+    // What is left out, it does not do.
+    readonly compaction?: boolean;
+    readonly fork?: boolean;
+    readonly modes?: boolean;
+    readonly questions?: boolean;
+    readonly externalMcp?: boolean;
   };
   readonly prompt: (input: Input) => Stream<SessionEvent, HarnessError>;
   /**
@@ -346,6 +426,16 @@ interface Session {
    * delivered), `uncertain` when it was sent and no answer came.
    */
   readonly steer?: (input: Input) => Effect<"accepted" | "declined" | "uncertain">;
+  /** Only with `capabilities.compaction`: between turns, keeping what `instructions` ask for. */
+  readonly compact?: (options?: {
+    instructions?: string;
+  }) => Effect<CompactionResult, HarnessError>;
+  /** Only with `capabilities.fork`: the ID of a copy that `open` resumes; this one goes on. */
+  readonly fork?: () => Effect<{ id: string }, HarnessError>;
+  /** Ends the turn where it is, with `turn.completed` and what it has; the session goes on. */
+  readonly interrupt?: () => Effect<void, HarnessError>;
+  /** Only with `capabilities.modes`. */
+  readonly setMode?: (mode: string) => Effect<void, HarnessError>;
   readonly cancel: Effect<void>;
   readonly close: Effect<void>;
 }
@@ -353,17 +443,23 @@ interface Session {
 interface Input {
   readonly text: string;
   /** Empty unless the session has `capabilities.attachments`: Nest puts them in `text` otherwise. */
-  readonly attachments: ReadonlyArray<Attachment>; // { path | url, mediaType?, name? }
+  readonly attachments: ReadonlyArray<Attachment>; // { path | url | data, mediaType?, name? }
 }
 
 interface SessionOptions {
   readonly cwd: string;
   readonly model: string | undefined;
   readonly instructions: string;
+  /** `append` (the default) adds to the harness's own system prompt; `replace` takes its place. */
+  readonly instructionsMode?: "append" | "replace";
+  /** What the host knows of the moment, for the agent to read beside the instructions. */
+  readonly context?: string;
   /** The session's tools: `list` (MCP descriptors) and `call(name, input)`, which never fails. */
   readonly tools: ToolSet;
   /** Serves `tools` over MCP for the session's scope; `undefined` when there are none. */
   readonly mountMcp: Effect<McpEndpoint | undefined, never, Scope>;
+  /** The host's MCP servers, for a harness with `externalMcp`. Their `env` and `headers` may hold secrets. */
+  readonly mcpServers?: ReadonlyArray<McpServerConfig>;
   readonly output: Record<string, unknown> | undefined;
   readonly resume: string | undefined;
   /** Opened under `enforce: "best"` even where `access` says it is not held: do the nearest. */
@@ -375,17 +471,23 @@ interface SessionOptions {
   /** Given, its agent may launch subagents, which call no more of `tools` than these. */
   readonly subagents?: false | { readonly tools: ReadonlyArray<string> };
   readonly effort: string | undefined;
+  /** For a harness with `modes`; never more than `access` gives. */
+  readonly mode?: string;
+  /** The model's other settings, by their `ModelSetting` `id` (`fastMode`, `serviceTier`, ...). */
+  readonly modelOptions?: Record<string, string | boolean | number>;
   readonly skills: ReadonlyArray<{ name: string; description: string; path: string }>;
   readonly permit: (request: PermissionRequest) => Effect<Decision>;
+  /** Puts a question to the person; there only with `permissions: "ask"`. */
+  readonly ask?: (request: QuestionRequest) => Effect<QuestionAnswer>;
 }
 ```
 
-A harness whose agent runs in another process runs `mountMcp` in `open` and gives the agent the endpoint: a loopback address and a bearer token of the session's own, served until the session's scope closes. A harness whose agent runs in Nest's process declares `inProcessTools`, calls `tools.call` directly, and never runs `mountMcp`, so no server is opened for it. A harness declares a session capability only where it does the thing natively: Nest makes up for the rest (a steer becomes the next message, attachments become lines of text).
+A harness whose agent runs in another process runs `mountMcp` in `open` and gives the agent the endpoint: a loopback address and a bearer token of the session's own, served until the session's scope closes. A harness whose agent runs in Nest's process declares `inProcessTools`, calls `tools.call` directly, and never runs `mountMcp`, so no server is opened for it. A harness declares a session capability only where it does the thing natively: Nest makes up for the rest (a steer becomes the next message, attachments become lines of text, a fork is told the thread), or says it cannot (`UnsupportedCapability` for a compaction).
 
 Helpers in `Harness` (`@anyrange/nest/effect`):
 
 - `Harness.define(build)`: wraps a scoped build Effect into an opaque harness definition.
-- `Harness.turn({ session, model }, (turn) => ...)`: creates the `SessionEvent` stream; `turn` provides `emit`, `text("message" | "reasoning", chunk)`, `endText`, `lastMessage`, `ask(permit, request)`, and `release`.
+- `Harness.turn({ session, model }, (turn) => ...)`: creates the `SessionEvent` stream; `turn` provides `emit`, `text("message" | "reasoning", chunk)`, `endText`, `lastMessage`, `ask(permit, request)`, `question(ask, request)` (reports `question.requested` and `question.resolved`), and `release`.
 - `Harness.runTurn(stream, onEvent?)`: drains a turn stream to its `Reply`.
 - `Harness.classifyFailure(message)`: classifies an error message into a `HarnessError` kind (`usage_limit`, `auth`, `provider`, `cancelled`, `timeout`).
 - `Harness.Attachment` (the schema), `Harness.attachmentName(attachment)` (its name, or the last part of its path or URL) and `Harness.attachmentLines(attachments)` (the text Nest adds for a session without `attachments`).
@@ -407,4 +509,29 @@ type Decision = {
   outcome: "allow_once" | "allow_always" | "reject";
   reason?: string;
 };
+```
+
+### Question types
+
+```ts
+type QuestionRequest = {
+  id: string;
+  title?: string;
+  questions: Array<{
+    id: string; // what its answer is keyed by
+    header?: string;
+    prompt: string;
+    options?: Array<{ id: string; label: string; description?: string }>; // none: free text
+    multiSelect?: boolean;
+    allowFreeText?: boolean;
+    placeholder?: string;
+  }>;
+};
+
+type QuestionAnswer = {
+  answers: Record<string, string | string[]>; // an option's id or the text, by question id
+  cancelled?: boolean; // the person declined to answer
+};
+
+type RequestAnswer = Decision | QuestionAnswer; // `outcome` or `answers`, never both
 ```

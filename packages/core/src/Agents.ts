@@ -4,6 +4,9 @@
 // dispatch changes of it, the thread's creation data.
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import type * as Path from "effect/Path";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 
 import * as Access from "./Access.ts";
 import * as Agent from "./Agent.ts";
@@ -11,7 +14,7 @@ import type * as Catalog from "./Catalog.ts";
 import { defaultRef, findModel, knowsModels } from "./Catalog.ts";
 import { InvalidDispatch, InvalidOptions, UnknownAgent } from "./Errors.ts";
 import type * as Events from "./Events.ts";
-import type * as Harness from "./Harness.ts";
+import * as Harness from "./Harness.ts";
 import type * as Harnesses from "./Harnesses.ts";
 import * as Models from "./Models.ts";
 import { accessOf, holdingOf } from "./Policy.ts";
@@ -24,6 +27,40 @@ export type Named = Agent.Spec & {
   readonly name: string;
   readonly skills: ReadonlyArray<Agent.Skill>;
 };
+
+/** The name of Nest's own MCP server in a session. */
+const NEST_SERVER = "nest";
+
+const decodeServers = Schema.decodeUnknownResult(Schema.Array(Harness.McpServerConfig));
+
+/** What is wrong with a list of MCP servers, for whoever gave it; `undefined` for a good one. */
+export const mcpServersProblem = (
+  servers: ReadonlyArray<Harness.McpServerConfig>,
+): string | undefined => {
+  const decoded = decodeServers(servers);
+  if (Result.isFailure(decoded)) {
+    // Not the issue itself, which quotes what it was given: an `env` may hold a secret.
+    return 'each MCP server is { name, transport: "stdio", command, args?, env?, cwd? } or { name, transport: "http", url, headers? }.';
+  }
+  const names = new Set<string>();
+  for (const { name } of decoded.success) {
+    if (name === NEST_SERVER) {
+      return `"${name}" is the name of Nest's own MCP server: give it another.`;
+    }
+    if (names.has(name)) {
+      return `two MCP servers are named "${name}".`;
+    }
+    names.add(name);
+  }
+  return undefined;
+};
+
+/** Lists of MCP servers as one: a server replaces the one of its name in the lists before. */
+export const mergeServers = (
+  ...lists: ReadonlyArray<ReadonlyArray<Harness.McpServerConfig> | undefined>
+): ReadonlyArray<Harness.McpServerConfig> => [
+  ...new Map(lists.flatMap((list) => list ?? []).map((server) => [server.name, server])).values(),
+];
 
 /** An agent's problem, or the agent with its name (its skills not read yet). */
 const nameAgent = (
@@ -51,6 +88,12 @@ const nameAgent = (
     !Workspace.isChoice(workspace)
   ) {
     return Effect.fail(new InvalidOptions({ reason: "bad_workspace", agent: name }));
+  }
+  const servers = mcpServersProblem(spec.mcpServers);
+  if (servers !== undefined) {
+    return Effect.fail(
+      new InvalidOptions({ reason: "bad_mcp_servers", agent: name, problem: servers }),
+    );
   }
   return Effect.succeed({ ...spec, name, instructions: spec.instructions?.trim() ?? "" });
 };
@@ -178,11 +221,18 @@ export interface ModelChoice {
   readonly models?: ReadonlyArray<Models.Entry> | undefined;
 }
 
+/** The models a run is tried on, and their settings beside the effort each has. */
+export interface Chosen {
+  readonly models: ReadonlyArray<Models.ModelRef>;
+  readonly options: Models.Options | undefined;
+}
+
 /**
  * The models a dispatch runs on, in order: its own (`model` with its `options`, or `models`),
  * else its agent's, else Nest's, else the `saved` default, else the default model of the first
- * harness the catalog finds available, in Nest's order. Each named model is checked against the catalog where it lists
- * its harness's models; where it lists none, the model is passed through.
+ * harness the catalog finds available, in Nest's order. Each named model, with its settings, is
+ * checked against the catalog where it lists its harness's models; where it lists none, the model
+ * is passed through.
  */
 export const modelsFor = Effect.fnUntraced(function* (
   harnesses: Harnesses.Harnesses,
@@ -191,7 +241,7 @@ export const modelsFor = Effect.fnUntraced(function* (
   choice: ModelChoice,
   nestModels: ReadonlyArray<Models.Entry> | undefined,
   saved: Effect.Effect<Option.Option<Store.DefaultModel>, Store.StoreError>,
-) {
+): Effect.fn.Return<Chosen, InvalidDispatch | Store.StoreError> {
   if (choice.model !== undefined && choice.models !== undefined) {
     return yield* new InvalidDispatch({ reason: "model_and_models", agent: agent.name });
   }
@@ -202,7 +252,8 @@ export const modelsFor = Effect.fnUntraced(function* (
       issues: "options go with model; in a list of models, give each entry its effort.",
     });
   }
-  const effort = choice.options?.effort;
+  const { options } = choice;
+  const effort = options?.effort;
   const withEffort = (entry: Models.Entry): Models.Entry => {
     if (effort === undefined) {
       return entry;
@@ -219,13 +270,21 @@ export const modelsFor = Effect.fnUntraced(function* (
         );
   if (named !== undefined) {
     const models = yield* modelsOn(harnesses, agent.name, named.map(withEffort));
-    return yield* Effect.forEach(models, (model) => checkModel(catalog, agent.name, model));
+    return {
+      models: yield* Effect.forEach(models, (model) =>
+        checkModel(catalog, agent.name, model, options),
+      ),
+      options,
+    };
   }
   const kept = yield* saved;
   if (Option.isSome(kept)) {
-    // The dispatch's effort goes before the saved one: the dispatch is the nearer word.
-    const { model, options } = kept.value;
-    return [yield* checkNamed(harnesses, catalog, agent.name, model, effort ?? options?.effort)];
+    // The dispatch's settings go before the saved ones: the dispatch is the nearer word.
+    const both = mergeOptions(kept.value.options, options);
+    return {
+      models: [yield* checkNamed(harnesses, catalog, agent.name, kept.value.model, both)],
+      options: both,
+    };
   }
   const unavailable: Array<string> = [];
   for (const name of harnesses.names()) {
@@ -235,7 +294,12 @@ export const modelsFor = Effect.fnUntraced(function* (
     }
     if (entry.available) {
       const models = yield* modelsOn(harnesses, agent.name, [withEffort(defaultRef(entry))]);
-      return yield* Effect.forEach(models, (model) => checkModel(catalog, agent.name, model));
+      return {
+        models: yield* Effect.forEach(models, (model) =>
+          checkModel(catalog, agent.name, model, options),
+        ),
+        options,
+      };
     }
     unavailable.push(
       `  ${entry.name} (${entry.label}): ${entry.unavailable?.message ?? "unavailable"}`,
@@ -248,15 +312,53 @@ export const modelsFor = Effect.fnUntraced(function* (
   });
 });
 
+/** Settings over others: each one `over` has is its own. */
+const mergeOptions = (
+  under: Models.Options | undefined,
+  over: Models.Options | undefined,
+): Models.Options | undefined => {
+  if (under === undefined || over === undefined) {
+    return over ?? under;
+  }
+  return {
+    effort: over.effort ?? under.effort,
+    mode: over.mode ?? under.mode,
+    fastMode: over.fastMode ?? under.fastMode,
+    serviceTier: over.serviceTier ?? under.serviceTier,
+    thinking: over.thinking ?? under.thinking,
+    extra: { ...under.extra, ...over.extra },
+  };
+};
+
+/** Why a model does not take a value of a setting it lists, in words; `undefined` when it does. */
+const settingProblem = (
+  info: Harness.ModelInfo,
+  id: string,
+  value: Models.OptionValue,
+): string | undefined => {
+  const setting = info.options.find((option) => option.id === id);
+  if (setting === undefined) {
+    return undefined;
+  }
+  if (setting.kind === "boolean") {
+    return typeof value === "boolean" ? undefined : `${id} is true or false.`;
+  }
+  return setting.values.length === 0 || setting.values.some((each) => each.id === String(value))
+    ? undefined
+    : `${id} ${String(value)} is not one it takes: ${setting.values.map((each) => each.id).join(", ")}.`;
+};
+
 /**
  * A model checked against its harness's catalog entry, where the entry lists models: that it
- * has the model, and that its effort is one the model takes. A model named loosely (by its label,
- * or some of its words) comes back by the catalog's id for it.
+ * has the model, and that its effort and the other settings it lists are ones it takes (the
+ * harness says in the run of any it does not have). A model named loosely (by its label, or some
+ * of its words) comes back by the catalog's id for it.
  */
 const checkModel = Effect.fnUntraced(function* (
   catalog: Catalog.Catalog["Service"],
   agent: string,
   model: Models.ModelRef,
+  options: Models.Options | undefined,
 ) {
   if (model.model === undefined) {
     return model;
@@ -275,39 +377,40 @@ const checkModel = Effect.fnUntraced(function* (
       issues: `Its models: ${entry.models.map((each) => `${entry.name}/${each.id}`).join(", ")}.`,
     });
   }
-  const setting = info.options.find((option) => option.id === "effort");
-  if (
-    model.effort !== undefined &&
-    setting !== undefined &&
-    setting.values.length > 0 &&
-    !setting.values.some((value) => value.id === model.effort)
-  ) {
-    return yield* new InvalidDispatch({
-      reason: "invalid_model_options",
-      agent,
-      model: model.ref,
-      issues: `effort ${model.effort} is not one it takes: ${setting.values.map((value) => value.id).join(", ")}.`,
-    });
+  const asked = {
+    ...Models.settingsOf(options),
+    ...(model.effort === undefined ? {} : { effort: model.effort }),
+  };
+  for (const [id, value] of Object.entries(asked)) {
+    const issues = settingProblem(info, id, value);
+    if (issues !== undefined) {
+      return yield* new InvalidDispatch({
+        reason: "invalid_model_options",
+        agent,
+        model: model.ref,
+        issues,
+      });
+    }
   }
   return info.id === model.model
     ? model
     : { ...model, model: info.id, ref: `${model.harness}/${info.id}` };
 });
 
-/** One model by its ref and effort, on a harness Nest has, checked against the catalog. */
+/** One model by its ref and settings, on a harness Nest has, checked against the catalog. */
 const checkNamed = Effect.fnUntraced(function* (
   harnesses: Harnesses.Harnesses,
   catalog: Catalog.Catalog["Service"],
   agent: string,
   model: string,
-  effort: string | undefined,
+  options: Models.Options | undefined,
 ) {
-  const parsed = yield* Models.parse({ model, effort }).pipe(
+  const parsed = yield* Models.parse({ model, effort: options?.effort }).pipe(
     Effect.mapError(
       (cause) => new InvalidDispatch({ reason: "invalid_model", agent, model, cause }),
     ),
   );
-  return yield* checkModel(catalog, agent, yield* onHarness(harnesses, agent, parsed));
+  return yield* checkModel(catalog, agent, yield* onHarness(harnesses, agent, parsed), options);
 });
 
 /** A model to save as the default, checked as a dispatch's is, by the catalog's id for it. */
@@ -317,12 +420,62 @@ export const checkDefault = Effect.fnUntraced(function* (
   model: string,
   options: Models.Options,
 ): Effect.fn.Return<Store.DefaultModel, InvalidDispatch> {
-  const checked = yield* checkNamed(harnesses, catalog, DEFAULT, model, options.effort);
+  const checked = yield* checkNamed(harnesses, catalog, DEFAULT, model, options);
+  const kept = {
+    ...(checked.effort === undefined ? {} : { effort: checked.effort }),
+    ...(options.mode === undefined ? {} : { mode: options.mode }),
+    ...(options.fastMode === undefined ? {} : { fastMode: options.fastMode }),
+    ...(options.serviceTier === undefined ? {} : { serviceTier: options.serviceTier }),
+    ...(options.thinking === undefined ? {} : { thinking: options.thinking }),
+    ...(options.extra === undefined ? {} : { extra: options.extra }),
+  };
   return {
     model: checked.ref,
-    ...(checked.effort === undefined ? {} : { options: { effort: checked.effort } }),
+    ...(Object.keys(kept).length === 0 ? {} : { options: kept }),
   };
 });
+
+/** What Nest gives every run's session, beneath its agent's and its dispatch's. */
+export interface SessionDefaults {
+  readonly mode: string | undefined;
+  readonly instructionsMode: Agent.InstructionsMode | undefined;
+  readonly context: string | undefined;
+  readonly mcpServers: ReadonlyArray<Harness.McpServerConfig>;
+  readonly checkpoints: boolean;
+}
+
+/** What a run's session is opened with and its turns are given, beside its model and access. */
+export interface SessionSettings extends SessionDefaults {
+  readonly modelOptions: Readonly<Record<string, Models.OptionValue>> | undefined;
+}
+
+/**
+ * A run's session settings: each its dispatch's, else its agent's, else Nest's. The contexts are
+ * all told, Nest's first; an MCP server takes the place of the one of its name.
+ */
+export const sessionSettingsOf = (
+  nest: SessionDefaults,
+  agent: Agent.Spec,
+  run: Pick<
+    Store.Run,
+    "checkpoints" | "context" | "instructionsMode" | "mcpServers" | "mode" | "modelOptions"
+  >,
+): SessionSettings => {
+  const context = [nest.context, agent.context, run.context]
+    .flatMap((part) => {
+      const text = part?.trim() ?? "";
+      return text === "" ? [] : [text];
+    })
+    .join("\n\n");
+  return {
+    mode: run.mode ?? agent.mode ?? nest.mode,
+    modelOptions: run.modelOptions,
+    instructionsMode: run.instructionsMode ?? agent.instructionsMode ?? nest.instructionsMode,
+    context: context === "" ? undefined : context,
+    mcpServers: mergeServers(nest.mcpServers, agent.mcpServers, run.mcpServers),
+    checkpoints: run.checkpoints ?? agent.checkpoints ?? nest.checkpoints,
+  };
+};
 
 /**
  * The agent as a run has it: its instructions, then the dispatch's; the access the dispatch
@@ -551,3 +704,33 @@ export const workspaceOf = (
     ),
   );
 };
+
+/**
+ * Where a thread's last run worked, or where its next one will: Nest's own directory, another, or
+ * the worktree the thread has. None for a thread whose worktree is not made yet.
+ */
+export const placeOf = Effect.fnUntraced(function* (
+  agent: Named,
+  host: { readonly root: string; readonly path: Path.Path },
+  thread: Store.Thread,
+  run: Store.Run | undefined,
+) {
+  const choice =
+    run?.workspace ??
+    (thread.workspace === undefined
+      ? yield* workspaceOf(agent, yield* decodeData(agent, thread.id, thread.data))
+      : "worktree");
+  if (choice === "current") {
+    return { id: undefined, kind: "current" as const, path: host.root };
+  }
+  if (typeof choice === "object" && "path" in choice) {
+    return {
+      id: undefined,
+      kind: "path" as const,
+      path: host.path.resolve(host.root, choice.path),
+    };
+  }
+  return thread.workspace === undefined
+    ? undefined
+    : { id: thread.workspace.id, kind: "worktree" as const, path: thread.workspace.path };
+});

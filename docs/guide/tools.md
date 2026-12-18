@@ -47,9 +47,43 @@ export const searchIssues = defineTool({
 
 ### Return values and errors
 
-- Returning a `string` sends it as text; any other value is serialized as JSON.
+- Returning a `string` sends it as text; a `result(...)` or `content(...)` as its content blocks ([below](#images-audio-and-resources)); any other value is serialized as JSON.
 - Invalid tool inputs are rejected automatically with per-field validation errors so the model can retry.
 - Throwing an error returns an error response to the model so it can recover.
+
+### Images, audio and resources
+
+A tool that shows the agent more than text answers with MCP's content blocks:
+
+```ts
+import { content, defineTool, image, resourceLink, result, text } from "@anyrange/nest";
+
+const screenshot = defineTool({
+  name: "screenshot",
+  description: "Takes a screenshot of the page.",
+  input: z.object({ url: z.string().url() }),
+  run: async ({ url }) => {
+    const png = await capture(url); // a Buffer
+    return result([text(`The page at ${url}:`), image(png.toString("base64"), "image/png")]);
+  },
+});
+```
+
+| Helper                                                 | Block                                                     |
+| ------------------------------------------------------ | --------------------------------------------------------- |
+| `text(value)`                                          | `{ type: "text", text }`                                  |
+| `image(data, mimeType)`, `audio(data, mimeType)`       | The bytes in base64                                       |
+| `resource({ uri, mimeType?, text?, blob? })`           | A resource with its contents: `text`, or `blob` in base64 |
+| `resourceLink({ uri, name, description?, mimeType? })` | A link to a resource the agent may read                   |
+
+- `result(blocks, { structured?, isError? })` is the answer (`RichResult`): `structured` is MCP's
+  `structuredContent`, checked by the tool's `output` where it has one; `isError: true` tells the
+  agent the call failed, as a throw does, with the blocks.
+- `content(...blocks)` is `result(blocks)`.
+- What is not text reaches the agent as it is, over MCP. Where only text is read (`Outcome.text`,
+  for an in-process harness), each other block is named instead, never its bytes. The run's events keep a block's bytes only when they are small
+  ([harnesses.md](harnesses.md#session-events)).
+- A plain value that looks like one is not taken for a `RichResult`: only these helpers make one.
 
 ### The run's workspace
 
@@ -118,6 +152,9 @@ export const readConfig = Tool.make("read_config", {
 });
 ```
 
+A rich answer is `Tool.result([Tool.text("Before:"), Tool.image(png, "image/png")])`, with
+`Tool.content`, `Tool.audio`, `Tool.resource`, `Tool.resourceLink` and `Tool.RichResult`, as above.
+
 Available services inside `Tool.make`'s `run`:
 
 - `FileSystem.FileSystem`
@@ -148,6 +185,70 @@ const triage = defineAgent({
   tools: (issue) => (issue ? [searchIssues, commentOn(issue)] : [searchIssues]),
 });
 ```
+
+## Tools that change between runs
+
+A thread's session stays open between its runs, and its agent was told its tools once, when it
+opened. A run whose tools have the same names and schemas as the session's goes on in it, with the
+new values behind them: a dispatch's `tools`, or an agent's `tools(data)`, may be new closures over
+this run's state each time.
+
+```ts
+await nest.dispatch({ thread, message, tools: [replyTo(firstMessage)] });
+await nest.dispatch({ thread, message, tools: [replyTo(secondMessage)] }); // same session
+```
+
+A call in progress finishes with the tool it began with. A run whose tools differ by a name or a
+schema, or whose instructions, toolkits, model settings or MCP servers differ, closes the session
+and opens it again with them, resuming the harness's own where it can.
+
+## MCP servers of your own
+
+`mcpServers` gives the harness's agent MCP servers of your own, beside Nest's. The agent connects
+to them itself, from its own process: their tools are not Nest's, run outside your process, and
+are neither seen nor recorded by Nest.
+
+```ts
+const nest = await createNest({
+  mcpServers: [
+    {
+      name: "github",
+      transport: "http",
+      url: "https://api.githubcopilot.com/mcp/",
+      headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` },
+    },
+  ],
+});
+
+defineAgent({
+  name: "docs",
+  instructions: "...",
+  mcpServers: [{ name: "fs", transport: "stdio", command: "npx", args: ["-y", "@acme/fs-mcp"] }],
+});
+```
+
+| Field       | `stdio`                                                   | `http`                     |
+| ----------- | --------------------------------------------------------- | -------------------------- |
+| `name`      | required, unique, not `nest`                              | the same                   |
+| `transport` | `"stdio"`                                                 | `"http"` (Streamable HTTP) |
+| What        | `command`, `args?`, `env?`, `cwd?` (default: the agent's) | `url`, `headers?`          |
+
+- On Nest (`createNest({ mcpServers })`, `layer`), an agent and a dispatch. A server of a name
+  replaces the one of that name before it: an agent's Nest's, a dispatch's the agent's.
+- A harness without `externalMcp` runs without them, and a session that cannot reach one (an
+  `http` server where an ACP agent takes only stdio) runs without that one; the run says so with a
+  `session.updated` `notice`.
+- Below `full`, the harness's own MCP configuration is off ([agents.md](agents.md#access-and-permissions));
+  these are the servers it has besides Nest's. With `permissions: "auto"` their tools are allowed,
+  as the host chose to give them; with `ask`, a call the harness asks leave for is a request.
+- A bad list (a duplicate name, `nest`, a missing `command` or `url`) is `InvalidOptions`
+  (`bad_mcp_servers`), without what it was given.
+
+> [!WARNING]
+> A dispatch's `mcpServers` are recorded with its run, `env` and `headers` too: the run's
+> `run.started` event is stored, and read back by anyone who reads the run. Put a server whose
+> `env` or `headers` hold a secret on Nest or on the agent, which are values of your process and
+> never stored.
 
 ## Built-in tools
 

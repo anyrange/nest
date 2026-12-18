@@ -11,7 +11,7 @@ import * as Schema from "effect/Schema";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Access from "@nest/core/Access";
-import type { Discovery, ModelInfo, SessionOptions } from "@nest/core/Harness";
+import type { Discovery, ModelInfo, ModelSetting, SessionOptions } from "@nest/core/Harness";
 import * as JsonLines from "@nest/core/JsonLines";
 
 import * as ClaudeUsage from "./ClaudeUsage.ts";
@@ -126,6 +126,10 @@ export const toolsFor = (access: Access.Settings, sandbox: boolean): ReadonlyArr
 /** Claude Code's tool that launches a subagent, and the one that runs many from a script. */
 const SUBAGENT_TOOLS = ["Agent", "Workflow"] as const;
 
+/** Claude Code's tools that ask the user: a plan's approval, and a question. */
+const PLAN_TOOL = "ExitPlanMode";
+const QUESTION_TOOL = "AskUserQuestion";
+
 /** Whether a session's agent is given subagents: asked for, and not at `none`. */
 export const hasSubagents = (session: Pick<SessionOptions, "access" | "subagents">): boolean =>
   session.subagents !== undefined && session.subagents !== false && session.access.level !== "none";
@@ -137,6 +141,9 @@ export const hasSubagents = (session: Pick<SessionOptions, "access" | "subagents
  * background commands.
  */
 const FOREGROUND = { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" } as const;
+
+/** The launches refused below `full`: a copy of the session, and one in a checkout of its own. */
+const SUBAGENT_DENY = ["Agent(fork)", "Agent(isolation:worktree)", "Agent(isolation:remote)"];
 
 /**
  * What lets an agent below `full` launch subagents that have no more than it has: one definition
@@ -164,8 +171,35 @@ const subagentOptions = (tools: ReadonlyArray<string>, own: ReadonlyArray<string
       background: false,
     },
   },
-  deny: ["Agent(fork)", "Agent(isolation:worktree)", "Agent(isolation:remote)"],
+  deny: SUBAGENT_DENY,
 });
+
+/**
+ * Claude Code's own subagents below `full`, for a host that asks for them (`builtinSubagents`):
+ * Explore, Plan and the rest, with the tools Claude Code gives each of what the session has, and
+ * all of Nest's tools the session has.
+ */
+const builtinSubagentOptions = { env: FOREGROUND, deny: SUBAGENT_DENY } as const;
+
+// --- modes -------------------------------------------------------------------------------------
+
+/**
+ * Whether a session at `access` may be put in a permission mode. `default` asks, `plan` changes
+ * nothing, and `dontAsk` refuses what it would ask. `acceptEdits` edits without asking, as a
+ * session that writes in the workspace without asking does anyway. The others (`auto`,
+ * `bypassPermissions`) decide in Nest's place, so they need `full` without prompts.
+ */
+export const allowsMode = (mode: string, access: Access.Settings): boolean =>
+  (access.level === "full" && access.permissions === "auto") ||
+  mode === "default" ||
+  mode === "plan" ||
+  mode === "dontAsk" ||
+  (mode === "acceptEdits" && access.level === "workspace" && access.permissions === "auto");
+
+// --- the session's options ---------------------------------------------------------------------
+
+/** The rule that allows every tool of an MCP server, by the name Claude Code gives its tools. */
+const mcpRule = (server: string) => `mcp__${server.replaceAll(/[^a-zA-Z0-9_-]/g, "_")}__*`;
 
 /** The folder of a skill, which a session at `read` or `workspace` may read too. */
 const skillFolder = (path: string) => (basename(path) === "SKILL.md" ? dirname(path) : path);
@@ -189,12 +223,21 @@ const skillFolder = (path: string) => (basename(path) === "SKILL.md" ? dirname(p
  *   the skills' folders too;
  * - the `Agent` tool where the agent has subagents, with `subagentOptions`. At `full`, they are
  *   Claude Code's own, in the foreground; with `subagents: false`, its tools for them are
- *   disallowed.
+ *   disallowed. With `builtinSubagents`, they are Claude Code's own below `full` too;
+ * - `allowedTools`: with permissions `auto`, every tool of the host's own MCP servers, which the
+ *   host chose to give. With `ask`, the caller is asked for each;
+ * - the tools that ask: `ExitPlanMode` for a session opened with a mode, or that may be put in
+ *   plan mode later (`plans`), which without it could never leave it; and `AskUserQuestion` for
+ *   one with somebody to ask.
  */
 export const sessionMeta =
-  (sandbox: boolean) =>
+  (sandbox: boolean, { builtinSubagents = false }: { readonly builtinSubagents?: boolean } = {}) =>
   (
-    session: Pick<SessionOptions, "access" | "cwd" | "skills" | "subagents">,
+    session: Pick<SessionOptions, "access" | "cwd" | "skills" | "subagents"> &
+      Partial<Pick<SessionOptions, "ask" | "mcpServers" | "mode">> & {
+        /** Whether the session may be put in plan mode after it opens. */
+        readonly plans?: boolean | undefined;
+      },
   ): object | undefined => {
     const { access } = session;
     const subagents = hasSubagents(session);
@@ -215,15 +258,26 @@ export const sessionMeta =
     const tools = toolsFor(access, sandbox);
     const { deny, ...launching } =
       subagents && session.subagents
-        ? subagentOptions(tools, session.subagents.tools)
+        ? builtinSubagents
+          ? builtinSubagentOptions
+          : subagentOptions(tools, session.subagents.tools)
         : { deny: undefined };
     const shell = tools.includes("Bash");
+    const servers = session.mcpServers ?? [];
     return {
       claudeCode: {
         options: {
           settingSources: [],
           strictMcpConfig: true,
-          tools: subagents ? [...tools, "Agent"] : tools,
+          tools: [
+            ...tools,
+            ...(subagents ? ["Agent"] : []),
+            ...(session.mode === undefined && session.plans !== true ? [] : [PLAN_TOOL]),
+            ...(session.ask === undefined ? [] : [QUESTION_TOOL]),
+          ],
+          ...(servers.length === 0 || access.permissions !== "auto"
+            ? {}
+            : { allowedTools: servers.map((server) => mcpRule(server.name)) }),
           ...launching,
           ...(shell
             ? {
@@ -267,6 +321,7 @@ const Initialized = Schema.Struct({
         description: Schema.optional(Schema.String),
         supportsEffort: Schema.optional(Schema.Boolean),
         supportedEffortLevels: Schema.optional(Schema.Array(Schema.String)),
+        supportsFastMode: Schema.optional(Schema.NullOr(Schema.Boolean)),
       }),
     ),
   ),
@@ -302,14 +357,26 @@ type Listed = NonNullable<Initialized["models"]>[number];
 /** The row that points at the model Claude Code runs by itself. */
 const DEFAULT = "default";
 
-/** A row of `initialize` as the model `id`, with its efforts. No effort is said to be its default. */
+/** Faster answers from the same model, as a setting: what the adapter's `fast` option sets. */
+const FAST_MODE: ModelSetting = {
+  id: "fastMode",
+  label: "Fast mode",
+  kind: "boolean",
+  role: "speed",
+  values: [],
+};
+
+/**
+ * A row of `initialize` as the model `id`, with its efforts, and fast mode where it has it. No
+ * effort is said to be its default.
+ */
 const modelOf = (model: Listed, id: string, aliases: ReadonlyArray<string>): ModelInfo => ({
   id,
   label: model.value === DEFAULT && id !== DEFAULT ? id : (model.displayName ?? model.value),
   ...(aliases.length === 0 ? {} : { aliases }),
   ...(model.description === undefined ? {} : { description: model.description }),
-  options:
-    model.supportsEffort === true && (model.supportedEffortLevels ?? []).length > 0
+  options: [
+    ...(model.supportsEffort === true && (model.supportedEffortLevels ?? []).length > 0
       ? [
           {
             id: "effort",
@@ -320,7 +387,9 @@ const modelOf = (model: Listed, id: string, aliases: ReadonlyArray<string>): Mod
             })),
           },
         ]
-      : [],
+      : []),
+    ...(model.supportsFastMode === true ? [FAST_MODE] : []),
+  ],
 });
 
 /**
@@ -383,6 +452,8 @@ export interface Program {
   readonly args?: ReadonlyArray<string> | undefined;
   /** Added to Nest's own environment. */
   readonly env?: Readonly<Record<string, string>> | undefined;
+  /** For messages. Default: `Claude Code`. */
+  readonly label?: string | undefined;
 }
 
 /**
@@ -409,15 +480,16 @@ export const discover = (
   options: Program,
 ): Effect.Effect<Discovery, never, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
+    const label = options.label ?? "Claude Code";
     const answer = yield* ClaudeUsage.control(options, (ask) =>
       ask({ subtype: "initialize" }),
     ).pipe(Effect.option);
     if (Option.isNone(answer) || !answer.value.ok) {
-      return failed("Claude Code did not start to say what it has.", true);
+      return failed(`${label} did not start to say what it has.`, true);
     }
     const initialized = decodeInitialized(answer.value.value);
     if (Option.isNone(initialized)) {
-      return failed("Claude Code answered with something Nest cannot read.", true);
+      return failed(`${label} answered with something Nest cannot read.`, true);
     }
     const { claude_code_version: version, models = [], account } = initialized.value;
     const auth = signedInBy(account)
@@ -439,8 +511,7 @@ export const discover = (
         ? {
             unavailable: {
               reason: "signed_out" as const,
-              message:
-                "Claude Code is not signed in: run `claude` and `/login`, or set ANTHROPIC_API_KEY.",
+              message: `${label} is not signed in: run \`claude\` and \`/login\`, or set ANTHROPIC_API_KEY.`,
             },
           }
         : {}),

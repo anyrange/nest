@@ -44,6 +44,24 @@ export const Tuning = Context.Reference<Tuning>("nest/Steers/Tuning", {
 
 type TxError = Store.StoreError | Store.ThreadKeyTaken;
 
+/**
+ * The ref the thread's next run goes on at when it is given none: that of its last run that had
+ * one, or of the run it began as a copy of.
+ */
+export const lastRefOf = Effect.fnUntraced(function* (
+  tx: Store.Tx,
+  thread: Store.Thread,
+): Effect.fn.Return<string | undefined, Store.StoreError> {
+  const own = (yield* tx.runs.list({ thread: thread.id, order: "desc" })).find(
+    (run) => run.ref !== undefined && !Store.isRolledBack(thread, run.id),
+  );
+  if (own !== undefined || thread.forkedFrom?.run === undefined) {
+    return own?.ref;
+  }
+  const copied = yield* tx.runs.get(thread.forkedFrom.run);
+  return Option.isSome(copied) ? copied.value.ref : undefined;
+});
+
 const OPEN: ReadonlyArray<Store.Steer["status"]> = ["pending", "delivering"];
 
 const encodeSteered = Schema.encodeSync(Events.TurnSteered);
@@ -92,9 +110,10 @@ const isCaused = (run: Store.Run) =>
 
 /**
  * Writes a run that says `steer` as its thread's next message, held to all that `run` was: its
- * models, access, approvals, toolkits, instructions, workspace, time limits, ceiling and (for a
- * caused run) its tree and limits. It is made from the run as the store has it, so any process can
- * write it, whatever agents and harnesses it has.
+ * models with their settings, mode, access, approvals, toolkits, instructions, context, MCP
+ * servers, workspace, time limits, ceiling and (for a caused run) its tree and limits. It is made
+ * from the run as the store has it, so any process can write it, whatever agents and harnesses it
+ * has.
  */
 const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, steer: Store.Steer) {
   const id = Events.makeRunId();
@@ -104,11 +123,7 @@ const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, stee
     run.workspace === undefined ||
     run.workspace === "worktree" ||
     (typeof run.workspace === "object" && !("path" in run.workspace));
-  const ref = inWorktree
-    ? (yield* tx.runs.list({ thread: run.thread, order: "desc" })).find(
-        (earlier) => earlier.ref !== undefined,
-      )?.ref
-    : undefined;
+  const ref = inWorktree && thread !== undefined ? yield* lastRefOf(tx, thread) : undefined;
   const caused = isCaused(run);
   const { input } = steer;
   yield* tx.append(Events.runStream(id), [
@@ -132,6 +147,12 @@ const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, stee
       ...(run.idleTimeout === undefined ? {} : { idleTimeout: run.idleTimeout }),
       ...(run.toolkits === undefined ? {} : { toolkits: run.toolkits }),
       ...(run.instructions === undefined ? {} : { instructions: run.instructions }),
+      ...(run.instructionsMode === undefined ? {} : { instructionsMode: run.instructionsMode }),
+      ...(run.context === undefined ? {} : { context: run.context }),
+      ...(run.mode === undefined ? {} : { mode: run.mode }),
+      ...(run.modelOptions === undefined ? {} : { modelOptions: run.modelOptions }),
+      ...(run.mcpServers === undefined ? {} : { mcpServers: run.mcpServers }),
+      ...(run.checkpoints === undefined ? {} : { checkpoints: run.checkpoints }),
       ...(run.access === undefined ? {} : { access: run.access }),
       ...(run.ceiling === undefined ? {} : { ceiling: run.ceiling }),
       ...(caused && run.limits !== undefined ? { limits: run.limits } : {}),

@@ -1,7 +1,9 @@
 // `nest/schemas`: the Effect Schemas of what Nest reads back, for a client that decodes it, in a
 // browser too: the events (stored and live), the thread, run, request and steer a store folds them
-// into, the schedules with their executions, a plan's usage, and a harness's sign-in with the
-// answers to it. It loads `effect` and Nest's schema modules, and nothing of Node: a test of the
+// into, the schedules with their executions, a plan's usage, a harness's sign-in with the answers
+// to it, what a chat shows and sends (a thread's timeline, attachments, questions, plans,
+// commands, a tool's content, places and diffs), what a diff and a checkpoint of a workspace
+// come to, and a harness as the catalog has it (`CatalogEntry`). It loads `effect` and Nest's schema modules, and nothing of Node: a test of the
 // sources and the build's check of `dist/` hold to that.
 //
 // ```ts
@@ -12,6 +14,10 @@
 // ```
 export {
   Actor,
+  AttemptFailed,
+  AttemptSkipped,
+  CheckpointCaptured,
+  ContextHandoff,
   Event,
   FeedEvent,
   Fields as EventFields,
@@ -20,12 +26,21 @@ export {
   RunState,
   SettledState,
   Stored as StoredEvent,
+  ThreadForked,
+  ThreadRolledBack,
   TurnInput,
+  TurnInterrupted,
+  TurnSteered,
   UsageTotals,
   SessionSettings,
+  WaitArmed,
   WorkspaceChoice,
 } from "@nest/core/Events";
+export { AttachmentMeta } from "@nest/core/Attachments";
+export { Entry as CatalogEntry } from "@nest/core/Catalog";
+export { CheckpointEntry, CheckpointSnapshot, DiffFile, DiffResult } from "@nest/core/Snapshots";
 export {
+  Checkpoint,
   Request,
   Run,
   Schedule,
@@ -36,13 +51,34 @@ export {
   WorkspaceRecord,
 } from "@nest/core/Store";
 export {
+  Attachment,
+  CommandsUpdated,
+  CompactionCompleted,
+  CompactionResult,
+  ContentBlock,
   Decision,
   FailureKind,
   FailureReason,
+  McpServerConfig,
+  ModelSetting,
   Money,
   PermissionRequest,
+  PlanStep,
+  PlanUpdated,
   PlanUsage,
+  QuestionAnswer,
+  QuestionCancelled,
+  QuestionItem,
+  QuestionOption,
+  QuestionRequest,
+  QuestionRequested,
+  QuestionResolved,
+  RequestAnswer,
   SessionEvent,
+  SlashCommand,
+  ToolDiff,
+  ToolLocation,
+  ToolOutputDelta,
   Usage,
   UsageWindow,
 } from "@nest/core/Harness";
@@ -54,4 +90,20 @@ export {
   SignInOptions,
   State as AuthState,
 } from "@nest/core/Auth";
-export { EntrySchema as ModelEntry } from "@nest/core/Models";
+export { EntrySchema as ModelEntry, OptionsSchema as ModelOptions } from "@nest/core/Models";
+export {
+  ThreadTimeline,
+  TimelineCheckpoint,
+  TimelineCompaction,
+  TimelineHandoff,
+  TimelineItem,
+  TimelineMessage,
+  TimelinePlan,
+  TimelineProblem,
+  TimelineReasoning,
+  TimelineRequest,
+  TimelineRun,
+  TimelineSteer,
+  TimelineSubagent,
+  TimelineToolCall,
+} from "@nest/core/Timeline";

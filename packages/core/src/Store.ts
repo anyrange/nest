@@ -23,6 +23,7 @@ import * as Stream from "effect/Stream";
 
 import * as Access from "./Access.ts";
 import * as Events from "./Events.ts";
+import * as Harness from "./Harness.ts";
 import * as Models from "./Models.ts";
 import * as Projection from "./Projection.ts";
 
@@ -127,6 +128,23 @@ export const WorkspaceRef = Schema.Struct({
 });
 export type WorkspaceRef = typeof WorkspaceRef.Type;
 
+/** The files of a thread's workspace as they were, kept to go back to. */
+export const Checkpoint = Schema.Struct({
+  checkpoint: Schema.String,
+  /** The run it was taken for, and whether it has the files from before it or after. */
+  run: Schema.optional(Schema.String),
+  turn: Schema.optional(Schema.Int),
+  when: Schema.optional(Schema.Literals(["before", "after"])),
+  /** The commit that holds the files. */
+  commit: Schema.optional(Schema.String),
+  /** The workspace it was taken of, its directory, and the repository that holds the ref. */
+  workspace: Schema.optional(Schema.String),
+  path: Schema.optional(Schema.String),
+  repository: Schema.optional(Schema.String),
+  at: Schema.String,
+});
+export type Checkpoint = typeof Checkpoint.Type;
+
 export const Thread = Schema.Struct({
   id: Schema.String,
   project: Schema.String,
@@ -143,11 +161,32 @@ export const Thread = Schema.Struct({
   status: ThreadStatus,
   /** How many runs it has had, and the last. */
   runs: Schema.Int,
+  /** The last run the conversation has: never one rolled back. */
   lastRun: Schema.optional(Schema.String),
+  /** The thread it began as a copy of, and the last run of it the copy has. */
+  forkedFrom: Schema.optional(
+    Schema.Struct({
+      thread: Schema.String,
+      run: Schema.optional(Schema.String),
+      /** The harness's own copy of the session, for the first run to go on in, and whose it is. */
+      session: Schema.optional(Schema.Struct({ model: Schema.String, id: Schema.String })),
+    }),
+  ),
+  /** The tokens in the context window after its last turn, as far as told, and its size. */
+  contextUsed: Schema.optional(Schema.Number),
+  contextSize: Schema.optional(Schema.Number),
+  /** The checkpoints of its workspace, oldest first: at most the newest 200. */
+  checkpoints: Schema.optional(Schema.Array(Checkpoint)),
+  /** The runs taken back, which the conversation no longer has. */
+  rolledBackRuns: Schema.optional(Schema.Array(Schema.String)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
 export type Thread = typeof Thread.Type;
+
+/** Whether a run was rolled back: its events stay, and the conversation is without it. */
+export const isRolledBack = (thread: Thread, run: string): boolean =>
+  thread.rolledBackRuns?.includes(run) === true;
 
 export const Run = Schema.Struct({
   id: Schema.String,
@@ -181,6 +220,18 @@ export const Run = Schema.Struct({
   notify: Schema.optional(Schema.Boolean),
   /** Instructions its dispatch gave, after its agent's own. */
   instructions: Schema.optional(Schema.String),
+  /** What its instructions do to the harness's own system prompt, when its dispatch said. */
+  instructionsMode: Schema.optional(Schema.Literals(["append", "replace"])),
+  /** What the host knew of the moment, as its dispatch gave it. */
+  context: Schema.optional(Schema.String),
+  /** The mode its dispatch asked for, as the harness names its modes. */
+  mode: Schema.optional(Schema.String),
+  /** The model's settings its dispatch gave, by their `id`, beside the effort. */
+  modelOptions: Schema.optional(Schema.Record(Schema.String, Models.OptionValue)),
+  /** The MCP servers its dispatch gave, over its agent's. */
+  mcpServers: Schema.optional(Schema.Array(Harness.McpServerConfig)),
+  /** Whether its workspace's files are kept before and after it, when its dispatch said. */
+  checkpoints: Schema.optional(Schema.Boolean),
   /** The access its dispatch asked for, over its agent's. */
   access: Schema.optional(Events.RunAccess),
   /** For a run another run caused: the most it may do. */
@@ -223,6 +274,8 @@ export const Run = Schema.Struct({
   /** How many of its requests wait for an answer. */
   openRequests: Schema.Int,
   createdAt: Schema.String,
+  /** When its first attempt started: what it waited in the queue ends there. */
+  startedAt: Schema.optional(Schema.String),
   updatedAt: Schema.String,
   endedAt: Schema.optional(Schema.String),
 });
@@ -480,7 +533,7 @@ export const Schedule = Schema.Struct({
   permissions: Schema.optional(Access.Permissions),
   /** What its runs are dispatched with, over the agent's: as a dispatch's. */
   model: Schema.optional(Schema.String),
-  options: Schema.optional(Schema.Struct({ effort: Schema.optional(Schema.String) })),
+  options: Schema.optional(Models.OptionsSchema),
   models: Schema.optional(Schema.Array(Models.EntrySchema)),
   instructions: Schema.optional(Schema.String),
   workspace: Schema.optional(Events.WorkspaceChoice),
@@ -545,7 +598,7 @@ export type Cooldown = typeof Cooldown.Type;
 export const DefaultModel = Schema.Struct({
   /** `harness/model`, or a harness's name for its own default. */
   model: Schema.String,
-  options: Schema.optional(Schema.Struct({ effort: Schema.optional(Schema.String) })),
+  options: Schema.optional(Models.OptionsSchema),
 });
 export type DefaultModel = typeof DefaultModel.Type;
 
@@ -882,6 +935,12 @@ export class Store extends Context.Service<
     readonly events: (filter?: EventFilter) => Stream.Stream<Events.Stored, StoreError>;
     /** Folds every event again into new thread, run, request and steer projections. */
     readonly rebuild: Effect.Effect<void, StoreError>;
+    /**
+     * The files and directories the store keeps itself in, as absolute paths: a database, its
+     * journal, the attachments beside it. None for a store in memory. A workspace holding one
+     * leaves them out of what it captures and restores.
+     */
+    readonly ownedPaths?: ReadonlyArray<string>;
   }
 >()("nest/Store") {}
 
@@ -1065,6 +1124,8 @@ export interface Driver {
    */
   readonly changes?: () => number;
   readonly close: () => void;
+  /** The files the backend keeps the store in, as absolute paths: the store's `ownedPaths`. */
+  readonly ownedPaths?: ReadonlyArray<string>;
 }
 
 export interface Options {
@@ -1754,6 +1815,7 @@ export const make = Effect.fnUntraced(function* (
     transaction,
     events,
     rebuild,
+    ownedPaths: driver.ownedPaths ?? [],
   });
 });
 

@@ -3,10 +3,16 @@ import { randomUUID } from "node:crypto";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
+import { AttachmentError } from "@nest/core/Attachments";
+import { CheckpointError } from "@nest/core/Checkpoints";
 import { HarnessError } from "@nest/core/Harness";
+import { WorkspaceError } from "@nest/core/Workspace";
 import * as Errors from "@nest/core/Errors";
 import * as Http from "@nest/core/Http";
 import * as Nest from "@nest/core/Nest";
@@ -19,6 +25,40 @@ const harness = scriptedEffect((turn) => {
   const command = lastLine(turn.prompt);
   if (command === "wait") {
     return Effect.as(Effect.sleep("200 millis"), "waited");
+  }
+  if (command === "ask") {
+    return Effect.map(turn.ask({ kind: "edit", title: "Edit it" }), (decision) =>
+      decision === undefined ? "released" : decision.outcome,
+    );
+  }
+  if (command === "question") {
+    return Effect.map(
+      turn.question({
+        title: "Pick one",
+        questions: [
+          {
+            id: "color",
+            prompt: "Favorite color?",
+            options: [
+              { id: "red", label: "Red" },
+              { id: "blue", label: "Blue" },
+            ],
+          },
+        ],
+      }),
+      (answer) =>
+        answer === undefined
+          ? "none"
+          : answer.cancelled
+            ? "cancelled"
+            : String(answer.answers.color),
+    );
+  }
+  if (command === "deltas") {
+    turn.say("a");
+    turn.say("b");
+    turn.say("c");
+    return Effect.as(Effect.sleep("50 millis"), "abc");
   }
   if (command === "limit") {
     return Effect.fail(
@@ -58,6 +98,91 @@ const post = (path: string, body: unknown, headers: Record<string, string> = {})
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 
+/** A request with a JSON body, by any method. */
+const withBody = (method: string, path: string, body: unknown) =>
+  new Request(`http://nest${path}`, {
+    method,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+const get = (path: string) => new Request(`http://nest${path}`);
+const remove = (path: string) => new Request(`http://nest${path}`, { method: "DELETE" });
+
+/** Reads a server-sent event stream until `done` says it has what it needs, then stops. */
+const readUntil = (response: Response, done: (text: string) => boolean) =>
+  Effect.promise(async () => {
+    const reader = response.body?.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    try {
+      while (reader !== undefined && !done(text)) {
+        const chunk = await reader.read();
+        if (chunk.done) {
+          break;
+        }
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+    } finally {
+      await reader?.cancel();
+    }
+    return text;
+  });
+
+/**
+ * A server-sent event stream read a little at a time: `until` reads on until what came so far
+ * holds what is wanted, and `cancel` stops it, as a test's finalizer must.
+ */
+const reading = (response: Response) => {
+  const reader = response.body?.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  return {
+    until: (done: (text: string) => boolean) =>
+      Effect.promise(async () => {
+        while (reader !== undefined && !done(text)) {
+          const chunk = await reader.read();
+          if (chunk.done) {
+            break;
+          }
+          text += decoder.decode(chunk.value, { stream: true });
+        }
+        return text;
+      }),
+    cancel: async () => {
+      await reader?.cancel().catch(() => undefined);
+    },
+  };
+};
+
+const decodeDelta = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ event: Schema.Struct({ text: Schema.String }) })),
+);
+
+/** The text of each event of a type in a server-sent event stream's text. */
+const textsOf = (text: string, type: string) =>
+  text
+    .split("\n\n")
+    .map((block) => block.split("\n"))
+    .filter((lines) => lines.includes(`event: ${type}`))
+    .map(
+      (lines) =>
+        decodeDelta(lines.find((line) => line.startsWith("data: "))?.slice(6) ?? "{}").event.text,
+    );
+
+/** Polls until `check` holds of what `read` gives, for a run's state to come about. */
+const eventually = <A>(read: Effect.Effect<A>, check: (value: A) => boolean) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const value = yield* read;
+      if (check(value)) {
+        return value;
+      }
+      yield* Effect.sleep("20 millis");
+    }
+    return yield* Effect.die(new Error("It never came about."));
+  });
+
 describe("HTTP", () => {
   it.live("dispatches and waits, dispatches and answers at once, and reads runs", () =>
     Effect.gen(function* () {
@@ -81,8 +206,10 @@ describe("HTTP", () => {
       const running = yield* send(new Request(`http://nest/runs/${run}`));
       assert.strictEqual(running.status, 202);
       assert.deepInclude(yield* readJson(running), { run, thread });
-      yield* Effect.sleep("300 millis");
-      const done = yield* send(new Request(`http://nest/runs/${run}`));
+      const done = yield* eventually(
+        send(new Request(`http://nest/runs/${run}`)),
+        (response) => response.status !== 202,
+      );
       assert.strictEqual(done.status, 200);
       assert.deepInclude(yield* readJson(done), { run, thread, text: "waited" });
 
@@ -224,6 +351,95 @@ describe("HTTP", () => {
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );
 
+  it.live("keeps every model setting of a schedule, made and changed", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const made = yield* send(
+        post("/schedules", {
+          message: "tick",
+          every: "1 hour",
+          model: "s",
+          options: { effort: "high", mode: "plan", fastMode: true },
+        }),
+      );
+      const schedule = yield* readJson(made);
+      assert.strictEqual(made.status, 201, schedule.error);
+      assert.deepStrictEqual(schedule.options, { effort: "high", mode: "plan", fastMode: true });
+      const changed = yield* send(
+        withBody("PATCH", `/schedules/${schedule.id}`, {
+          options: { effort: "low", mode: "default", fastMode: false, thinking: true },
+        }),
+      );
+      const after = yield* readJson(changed);
+      assert.strictEqual(changed.status, 200, after.error);
+      assert.deepStrictEqual(after.options, {
+        effort: "low",
+        mode: "default",
+        fastMode: false,
+        thinking: true,
+      });
+      assert.deepStrictEqual(
+        (yield* readJson(yield* send(get(`/schedules/${schedule.id}`)))).options,
+        after.options,
+      );
+      // A setting of the wrong type is the client's mistake.
+      const wrong = yield* send(
+        withBody("PATCH", `/schedules/${schedule.id}`, { options: { fastMode: "yes" } }),
+      );
+      assert.strictEqual(wrong.status, 400);
+      yield* send(remove(`/schedules/${schedule.id}`));
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("refuses a steer to a run dispatched with more than its agent's own", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const service = yield* Nest.Nest;
+      const refusedSteer = (run: string) =>
+        Effect.gen(function* () {
+          const refused = yield* send(post(`/runs/${run}/steer`, { message: "more" }));
+          const body = yield* readJson(refused);
+          assert.strictEqual(refused.status, 400, JSON.stringify(body));
+          assert.strictEqual(body.tag, "InvalidDispatch");
+          assert.match(body.error, /raiseAccess/);
+        });
+      // Running: its session is at full access, which no request over HTTP could ask for.
+      const running = yield* service.dispatch("echo", {
+        message: "wait",
+        key: randomUUID(),
+        access: "full",
+      });
+      yield* eventually(Effect.orDie(running.status), (status) => status.state === "running");
+      yield* refusedSteer(running.id);
+      yield* running.await;
+      // Ended: its steer would be a follow-up that keeps its settings.
+      yield* refusedSteer(running.id);
+      const elsewhere = yield* service.dispatch("echo", {
+        message: "one",
+        key: randomUUID(),
+        mcpServers: [{ name: "x", transport: "stdio", command: "true" }],
+      });
+      yield* elsewhere.await;
+      yield* refusedSteer(elsewhere.id);
+      // Nothing was steered.
+      for (const run of [running.id, elsewhere.id]) {
+        assert.deepStrictEqual(yield* readJson(yield* send(get(`/runs/${run}/steers`))), []);
+      }
+      // A server that lets a request raise access lets it steer such a run.
+      const raising = yield* serveApp(
+        Http.routes({ token: false, allowedHosts: ["nest"], raiseAccess: true }),
+      );
+      const queued = yield* raising(post(`/runs/${running.id}/steer`, { message: "more" }));
+      const answered = yield* readJson(queued);
+      assert.strictEqual(queued.status, 200, answered.error);
+      assert.strictEqual(answered.outcome, "queued");
+      const followUp = yield* service.run(answered.run);
+      if (Option.isSome(followUp)) {
+        yield* followUp.value.await;
+      }
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
   it.live("steers, cancels, and answers requests", () =>
     Effect.gen(function* () {
       const send = yield* serveApp(app);
@@ -326,6 +542,603 @@ describe("HTTP", () => {
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );
 
+  it.live("answers an allowed origin's preflight before the token, and adds CORS headers", () =>
+    Effect.gen(function* () {
+      const cors = Http.routes({
+        token: Redacted.make("t"),
+        allowedHosts: ["nest"],
+        allowedOrigins: ["https://app.example"],
+      });
+      const send = yield* serveApp(cors);
+      const origin = { origin: "https://app.example" };
+      const preflight = yield* send(
+        new Request("http://nest/runs", {
+          method: "OPTIONS",
+          headers: { ...origin, "access-control-request-method": "POST" },
+        }),
+      );
+      assert.strictEqual(preflight.status, 204);
+      assert.strictEqual(
+        preflight.headers.get("access-control-allow-origin"),
+        "https://app.example",
+      );
+      assert.match(preflight.headers.get("access-control-allow-methods") ?? "", /PATCH/);
+      for (const header of [
+        "Authorization",
+        "Content-Type",
+        "Last-Event-ID",
+        "X-Attachment-Name",
+      ]) {
+        assert.include(preflight.headers.get("access-control-allow-headers"), header);
+      }
+      assert.strictEqual(preflight.headers.get("access-control-max-age"), "86400");
+      assert.strictEqual(preflight.headers.get("vary"), "Origin");
+
+      // With the token: answered, with the origin's headers.
+      const read = yield* send(
+        new Request("http://nest/harnesses", { headers: { ...origin, authorization: "Bearer t" } }),
+      );
+      assert.strictEqual(read.status, 200);
+      assert.strictEqual(read.headers.get("access-control-allow-origin"), "https://app.example");
+      assert.strictEqual(read.headers.get("vary"), "Origin");
+      // Without it: refused, in words the page can read.
+      const refused = yield* send(new Request("http://nest/harnesses", { headers: origin }));
+      assert.strictEqual(refused.status, 401);
+      assert.strictEqual(refused.headers.get("access-control-allow-origin"), "https://app.example");
+
+      // Another origin, preflight or not: refused, with no CORS headers.
+      const evil = { origin: "https://evil.example" };
+      for (const request of [
+        new Request("http://nest/runs", { method: "OPTIONS", headers: evil }),
+        new Request("http://nest/harnesses", { headers: { ...evil, authorization: "Bearer t" } }),
+      ]) {
+        const response = yield* send(request);
+        assert.strictEqual(response.status, 403);
+        assert.isNull(response.headers.get("access-control-allow-origin"));
+      }
+      // Another host, even from an allowed origin.
+      const host = yield* send(
+        new Request("http://evil.example/runs", { method: "OPTIONS", headers: origin }),
+      );
+      assert.strictEqual(host.status, 403);
+      // No origin: no CORS headers, and an OPTIONS needs the token as any request.
+      const plain = yield* send(
+        new Request("http://nest/harnesses", { headers: { authorization: "Bearer t" } }),
+      );
+      assert.isNull(plain.headers.get("access-control-allow-origin"));
+      const options = yield* send(new Request("http://nest/runs", { method: "OPTIONS" }));
+      assert.strictEqual(options.status, 401);
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("dispatches with every option, and refuses one that sends the run elsewhere", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const answered = yield* send(
+        post("/agents/echo/dispatch", {
+          message: "every",
+          key: randomUUID(),
+          context: "The file open is README.md.",
+          instructionsMode: "append",
+          checkpoints: false,
+          turnTimeout: "1 minute",
+          idleTimeout: 0,
+          options: { effort: "high", extra: { verbose: true } },
+          actor: { kind: "user", id: "u1", label: "Ada" },
+          idempotency: "once",
+          toolkits: { schedules: false },
+          workspace: "current",
+          cwd: ".",
+        }),
+      );
+      const body = yield* readJson(answered);
+      assert.strictEqual(answered.status, 200, body.error);
+      assert.strictEqual(body.text, "every");
+      // Its `cwd` is held inside the workspace by the worker too, through any link: the words of
+      // a `cwd` are all the route can look at.
+      const startedOf = (run: string, over: typeof send) =>
+        Effect.map(
+          Effect.flatMap(over(get(`/runs/${run}/events`)), readJson),
+          (events: Array<{ event: { type: string; restrictCwd?: boolean } }>) =>
+            events.find(({ event }) => event.type === "run.started")?.event,
+        );
+      assert.isTrue((yield* startedOf(body.run, send))?.restrictCwd);
+      const raising = yield* serveApp(
+        Http.routes({ token: false, allowedHosts: ["nest"], raiseAccess: true }),
+      );
+      const trusted = yield* readJson(
+        yield* raising(
+          post("/agents/echo/dispatch", { message: "x", key: randomUUID(), cwd: "." }),
+        ),
+      );
+      assert.isUndefined((yield* startedOf(trusted.run, raising))?.restrictCwd);
+      const noCwd = yield* readJson(
+        yield* send(post("/agents/echo/dispatch", { message: "x", key: randomUUID() })),
+      );
+      assert.isUndefined((yield* startedOf(noCwd.run, send))?.restrictCwd);
+      assert.strictEqual(
+        (yield* send(post("/dispatch", { message: "x", turnTimeout: "soon" }))).status,
+        400,
+      );
+      // Words a duration's schema would take but Nest cannot wait for: refused, never a 500.
+      for (const field of ["turnTimeout", "idleTimeout"]) {
+        for (const duration of [
+          ".5 seconds",
+          "+1 second",
+          "-5 seconds",
+          "1e3 seconds",
+          "NaN seconds",
+          "Infinity seconds",
+          "Infinity",
+          -1,
+        ]) {
+          const refused = yield* send(
+            post("/agents/echo/runs", { message: "x", [field]: duration }),
+          );
+          assert.strictEqual(refused.status, 400, `${field}: ${JSON.stringify(duration)}`);
+        }
+      }
+      const decimal = yield* send(
+        post("/agents/echo/runs", {
+          message: "x",
+          key: randomUUID(),
+          turnTimeout: "1.5 seconds",
+          idleTimeout: "0 seconds",
+        }),
+      );
+      assert.strictEqual(decimal.status, 202);
+
+      for (const raised of [
+        { workspace: { path: "/" } },
+        { workspace: { worktree: "wsp_other" } },
+        { cwd: "../.." },
+        { cwd: "/etc" },
+        { mcpServers: [{ name: "x", transport: "stdio", command: "sh" }] },
+        { toolkits: { schedules: true } },
+      ]) {
+        const refused = yield* send(post("/agents/echo/runs", { message: "x", ...raised }));
+        assert.strictEqual(refused.status, 400, JSON.stringify(raised));
+        assert.match((yield* readJson(refused)).error, /raise/);
+      }
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("lists, reads, renames, archives, forks, rolls back and deletes threads", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const first = yield* readJson(
+        yield* send(post("/agents/echo/dispatch", { message: "one", key: randomUUID() })),
+      );
+      const thread = first.thread;
+      const second = yield* readJson(
+        yield* send(post("/agents/echo/dispatch", { message: "two", thread })),
+      );
+
+      const listed: Array<{ id: string }> = yield* readJson(
+        yield* send(get("/threads?agent=echo")),
+      );
+      assert.include(
+        listed.map(({ id }) => id),
+        thread,
+      );
+      const detail: { thread: { id: string }; runs: Array<{ id: string }> } = yield* readJson(
+        yield* send(get(`/threads/${thread}`)),
+      );
+      assert.strictEqual(detail.thread.id, thread);
+      assert.deepStrictEqual(
+        detail.runs.map(({ id }) => id),
+        [first.run, second.run],
+      );
+      assert.strictEqual((yield* send(get("/threads/thr_nope"))).status, 404);
+
+      const renamed = yield* send(withBody("PATCH", `/threads/${thread}`, { title: "Renamed" }));
+      assert.strictEqual(renamed.status, 200);
+      assert.strictEqual((yield* readJson(renamed)).title, "Renamed");
+      yield* send(withBody("PATCH", `/threads/${thread}`, { archived: true }));
+      const active: Array<{ id: string }> = yield* readJson(yield* send(get("/threads?limit=100")));
+      assert.notInclude(
+        active.map(({ id }) => id),
+        thread,
+      );
+      const all: Array<{ id: string }> = yield* readJson(
+        yield* send(get("/threads?archived=true&limit=100")),
+      );
+      assert.include(
+        all.map(({ id }) => id),
+        thread,
+      );
+      yield* send(withBody("PATCH", `/threads/${thread}`, { archived: false }));
+      assert.strictEqual(
+        (yield* send(withBody("PATCH", "/threads/thr_nope", { title: "x" }))).status,
+        404,
+      );
+      assert.strictEqual((yield* send(get("/threads?limit=0"))).status, 400);
+
+      const timeline = yield* readJson(yield* send(get(`/threads/${thread}/timeline?limit=1`)));
+      assert.deepInclude(timeline, { thread, title: "Renamed", totalRuns: 2, hasMore: true });
+      assert.lengthOf(timeline.runs, 1);
+      assert.strictEqual((yield* send(get("/threads/thr_nope/timeline"))).status, 404);
+
+      // Forked after the first run: a new thread.
+      const forked = yield* send(post(`/threads/${thread}/fork`, { fromRun: first.run }));
+      assert.strictEqual(forked.status, 201);
+      const copy = yield* readJson(forked);
+      assert.notStrictEqual(copy.id, thread);
+      assert.strictEqual(copy.agent, "echo");
+      // The body may be left out.
+      const bare = yield* send(
+        new Request(`http://nest/threads/${thread}/fork`, { method: "POST" }),
+      );
+      assert.strictEqual(bare.status, 201);
+
+      // The scripted harness cannot compact its session.
+      const compacted = yield* send(post(`/threads/${thread}/compact`, {}));
+      assert.strictEqual(compacted.status, 501);
+      assert.strictEqual((yield* readJson(compacted)).tag, "UnsupportedCapability");
+
+      const rolled = yield* send(post(`/threads/${thread}/rollback`, {}));
+      const back = yield* readJson(rolled);
+      assert.strictEqual(rolled.status, 200, back.error);
+      assert.deepStrictEqual(back.runs, [second.run]);
+      assert.strictEqual(back.run, first.run);
+      const unknown = yield* send(post(`/threads/${thread}/rollback`, { toRun: "run_nope" }));
+      assert.strictEqual(unknown.status, 404);
+      const checkpoint = yield* send(post(`/threads/${thread}/rollback`, { checkpoint: "nope" }));
+      assert.isAtLeast(checkpoint.status, 400);
+      assert.isBelow(checkpoint.status, 500);
+      // What it says names no directory of the server's.
+      const missing = yield* Effect.promise(() => checkpoint.text());
+      assert.strictEqual(JSON.parse(missing).tag, "CheckpointError");
+      assert.notInclude(missing, PROJECT);
+      assert.notInclude(missing, PROJECT.replace(/\/$/, ""));
+
+      const diff = yield* send(
+        get(`/threads/${thread}/diff?includeUntracked=false&maxPatchBytes=1000`),
+      );
+      const changed = yield* readJson(diff);
+      assert.strictEqual(diff.status, 200, changed.error);
+      assert.isArray(changed.files);
+      assert.isBoolean(changed.truncated);
+      assert.strictEqual(
+        (yield* send(get(`/threads/${thread}/diff?maxPatchBytes=-1`))).status,
+        400,
+      );
+
+      assert.strictEqual((yield* send(remove(`/threads/${thread}`))).status, 204);
+      assert.strictEqual((yield* send(remove("/threads/thr_nope"))).status, 404);
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("lists runs, reads their events, tells what they changed, and interrupts", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const done = yield* readJson(
+        yield* send(post("/agents/echo/dispatch", { message: "runs", key: randomUUID() })),
+      );
+      const listed: Array<{ id: string; state: string }> = yield* readJson(
+        yield* send(get(`/runs?thread=${done.thread}&states=succeeded,failed`)),
+      );
+      assert.deepStrictEqual(
+        listed.map(({ id, state }) => [id, state]),
+        [[done.run, "succeeded"]],
+      );
+      const none: Array<unknown> = yield* readJson(
+        yield* send(get(`/runs?thread=${done.thread}&states=running`)),
+      );
+      assert.lengthOf(none, 0);
+      assert.strictEqual((yield* send(get("/runs?states=nope"))).status, 400);
+
+      const events: Array<{ seq: number; event: { type: string } }> = yield* readJson(
+        yield* send(get(`/runs/${done.run}/events`)),
+      );
+      assert.include(
+        events.map(({ event }) => event.type),
+        "run.succeeded",
+      );
+      const page: Array<{ seq: number }> = yield* readJson(
+        yield* send(get(`/runs/${done.run}/events?after=${events[0]?.seq ?? 0}&limit=1`)),
+      );
+      assert.deepStrictEqual(
+        page.map(({ seq }) => seq),
+        [events[1]?.seq],
+      );
+      assert.strictEqual((yield* send(get("/runs/run_nope/events"))).status, 404);
+
+      const diff = yield* send(get(`/runs/${done.run}/diff?includeUntracked=0&maxPatchBytes=1000`));
+      const changed = yield* readJson(diff);
+      assert.strictEqual(diff.status, 200, changed.error);
+      assert.isArray(changed.files);
+      assert.strictEqual((yield* send(get("/runs/run_nope/diff"))).status, 404);
+
+      // A run that has ended has no turn to end.
+      const ended = yield* send(post(`/runs/${done.run}/interrupt`, { reason: "enough" }));
+      assert.strictEqual(ended.status, 200);
+      assert.deepStrictEqual(yield* readJson(ended), { interrupted: false });
+      assert.strictEqual((yield* send(post("/runs/run_nope/interrupt", {}))).status, 404);
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("lists the requests waiting, and takes the answer their kind takes", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const { run, thread } = yield* readJson(
+        yield* send(
+          post("/agents/echo/runs", { message: "ask", key: randomUUID(), permissions: "ask" }),
+        ),
+      );
+      const waiting: Array<{ id: string; run: string }> = yield* eventually(
+        Effect.flatMap(send(get(`/requests?run=${run}`)), readJson),
+        (requests: Array<{ id: string; run: string }>) => requests.length === 1,
+      );
+      const request = waiting[0]?.id ?? "";
+      const ofThread: Array<{ id: string }> = yield* readJson(
+        yield* send(get(`/requests?thread=${thread}`)),
+      );
+      assert.deepStrictEqual(
+        ofThread.map(({ id }) => id),
+        [request],
+      );
+
+      // Answers to a question, to an approval: refused, and the request still waits.
+      const wrong = yield* send(post(`/requests/${request}`, { answers: { q: "yes" } }));
+      assert.strictEqual(wrong.status, 400);
+      assert.strictEqual((yield* readJson(wrong)).tag, "InvalidAnswer");
+      // Both shapes at once is neither.
+      const both = yield* send(
+        post(`/requests/${request}`, { outcome: "allow_once", answers: { q: "yes" } }),
+      );
+      assert.strictEqual(both.status, 400);
+
+      const answered = yield* send(post(`/requests/${request}`, { outcome: "allow_once" }));
+      assert.strictEqual(answered.status, 204);
+      const result = yield* eventually(
+        Effect.flatMap(send(get(`/runs/${run}`)), readJson),
+        (read: { text?: string }) => read.text !== undefined,
+      );
+      assert.strictEqual(result.text, "allow_once");
+      const after: Array<unknown> = yield* readJson(yield* send(get(`/requests?run=${run}`)));
+      assert.lengthOf(after, 0);
+
+      // A question request answered over HTTP with `{ answers }`.
+      const qRun = yield* readJson(
+        yield* send(
+          post("/agents/echo/runs", { message: "question", key: randomUUID(), permissions: "ask" }),
+        ),
+      );
+      const qWaiting: Array<{ id: string; kind: string }> = yield* eventually(
+        Effect.flatMap(send(get(`/requests?run=${qRun.run}`)), readJson),
+        (requests: Array<{ id: string; kind: string }>) => requests.length === 1,
+      );
+      assert.strictEqual(qWaiting[0]?.kind, "question");
+      const qId = qWaiting[0]?.id ?? "";
+      const wrongDecision = yield* send(post(`/requests/${qId}`, { outcome: "allow_once" }));
+      assert.strictEqual(wrongDecision.status, 400);
+      assert.strictEqual((yield* readJson(wrongDecision)).tag, "InvalidAnswer");
+      const qAnswered = yield* send(post(`/requests/${qId}`, { answers: { color: "blue" } }));
+      assert.strictEqual(qAnswered.status, 204);
+      const qResult = yield* eventually(
+        Effect.flatMap(send(get(`/runs/${qRun.run}`)), readJson),
+        (read: { text?: string }) => read.text !== undefined,
+      );
+      assert.strictEqual(qResult.text, "blue");
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("lists workspaces, and answers for one there is not", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const listed = yield* send(get("/workspaces?project=default"));
+      assert.strictEqual(listed.status, 200);
+      assert.deepStrictEqual(yield* readJson(listed), []);
+      assert.strictEqual((yield* send(get("/workspaces/wsp_nope/diff"))).status, 404);
+      assert.strictEqual((yield* send(remove("/workspaces/wsp_nope?force=true"))).status, 404);
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("keeps the default model, and tells the harnesses and their plan's usage", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      assert.deepStrictEqual(yield* readJson(yield* send(get("/harnesses"))), ["s"]);
+      const usage = yield* send(get("/plan-usage/s"));
+      assert.strictEqual(usage.status, 200);
+      assert.deepInclude(yield* readJson(usage), { available: false, reason: "unsupported" });
+      assert.strictEqual((yield* send(get("/plan-usage/nope"))).status, 404);
+
+      const unset = yield* send(get("/default-model"));
+      assert.strictEqual(unset.status, 404);
+      assert.strictEqual((yield* readJson(unset)).tag, "NoDefaultModel");
+      const set = yield* send(withBody("PUT", "/default-model", { model: "s" }));
+      const saved = yield* readJson(set);
+      assert.strictEqual(set.status, 200, saved.error);
+      assert.strictEqual(saved.model, "s");
+      assert.strictEqual((yield* readJson(yield* send(get("/default-model")))).model, "s");
+      const wrong = yield* send(withBody("PUT", "/default-model", { model: "nope/m" }));
+      assert.strictEqual(wrong.status, 400);
+      assert.strictEqual((yield* send(remove("/default-model"))).status, 204);
+      assert.strictEqual((yield* send(get("/default-model"))).status, 404);
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("keeps attachments, by JSON or their bytes, and never serves one as a page", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const text = yield* send(
+        post("/attachments", { bytes: "hello", name: "notes.txt", mediaType: "text/plain" }),
+      );
+      assert.strictEqual(text.status, 201);
+      const notes = yield* readJson(text);
+      assert.deepInclude(notes, { name: "notes.txt", mediaType: "text/plain", size: 5 });
+      assert.match(notes.id, /^att_/);
+
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
+      const raw = yield* send(
+        new Request("http://nest/attachments", {
+          method: "POST",
+          headers: { "content-type": "image/svg+xml", "x-attachment-name": "logo%20one.svg" },
+          body: new TextEncoder().encode(svg),
+        }),
+      );
+      assert.strictEqual(raw.status, 201);
+      const logo = yield* readJson(raw);
+      assert.deepInclude(logo, { name: "logo one.svg", mediaType: "image/svg+xml" });
+      const page = yield* readJson(
+        yield* send(
+          post("/attachments", {
+            data: Buffer.from("<h1>hi</h1>").toString("base64"),
+            mediaType: "text/html",
+          }),
+        ),
+      );
+      // Neither, or both, is refused.
+      assert.strictEqual((yield* send(post("/attachments", { name: "x" }))).status, 400);
+      assert.strictEqual(
+        (yield* send(post("/attachments", { bytes: "a", data: "YQ==" }))).status,
+        400,
+      );
+
+      const listed: Array<{ id: string }> = yield* readJson(yield* send(get("/attachments")));
+      assert.includeMembers(
+        listed.map(({ id }) => id),
+        [notes.id, logo.id, page.id],
+      );
+
+      const plain = yield* send(get(`/attachments/${notes.id}`));
+      assert.strictEqual(plain.status, 200);
+      assert.strictEqual(yield* Effect.promise(() => plain.text()), "hello");
+      assert.match(plain.headers.get("content-type") ?? "", /^text\/plain/);
+      assert.strictEqual(plain.headers.get("x-content-type-options"), "nosniff");
+      assert.strictEqual(plain.headers.get("cache-control"), "private, immutable");
+      assert.isNull(plain.headers.get("content-security-policy"));
+      for (const active of [logo, page]) {
+        const served = yield* send(get(`/attachments/${active.id}`));
+        assert.strictEqual(served.headers.get("content-type"), active.mediaType);
+        assert.match(served.headers.get("content-disposition") ?? "", /^attachment/);
+        assert.strictEqual(served.headers.get("content-security-policy"), "sandbox");
+        assert.strictEqual(served.headers.get("x-content-type-options"), "nosniff");
+      }
+      assert.strictEqual(
+        yield* Effect.promise(() =>
+          send(get(`/attachments/${logo.id}`))
+            .pipe(Effect.runPromise)
+            .then((r) => r.text()),
+        ),
+        svg,
+      );
+
+      // A name with a lone surrogate, or a very long one, is still a header that can be sent.
+      for (const name of ["\ud800bad.svg", `${"n".repeat(5000)}.svg`]) {
+        const odd = yield* readJson(
+          yield* send(post("/attachments", { bytes: svg, name, mediaType: "image/svg+xml" })),
+        );
+        assert.match(odd.id, /^att_/);
+        const served = yield* send(get(`/attachments/${odd.id}`));
+        assert.strictEqual(served.status, 200);
+        const disposition = served.headers.get("content-disposition") ?? "";
+        assert.match(disposition, /^attachment; filename\*=UTF-8''/);
+        assert.isBelow(disposition.length, 2000);
+        assert.strictEqual(yield* Effect.promise(() => served.text()), svg);
+      }
+
+      assert.strictEqual((yield* send(get("/attachments/att_nope"))).status, 404);
+      assert.strictEqual((yield* send(get("/attachments/nope"))).status, 400);
+      assert.strictEqual((yield* send(remove(`/attachments/${notes.id}`))).status, 204);
+      assert.strictEqual((yield* send(remove(`/attachments/${notes.id}`))).status, 404);
+      // The bytes of any type are taken there alone.
+      const elsewhere = yield* send(
+        new Request("http://nest/runs", {
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+          body: "hi",
+        }),
+      );
+      assert.strictEqual(elsewhere.status, 415);
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("keeps a quiet event stream open, and joins deltas when asked", () =>
+    Effect.gen(function* () {
+      const heartbeat = Http.routes({
+        token: false,
+        allowedHosts: ["nest"],
+        sseHeartbeatMillis: 50,
+      });
+      const send = yield* serveApp(heartbeat);
+      const quiet = yield* send(get("/events?run=run_nope"));
+      const kept = yield* readUntil(quiet, (text) => text.includes(": keepalive\n\n"));
+      assert.include(kept, ": keepalive\n\n");
+      assert.strictEqual((yield* send(get("/events?coalesceMs=5000"))).status, 400);
+
+      const { thread } = yield* readJson(
+        yield* send(post("/agents/echo/dispatch", { message: "first", key: randomUUID() })),
+      );
+      const feed = (query: string) =>
+        send(get(`/events?thread=${thread}&types=message.delta,run.succeeded${query}`));
+      // Each feed is open, and has sent what was stored (the first run's end), before the second
+      // run says anything: then its deltas are all live, and joined by the clock alone.
+      const joinedFeed = yield* feed("&coalesceMs=300");
+      const apartFeed = yield* feed("");
+      const joined = reading(joinedFeed);
+      const apart = reading(apartFeed);
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          for (const each of [joined, apart]) {
+            const synced = yield* each.until((text) => /: sync \d+\n\n/.test(text));
+            assert.lengthOf(synced.split("event: run.succeeded"), 2);
+          }
+          const ran = yield* send(post("/agents/echo/dispatch", { message: "deltas", thread }));
+          assert.strictEqual(ran.status, 200);
+          const isDone = (text: string) => text.split("event: run.succeeded").length > 2;
+          assert.deepStrictEqual(textsOf(yield* apart.until(isDone), "message.delta"), [
+            "a",
+            "b",
+            "c",
+          ]);
+          assert.deepStrictEqual(textsOf(yield* joined.until(isDone), "message.delta"), ["abc"]);
+        }),
+        Effect.promise(() => Promise.all([joined.cancel(), apart.cancel()])),
+      );
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("tells the store's head, starts a feed there, and says when it is in sync", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const done = yield* readJson(
+        yield* send(post("/agents/echo/dispatch", { message: "head", key: randomUUID() })),
+      );
+      const headed = yield* send(get("/events/head"));
+      assert.strictEqual(headed.status, 200);
+      const { gseq } = yield* readJson(headed);
+      assert.isTrue(Number.isSafeInteger(gseq) && gseq > 0);
+
+      // From the start: what is stored, then the comment.
+      const all = reading(yield* send(get(`/events?thread=${done.thread}`)));
+      const replayed = yield* Effect.ensuring(
+        all.until((text) => text.includes(": sync ")),
+        Effect.promise(() => all.cancel()),
+      );
+      assert.include(replayed, "event: run.succeeded");
+      const sync = /: sync (\d+)\n\n/.exec(replayed);
+      assert.isAtLeast(Number(sync?.[1]), gseq);
+      assert.isBelow(replayed.indexOf("event: run.succeeded"), replayed.indexOf(": sync "));
+
+      // From now: the comment first, and nothing stored before it, then what comes.
+      const now = reading(yield* send(get(`/events?after=now&thread=${done.thread}`)));
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const first = yield* now.until((text) => text.includes(": sync "));
+          assert.notInclude(first, "event: ");
+          yield* send(post("/agents/echo/dispatch", { message: "next", thread: done.thread }));
+          const next = yield* now.until((text) => text.includes("event: run.succeeded"));
+          assert.isBelow(next.indexOf(": sync "), next.indexOf("event: run.started"));
+        }),
+        Effect.promise(() => now.cancel()),
+      );
+      assert.strictEqual((yield* send(get("/events?after=later"))).status, 400);
+      assert.strictEqual((yield* send(get("/events?after=-1"))).status, 400);
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
   it.live("answers Nest's errors with statuses", () =>
     Effect.gen(function* () {
       const send = yield* serveApp(app);
@@ -372,6 +1185,70 @@ describe("HTTP", () => {
     assert.strictEqual(statusOf(new Errors.RunInterrupted({ run: "run_x" })), 503);
     assert.strictEqual(statusOf(new Errors.InvalidDispatch({ reason: "thread_and_key" })), 400);
     assert.strictEqual(statusOf(new Errors.UnknownRun({ run: "run_x" })), 404);
+    assert.strictEqual(
+      statusOf(new Errors.InvalidAnswer({ request: "req_x", kind: "approval" })),
+      400,
+    );
+    assert.strictEqual(
+      statusOf(new Errors.UnsupportedCapability({ harness: "S", capability: "compaction" })),
+      501,
+    );
+    const checkpoint = (reason: CheckpointError["reason"]) =>
+      statusOf(new CheckpointError({ dir: "/w", reason }));
+    assert.deepStrictEqual(
+      (["missing_checkpoint", "unsafe_restore", "not_a_repo", "git_failed"] as const).map(
+        checkpoint,
+      ),
+      [404, 409, 400, 500],
+    );
+    const attachment = (reason: AttachmentError["reason"]) =>
+      statusOf(new AttachmentError({ reason, detail: "x" }));
+    assert.deepStrictEqual(
+      (["not_found", "too_large", "invalid_id", "invalid_data", "io_failed"] as const).map(
+        attachment,
+      ),
+      [404, 413, 400, 400, 500],
+    );
     assert.strictEqual(statusOf(new Error("x")), 500);
   });
+
+  it.effect("never answers with a path of the server's", () =>
+    Effect.gen(function* () {
+      const secret = "/srv/secret/nest-root";
+      const bodyOf = (error: unknown) =>
+        Effect.promise(() => HttpServerResponse.toWeb(Http.errorResponse(error)).text());
+      const errors = [
+        ...(["missing_checkpoint", "unsafe_restore", "not_a_repo", "git_failed"] as const).map(
+          (reason) => new CheckpointError({ dir: secret, reason, ref: `${secret}/ref` }),
+        ),
+        ...(["not_found", "too_large", "invalid_id", "invalid_data", "io_failed"] as const).map(
+          (reason) =>
+            new AttachmentError({ reason, detail: `${secret}/attachments/att_x.json failed` }),
+        ),
+        ...(
+          [
+            "not_found",
+            "not_git",
+            "command_failed",
+            "uncommitted",
+            "in_use",
+            "invalid_ref",
+            "invalid_repository",
+            "auth",
+            "io",
+          ] as const
+        ).map(
+          (reason) =>
+            new WorkspaceError({ workspace: secret, reason, name: secret, command: secret }),
+        ),
+      ];
+      for (const error of errors) {
+        const text = yield* bodyOf(error);
+        assert.notInclude(text, "/srv/secret", `${error._tag} ${error.reason}`);
+        const body = JSON.parse(text);
+        assert.strictEqual(body.tag, error._tag);
+        assert.isAbove(body.error.length, 0);
+      }
+    }),
+  );
 });

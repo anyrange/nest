@@ -95,6 +95,7 @@ const allInside = (
  * as a harness gives Nest's MCP server's tools (`mcp__nest__<name>`, `nest: <name>`,
  * `nest/<name>`). The tool's name decides when the harness gives it; otherwise its title. A
  * longer name, another server's, or a harness's own tool with the same bare name is not ours.
+ * The host's MCP servers' tools are never ours: they follow the run's permissions (`isHostMcp`).
  */
 export const isOurs = (
   names: ReadonlyArray<string>,
@@ -105,6 +106,31 @@ export const isOurs = (
     (name) =>
       label === `mcp__nest__${name}` || label === `nest: ${name}` || label === `nest/${name}`,
   );
+};
+
+/**
+ * Whether a request is for a tool of one of the host's MCP servers, by the tool's name as the
+ * harness gives it: `mcp__<server>__<tool>`, the server's name with any character a harness cannot
+ * take as `_`. Only the tool's name tells it: a title (`docs: ...`, `docs/...`) is the harness's
+ * description of the call, which any command or edit can begin with.
+ */
+export const isHostMcp = (
+  mcpServers: ReadonlyArray<string>,
+  request: Harness.PermissionRequest,
+): boolean => {
+  const tool = request.tool;
+  if (tool === undefined || tool === "") {
+    return false;
+  }
+  return mcpServers.some((server) => {
+    if (server === "") {
+      return false;
+    }
+    const safe = server.replaceAll(/[^A-Za-z0-9_]/g, "_");
+    return [`mcp__${server}__`, `mcp__${safe}__`].some(
+      (prefix) => tool.startsWith(prefix) && tool.length > prefix.length,
+    );
+  });
 };
 
 const ALLOW: Harness.Decision = { outcome: "allow_once" };
@@ -123,7 +149,8 @@ const WRITE_KINDS = new Set(["edit", "delete", "move"]);
  * allowed, and the rest follows the agent's access. It is the `prompts` part of an access, and
  * holds only as far as the harness asks; its sandbox and tool list hold the rest.
  *
- * - `none` refuses everything but Nest's tools.
+ * - The host's MCP servers' tools are allowed, known by the tool's name alone (`isHostMcp`).
+ * - `none` refuses everything but Nest's tools and the host's MCP servers'.
  * - A fetch is allowed when the network is open, at any level but `none`.
  * - Without a shell, a command is refused at every level.
  * - `full` allows the rest.
@@ -135,9 +162,14 @@ const WRITE_KINDS = new Set(["edit", "delete", "move"]);
  *   ask for it, and one that asks has no sandbox to keep it in the workspace.
  */
 export const accessPolicy =
-  (names: ReadonlyArray<string>, access: Harness.Access, scope: ReadScope) =>
+  (
+    names: ReadonlyArray<string>,
+    access: Harness.Access,
+    scope: ReadScope,
+    mcpServers: ReadonlyArray<string> = [],
+  ) =>
   (request: Harness.PermissionRequest): Harness.Decision => {
-    if (isOurs(names, request)) {
+    if (isOurs(names, request) || isHostMcp(mcpServers, request)) {
       return ALLOW;
     }
     if (access.level === "none") {

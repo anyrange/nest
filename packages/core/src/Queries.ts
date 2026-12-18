@@ -7,12 +7,20 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
-import { NoResult, readError, RunCancelled, RunInterrupted, UnknownRun } from "./Errors.ts";
+import {
+  NoResult,
+  readError,
+  RunCancelled,
+  RunInterrupted,
+  ThreadError,
+  UnknownRun,
+} from "./Errors.ts";
 import type { RunError } from "./Errors.ts";
 import * as Events from "./Events.ts";
 import * as History from "./History.ts";
 import type { Runtime } from "./Runtime.ts";
-import type * as Store from "./Store.ts";
+import * as Store from "./Store.ts";
+import * as Timeline from "./Timeline.ts";
 
 /** What an agent answered. */
 export interface RunResult<A = unknown> {
@@ -71,7 +79,12 @@ export interface ThreadDetail {
 }
 
 /** Which events `events` gives: after a `gseq`, of a project, thread or run, of some types. */
-export interface EventsFilter extends Store.EventFilter {
+export interface EventsFilter extends Omit<Store.EventFilter, "after"> {
+  /**
+   * After this `gseq`: the last one you have, to go on without repeats. `"now"` is the store's
+   * head as the feed starts: only what comes from then on. Default: from the first.
+   */
+  readonly after?: number | "now" | undefined;
   /** The worker's live deltas too, when this process is the worker. Default true. */
   readonly live?: boolean;
 }
@@ -82,6 +95,7 @@ const LIVE_TYPES = new Set([
   "reasoning.started",
   "reasoning.delta",
   "tool.updated",
+  "tool.output.delta",
   "usage",
 ]);
 
@@ -117,16 +131,12 @@ const inOrder = (
   return [{ high, waiting }, [event, ...due]];
 };
 
-/**
- * Every event that matches, in order: those stored, then each new one as any process commits
- * it, with the live deltas of the runs this process works merged in, each after the stored
- * event it followed. It does not end.
- */
-export const events = (
+const eventsAfter = (
   rt: Runtime,
-  filter: EventsFilter = {},
+  filter: EventsFilter & { readonly after: number | undefined },
 ): Stream.Stream<Events.FeedEvent, Store.StoreError> => {
-  const { live: _live, ...stored } = filter;
+  const { live: _live, after, ...rest } = filter;
+  const stored: Store.EventFilter = { ...rest, ...(after === undefined ? {} : { after }) };
   // Merged by hand, into a buffer: with `Stream.merge` (whose sides hand over through a queue of
   // no capacity) a reader that pulls one at a time, as the plain API's iterator does, missed live
   // events, left in the side's subscription.
@@ -149,6 +159,19 @@ export const events = (
     ? Stream.mapAccum(merged, () => ({ high: filter.after ?? 0, waiting: [] }), inOrder)
     : merged;
 };
+
+/**
+ * Every event that matches, in order: those stored, then each new one as any process commits
+ * it, with the live deltas of the runs this process works merged in, each after the stored
+ * event it followed. It does not end.
+ */
+export const events = (
+  rt: Runtime,
+  given: EventsFilter = {},
+): Stream.Stream<Events.FeedEvent, Store.StoreError> =>
+  given.after === "now"
+    ? Stream.unwrap(Effect.map(rt.store.head, (head) => eventsAfter(rt, { ...given, after: head })))
+    : eventsAfter(rt, { ...given, after: given.after });
 
 const isSettle = (event: Events.FeedEvent) =>
   !Events.isLive(event) && Events.SETTLE_TYPES.includes(event.event.type);
@@ -226,7 +249,70 @@ export const readThread = Effect.fnUntraced(function* (rt: Runtime, id: string) 
     return Option.none<ThreadDetail>();
   }
   const runs = yield* rt.store.runs.list({ thread: id });
-  return Option.some<ThreadDetail>({ thread: thread.value, runs, transcript: transcriptOf(runs) });
+  return Option.some<ThreadDetail>({
+    thread: thread.value,
+    runs,
+    transcript: transcriptOf(runs.filter((run) => !Store.isRolledBack(thread.value, run.id))),
+  });
+});
+
+/** Which page of a thread's timeline `threads.timeline` gives. */
+export interface TimelineOptions {
+  /** How many runs it has at most: the newest. Default: all. */
+  readonly limit?: number;
+  /** Only runs before this one: another page's `nextCursor`. */
+  readonly beforeRun?: string;
+  /** Whether subagents have their own work as `items`. Default `true`. */
+  readonly includeSubagentItems?: boolean;
+}
+
+/**
+ * A thread as a chat shows it: its runs with their messages, tools, plans and requests, from the
+ * stored events. Feed `events({ thread, after })` to `Timeline.applyEvent` to keep it current.
+ */
+export const timeline = Effect.fn("Nest.timeline")(function* (
+  rt: Runtime,
+  id: string,
+  options: TimelineOptions = {},
+) {
+  const { limit, beforeRun } = options;
+  // One snapshot, read in one transaction: the rows, the thread's events and its runs', all as
+  // of the same head. A feed from the timeline's `after` then misses no event committed meanwhile.
+  const read = yield* rt.store.transaction((tx) =>
+    Effect.gen(function* () {
+      const head = yield* tx.head;
+      const thread = Option.getOrUndefined(yield* tx.threads.get(id));
+      if (thread === undefined || thread.deletedAt !== undefined) {
+        return yield* new ThreadError({
+          thread: id,
+          reason: thread === undefined ? "not_found" : "deleted",
+        });
+      }
+      const runs = (yield* tx.runs.list({ thread: id })).filter((run) => run.gseq <= head);
+      const own = yield* tx.stream(Events.threadStream(id));
+      const before = runs.findIndex((run) => run.id === beforeRun);
+      const active = (beforeRun === undefined ? runs : runs.slice(0, Math.max(0, before))).filter(
+        (run) => !Store.isRolledBack(thread, run.id),
+      );
+      const page = limit === undefined ? active : active.slice(-Math.max(1, Math.floor(limit)));
+      const events: Array<Events.Stored> = [...own];
+      for (const run of page) {
+        events.push(...(yield* tx.stream(Events.runStream(run.id))));
+      }
+      return { thread, runs, events: events.filter((event) => event.gseq <= head) };
+    }),
+  );
+  const { thread, runs } = read;
+  const built = Timeline.buildTimeline({ ...options, thread, runs, events: read.events });
+  // An older page's runs do not say how the context is now.
+  const contextUsed = built.hasNewer ? thread.contextUsed : built.contextUsed;
+  const contextSize = built.contextSize ?? thread.contextSize;
+  const { contextUsed: _used, ...rest } = built;
+  return {
+    ...rest,
+    ...(contextUsed === undefined ? {} : { contextUsed }),
+    ...(contextSize === undefined ? {} : { contextSize }),
+  } satisfies Timeline.ThreadTimeline;
 });
 
 /**

@@ -110,6 +110,51 @@ defineAgent({
 
 What a run actually ran on is in `run.status().settings` (`{ model?, modelName?, effort?, effortName? }`, from its last attempt's `session.updated`): the values the agent names the model and effort by, and the names it shows for them, such as `Opus 5.5` and `Medium`. The ACP harnesses fill all four; Pi says only the effort it was given.
 
+## Model settings
+
+A dispatch's one model takes its settings in `options` (`Models.Options`), beside `model`:
+
+```ts
+await nest.dispatch({
+  message,
+  model: "codex/gpt-6.1-sol",
+  options: { effort: "high", serviceTier: "flex", extra: { verbosity: "low" } },
+});
+```
+
+| Option        | Type                                          | What it sets                                                                                                                             |
+| ------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `effort`      | `string`                                      | The reasoning effort ([below](#reasoning-effort))                                                                                        |
+| `mode`        | `string`                                      | The session's mode (`plan`): the dispatch's `mode` by a longer name ([runs-and-threads.md](runs-and-threads.md#what-a-session-is-given)) |
+| `fastMode`    | `boolean`                                     | Faster answers from the same model, where its harness sells them                                                                         |
+| `serviceTier` | `string`                                      | The provider's service tier, as it names it (`flex`, `priority`)                                                                         |
+| `thinking`    | `boolean`                                     | Whether the model thinks before it answers, where that is on or off                                                                      |
+| `extra`       | `Record<string, string \| boolean \| number>` | Any other setting, by the `id` the catalog gives it                                                                                      |
+
+The catalog lists each model's settings as `ModelSetting`s (`options` on a model), so a client can
+show them without knowing a harness:
+
+```ts
+type ModelSetting = {
+  id: string; // "effort", "mode", "fastMode", "serviceTier", "thinking", or the harness's own
+  label: string;
+  kind?: "select" | "boolean"; // `select` when left out: one of `values`
+  role?: "reasoning" | "mode" | "speed" | "other"; // what it is for
+  values: Array<{ id: string; label: string; description?: string }>; // none for a `boolean`
+  default?: string | boolean;
+};
+```
+
+- An ACP agent's session config options become these, by the names every agent shares: its effort
+  option is `effort`, its mode option `mode`, a service tier `serviceTier`, a switch for speed
+  `fastMode`, and `thinking`; any other keeps its own id. Pi lists its thinking levels as `effort`.
+- A setting the catalog lists is checked at dispatch: a value it does not take (or not `true` or
+  `false` for a `boolean`) is `InvalidDispatch` (`invalid_model_options`). One it does not list is
+  passed on, and a harness that has no such setting says so with a `session.updated` `notice`.
+- An agent with fast mode and no service tier (Codex's adapter) takes `serviceTier` as fast mode:
+  `fast` or `priority` turns it on, `default` or `standard` off.
+- A list of models has no `options`: each entry has its `effort` alone.
+
 ## Usage tracking
 
 Harnesses emit `usage` events during a turn with tokens, context size, cost, and rate-limit status. When a run succeeds, `settled.usage` (and `run.status().usage`) contains the summed token counts and cost across all turns.

@@ -29,21 +29,33 @@ export type {
   AccessChoice,
   Actor,
   Attachment,
+  AttachmentData,
+  AttachmentInput,
+  AttachmentMeta,
   AuthAnswer,
   AuthInteraction,
   AuthMethod,
   AuthResponse,
   AuthState,
   CatalogEntry,
+  CheckpointInfo,
+  CompactionResult,
+  CompactOptions,
   DefaultModel,
   Attempt,
   Decision,
+  DiffFile,
+  DiffOptions,
+  DiffResult,
   DispatchOptions,
   EventsOptions,
   FailureReason,
   FeedEvent,
+  ForkOptions,
   GitCredential,
+  InstructionsMode,
   LiveEvent,
+  McpServerConfig,
   ModelEntry,
   ModelOptions,
   Nest,
@@ -51,7 +63,14 @@ export type {
   Origin,
   PermissionRequest,
   PlanUsage,
+  QuestionAnswer,
+  QuestionItem,
+  QuestionOption,
+  QuestionRequest,
+  RequestAnswer,
   RequestInfo,
+  RollbackOptions,
+  RolledBack,
   Run,
   RunInfo,
   RunState,
@@ -68,6 +87,10 @@ export type {
   StoredEvent,
   ThreadDetail,
   ThreadInfo,
+  ThreadTimeline,
+  TimelineItem,
+  TimelineOptions,
+  TimelineRun,
   TranscriptEntry,
   UsageTotals,
   UsageWindow,
@@ -108,7 +131,16 @@ export const defineToolkit = <Options = unknown>(
 export type { ExecResult } from "./Workspace.ts";
 export type { StandardSchemaV1 } from "./Schemas.ts";
 export type { Agent } from "./Agent.ts";
-export type { Tool, CallContext as ToolContext, PlainWorkspace as Workspace } from "./Tool.ts";
+export type {
+  ContentBlock,
+  RichResult,
+  Tool,
+  CallContext as ToolContext,
+  PlainWorkspace as Workspace,
+} from "./Tool.ts";
+// What a tool returns to show its agent an image, audio or a resource:
+// `result([text("Before:"), image(png, "image/png")])`.
+export { audio, content, image, resource, resourceLink, result, text } from "./Tool.ts";
 
 /** A harness, as `claude()`, `codex()` or `acp()` from `nest/acp` or `pi()` from `nest/pi` make one. */
 export type HarnessDefinition = Harness.Definition;
@@ -175,6 +207,15 @@ export interface AgentOptions<
   readonly name: string;
   /** The system prompt. A dispatch's `instructions` come after it. */
   readonly instructions?: string;
+  /**
+   * What the instructions do to the harness's own system prompt: `append` (the default) adds to
+   * it, `replace` takes its place, where the harness can.
+   */
+  readonly instructionsMode?: Agent.InstructionsMode;
+  /** What the agent is told with each message, before a dispatch's own `context`: facts. */
+  readonly context?: string;
+  /** The mode its harness works in, as it names its modes (`plan`). Default: the harness's own. */
+  readonly mode?: string;
   /** Shown where agents are listed. */
   readonly description?: string;
   /**
@@ -213,6 +254,17 @@ export interface AgentOptions<
   readonly data?: D;
   /** Its tools, or a function of the thread's creation data that gives them. */
   readonly tools?: ReadonlyArray<Tool.Tool> | ((data: Data<D>) => ReadonlyArray<Tool.Tool>);
+  /**
+   * MCP servers its harness's agent connects to itself, beside Nest's: one takes the place of
+   * one of Nest's of its name, and a dispatch's that of one of these. A harness that cannot runs
+   * without them, and the run says so.
+   */
+  readonly mcpServers?: ReadonlyArray<Harness.McpServerConfig>;
+  /**
+   * Whether the files of its runs' workspaces, in a git repository, are kept before and after
+   * each run, to go back to (`nest.threads.rollback`). Default: Nest's (`false`).
+   */
+  readonly checkpoints?: boolean;
   /**
    * What its harness's own tools may do, held by the harness's sandbox and tool list: `none` (only
    * Nest's tools), `read`, `workspace` (writes inside the workspace only) or `full`. Default
@@ -310,13 +362,16 @@ export interface ToolOptions<S extends StandardSchemaV1, O extends StandardSchem
   /** For a typed answer: the agent gets it as MCP's `structuredContent`, and as JSON text. */
   readonly output?: O;
   /**
-   * Answers a call. What it returns is what the agent is told: a string as it is, anything else
-   * as JSON. What it throws is told to the agent as an error it can correct.
+   * Answers a call. What it returns is what the agent is told: a string as it is, a `result` or
+   * `content` as its blocks, anything else as JSON. What it throws is told to the agent as an
+   * error it can correct.
    */
   readonly run: (
     input: StandardSchemaV1.InferOutput<S>,
     context: Tool.CallContext,
-  ) => Promise<O extends StandardSchemaV1 ? StandardSchemaV1.InferInput<O> : unknown>;
+  ) => Promise<
+    O extends StandardSchemaV1 ? StandardSchemaV1.InferInput<O> | Tool.RichResult : unknown
+  >;
 }
 
 /** Defines a tool, which runs in this process when the agent calls it. */

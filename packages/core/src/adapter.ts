@@ -20,6 +20,7 @@ import * as Redacted from "effect/Redacted";
 
 import type * as Agent from "./Agent.ts";
 import { isAgent } from "./Agent.ts";
+import type * as Attachments from "./Attachments.ts";
 import type * as Auth from "./Auth.ts";
 import type * as Catalog from "./Catalog.ts";
 import * as Errors from "./Errors.ts";
@@ -31,7 +32,9 @@ import type * as Models from "./Models.ts";
 import * as NestCore from "./Nest.ts";
 import * as Schedules from "./Schedules.ts";
 import type * as Store from "./Store.ts";
+import type * as Timeline from "./Timeline.ts";
 import type * as Tool from "./Tool.ts";
+import type * as Workspace from "./Workspace.ts";
 
 // --- errors ------------------------------------------------------------------------------------
 
@@ -89,6 +92,18 @@ export const runStandalone = <A, E>(
 
 export type Decision = Harness.Decision;
 export type PermissionRequest = Harness.PermissionRequest;
+/** What an agent asks a person (a request of kind `question`), and one of its questions. */
+export type QuestionRequest = Harness.QuestionRequest;
+export type QuestionItem = Harness.QuestionItem;
+export type QuestionOption = Harness.QuestionOption;
+/** The answers to a question request, by each question's `id`. */
+export type QuestionAnswer = Harness.QuestionAnswer;
+/** An answer to a request: a decision on an approval, the answers to a question. */
+export type RequestAnswer = Harness.RequestAnswer;
+/** An MCP server a harness's agent connects to itself. */
+export type McpServerConfig = Harness.McpServerConfig;
+/** What the instructions do to a harness's own system prompt: add to it, or take its place. */
+export type InstructionsMode = Agent.InstructionsMode;
 /** Who did something: a user, an agent, a service or Nest itself. */
 export type Actor = Events.Actor;
 /** Why a thread or a run began. */
@@ -103,7 +118,9 @@ export type RunInfo = Store.Run;
 export type WorktreeReport = Events.WorktreeReport;
 /** A thread as the store has it: its agent, project, key, title, workspace, last run. */
 export type ThreadInfo = Store.Thread;
-/** A request a run waits on (an approval), and its answer once it has one. */
+/** The files of a thread's workspace as they were, kept to go back to. */
+export type CheckpointInfo = Store.Checkpoint;
+/** A request a run waits on (an approval or a question), and its answer once it has one. */
 export type RequestInfo = Store.Request;
 /** A steer as the store has it: the run it is for, its message, its status. */
 export type SteerInfo = Store.Steer;
@@ -204,6 +221,28 @@ export type ScheduleChanges = {
 
 export type ThreadDetail = NestCore.ThreadDetail;
 export type TranscriptEntry = NestCore.TranscriptEntry;
+/** A thread as a chat shows it: a page of its runs, each with its items. */
+export type ThreadTimeline = Timeline.ThreadTimeline;
+export type TimelineRun = Timeline.TimelineRun;
+/** A message, reasoning, a tool call, a plan, a request, a subagent, ... of a run. */
+export type TimelineItem = Timeline.TimelineItem;
+export type TimelineOptions = NestCore.TimelineOptions;
+export type ForkOptions = NestCore.ForkOptions;
+export type RollbackOptions = NestCore.RollbackOptions;
+/** What `nest.threads.rollback` did: the runs it took back, and the checkpoint it went to. */
+export type RolledBack = NestCore.RolledBack;
+export type CompactOptions = NestCore.CompactOptions;
+export type CompactionResult = Harness.CompactionResult;
+export type DiffOptions = Workspace.DiffOptions;
+/** What changed: every file with its lines, and the patch, cut at `maxPatchBytes`. */
+export type DiffResult = Workspace.DiffResult;
+export type DiffFile = Workspace.DiffFile;
+/** What is known of an attachment Nest keeps: its id, name, type, size and hash. */
+export type AttachmentMeta = Attachments.AttachmentMeta;
+/** An attachment Nest keeps, with its bytes. */
+export type AttachmentData = Attachments.AttachmentData;
+/** What `nest.attachments.put` takes: the bytes (or a string), and their name and type. */
+export type AttachmentInput = Attachments.PutInput;
 /** An event as the store keeps it: its stream, its `seq` there, its `gseq` in all. */
 export type StoredEvent = Events.Stored;
 /** An event of a run that this process works and the store does not keep: a delta. */
@@ -263,7 +302,10 @@ export type AccessChoice =
       /** What a harness that cannot hold it does: `strict` refuses, `best` runs anyway. */
       readonly enforce?: "strict" | "best";
     };
-/** A file by its `path` or a resource by its `url`, which a message refers to. */
+/**
+ * What a message refers to or carries: a file by its `path`, a resource by its `url`, what
+ * `nest.attachments` keeps by its `id`, or bytes in base64 (`data`, with their `mediaType`).
+ */
 export type Attachment = Harness.Attachment;
 
 /** A credential for a repository by URL: a username and a password or token. */
@@ -384,9 +426,10 @@ export interface DispatchOptions<I = unknown> {
   readonly project?: string;
   readonly message: string;
   /**
-   * Files (by `path`, from the agent's working directory when relative) and resources (by `url`)
-   * the message refers to: references, never bytes. A harness that takes them gets them in its
-   * own form; for any other they are listed in the message's text.
+   * Files (by `path`, from the agent's working directory when relative), resources (by `url`),
+   * what `nest.attachments.put` kept (by `id`), or bytes themselves (`data`, in base64), which the
+   * run's events then hold. A harness that takes them gets them in its own form; for any other
+   * they are listed in the message's text.
    */
   readonly attachments?: ReadonlyArray<Attachment>;
   /** The thread's title, when this dispatch creates it (or to rename it). Default: the message. */
@@ -430,6 +473,29 @@ export interface DispatchOptions<I = unknown> {
   readonly models?: ReadonlyArray<ModelEntry>;
   /** Instructions for this run, after the agent's own (Nest's default agent has none). */
   readonly instructions?: string;
+  /**
+   * What the instructions do to the harness's own system prompt, instead of the agent's choice:
+   * `append` adds to it, `replace` takes its place, where the harness can.
+   */
+  readonly instructionsMode?: InstructionsMode;
+  /**
+   * What you know of the moment (the file open, what is selected), for the agent to read with
+   * this message alone. It never makes the thread begin a new session.
+   */
+  readonly context?: string;
+  /** The mode the harness works in, as it names its modes (`plan`), instead of the agent's. */
+  readonly mode?: string;
+  /**
+   * MCP servers for the harness's agent, beside the agent's and Nest's: one takes the place of
+   * another of its name. They are recorded with the run, `env` and `headers` too: one with a
+   * secret belongs on the agent.
+   */
+  readonly mcpServers?: ReadonlyArray<McpServerConfig>;
+  /**
+   * Whether the workspace's files, in a git repository, are kept before and after this run, to go
+   * back to (`nest.threads.rollback`), instead of the agent's choice.
+   */
+  readonly checkpoints?: boolean;
   /** What the harness's own tools may do in this run, instead of the agent's. */
   readonly access?: AccessChoice;
   /**
@@ -519,15 +585,26 @@ export interface Run<A = unknown> {
   }): AsyncIterableIterator<FeedEvent>;
   /** Stops the run, from any process: it settles `cancelled`. */
   cancel(options?: { readonly actor?: Actor; readonly reason?: string }): Promise<void>;
+  /**
+   * Ends the turn in progress where it is, from any process, and waits for the run to end: with
+   * what its agent had said so far (`succeeded`; an agent that owes a typed result fails with
+   * `no_result`). The runs it started go on, and the thread's next message goes on in the same
+   * session. `false` when there was no turn to end: a run that is queued, paused, waiting for
+   * its children or ended is left as it is.
+   */
+  interrupt(options?: { readonly actor?: Actor; readonly reason?: string }): Promise<boolean>;
   /** The run as the store has it now. */
   status(): Promise<RunInfo>;
   readonly requests: {
     /** Its requests waiting for an answer, in `ask` mode. */
     pending(): Promise<ReadonlyArray<RequestInfo>>;
-    /** Answers one, from any process. */
+    /**
+     * Answers one, from any process: an approval with a decision (`{ outcome }`), a question with
+     * answers (`{ answers }`). Throws `InvalidAnswer` for one its request does not take.
+     */
     answer(
       request: string,
-      decision: Decision,
+      answer: RequestAnswer,
       options?: { readonly actor?: Actor },
     ): Promise<void>;
   };
@@ -535,8 +612,11 @@ export interface Run<A = unknown> {
 
 /** Which events `nest.events` gives. */
 export interface EventsOptions {
-  /** After this `gseq`: give the last one you have to go on without repeats. */
-  readonly after?: number;
+  /**
+   * After this `gseq`: give the last one you have to go on without repeats. `"now"`: only what
+   * is stored from the moment the feed starts (`eventsHead()`). Default: from the first.
+   */
+  readonly after?: number | "now";
   readonly project?: string;
   /** A thread's own events and its runs'. */
   readonly thread?: string;
@@ -670,6 +750,12 @@ export interface Nest {
     }): Promise<ReadonlyArray<RunInfo>>;
     /** The runs a run started (with the orchestration toolkit), oldest first. */
     children(id: string): Promise<ReadonlyArray<RunInfo>>;
+    /**
+     * What a run changed in its files: from the checkpoint before it to the one after it. Where
+     * none were kept, from the commit its worktree was at, to the one the thread's next run found,
+     * or to now; and in no worktree, what is not committed now.
+     */
+    diff(id: string, options?: DiffOptions): Promise<DiffResult>;
   };
   /**
    * Messages dispatched at a time (`at`), every so long (`every`) or by a cron expression
@@ -719,6 +805,38 @@ export interface Nest {
     }): Promise<ReadonlyArray<ThreadInfo>>;
     /** A thread with its runs and its transcript, or `undefined`. */
     read(id: string): Promise<ThreadDetail | undefined>;
+    /**
+     * A thread as a chat shows it: each run with its message, what its agent said, its tools,
+     * plans, requests and subagents, without the runs rolled back. With `limit`, the newest runs;
+     * `nextCursor` as `beforeRun` gives the ones before.
+     */
+    timeline(id: string, options?: TimelineOptions): Promise<ThreadTimeline>;
+    /**
+     * Makes a thread that goes on as this one was after a run (`fromRun`, by default the last that
+     * ended), with the same agent, data and workspace. Its first run goes on in the harness's own
+     * copy of the session, where there is one, and is told what was said where there is none.
+     */
+    fork(id: string, options?: ForkOptions): Promise<ThreadInfo>;
+    /**
+     * Has the harness make the context of the thread's session smaller, between its runs, and
+     * gives what it says of it: `{}` when there is no session to compact. Throws
+     * `UnsupportedCapability` where its harness cannot.
+     */
+    compact(id: string, options?: CompactOptions): Promise<CompactionResult>;
+    /**
+     * Takes the thread back to where it was after a run (`toRun`) or at a `checkpoint`; with
+     * neither, before its last run. The runs since stay in the store, and are no longer part of
+     * the conversation; the files of its workspace go back too, where a checkpoint was kept.
+     * Refuses while a run has not ended, and to overwrite files no checkpoint has, unless `force`.
+     */
+    rollback(id: string, options?: RollbackOptions): Promise<RolledBack>;
+    /**
+     * What the thread changed in its files since it began, by its first checkpoint or the commit
+     * its worktree began at; with neither, what is not committed now.
+     */
+    diff(id: string, options?: DiffOptions): Promise<DiffResult>;
+    /** Gives it another title. */
+    rename(id: string, title: string, options?: { readonly actor?: Actor }): Promise<void>;
     archive(id: string, options?: { readonly actor?: Actor }): Promise<void>;
     unarchive(id: string, options?: { readonly actor?: Actor }): Promise<void>;
     /**
@@ -751,12 +869,29 @@ export interface Nest {
       readonly thread?: string;
       readonly run?: string;
     }): Promise<ReadonlyArray<RequestInfo>>;
-    /** Answers one, from any process. */
+    /** Answers one, from any process, as `run.requests.answer` does. */
     answer(
       request: string,
-      decision: Decision,
+      answer: RequestAnswer,
       options?: { readonly actor?: Actor },
     ): Promise<void>;
+  };
+  /**
+   * The bytes messages carry (an image, a PDF, a log): kept here under an id, which a dispatch's
+   * or a steer's `attachments` then name (`{ id }`). A harness that takes attachments is given
+   * the bytes.
+   */
+  readonly attachments: {
+    /** Keeps a copy of the bytes under a new id. */
+    put(input: AttachmentInput): Promise<AttachmentMeta>;
+    /** One with its bytes; `undefined` when there is none. */
+    get(id: string): Promise<AttachmentData | undefined>;
+    /** What is known of one, without its bytes; `undefined` when there is none. */
+    meta(id: string): Promise<AttachmentMeta | undefined>;
+    /** Every one, oldest first. */
+    list(): Promise<ReadonlyArray<AttachmentMeta>>;
+    /** Whether there was one to remove. */
+    remove(id: string): Promise<boolean>;
   };
   /**
    * Every event that matches, in order, then each new one as any process stores it, with the
@@ -764,11 +899,19 @@ export interface Nest {
    */
   events(options?: EventsOptions): AsyncIterableIterator<FeedEvent>;
   /**
+   * The `gseq` of the last event the store has now (0 for none): `events({ after })` from it
+   * gives only what comes next.
+   */
+  eventsHead(): Promise<number>;
+  /**
    * The stored events that match, as the store has them now, in order: after `after` (a `gseq`),
    * at most `limit` (default 100, at most 1000). Give the last `gseq` to page on.
    */
   readEvents(
-    options?: Omit<EventsOptions, "live" | "signal"> & { readonly limit?: number },
+    options?: Omit<EventsOptions, "after" | "live" | "signal"> & {
+      readonly after?: number;
+      readonly limit?: number;
+    },
   ): Promise<ReadonlyArray<StoredEvent>>;
   /** A thread's events (its own and its runs') or a run's, oldest first. */
   export(
@@ -782,6 +925,8 @@ export interface Nest {
     }): Promise<ReadonlyArray<WorkspaceInfo>>;
     /** Removes a worktree for good: refuses while it is in use, or to lose work, unless `force`. */
     remove(id: string, options?: { readonly force?: boolean }): Promise<void>;
+    /** What changed in a worktree: by default, what is not committed. */
+    diff(id: string, options?: DiffOptions): Promise<DiffResult>;
   };
   /**
    * The usage of the plan a harness is signed in with, by its name: each window's
@@ -808,7 +953,15 @@ export interface Nest {
 
 export interface NestOptions extends Omit<
   NestCore.Options,
-  "turnTimeout" | "idleTimeout" | "maxPause" | "lease" | "agents" | "harnesses"
+  | "turnTimeout"
+  | "idleTimeout"
+  | "openTimeout"
+  | "maxPause"
+  | "lease"
+  | "agents"
+  | "harnesses"
+  | "sessionIdleTimeout"
+  | "attachments"
 > {
   /**
    * The agents: presets a dispatch names. A dispatch that names none runs Nest's own agent,
@@ -832,12 +985,28 @@ export interface NestOptions extends Omit<
    */
   readonly idleTimeout?: number;
   /**
+   * How long a harness may take to open a session, in milliseconds, before the attempt fails
+   * (`timeout`) and the next model is tried. Default 90 seconds; 0 as long as it takes.
+   */
+  readonly openTimeout?: number;
+  /**
    * How long a run may wait in all, paused, in milliseconds, for a usage limit to reset when
    * every model of its list is cooling. Default 6 hours; 0 never waits.
    */
   readonly maxPause?: number;
   /** How long the worker's lease lasts unless renewed, in milliseconds. Default 30 seconds. */
   readonly lease?: number;
+  /**
+   * How long a harness's session that no run uses stays open, in milliseconds, its process with
+   * it: the thread's next run opens it again. Default 5 minutes; 0 keeps each until Nest stops.
+   */
+  readonly sessionIdleTimeout?: number;
+  /**
+   * The directory `nest.attachments` keeps its files in, from `cwd` when relative: outside any
+   * workspace an agent may write to. Default: beside a SQLite store's file
+   * (`nest.db-attachments`), and in memory for one in memory.
+   */
+  readonly attachments?: string;
   /**
    * Who may call `fetch`, Nest's HTTP routes. Every request needs `Authorization: Bearer
    * <token>`; without a token every request is refused (`401`) until one is given, or `false`
@@ -866,6 +1035,8 @@ export interface HttpOptions {
    * where it asks. Default `false`: refused (`400`).
    */
   readonly raiseAccess?: boolean;
+  /** How often `GET /events` sends a `: keepalive` comment, in milliseconds. Default 15 s; `0` off. */
+  readonly sseHeartbeatMillis?: number;
 }
 
 /** The plain HTTP options as the core takes them. */
@@ -877,6 +1048,7 @@ export const httpOptionsOf = (options: HttpOptions = {}): Http.Options => ({
   allowedHosts: options.allowedHosts,
   allowedOrigins: options.allowedOrigins,
   raiseAccess: options.raiseAccess,
+  sseHeartbeatMillis: options.sseHeartbeatMillis,
 });
 
 // --- the runtime behind a plain Nest ---------------------------------------------------------------
@@ -1045,11 +1217,12 @@ const plainRun = <A>(nest: Nest, run: NestCore.Run<A>): Run<A> => {
         : outcome;
     },
     cancel: (options = {}) => runOn(nest, run.cancel(options)),
+    interrupt: (options = {}) => runOn(nest, run.interrupt(options)),
     status: () => runOn(nest, run.status),
     requests: {
       pending: () => runOn(nest, run.requests.pending),
-      answer: (request, decision, options = {}) =>
-        runOn(nest, run.requests.answer(request, decision, options)),
+      answer: (request, answer, options = {}) =>
+        runOn(nest, run.requests.answer(request, answer, options)),
     },
   };
 };
@@ -1136,6 +1309,7 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
       },
       list: (listOptions = {}) => run(service.runs.list(listOptions)),
       children: (id) => run(service.runs.children(id)),
+      diff: (id, diffOptions = {}) => run(service.runs.diff(id, diffOptions)),
     },
     schedules: {
       create: (scheduleOptions) =>
@@ -1155,6 +1329,13 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
     threads: {
       list: (listOptions = {}) => run(service.threads.list(listOptions)),
       read: async (id) => Option.getOrUndefined(await run(service.threads.read(id))),
+      timeline: (id, timelineOptions = {}) => run(service.threads.timeline(id, timelineOptions)),
+      fork: (id, forkOptions = {}) => run(service.threads.fork(id, forkOptions)),
+      compact: (id, compactOptions = {}) => run(service.threads.compact(id, compactOptions)),
+      rollback: (id, rollbackOptions = {}) => run(service.threads.rollback(id, rollbackOptions)),
+      diff: (id, diffOptions = {}) => run(service.threads.diff(id, diffOptions)),
+      rename: (id, title, renameOptions = {}) =>
+        run(service.threads.rename(id, title, renameOptions)),
       archive: (id, archiveOptions = {}) => run(service.threads.archive(id, archiveOptions)),
       unarchive: (id, archiveOptions = {}) => run(service.threads.unarchive(id, archiveOptions)),
       remove: (id, removeOptions = {}) => run(service.threads.remove(id, removeOptions)),
@@ -1165,18 +1346,27 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
     },
     requests: {
       list: (filter = {}) => run(service.requests.list(filter)),
-      answer: (request, decision, answerOptions = {}) =>
-        run(service.requests.answer(request, decision, answerOptions)),
+      answer: (request, answer, answerOptions = {}) =>
+        run(service.requests.answer(request, answer, answerOptions)),
+    },
+    attachments: {
+      put: (input) => run(service.attachments.put(input)),
+      get: async (id) => Option.getOrUndefined(await run(service.attachments.get(id))),
+      meta: async (id) => Option.getOrUndefined(await run(service.attachments.meta(id))),
+      list: () => run(service.attachments.list()),
+      remove: (id) => run(service.attachments.remove(id)),
     },
     events: (eventsOptions = {}) => {
       const { signal, ...filter } = eventsOptions;
       return iterate(nest, service.events(filter), signal);
     },
+    eventsHead: () => run(service.eventsHead),
     readEvents: (readOptions = {}) => run(service.readEvents(readOptions)),
     export: (target) => run(service.export(target)),
     workspaces: {
       list: (filter = {}) => run(service.workspaces.list(filter)),
       remove: (id, removeOptions = {}) => run(service.workspaces.remove(id, removeOptions)),
+      diff: (id, diffOptions = {}) => run(service.workspaces.diff(id, diffOptions)),
     },
     planUsage: (harness) => run(service.planUsage(harness)),
     catalog: (catalogOptions = {}) => run(service.catalog(catalogOptions)),

@@ -1,9 +1,13 @@
 // What any process may write: a dispatch (a queued run, in the thread it names or a new one), a
 // cancel, an answer to a request, a change to a thread or a workspace. Each is one transaction
 // of the store; the worker, wherever it runs, takes it from there.
+import { realpathSync } from "node:fs";
+
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -11,6 +15,7 @@ import * as Access from "./Access.ts";
 import type * as Agent from "./Agent.ts";
 import * as Agents from "./Agents.ts";
 import {
+  InvalidAnswer,
   InvalidDispatch,
   storedErrorMessage,
   ThreadError,
@@ -45,8 +50,9 @@ export interface DispatchOptions<D = unknown> {
   readonly project?: string;
   readonly message: string;
   /**
-   * Files (by `path`, from the agent's working directory when relative) and resources (by `url`)
-   * the message refers to: references, never bytes.
+   * What the message refers to or carries: files (by `path`, from the agent's working directory
+   * when relative), resources (by `url`), bytes Nest keeps (by the `id` `attachments.put` gave),
+   * or the bytes themselves (`data`, in base64), which the run's log then holds.
    */
   readonly attachments?: ReadonlyArray<Harness.Attachment>;
   /** The thread's title, when this dispatch creates it (or to rename it). Default: the message. */
@@ -58,6 +64,11 @@ export interface DispatchOptions<D = unknown> {
   readonly data?: D;
   /** Where the agent works, from the workspace's directory. */
   readonly cwd?: string;
+  /**
+   * Keeps `cwd` inside the workspace with symbolic links resolved: the run fails where it leads
+   * out. For a caller that may not raise access (HTTP without `raiseAccess`).
+   */
+  readonly restrictCwd?: boolean;
   /** Where the run works, instead of the thread's or the agent's. */
   readonly workspace?: Workspace.Choice;
   /** The commit, branch or tag the run's worktree is put at. A later run goes on at the last. */
@@ -85,6 +96,33 @@ export interface DispatchOptions<D = unknown> {
   readonly models?: ReadonlyArray<Models.Entry>;
   /** Instructions for this run, after the agent's own (the default agent has none). */
   readonly instructions?: string;
+  /**
+   * What the instructions do to the harness's own system prompt, instead of the agent's choice:
+   * `append` adds to it, `replace` takes its place, where the harness can.
+   */
+  readonly instructionsMode?: Agent.InstructionsMode;
+  /**
+   * What the host knows of the moment (the file open, what is selected), for the agent to read
+   * with this message alone: facts, not rules, and recorded with the run. It never makes the
+   * thread begin a new session.
+   */
+  readonly context?: string;
+  /**
+   * The mode the harness works in, as it names its modes (`plan`), instead of the agent's:
+   * `options.mode` by a shorter name, also with `models`.
+   */
+  readonly mode?: string;
+  /**
+   * MCP servers for the harness's agent, beside the agent's and Nest's: one takes the place of
+   * another of its name. They are recorded with the run, `env` and `headers` too: one with a
+   * secret belongs on the agent.
+   */
+  readonly mcpServers?: ReadonlyArray<Harness.McpServerConfig>;
+  /**
+   * Whether the workspace's files are kept before and after this run, to go back to
+   * (`threads.rollback`), instead of the agent's choice.
+   */
+  readonly checkpoints?: boolean;
   /**
    * What the harness's own tools may do in this run, instead of the agent's: a level, or the
    * level with the network, the shell and what a harness that cannot hold it does.
@@ -122,13 +160,98 @@ export interface Dispatched {
 
 const decodeAttachments = Schema.decodeUnknownEffect(Schema.Array(Harness.Attachment));
 
-const attachmentsOf = (agent: string, given: ReadonlyArray<Harness.Attachment> = []) =>
-  decodeAttachments(given).pipe(
-    Effect.mapError(
-      (issue) =>
-        new InvalidDispatch({ reason: "invalid_attachments", agent, issues: String(issue) }),
-    ),
+/** The most attachments one message carries, each reference to the same one counted. */
+export const MAX_ATTACHMENTS = 32;
+
+/** The most bytes one message's attachments hold in all, decoded: those given and those kept. */
+export const MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024;
+
+/** Why a message's attachments are too many or too large; none when they are not. */
+export const attachmentsProblem = (count: number, bytes: number): string | undefined =>
+  count > MAX_ATTACHMENTS
+    ? `a message carries ${MAX_ATTACHMENTS} attachments at most, and this one has ${count}.`
+    : bytes > MAX_ATTACHMENT_BYTES
+      ? `a message's attachments hold ${MAX_ATTACHMENT_BYTES} bytes at most in all, and these hold ${bytes}.`
+      : undefined;
+
+/** The bytes an attachment holds, as far as they are known before it is read. */
+export const attachmentBytes = (attachment: Harness.Attachment): number =>
+  "data" in attachment
+    ? Harness.base64Size(attachment.data)
+    : "id" in attachment
+      ? (attachment.size ?? 0)
+      : 0;
+
+/**
+ * A message's attachments, checked: one Nest keeps is there, and is recorded with what it is;
+ * there are not too many, nor too many bytes in all.
+ */
+const attachmentsOf = Effect.fnUntraced(function* (
+  rt: Runtime,
+  agent: string,
+  given: ReadonlyArray<Harness.Attachment> = [],
+): Effect.fn.Return<ReadonlyArray<Harness.Attachment>, InvalidDispatch> {
+  const invalid = (issues: string, cause?: unknown) =>
+    new InvalidDispatch({
+      reason: "invalid_attachments",
+      agent,
+      issues,
+      ...(cause === undefined ? {} : { cause }),
+    });
+  const decoded = yield* decodeAttachments(given).pipe(
+    Effect.mapError((issue) => invalid(String(issue))),
   );
+  const tooMany = attachmentsProblem(decoded.length, 0);
+  if (tooMany !== undefined) {
+    return yield* invalid(tooMany);
+  }
+  const checked = yield* Effect.forEach(decoded, (attachment) => {
+    if (!("id" in attachment)) {
+      return Effect.succeed(attachment);
+    }
+    return rt.attachments.meta(attachment.id).pipe(
+      Effect.mapError((error) => invalid(error.message, error)),
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.fail(invalid(`there is no attachment ${attachment.id}.`)),
+          onSome: (meta) => {
+            const name = attachment.name ?? meta.name;
+            return Effect.succeed<Harness.Attachment>({
+              id: meta.id,
+              mediaType: attachment.mediaType ?? meta.mediaType,
+              ...(name === undefined ? {} : { name }),
+              size: meta.size,
+            });
+          },
+        }),
+      ),
+    );
+  });
+  const tooLarge = attachmentsProblem(
+    checked.length,
+    checked.reduce((total, attachment) => total + attachmentBytes(attachment), 0),
+  );
+  if (tooLarge !== undefined) {
+    return yield* invalid(tooLarge);
+  }
+  return checked;
+});
+
+/** The mode a dispatch asks for: its own, or the one of its model's options. */
+const modeOf = (
+  agent: string,
+  mode: string | undefined,
+  options: Models.Options | undefined,
+  given: Models.Options | undefined,
+): Effect.Effect<string | undefined, InvalidDispatch> => {
+  const invalid = (issues: string) =>
+    Effect.fail(new InvalidDispatch({ reason: "invalid_mode", agent, issues }));
+  if (mode !== undefined && given?.mode !== undefined && mode !== given.mode) {
+    return invalid(`mode is "${mode}", and options.mode "${given.mode}": give one.`);
+  }
+  const asked = mode ?? options?.mode;
+  return asked?.trim() === "" ? invalid("a mode has a name.") : Effect.succeed(asked);
+};
 
 /** Whether a choice is a worktree, by its options or by id. */
 export const isWorktree = (choice: Workspace.Choice | Events.WorkspaceChoice) =>
@@ -349,6 +472,7 @@ export const afterSettle = Effect.fnUntraced(function* (
     `children:${id}`,
     `wake:${id}`,
     `cancel:${id}`,
+    `interrupt:${id}`,
     `timeout:${id}`,
   ]) {
     const row = yield* tx.outbox.byKey(key);
@@ -403,6 +527,9 @@ export interface Plan {
   readonly tools: ReadonlyArray<Tool.Tool>;
   readonly options: DispatchOptions;
   readonly models: ReadonlyArray<Models.ModelRef>;
+  /** The model's settings beside the effort, by their `id`. */
+  readonly modelOptions: Readonly<Record<string, Models.OptionValue>> | undefined;
+  readonly mode: string | undefined;
   readonly permissions: Harness.Permissions;
   readonly attachments: ReadonlyArray<Harness.Attachment>;
   readonly actor: Events.Actor;
@@ -491,7 +618,7 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     access: runAccess,
     ceiling,
   });
-  const models = yield* Agents.modelsFor(
+  const { models, options: modelOptions } = yield* Agents.modelsFor(
     rt.harnesses,
     rt.catalog,
     agent,
@@ -499,6 +626,15 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     rt.config.models,
     rt.store.defaultModel.get,
   );
+  const mode = yield* modeOf(agent.name, options.mode, modelOptions, options.options);
+  const servers = Agents.mcpServersProblem(options.mcpServers ?? []);
+  if (servers !== undefined) {
+    return yield* new InvalidDispatch({
+      reason: "invalid_mcp_servers",
+      agent: agent.name,
+      issues: servers,
+    });
+  }
   const permissions =
     ceiling?.permissions === "ask" ? "ask" : (options.permissions ?? agent.permissions);
   yield* Agents.checkAccess(rt.harnesses, agent, models, permissions);
@@ -525,7 +661,7 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
       return yield* new InvalidDispatch({ reason: "tools_need_worker", agent: agent.name });
     }
   }
-  const attachments = yield* attachmentsOf(agent.name, options.attachments);
+  const attachments = yield* attachmentsOf(rt, agent.name, options.attachments);
   const workspace = options.workspace;
   if (workspace !== undefined && !Workspace.isChoice(workspace)) {
     return yield* new InvalidDispatch({ reason: "invalid_workspace", agent: agent.name });
@@ -587,6 +723,8 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     tools,
     options,
     models,
+    modelOptions: Models.settingsOf(modelOptions),
+    mode,
     permissions,
     attachments,
     actor: options.actor ?? rt.config.actor,
@@ -646,6 +784,13 @@ export const write = Effect.fnUntraced(function* (
     thread = Option.getOrUndefined(
       yield* tx.threads.byKey({ project, agent: agent.name, key: options.key }),
     );
+  }
+  // A thread whose files are being put back takes no message until they are.
+  if (
+    thread !== undefined &&
+    (yield* rollbackHolds(tx, tx.now)).some((hold) => hold.thread === thread?.id)
+  ) {
+    return yield* new ThreadError({ thread: thread.id, reason: "busy" });
   }
   const inProject = thread?.project ?? project;
   if (options.idempotencyKey !== undefined) {
@@ -707,9 +852,7 @@ export const write = Effect.fnUntraced(function* (
     ref ??
     (thread === undefined || (workspace !== undefined && !isWorktree(workspace))
       ? undefined
-      : (yield* tx.runs.list({ thread: thread.id, order: "desc" })).find(
-          (earlier) => earlier.ref !== undefined,
-        )?.ref);
+      : yield* Steers.lastRefOf(tx, thread));
   const previousRun = thread?.lastRun;
   yield* tx.append(Events.runStream(id), [
     Events.encode({
@@ -730,6 +873,7 @@ export const write = Effect.fnUntraced(function* (
       ...(options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
       ...(options.supersede === undefined ? {} : { supersede: options.supersede }),
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+      ...(options.restrictCwd === true ? { restrictCwd: true } : {}),
       ...(workspace === undefined ? {} : { workspace: Workspace.recorded(workspace) }),
       ...(runRef === undefined ? {} : { ref: runRef }),
       ...(plan.turnTimeout === undefined ? {} : { turnTimeout: plan.turnTimeout }),
@@ -740,6 +884,18 @@ export const write = Effect.fnUntraced(function* (
       ...(options.instructions === undefined || options.instructions.trim() === ""
         ? {}
         : { instructions: options.instructions.trim() }),
+      ...(options.instructionsMode === undefined
+        ? {}
+        : { instructionsMode: options.instructionsMode }),
+      ...(options.context === undefined || options.context.trim() === ""
+        ? {}
+        : { context: options.context.trim() }),
+      ...(plan.mode === undefined ? {} : { mode: plan.mode }),
+      ...(plan.modelOptions === undefined ? {} : { modelOptions: plan.modelOptions }),
+      ...(options.mcpServers === undefined || options.mcpServers.length === 0
+        ? {}
+        : { mcpServers: options.mcpServers }),
+      ...(options.checkpoints === undefined ? {} : { checkpoints: options.checkpoints }),
       ...(plan.access === undefined ? {} : { access: plan.access }),
       ...(plan.ceiling === undefined ? {} : { ceiling: plan.ceiling }),
       ...(plan.tools.length === 0 ? {} : { tools: plan.tools.map((tool) => tool.name) }),
@@ -770,6 +926,80 @@ export const dispatch = Effect.fn("Nest.dispatch")(function* (
     rt.dispatchTools.delete(plan.id);
   }
   return dispatched;
+});
+
+/** The kind of the outbox row that asks the worker to compact a thread's context. */
+export const COMPACT = "thread.compact";
+
+// --- rollback reservations -----------------------------------------------------------------------
+
+/**
+ * The kind of the outbox row a rollback holds while it puts files back: no worker claims it, and
+ * while it is there, no run of its thread is dispatched, and no run of its thread or of its
+ * workspace starts. It holds until `expiresAt`, should its process stop before it lets go.
+ */
+export const ROLLBACK = "thread.rollback";
+
+export const RollbackHold = Schema.Struct({
+  thread: Schema.String,
+  /** The directory whose files go back, its symbolic links resolved. */
+  path: Schema.optional(Schema.String),
+  /** Epoch milliseconds. */
+  expiresAt: Schema.Number,
+});
+export type RollbackHold = typeof RollbackHold.Type;
+
+const decodeHold = Schema.decodeUnknownOption(RollbackHold);
+
+/** The key of a thread's rollback row: one rollback of a thread at a time. */
+export const rollbackKey = (thread: string) => `rollback:${thread}`;
+
+/** The rollbacks under way, as the store has them at `now`. */
+export const rollbackHolds = (reads: Pick<Store.Reads, "outbox">, now: number) =>
+  Effect.map(reads.outbox.list({ kind: ROLLBACK }), (rows) =>
+    rows.flatMap((row) =>
+      Option.toArray(decodeHold(row.payload)).filter((hold) => hold.expiresAt > now),
+    ),
+  );
+
+/** A directory with its symbolic links resolved, as far as it exists. */
+export const realDirectory = (dir: string): string => {
+  try {
+    return realpathSync.native(dir);
+  } catch {
+    return dir;
+  }
+};
+
+/**
+ * Whether a run must wait for a rollback: one of its thread's, or of the directory it works in.
+ * Read in the transaction that would start it.
+ */
+export const heldBack = Effect.fnUntraced(function* (
+  rt: Omit<Runtime, "local">,
+  tx: Store.Tx,
+  run: Store.Run,
+) {
+  const holds = yield* rollbackHolds(tx, tx.now);
+  if (holds.length === 0) {
+    return false;
+  }
+  if (holds.some((hold) => hold.thread === run.thread)) {
+    return true;
+  }
+  const paths = new Set(holds.flatMap((hold) => (hold.path === undefined ? [] : [hold.path])));
+  const named = rt.agents.get(run.agent);
+  const thread = Option.getOrUndefined(yield* tx.threads.get(run.thread));
+  if (paths.size === 0 || named === undefined || thread === undefined) {
+    return false;
+  }
+  const place = yield* Agents.placeOf(
+    Agents.effective(named, run),
+    { root: rt.config.root, path: Context.get(rt.services, Path.Path) },
+    thread,
+    run,
+  ).pipe(Effect.orElseSucceed(() => undefined));
+  return place !== undefined && paths.has(realDirectory(place.path));
 });
 
 /** How long a cancel waits to see the run end. */
@@ -814,6 +1044,65 @@ export const cancel = Effect.fn("Nest.cancel")(function* (
   }
 });
 
+/**
+ * Ends a run's turn in progress where it is, from any process: the run ends with what its agent
+ * had said (`succeeded`, or `NoResult` where it owes a typed result), its children go on, and
+ * the thread's next message goes on in the same session. Waits (a while at most) for that.
+ * Whether there was a turn to end: a run that is queued, paused, waiting for its children or
+ * ended is left as it is.
+ */
+export const interrupt = Effect.fn("Nest.interrupt")(function* (
+  rt: Runtime,
+  id: string,
+  options: { readonly actor?: Events.Actor; readonly reason?: string } = {},
+) {
+  const by = options.actor ?? rt.config.actor;
+  // Where this process runs its turn, the turn records the request itself, fenced on its lease.
+  if (!(yield* rt.local.interrupt(id, { by, reason: options.reason }))) {
+    const asked = yield* Store.keyNotTaken(
+      rt.store.transaction((tx) =>
+        Effect.gen(function* () {
+          const run = yield* tx.runs.get(id);
+          if (Option.isNone(run)) {
+            return yield* new UnknownRun({ run: id });
+          }
+          // One whose worker is gone is the next worker's to recover; one this process works
+          // has no turn in progress, or it would have taken the interrupt above.
+          const lease = yield* liveLease(tx, id);
+          if (
+            run.value.state !== "running" ||
+            Option.isNone(lease) ||
+            lease.value.owner === rt.local.owner
+          ) {
+            return false;
+          }
+          const dedupeKey = `interrupt:${id}`;
+          if (Option.isNone(yield* tx.outbox.byKey(dedupeKey))) {
+            const payload = {
+              by,
+              ...(options.reason === undefined ? {} : { reason: options.reason }),
+            };
+            yield* tx.append(Events.runStream(id), [
+              { type: "run.interrupt_requested", ...payload },
+            ]);
+            yield* tx.outbox.add({
+              kind: "run.interrupt",
+              payload: { run: id, ...payload },
+              dedupeKey,
+            });
+          }
+          return true;
+        }),
+      ),
+    );
+    if (!asked) {
+      return false;
+    }
+  }
+  yield* settled(rt, id);
+  return true;
+});
+
 export interface SteerOptions {
   readonly attachments?: ReadonlyArray<Harness.Attachment>;
   readonly actor?: Events.Actor;
@@ -842,7 +1131,7 @@ export const steer = Effect.fnUntraced(function* (
   text: string,
   options: SteerOptions = {},
 ): Effect.fn.Return<Steered, DispatchError> {
-  const attachments = yield* attachmentsOf(run.agent, options.attachments);
+  const attachments = yield* attachmentsOf(rt, run.agent, options.attachments);
   const steer = yield* Steers.ask(rt.store, run, {
     input: { kind: "steer", text, ...(attachments.length === 0 ? {} : { attachments }) },
     by: options.actor ?? rt.config.actor,
@@ -868,7 +1157,64 @@ export const steer = Effect.fnUntraced(function* (
   return { outcome: "uncertain", steer: steer.id };
 });
 
-/** Answers an open request, from any process: the worker waiting for it reads the answer. */
+const decodeAnswer = Schema.decodeUnknownEffect(Harness.RequestAnswer);
+const decodeQuestions = Schema.decodeUnknownOption(Harness.QuestionRequest);
+
+/** What is wrong with the answers to a question request, if anything. */
+const answersProblem = (
+  asked: Harness.QuestionRequest,
+  { answers, cancelled }: Harness.QuestionAnswer,
+): string | undefined => {
+  const known = new Map(asked.questions.map((question) => [question.id, question]));
+  for (const [id, given] of Object.entries(answers)) {
+    const question = known.get(id);
+    if (question === undefined) {
+      return `it has no question "${id}" (it has ${[...known.keys()].join(", ")}).`;
+    }
+    const each = typeof given === "string" ? [given] : given;
+    if (each.length > 1 && question.multiSelect !== true) {
+      return `question "${id}" takes one answer.`;
+    }
+    const offered = question.options ?? [];
+    const other = each.find((text) => !offered.some((option) => option.id === text));
+    if (other !== undefined && offered.length > 0 && question.allowFreeText !== true) {
+      return `question "${id}" does not offer "${other}" (it offers ${offered.map((option) => option.id).join(", ")}).`;
+    }
+  }
+  const missing = asked.questions.find(({ id }) => !Object.hasOwn(answers, id));
+  return missing === undefined || cancelled === true
+    ? undefined
+    : `question "${missing.id}" has no answer (decline them all with cancelled: true).`;
+};
+
+/** An answer checked against what its request asks, as the store keeps it. */
+const checkAnswer = (request: Store.Request, response: unknown) => {
+  const invalid = (issues?: string) =>
+    new InvalidAnswer({
+      request: request.id,
+      kind: request.kind,
+      ...(issues === undefined ? {} : { issues }),
+    });
+  return decodeAnswer(response).pipe(
+    Effect.mapError((error) => invalid(error.message)),
+    Effect.flatMap((decoded): Effect.Effect<Harness.RequestAnswer, InvalidAnswer> => {
+      if (request.kind === "approval") {
+        return Harness.isDecision(decoded) ? Effect.succeed(decoded) : Effect.fail(invalid());
+      }
+      if (!Harness.isQuestionAnswer(decoded)) {
+        return Effect.fail(invalid());
+      }
+      const asked = Option.getOrUndefined(decodeQuestions(request.payload));
+      const problem = asked === undefined ? undefined : answersProblem(asked, decoded);
+      return problem === undefined ? Effect.succeed(decoded) : Effect.fail(invalid(problem));
+    }),
+  );
+};
+
+/**
+ * Answers an open request, from any process: the worker waiting for it reads the answer. An
+ * approval takes a `Decision`, a question a `QuestionAnswer` to its questions.
+ */
 export const answer = Effect.fn("Nest.answer")(function* (
   rt: Runtime,
   request: string,
@@ -890,7 +1236,7 @@ export const answer = Effect.fn("Nest.answer")(function* (
           Events.encode({
             type: "request.resolved",
             request,
-            response,
+            response: yield* checkAnswer(found.value, response),
             by: options.actor ?? rt.config.actor,
           }),
         ]);
@@ -910,6 +1256,42 @@ export const disableSchedules = (tx: Store.Tx, thread: string) =>
     ),
   );
 
+/** A thread in a transaction; fails for no such thread, or a deleted one. */
+export const threadIn = Effect.fnUntraced(function* (tx: Store.Tx, thread: string) {
+  const found = yield* tx.threads.get(thread);
+  if (Option.isNone(found)) {
+    return yield* new ThreadError({ thread, reason: "not_found" });
+  }
+  if (found.value.deletedAt !== undefined) {
+    return yield* new ThreadError({ thread, reason: "deleted" });
+  }
+  return found.value;
+});
+
+/** Gives a thread another title. */
+export const rename = Effect.fn("Nest.rename")(function* (
+  rt: Runtime,
+  thread: string,
+  title: string,
+  options: { readonly actor?: Events.Actor } = {},
+) {
+  yield* Store.keyNotTaken(
+    rt.store.transaction((tx) =>
+      Effect.gen(function* () {
+        if ((yield* threadIn(tx, thread)).title !== title) {
+          yield* tx.append(Events.threadStream(thread), [
+            Events.encode({
+              type: "thread.titled",
+              title,
+              by: options.actor ?? rt.config.actor,
+            }),
+          ]);
+        }
+      }),
+    ),
+  );
+});
+
 /** Archives or unarchives a thread. */
 export const setArchived = Effect.fn("Nest.archive")(function* (
   rt: Runtime,
@@ -920,14 +1302,7 @@ export const setArchived = Effect.fn("Nest.archive")(function* (
   yield* Store.keyNotTaken(
     rt.store.transaction((tx) =>
       Effect.gen(function* () {
-        const found = yield* tx.threads.get(thread);
-        if (Option.isNone(found)) {
-          return yield* new ThreadError({ thread, reason: "not_found" });
-        }
-        if (found.value.deletedAt !== undefined) {
-          return yield* new ThreadError({ thread, reason: "deleted" });
-        }
-        if (found.value.archived === archived) {
+        if ((yield* threadIn(tx, thread)).archived === archived) {
           return;
         }
         yield* tx.append(Events.threadStream(thread), [

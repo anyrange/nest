@@ -108,9 +108,28 @@ export class HarnessError extends Schema.TaggedError<HarnessError>()("HarnessErr
   resetsAt: Schema.optional(Schema.Number),
   /** For `access_not_held`: what it could not set, in Nest's words (never the harness's). */
   issue: Schema.optional(Schema.String),
+  /** For `exited` and `start_failed`: the code its process ended with, where it ended with one. */
+  exitCode: Schema.optional(Schema.Int),
+  /**
+   * The end of what the harness said of its failure (its error, its stderr), cleaned of control
+   * characters and cut to `MAX_DETAIL` (`failureDetail`): for diagnostics, in the message too.
+   */
+  detail: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
+    const base = this.baseMessage;
+    const code = this.exitCode === undefined ? "" : ` (code ${this.exitCode})`;
+    const detail = this.detail === undefined || this.detail === "" ? "" : `: ${this.detail}`;
+    if (code === "" && detail === "") {
+      return base;
+    }
+    // `Claude Code exited (code 1): <detail>`.
+    return `${base.replace(/\.$/, "")}${code}${detail}`;
+  }
+
+  /** The message as the fields alone make it, without the exit code and the detail. */
+  private get baseMessage(): string {
     const harness = this.harness;
     switch (this.reason) {
       case "start_failed":
@@ -147,6 +166,31 @@ export class HarnessError extends Schema.TaggedError<HarnessError>()("HarnessErr
   }
 }
 
+/** The most of a harness's own words a `HarnessError` keeps in `detail`: its end. */
+export const MAX_DETAIL = 2000;
+
+/**
+ * What a harness said of its failure, as `HarnessError.detail` keeps it: escape sequences and
+ * control characters out, whitespace folded, its last `MAX_DETAIL` characters. `undefined` for
+ * nothing left.
+ */
+export const failureDetail = (text: string | undefined): string | undefined => {
+  if (text === undefined) {
+    return undefined;
+  }
+  const clean = text
+    // oxlint-disable-next-line no-control-regex -- terminal escape sequences are what is taken out.
+    .replaceAll(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+    // oxlint-disable-next-line no-control-regex -- control characters are what is taken out.
+    .replaceAll(/[\u0000-\u001f\u007f]+/g, " ")
+    .replaceAll(/\s+/g, " ")
+    .trim();
+  if (clean === "") {
+    return undefined;
+  }
+  return clean.length <= MAX_DETAIL ? clean : `...${clean.slice(-(MAX_DETAIL - 3))}`;
+};
+
 /** Nest's tools for one session, as an MCP server the agent connects to. */
 export interface McpEndpoint {
   readonly name: string;
@@ -154,7 +198,90 @@ export interface McpEndpoint {
   readonly headers: Readonly<Record<string, string>>;
 }
 
+/**
+ * An MCP server of the host's that a session's agent connects to itself, beside Nest's own: a
+ * program it starts and talks to over stdio, or an address it reaches over Streamable HTTP. Its
+ * tools are the server's, not Nest's: they run outside Nest's process. `name` is unique in a
+ * session, and not `nest`, which is Nest's own server.
+ */
+export const McpServerConfig = Schema.Union([
+  Schema.Struct({
+    name: Schema.NonEmptyString,
+    transport: Schema.Literal("stdio"),
+    command: Schema.NonEmptyString,
+    args: Schema.optional(Schema.Array(Schema.String)),
+    env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+    /** The directory it starts in. Default: the agent's. */
+    cwd: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    name: Schema.NonEmptyString,
+    transport: Schema.Literal("http"),
+    url: Schema.NonEmptyString,
+    headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  }),
+]);
+export type McpServerConfig = typeof McpServerConfig.Type;
+
 // --- tools -------------------------------------------------------------------------------------
+
+/**
+ * A piece of a tool's answer, as MCP has them: text, an image or audio in base64, a resource with
+ * its contents, or a link to one.
+ */
+export const ContentBlock = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("text"), text: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("image"),
+    /** The bytes, in base64. */
+    data: Schema.String,
+    mimeType: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("audio"),
+    /** The bytes, in base64. */
+    data: Schema.String,
+    mimeType: Schema.String,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("resource"),
+    resource: Schema.Struct({
+      uri: Schema.String,
+      mimeType: Schema.optional(Schema.String),
+      text: Schema.optional(Schema.String),
+      /** The bytes, in base64, of a resource that is not text. */
+      blob: Schema.optional(Schema.String),
+    }),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("resource_link"),
+    uri: Schema.String,
+    name: Schema.String,
+    description: Schema.optional(Schema.String),
+    mimeType: Schema.optional(Schema.String),
+  }),
+]);
+export type ContentBlock = typeof ContentBlock.Type;
+
+const blockText = (block: ContentBlock): string => {
+  switch (block.type) {
+    case "text":
+      return block.text;
+    case "resource":
+      return block.resource.text ?? `[resource: ${block.resource.uri}]`;
+    case "resource_link":
+      return `[${block.name}: ${block.uri}]`;
+    default:
+      return `[${block.type}: ${block.mimeType}]`;
+  }
+};
+
+/**
+ * Content blocks as text, for whoever reads only an outcome's `text`: the text there is, and a
+ * mention of each block that is not text. Never the bytes.
+ */
+export const contentText = (content: ReadonlyArray<ContentBlock>): string =>
+  content.map(blockText).join("\n");
 
 /** A tool as an agent is shown it: MCP's `tools/list` entry. */
 export interface Descriptor {
@@ -179,6 +306,11 @@ export interface Outcome {
   readonly isError: boolean;
   /** A typed output, as JSON. */
   readonly structured?: unknown;
+  /**
+   * The whole answer, for a tool that answered with more than text: what the agent is given in
+   * place of `text`, which is then the same as far as text can say it (`contentText`).
+   */
+  readonly content?: ReadonlyArray<ContentBlock>;
 }
 
 /**
@@ -196,26 +328,47 @@ export interface ToolSet {
 const attachmentFields = {
   /** The media type, such as `image/png`, where the caller knows it. */
   mediaType: Schema.optional(Schema.String),
-  /** A name to show for it. Default: the last part of its path or URL. */
+  /** A name to show for it. Default: the last part of its path or URL, or its media type. */
   name: Schema.optional(Schema.String),
 };
 
 /**
- * Something a message refers to: a file by its `path` (from the agent's working directory when
- * relative) or a resource by its `url`. A reference, never the bytes: the agent reads it where it
- * runs. A session with `attachments` gets them in its own form (ACP's `resource_link` blocks);
- * for any other, Nest lists them in the prompt's text.
+ * Something a message carries or refers to:
+ *
+ * - `{ path }`: a file, from the agent's working directory when relative. The agent reads it.
+ * - `{ url }`: a resource, which the agent reads where it runs.
+ * - `{ data, mediaType }`: the bytes themselves, in base64.
+ * - `{ id }`: bytes Nest keeps, by the id it gave them. `size` is in bytes.
+ *
+ * A session with `attachments` gets them in its own form (ACP's `resource_link` blocks); for any
+ * other, Nest lists them in the prompt's text.
  */
 export const Attachment = Schema.Union([
   Schema.Struct({ path: Schema.NonEmptyString, ...attachmentFields }),
   Schema.Struct({ url: Schema.NonEmptyString, ...attachmentFields }),
+  Schema.Struct({
+    data: Schema.NonEmptyString.check(Schema.isBase64()),
+    ...attachmentFields,
+    mediaType: Schema.NonEmptyString,
+  }),
+  Schema.Struct({
+    id: Schema.NonEmptyString,
+    ...attachmentFields,
+    size: Schema.optional(Schema.Number),
+  }),
 ]);
 export type Attachment = typeof Attachment.Type;
 
-/** An attachment's name: its own, or the last part of its path or URL. */
+/** An attachment's name: its own, or the last part of its path or URL, or what it is. */
 export const attachmentName = (attachment: Attachment): string => {
   if (attachment.name !== undefined) {
     return attachment.name;
+  }
+  if ("data" in attachment) {
+    return attachment.mediaType;
+  }
+  if ("id" in attachment) {
+    return attachment.id;
   }
   const where = "path" in attachment ? attachment.path : attachment.url;
   return (
@@ -224,6 +377,26 @@ export const attachmentName = (attachment: Attachment): string => {
       .split(/[\\/]/)
       .findLast((part) => part !== "") ?? where
   );
+};
+
+/** How many bytes a base64 string holds. */
+export const base64Size = (data: string): number =>
+  Math.floor((data.length * 3) / 4) - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+
+/** Where an attachment is, in words. For bytes, how many there are: never the bytes. */
+const attachmentPlace = (attachment: Attachment): string => {
+  if ("path" in attachment) {
+    return attachment.path;
+  }
+  if ("url" in attachment) {
+    return attachment.url;
+  }
+  if ("data" in attachment) {
+    return `inline, ${base64Size(attachment.data)} bytes`;
+  }
+  return attachment.size === undefined
+    ? `stored as ${attachment.id}`
+    : `stored as ${attachment.id}, ${attachment.size} bytes`;
 };
 
 /**
@@ -236,9 +409,8 @@ export const attachmentLines = (attachments: ReadonlyArray<Attachment>): string 
     : [
         "Attached:",
         ...attachments.map((attachment) => {
-          const where = "path" in attachment ? attachment.path : attachment.url;
           const type = attachment.mediaType === undefined ? "" : ` (${attachment.mediaType})`;
-          return `- ${attachmentName(attachment)}${type}: ${where}`;
+          return `- ${attachmentName(attachment)}${type}: ${attachmentPlace(attachment)}`;
         }),
       ].join("\n");
 
@@ -277,6 +449,62 @@ export const Decision = Schema.Struct({
 export type Decision = typeof Decision.Type;
 
 export const isAllowed = (decision: Decision): boolean => decision.outcome !== "reject";
+
+// --- questions ---------------------------------------------------------------------------------
+
+/** An answer a question offers. `id` is what an answer names it by. */
+export const QuestionOption = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  description: Schema.optional(Schema.String),
+});
+export type QuestionOption = typeof QuestionOption.Type;
+
+/** One question of a request. Without `options`, it is answered in free text. */
+export const QuestionItem = Schema.Struct({
+  /** What its answer is keyed by; unique in its request. */
+  id: Schema.String,
+  /** A word or two to show above it. */
+  header: Schema.optional(Schema.String),
+  prompt: Schema.String,
+  options: Schema.optional(Schema.Array(QuestionOption)),
+  /** Whether several options may be chosen. Default: one. */
+  multiSelect: Schema.optional(Schema.Boolean),
+  /** Whether a text of one's own answers it as well as its options do. */
+  allowFreeText: Schema.optional(Schema.Boolean),
+  placeholder: Schema.optional(Schema.String),
+});
+export type QuestionItem = typeof QuestionItem.Type;
+
+/** What the agent asks the user, as the harness reported it. `id` is the request's own. */
+export const QuestionRequest = Schema.Struct({
+  id: Schema.String,
+  title: Schema.optional(Schema.String),
+  questions: Schema.Array(QuestionItem),
+});
+export type QuestionRequest = typeof QuestionRequest.Type;
+
+/**
+ * The answers to a question request, by each question's `id`: an option's `id` or the text
+ * written, or a list of them for `multiSelect`. With `cancelled`, the user declined to answer,
+ * and `answers` holds what there was.
+ */
+export const QuestionAnswer = Schema.Struct({
+  answers: Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Array(Schema.String)])),
+  cancelled: Schema.optional(Schema.Boolean),
+});
+export type QuestionAnswer = typeof QuestionAnswer.Type;
+
+/**
+ * An answer to a request of either kind: a `Decision` (it has `outcome`) to an approval, a
+ * `QuestionAnswer` (it has `answers`) to a question. One with both is neither.
+ */
+export const RequestAnswer = Schema.Union([Decision, QuestionAnswer], { mode: "oneOf" });
+export type RequestAnswer = typeof RequestAnswer.Type;
+
+export const isDecision = (answer: RequestAnswer): answer is Decision => "outcome" in answer;
+export const isQuestionAnswer = (answer: RequestAnswer): answer is QuestionAnswer =>
+  "answers" in answer;
 
 /** The access a session is opened with: its level, who answers prompts, and the network. */
 export type Access = AccessSettings;
@@ -341,10 +569,22 @@ export const SessionUpdated = Schema.Struct({
   notice: Schema.optional(Schema.String),
 });
 
+/**
+ * Where a delta's text starts in its item's whole text, in characters: Nest numbers them as they
+ * come, so a reader that missed one, or has one twice, can tell.
+ */
+const offset = Schema.optional(Schema.Int);
+
 const textEvents = <K extends string>(kind: K) =>
   [
     Schema.Struct({ type: Schema.Literal(`${kind}.started`), item, agent }),
-    Schema.Struct({ type: Schema.Literal(`${kind}.delta`), item, agent, text: Schema.String }),
+    Schema.Struct({
+      type: Schema.Literal(`${kind}.delta`),
+      item,
+      agent,
+      text: Schema.String,
+      offset,
+    }),
     /** The whole text: what a log keeps, as deltas are for watching it come. */
     Schema.Struct({ type: Schema.Literal(`${kind}.completed`), item, agent, text: Schema.String }),
   ] as const;
@@ -353,6 +593,29 @@ const textEvents = <K extends string>(kind: K) =>
 export const [MessageStarted, MessageDelta, MessageCompleted] = textEvents("message");
 /** The model's reasoning, where the harness shows it. */
 export const [ReasoningStarted, ReasoningDelta, ReasoningCompleted] = textEvents("reasoning");
+
+/** A place in a file a tool call reads or changes. Lines count from 1. */
+export const ToolLocation = Schema.Struct({
+  path: Schema.String,
+  line: Schema.optional(Schema.Int),
+  endLine: Schema.optional(Schema.Int),
+});
+export type ToolLocation = typeof ToolLocation.Type;
+
+/** A change a tool call makes to a file: no `oldText` for a new file, no `newText` for a deleted one. */
+export const ToolDiff = Schema.Struct({
+  path: Schema.String,
+  oldText: Schema.optional(Schema.String),
+  newText: Schema.optional(Schema.String),
+});
+export type ToolDiff = typeof ToolDiff.Type;
+
+/** What a tool call touches, changes and shows, where the harness says. A later event replaces each. */
+const toolDetails = {
+  locations: Schema.optional(Schema.Array(ToolLocation)),
+  diffs: Schema.optional(Schema.Array(ToolDiff)),
+  content: Schema.optional(Schema.Array(ContentBlock)),
+};
 
 /**
  * A tool call, by the item the harness gave it. The call that launches a harness-native subagent
@@ -366,9 +629,10 @@ export const ToolStarted = Schema.Struct({
   kind: Schema.String,
   tool: Schema.optional(Schema.String),
   input: Schema.optional(Schema.Unknown),
+  ...toolDetails,
 });
 
-/** What the harness learned of a tool call after it started: its title, kind or input. */
+/** What the harness learned of a tool call after it started: its title, kind, input or details. */
 export const ToolUpdated = Schema.Struct({
   type: Schema.Literal("tool.updated"),
   item,
@@ -376,6 +640,17 @@ export const ToolUpdated = Schema.Struct({
   title: Schema.optional(Schema.String),
   kind: Schema.optional(Schema.String),
   input: Schema.optional(Schema.Unknown),
+  ...toolDetails,
+});
+
+/** What a tool call prints as it runs, a piece at a time. Its `tool.completed` has the output. */
+export const ToolOutputDelta = Schema.Struct({
+  type: Schema.Literal("tool.output.delta"),
+  item,
+  agent,
+  stream: Schema.optional(Schema.Literals(["stdout", "stderr"])),
+  text: Schema.String,
+  offset,
 });
 
 export const ToolCompleted = Schema.Struct({
@@ -389,6 +664,62 @@ export const ToolCompleted = Schema.Struct({
   input: Schema.optional(Schema.Unknown),
   status: Schema.Literals(["completed", "failed"]),
   output: Schema.optional(Schema.Unknown),
+  ...toolDetails,
+});
+
+/** A step of the agent's plan. */
+export const PlanStep = Schema.Struct({
+  /** The harness's own, where its steps have one. */
+  id: Schema.optional(Schema.String),
+  text: Schema.String,
+  status: Schema.Literals(["pending", "in_progress", "completed"]),
+  priority: Schema.optional(Schema.Literals(["high", "medium", "low"])),
+});
+export type PlanStep = typeof PlanStep.Type;
+
+/**
+ * The agent's plan, whole, as it is now: its steps (a to-do list), or a document in `markdown`
+ * (what Claude Code's plan mode proposes). A later one replaces it.
+ */
+export const PlanUpdated = Schema.Struct({
+  type: Schema.Literal("plan.updated"),
+  agent,
+  steps: Schema.optional(Schema.Array(PlanStep)),
+  markdown: Schema.optional(Schema.String),
+});
+
+/** A command the session takes as a message that starts with `/` and its `name`. */
+export const SlashCommand = Schema.Struct({
+  /** Without the `/`. */
+  name: Schema.String,
+  description: Schema.optional(Schema.String),
+  /** What to write after it, in words to show: `<file>`. Left out, it takes nothing. */
+  hint: Schema.optional(Schema.String),
+});
+export type SlashCommand = typeof SlashCommand.Type;
+
+/** The session's commands, all of them, as they are now. */
+export const CommandsUpdated = Schema.Struct({
+  type: Schema.Literal("commands.updated"),
+  commands: Schema.Array(SlashCommand),
+});
+
+const compactionFields = {
+  /** The tokens in the context window before and after, where the harness says. */
+  beforeTokens: Schema.optional(Schema.Number),
+  afterTokens: Schema.optional(Schema.Number),
+  /** What the session goes on with in place of what was dropped, where the harness shows it. */
+  summary: Schema.optional(Schema.String),
+};
+
+/** What a compaction came to (`Session.compact`). */
+export const CompactionResult = Schema.Struct(compactionFields);
+export type CompactionResult = typeof CompactionResult.Type;
+
+/** The session's context was compacted: asked for, or by the harness itself as it filled up. */
+export const CompactionCompleted = Schema.Struct({
+  type: Schema.Literal("compaction.completed"),
+  ...compactionFields,
 });
 
 /**
@@ -432,6 +763,27 @@ export const PermissionCancelled = Schema.Struct({
   request: Schema.String,
 });
 
+/** The agent asked the user something, and waits for the answer. */
+export const QuestionRequested = Schema.Struct({
+  type: Schema.Literal("question.requested"),
+  request: QuestionRequest,
+});
+
+/** A question request was answered, or declined (its answer is `cancelled`). */
+export const QuestionResolved = Schema.Struct({
+  type: Schema.Literal("question.resolved"),
+  request: Schema.String,
+  answer: QuestionAnswer,
+  /** In a run's log: who answered, by the caller's label. */
+  by: Schema.optional(Schema.String),
+});
+
+/** A question request ended unanswered: its turn was cancelled or timed out first. */
+export const QuestionCancelled = Schema.Struct({
+  type: Schema.Literal("question.cancelled"),
+  request: Schema.String,
+});
+
 /**
  * What the turn used, as far as the harness reports it: the turn's tokens and cost so far, the
  * context window, and a usage limit's state. A later `usage` event of the turn replaces the
@@ -465,7 +817,7 @@ export const Usage = Schema.Struct({
 
 /**
  * What happens in a session's turn, as every harness reports it. Items (messages, reasoning,
- * tool calls, permission requests) have IDs that are stable within the run; text comes in
+ * tool calls, requests) have IDs that are stable within the run; text comes in
  * started, delta and completed events, and a tool call in started, updated and completed. The
  * union is the encoded form a run's log keeps, and replays.
  */
@@ -480,11 +832,18 @@ export const SessionEvent = Schema.Union([
   ReasoningCompleted,
   ToolStarted,
   ToolUpdated,
+  ToolOutputDelta,
   ToolCompleted,
+  PlanUpdated,
+  CommandsUpdated,
+  CompactionCompleted,
   SubagentUpdated,
   PermissionRequested,
   PermissionResolved,
   PermissionCancelled,
+  QuestionRequested,
+  QuestionResolved,
+  QuestionCancelled,
   Usage,
   TurnCompleted,
 ]);
@@ -513,9 +872,58 @@ export const bounded = (value: unknown): unknown => {
   return `${text.slice(0, MAX_VALUE)} [... ${text.length - MAX_VALUE} more characters]`;
 };
 
+/** How many pieces of a tool call's answer, and how many of its changes, an event keeps. */
+const MAX_PIECES = 50;
+
+const boundedText = (text: string): string => {
+  const cut = bounded(text);
+  return typeof cut === "string" ? cut : text;
+};
+
+/** Bytes in base64 as an event keeps them: none when they are many, as a part of them is nothing. */
+const boundedBytes = (data: string): string => (data.length <= MAX_VALUE ? data : "");
+
+/**
+ * A tool call's content as an event keeps it: its texts bounded as `bounded` does, and large
+ * images, audio and files without their bytes (`data`, or `blob`, is empty), by what they are.
+ */
+export const boundedContent = (content: ReadonlyArray<ContentBlock>): ReadonlyArray<ContentBlock> =>
+  content.slice(0, MAX_PIECES).map((block): ContentBlock => {
+    switch (block.type) {
+      case "text":
+        return { ...block, text: boundedText(block.text) };
+      case "image":
+      case "audio":
+        return { ...block, data: boundedBytes(block.data) };
+      case "resource": {
+        const { text, blob } = block.resource;
+        return {
+          ...block,
+          resource: {
+            ...block.resource,
+            ...(text === undefined ? {} : { text: boundedText(text) }),
+            ...(blob === undefined ? {} : { blob: boundedBytes(blob) }),
+          },
+        };
+      }
+      default:
+        return block;
+    }
+  });
+
+/** A tool call's changes as an event keeps them: their texts bounded as `bounded` does. */
+export const boundedDiffs = (diffs: ReadonlyArray<ToolDiff>): ReadonlyArray<ToolDiff> =>
+  diffs.slice(0, MAX_PIECES).map((diff) => ({
+    ...diff,
+    ...(diff.oldText === undefined ? {} : { oldText: boundedText(diff.oldText) }),
+    ...(diff.newText === undefined ? {} : { newText: boundedText(diff.newText) }),
+  }));
+
 /** Whether an event only shows text as it comes; the `completed` event that follows has it all. */
 export const isDelta = (event: SessionEvent): boolean =>
-  event.type === "message.delta" || event.type === "reasoning.delta";
+  event.type === "message.delta" ||
+  event.type === "reasoning.delta" ||
+  event.type === "tool.output.delta";
 
 // --- plan usage --------------------------------------------------------------------------------
 
@@ -608,14 +1016,19 @@ export type Choice = typeof Choice.Type;
 
 /**
  * A setting a model takes, with the values it allows and its default where the harness says.
- * `effort` (the reasoning effort, which a model ref's `effort` sets) is the one Nest sets today.
+ * `effort` (the reasoning effort) is what a model ref's `effort` sets; `SessionOptions` gives a
+ * session the others by `id`, in `modelOptions`.
  */
 export const ModelSetting = Schema.Struct({
   id: Schema.String,
   label: Schema.String,
+  /** `select` (one of `values`) when left out. A `boolean` is on or off, and has no `values`. */
+  kind: Schema.optional(Schema.Literals(["select", "boolean"])),
+  /** What it is for, so that a client can place it without knowing its `id`. */
+  role: Schema.optional(Schema.Literals(["reasoning", "mode", "speed", "other"])),
   values: Schema.Array(Choice),
   /** The value the model runs at when none is asked for, where the harness says before a turn. */
-  default: Schema.optional(Schema.String),
+  default: Schema.optional(Schema.Union([Schema.String, Schema.Boolean])),
 });
 export type ModelSetting = typeof ModelSetting.Type;
 
@@ -687,6 +1100,16 @@ export interface SessionOptions {
    */
   readonly instructions: string;
   /**
+   * What `instructions` do to the harness's own system prompt: `append` (the default) adds to it,
+   * `replace` takes its place, where the harness can.
+   */
+  readonly instructionsMode?: "append" | "replace" | undefined;
+  /**
+   * What the host knows of the moment (the file open, what is selected), for the agent to read
+   * beside the instructions. It is data of the conversation, not a rule to follow.
+   */
+  readonly context?: string | undefined;
+  /**
    * Nest's tools for this session. A harness whose agent runs in-process calls them directly; one
    * whose agent reaches tools over MCP serves them with `mountMcp`.
    */
@@ -697,6 +1120,11 @@ export interface SessionOptions {
    * give the agent. `undefined` when there are no tools. Nothing is served unless it is run.
    */
   readonly mountMcp: Effect.Effect<McpEndpoint | undefined, never, Scope.Scope>;
+  /**
+   * MCP servers of the host's for the agent to connect to beside Nest's, for a harness with
+   * `externalMcp`. Their `env` and `headers` may hold secrets.
+   */
+  readonly mcpServers?: ReadonlyArray<McpServerConfig> | undefined;
   /**
    * The JSON Schema every turn's result must match, for a harness with `structuredOutput` and
    * an agent with a result.
@@ -737,6 +1165,16 @@ export interface SessionOptions {
    */
   readonly effort: string | undefined;
   /**
+   * The mode the session starts in, as the harness names its modes (`plan`), for one with
+   * `modes`. It never gives the agent more than `access` does.
+   */
+  readonly mode?: string | undefined;
+  /**
+   * The model's other settings, by the `id` its `ModelSetting` has. A harness sets those it has,
+   * and says so of any other as it does of `effort`.
+   */
+  readonly modelOptions?: Readonly<Record<string, string | boolean | number>> | undefined;
+  /**
    * The agent's skills. A harness with `nativeSkills` gives them to its agent itself; for any
    * other, Nest lists them in the instructions.
    */
@@ -751,6 +1189,12 @@ export interface SessionOptions {
    * interrupts the wait when the turn ends.
    */
   readonly permit: (request: PermissionRequest) => Effect.Effect<Decision>;
+  /**
+   * Puts the agent's questions to the user, and waits for the answers. A harness with
+   * `questions` asks through its turn's `question`, as it does with `permit`. Left out, there is
+   * nobody to ask: the harness gives its agent no way to, or answers it `cancelled`.
+   */
+  readonly ask?: ((request: QuestionRequest) => Effect.Effect<QuestionAnswer>) | undefined;
 }
 
 /** A message for a session: its text, and what it refers to. */
@@ -794,9 +1238,17 @@ export interface Capabilities {
   readonly resume?: boolean | undefined;
   readonly steer?: boolean | undefined;
   readonly attachments?: boolean | undefined;
+  readonly compaction?: boolean | undefined;
+  readonly fork?: boolean | undefined;
+  readonly modes?: boolean | undefined;
+  readonly questions?: boolean | undefined;
+  readonly externalMcp?: boolean | undefined;
 }
 
-/** What a session does natively, known once it is open (an ACP agent says in its handshake). */
+/**
+ * What a session does natively, known once it is open (an ACP agent says in its handshake). What
+ * is left out, it does not do.
+ */
 export interface SessionCapabilities {
   /** Whether a later `open` can go on with this session by its ID (`SessionOptions.resume`). */
   readonly resume: boolean;
@@ -804,6 +1256,16 @@ export interface SessionCapabilities {
   readonly steer: boolean;
   /** Whether `prompt` and `steer` take `attachments` in the harness's own form. */
   readonly attachments: boolean;
+  /** Whether the session can compact its context when told to (`Session.compact`). */
+  readonly compaction?: boolean | undefined;
+  /** Whether the session can be forked (`Session.fork`). */
+  readonly fork?: boolean | undefined;
+  /** Whether it takes a `mode`, and `Session.setMode` changes it. */
+  readonly modes?: boolean | undefined;
+  /** Whether its agent can ask the user questions (`SessionOptions.ask`). */
+  readonly questions?: boolean | undefined;
+  /** Whether its agent connects to the host's MCP servers (`SessionOptions.mcpServers`). */
+  readonly externalMcp?: boolean | undefined;
 }
 
 /** What a session says of a message for its turn in progress (`Session.steer`). */
@@ -833,6 +1295,26 @@ export interface Session {
    * so. Never fails.
    */
   readonly steer?: (input: Input) => Effect.Effect<SteerAnswer>;
+  /**
+   * Compacts the session's context between turns, keeping what `instructions` ask for, for a
+   * session with `capabilities.compaction`.
+   */
+  readonly compact?: (options?: {
+    readonly instructions?: string;
+  }) => Effect.Effect<CompactionResult, HarnessError>;
+  /**
+   * Copies the session as it is now, for one with `capabilities.fork`: the ID of a new session
+   * that `open` goes on with (`resume`), while this one goes on as it was.
+   */
+  readonly fork?: () => Effect.Effect<{ readonly id: string }, HarnessError>;
+  /**
+   * Asks the agent to end its turn where it is. Unlike `cancel`, the turn ends by itself, with
+   * `turn.completed` and what it has so far, and the session goes on. Nothing to do when there is
+   * no turn in progress.
+   */
+  readonly interrupt?: () => Effect.Effect<void, HarnessError>;
+  /** Changes the session's mode, for one with `capabilities.modes`. */
+  readonly setMode?: (mode: string) => Effect.Effect<void, HarnessError>;
   /** Stops the turn in progress, if there is one. */
   readonly cancel: Effect.Effect<void>;
   /** Ends the session; closing the scope `open` ran in does the same. */
@@ -902,7 +1384,15 @@ export interface Turn {
     request: Omit<PermissionRequest, "id"> & { readonly id?: string },
   ) => Effect.Effect<Decision | undefined>;
   /**
-   * Releases the turn's pending requests (each `ask` gives `undefined`), as the turn's end does:
+   * Puts a question request to the session's `ask`, reporting it (`question.requested`) and its
+   * answer (`question.resolved`). The wait ends as `ask`'s does.
+   */
+  readonly question: (
+    ask: NonNullable<SessionOptions["ask"]>,
+    request: Omit<QuestionRequest, "id"> & { readonly id?: string },
+  ) => Effect.Effect<QuestionAnswer | undefined>;
+  /**
+   * Releases the turn's pending requests (each wait gives `undefined`), as the turn's end does:
    * for a harness that must answer them before its turn can stop.
    */
   readonly release: Effect.Effect<void>;
@@ -988,6 +1478,21 @@ export const turn = (
                 Effect.tap((decision) =>
                   Effect.sync(() =>
                     emit({ type: "permission.resolved", request: request.id, decision }),
+                  ),
+                ),
+              ),
+              Deferred.await(ended).pipe(Effect.as(undefined)),
+            );
+          }),
+        question: (ask, asked) =>
+          Effect.suspend(() => {
+            const request: QuestionRequest = { ...asked, id: asked.id ?? newId("req") };
+            emit({ type: "question.requested", request });
+            return Effect.raceFirst(
+              ask(request).pipe(
+                Effect.tap((answer) =>
+                  Effect.sync(() =>
+                    emit({ type: "question.resolved", request: request.id, answer }),
                   ),
                 ),
               ),

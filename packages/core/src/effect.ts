@@ -4,8 +4,10 @@
 // the same values the plain API (`nest`) takes.
 export * as Access from "./Access.ts";
 export * as Agent from "./Agent.ts";
+export * as Attachments from "./Attachments.ts";
 export * as Auth from "./Auth.ts";
 export * as Catalog from "./Catalog.ts";
+export * as Checkpoints from "./Checkpoints.ts";
 export * as Events from "./Events.ts";
 export * as Harness from "./Harness.ts";
 export * as Http from "./Http.ts";
@@ -13,11 +15,13 @@ export * as Models from "./Models.ts";
 export * as Schemas from "./Schemas.ts";
 export * as Storage from "./Storage.ts";
 export * as Store from "./Store.ts";
+export * as Timeline from "./Timeline.ts";
 export * as Tool from "./Tool.ts";
 export * as Toolkit from "./Toolkit.ts";
 export * as Workspace from "./Workspace.ts";
 
 export {
+  InvalidAnswer,
   InvalidDispatch,
   InvalidOptions,
   NoResult,
@@ -29,7 +33,9 @@ export {
   UnknownHarness,
   UnknownRequest,
   UnknownRun,
+  UnsupportedCapability,
   WorkerUnavailable,
+  type CompactError,
   type DispatchError,
   type RunError,
 } from "./Errors.ts";
@@ -38,10 +44,15 @@ export {
   layer,
   run,
   Nest,
+  type CompactOptions,
+  type DiffError,
   type DispatchOptions,
   type EventsFilter,
+  type ForkOptions,
   type Options,
   type Role,
+  type RollbackOptions,
+  type RolledBack,
   type Run,
   type RunResult,
   type RunsListOptions,
@@ -52,5 +63,6 @@ export {
   type SteerOutcome,
   type ThreadDetail,
   type ThreadsListOptions,
+  type TimelineOptions,
   type TranscriptEntry,
 } from "./Nest.ts";

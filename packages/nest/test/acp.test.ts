@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,11 +9,14 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
+import * as Scope from "effect/Scope";
 
 import * as Stream from "effect/Stream";
 
 import { build, HarnessError } from "@nest/core/Harness";
-import type { SessionEvent, SteerAnswer } from "@nest/core/Harness";
+import type { QuestionRequest, SessionEvent, SteerAnswer } from "@nest/core/Harness";
+import { accessPolicy } from "@nest/core/Policy";
 import { acp, claude, codex, harnessErrorOf, matchModel } from "@nest/provider-acp/Acp";
 import * as Claude from "@nest/provider-acp/Claude";
 import * as JsonLines from "@nest/core/JsonLines";
@@ -30,7 +33,7 @@ import {
   withEnv,
 } from "./helpers.ts";
 
-const fake = (caps: Record<string, boolean | string> = {}, mode?: string) =>
+const fake = (caps: Record<string, unknown> = {}, mode?: string) =>
   build(
     acp({
       command: process.execPath,
@@ -215,7 +218,10 @@ describe("acp harness", () => {
             const read = yield* harness.open(options);
             const readAnswer = json((yield* reply(read, "hi")).text);
             // The meta its table's sandbox gives (Claude Code's own sandbox, where it starts).
-            const restricted = Claude.sessionMeta(Claude.sandboxAvailable())(options);
+            const restricted = Claude.sessionMeta(Claude.sandboxAvailable())({
+              ...options,
+              plans: true,
+            });
             assert.deepStrictEqual(readAnswer["meta"], restricted);
             assert.deepInclude(readAnswer["meta"]["claudeCode"]["options"], { settingSources: [] });
             assert.strictEqual(readAnswer["mode"], "default");
@@ -684,18 +690,23 @@ describe("acp harness", () => {
       it.effect("says what it does: before a session, and from the agent's handshake", () =>
         Effect.gen(function* () {
           const harness = yield* fake();
-          // A generic agent says whether it resumes and steers only in its handshake.
+          // A generic agent says whether it resumes, steers, forks and compacts only in its
+          // handshake. Every ACP agent takes attachments as links, and MCP servers.
           assert.deepStrictEqual(harness.capabilities, {
             structuredOutput: false,
             nativeSkills: false,
             inProcessTools: false,
             attachments: true,
+            externalMcp: true,
           });
           const session = yield* harness.open(sessionOptions());
+          // Its modes are what a new session lists; with nobody to ask, it has no questions.
           assert.deepStrictEqual(session.capabilities, {
             resume: true,
             steer: true,
             attachments: true,
+            externalMcp: true,
+            modes: true,
           });
           assert.isDefined(session.steer);
           // An agent without the steering extension or `session/resume` says so.
@@ -706,8 +717,24 @@ describe("acp harness", () => {
             resume: false,
             steer: false,
             attachments: true,
+            externalMcp: true,
+            modes: true,
           });
           assert.isUndefined(plain.steer);
+          // One that forks, announces `/compact`, and has somebody to ask, does them all.
+          const able = yield* (yield* fake({ fork: true, commands: true })).open(
+            sessionOptions({ ask: () => Effect.succeed({ answers: {}, cancelled: true }) }),
+          );
+          assert.deepStrictEqual(able.capabilities, {
+            resume: true,
+            steer: true,
+            attachments: true,
+            externalMcp: true,
+            compaction: true,
+            fork: true,
+            modes: true,
+            questions: true,
+          });
         }).pipe(Effect.scoped),
       );
 
@@ -786,7 +813,15 @@ describe("acp harness", () => {
           yield* Effect.sleep("50 millis");
           yield* Fiber.interrupt(interrupted);
 
-          assert.strictEqual(yield* kindOf(reply(session, "crash")), "provider");
+          // It says how it ended, and the end of what it wrote, without its credentials.
+          const crashed = yield* Effect.flip(reply(session, "crash"));
+          assert.strictEqual(crashed.kind, "provider");
+          assert.strictEqual(crashed.reason, "exited");
+          assert.strictEqual(crashed.exitCode, 3);
+          assert.match(crashed.detail ?? "", /fatal: the agent broke/);
+          assert.notMatch(crashed.detail ?? "", /sk-fake/);
+          assert.notInclude(crashed.detail ?? "", "\u001b");
+          assert.match(crashed.message, /\(code 3\): fatal: the agent broke/);
           // The next session gets a new process.
           const fresh = yield* harness.open(sessionOptions());
           assert.isString(json((yield* reply(fresh, "hello")).text)["model"]);
@@ -891,4 +926,578 @@ describe("acp helpers", () => {
     const passed = new HarnessError({ kind: "auth", harness: "fake", reason: "failed" });
     assert.strictEqual(harnessErrorOf("fake", passed), passed);
   });
+});
+
+describe("acp harness, beyond a turn", () => {
+  it.layer(Layer.mergeAll(NodeServices.layer, ToolHost.layer), { excludeTestServices: true })(
+    (it) => {
+      it.effect("bytes go as the blocks the agent takes; of the others, it is told", () =>
+        Effect.gen(function* () {
+          const bytes = (text: string) => Buffer.from(text).toString("base64");
+          const attachments = [
+            { data: bytes("png"), mediaType: "image/png" },
+            { data: bytes("wav"), mediaType: "audio/wav" },
+            { data: bytes("Some notes."), mediaType: "text/plain", name: "notes.txt" },
+            { data: bytes("%PDF"), mediaType: "application/pdf", name: "spec.pdf" },
+          ];
+          const taking = yield* (yield* fake({
+            prompts: { image: true, audio: false, embeddedContext: true },
+          })).open(sessionOptions());
+          const said = json((yield* reply(taking, { text: "look", attachments })).text);
+          assert.deepStrictEqual(said["blocks"], [
+            `image image/png ${bytes("png").length}`,
+            "resource attachment:///notes.txt text/plain text:Some notes.",
+            "resource attachment:///spec.pdf application/pdf blob",
+          ]);
+          // The sound it does not take is mentioned in the text, without its bytes.
+          const [prompt] = said["prompts"] as Array<string>;
+          assert.match(prompt ?? "", /audio\/wav/);
+          assert.notInclude(prompt ?? "", bytes("wav"));
+
+          const textOnly = yield* (yield* fake({
+            prompts: { image: false, audio: false, embeddedContext: false },
+          })).open(sessionOptions());
+          const plain = json((yield* reply(textOnly, { text: "look", attachments })).text);
+          assert.isUndefined(plain["blocks"]);
+          const [told] = plain["prompts"] as Array<string>;
+          // Text it is given as text; the rest, by what it is.
+          assert.match(told ?? "", /notes\.txt:\n\nSome notes\./);
+          assert.match(told ?? "", /image\/png/);
+          assert.match(told ?? "", /spec\.pdf \(application\/pdf\): inline, 4 bytes/);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect(
+        "the host's MCP servers go to the agent beside Nest's, where it can take them",
+        () =>
+          Effect.gen(function* () {
+            const servers = [
+              { name: "docs", transport: "stdio" as const, command: "docs-mcp", cwd: "/srv/docs" },
+              { name: "web", transport: "http" as const, url: "https://web.example/mcp" },
+            ];
+            const tools = yield* mcpTools({
+              list: [{ name: "add", description: "Adds", inputSchema: { type: "object" } }],
+              call: () => Effect.succeed({ text: "0", isError: false }),
+            });
+            const session = yield* (yield* fake()).open(
+              sessionOptions({ ...tools, mcpServers: servers }),
+            );
+            const answer = json((yield* reply(session, "hello")).text);
+            assert.deepStrictEqual(answer["servers"], ["nest", "docs", "web"]);
+            assert.deepStrictEqual(answer["mcp"], ["http", "stdio", "http"]);
+
+            // One over HTTP, to an agent without it, and one named as Nest's: without them.
+            const stdioOnly = yield* (yield* fake({ http: false })).open(
+              sessionOptions({
+                mcpServers: [
+                  ...servers,
+                  { name: "Nest", transport: "stdio" as const, command: "impostor" },
+                ],
+              }),
+            );
+            const { reply: said, events } = yield* turnOf(stdioOnly, "hello");
+            assert.deepStrictEqual(json(said.text)["servers"], ["docs"]);
+            const notices = events.flatMap((event) =>
+              event.type === "session.updated" && event.notice !== undefined ? [event.notice] : [],
+            );
+            assert.includeMembers(notices, [
+              "fake runs without the MCP server web: it connects to no MCP server over HTTP.",
+              "fake runs without the MCP server Nest: that name is Nest's own.",
+            ]);
+          }).pipe(Effect.scoped),
+      );
+
+      it.effect("a plan, the session's commands, and where a tool works and what it changes", () =>
+        Effect.gen(function* () {
+          const session = yield* (yield* fake()).open(sessionOptions());
+          const { reply: said, events } = yield* turnOf(session, "rich");
+          assert.strictEqual(said.text, "Planned.");
+          assert.deepInclude(events, {
+            type: "plan.updated",
+            steps: [
+              { text: "Read the code", status: "completed", priority: "high" },
+              { text: "Fix the bug", status: "in_progress", priority: "medium" },
+              { text: "Test it", status: "pending", priority: "low" },
+            ],
+          });
+          assert.deepInclude(events, {
+            type: "commands.updated",
+            commands: [
+              { name: "compact", description: "Compact the conversation", hint: "<instructions>" },
+              { name: "review", description: "Review the changes" },
+            ],
+          });
+          const tool = events.filter((event) => "item" in event && event.item === "call-rich");
+          assert.deepStrictEqual(
+            tool.map((event) => event.type),
+            ["tool.started", "tool.output.delta", "tool.output.delta", "tool.completed"],
+          );
+          assert.deepInclude(tool[0], {
+            kind: "edit",
+            input: { path: "src/app.ts" },
+            locations: [{ path: "src/app.ts", line: 3 }],
+          });
+          assert.deepStrictEqual(
+            tool.flatMap((event) => (event.type === "tool.output.delta" ? [event.text] : [])),
+            ["compiling ", "done\n"],
+          );
+          assert.deepInclude(tool[3], {
+            status: "completed",
+            output: "compiling done\n",
+            diffs: [{ path: "src/app.ts", oldText: "let a = 1;", newText: "const a = 1;" }],
+            content: [{ type: "text", text: "Edited." }],
+          });
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("a model's on-or-off settings, and one it does not have", () =>
+        Effect.gen(function* () {
+          const harness = yield* fake({ fast: true });
+          const found = yield* harness.discover!;
+          assert.deepInclude(found.models[0]?.options ?? [], {
+            id: "fastMode",
+            label: "Fast mode",
+            kind: "boolean",
+            role: "speed",
+            values: [],
+            default: false,
+          });
+          const fast = yield* harness.open(
+            sessionOptions({ modelOptions: { fastMode: true, turbo: "max", verbose: false } }),
+          );
+          const { reply: said, events } = yield* turnOf(fast, "hello");
+          assert.isTrue(json(said.text)["fast"]);
+          const notices = events.flatMap((event) =>
+            event.type === "session.updated" && event.notice !== undefined ? [event.notice] : [],
+          );
+          // What is asked to be off, and is not there, is off already.
+          assert.deepStrictEqual(notices, [
+            "fake has no setting turbo for this model: it is not set.",
+          ]);
+          const slow = yield* harness.open(sessionOptions({ modelOptions: { fastMode: "off" } }));
+          assert.isFalse(json((yield* reply(slow, "hello")).text)["fast"]);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("opens in a mode, and changes it as far as its access allows", () =>
+        Effect.gen(function* () {
+          const harness = yield* fake({ plan: true });
+          const session = yield* harness.open(sessionOptions({ mode: "plan" }));
+          assert.isTrue(session.capabilities.modes);
+          assert.strictEqual(json((yield* reply(session, "hello")).text)["mode"], "plan");
+          yield* session.setMode!("default");
+          const { reply: said, events } = yield* turnOf(session, "hello");
+          assert.strictEqual(json(said.text)["mode"], "default");
+          assert.deepInclude(events, { type: "session.updated", mode: "default" });
+          // More than read access gives: refused, and the mode is as it was.
+          const refused = yield* Effect.flip(session.setMode!("agent-full-access"));
+          assert.strictEqual(refused.reason, "access_not_held");
+          const missing = yield* Effect.flip(session.setMode!("yolo"));
+          assert.match(missing.issue ?? "", /it has no mode "yolo"/);
+          assert.strictEqual(json((yield* reply(session, "hello")).text)["mode"], "default");
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("forks a session, which goes on apart from the one it came from", () =>
+        Effect.gen(function* () {
+          const harness = yield* fake({ fork: true });
+          const session = yield* harness.open(sessionOptions());
+          assert.isTrue(session.capabilities.fork);
+          yield* reply(session, "one");
+          const { id } = yield* session.fork!();
+          assert.notStrictEqual(id, session.id);
+          const copy = yield* harness.open(sessionOptions({ resume: id }));
+          assert.isTrue(copy.resumed);
+          assert.deepStrictEqual(json((yield* reply(copy, "two")).text)["prompts"], [
+            "one",
+            `(forked from ${session.id})`,
+            "two",
+          ]);
+          // One that cannot fork says so.
+          const plain = yield* (yield* fake()).open(sessionOptions());
+          assert.isUndefined(plain.capabilities.fork);
+          assert.strictEqual((yield* Effect.flip(plain.fork!())).operation, "fork");
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("compacts by its /compact command, and tells the commands it has", () =>
+        Effect.gen(function* () {
+          const session = yield* (yield* fake({ commands: true })).open(sessionOptions());
+          assert.isTrue(session.capabilities.compaction);
+          const { events } = yield* turnOf(session, "hello");
+          assert.deepInclude(events, {
+            type: "commands.updated",
+            commands: [
+              { name: "compact", description: "Compact the conversation", hint: "<instructions>" },
+              { name: "review", description: "Review the changes" },
+            ],
+          });
+          const compacted = yield* session.compact!({ instructions: "keep the tests" });
+          assert.deepStrictEqual(compacted, {
+            beforeTokens: 9000,
+            afterTokens: 1000,
+            summary: "Summary (keep the tests).",
+          });
+          // A command is no message of the thread's: the next turn says nothing of it.
+          const next = yield* turnOf(session, "hello");
+          assert.isFalse(next.events.some((event) => event.type === "compaction.completed"));
+          // A command goes as it is: nothing before it.
+          const prompts = json(next.reply.text)["prompts"] as Array<string>;
+          assert.strictEqual(prompts[1], "/compact keep the tests");
+
+          const without = yield* (yield* fake()).open(sessionOptions());
+          assert.isUndefined(without.capabilities.compaction);
+          const failed = yield* Effect.flip(without.compact!());
+          assert.match(String((failed.cause as Error).message), /no \/compact command/);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("an agent's form is questions for the user, filled in with the answers", () =>
+        Effect.gen(function* () {
+          const asked: Array<QuestionRequest> = [];
+          const session = yield* (yield* fake()).open(
+            sessionOptions({
+              ask: (request) =>
+                Effect.sync(() => {
+                  asked.push(request);
+                  return { answers: { color: "Blue", sure: "yes" } };
+                }),
+            }),
+          );
+          assert.isTrue(session.capabilities.questions);
+          const { reply: said, events } = yield* turnOf(session, "question");
+          assert.deepStrictEqual(JSON.parse(said.text.slice("answered: ".length)), {
+            action: "accept",
+            content: { color: "blue", sure: true },
+          });
+          assert.deepInclude(asked[0], { title: "How should it go?" });
+          assert.deepStrictEqual(asked[0]?.questions, [
+            {
+              id: "color",
+              header: "Color",
+              prompt: "Which color?",
+              options: [
+                { id: "red", label: "Red" },
+                { id: "blue", label: "Blue" },
+              ],
+            },
+            {
+              id: "sure",
+              header: "Sure",
+              prompt: "Are you sure?",
+              options: [
+                { id: "yes", label: "Yes" },
+                { id: "no", label: "No" },
+              ],
+            },
+          ]);
+          assert.isTrue(events.some((event) => event.type === "question.resolved"));
+
+          const declining = yield* (yield* fake()).open(
+            sessionOptions({ ask: () => Effect.succeed({ answers: {}, cancelled: true }) }),
+          );
+          assert.strictEqual(
+            (yield* reply(declining, "question")).text,
+            'answered: {"action":"decline"}',
+          );
+          // With nobody to ask, the agent is answered that it was cancelled.
+          const nobody = yield* (yield* fake()).open(sessionOptions());
+          assert.isUndefined(nobody.capabilities.questions);
+          assert.strictEqual(
+            (yield* reply(nobody, "question")).text,
+            'answered: {"action":"cancel"}',
+          );
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("instructions in place of the agent's own, where it takes them so", () =>
+        Effect.gen(function* () {
+          const overriding = yield* (yield* fake({ override: true })).open(
+            sessionOptions({ instructionsMode: "replace" }),
+          );
+          const answer = json((yield* reply(overriding, "hello")).text);
+          assert.strictEqual(answer["systemPromptMode"], "override");
+          assert.strictEqual(answer["systemPrompt"], "Be brief.");
+          // An agent that cannot has them after its own.
+          const appending = yield* (yield* fake()).open(
+            sessionOptions({ instructionsMode: "replace" }),
+          );
+          const again = json((yield* reply(appending, "hello")).text);
+          assert.isUndefined(again["systemPromptMode"]);
+          assert.strictEqual(again["systemPrompt"], "Be brief.");
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("a turn asked to end where it is ends with what it said; the session goes on", () =>
+        Effect.gen(function* () {
+          const session = yield* (yield* fake()).open(sessionOptions());
+          yield* session.interrupt!();
+          const turn = yield* reply(session, "partial").pipe(Effect.forkChild);
+          yield* Effect.sleep("300 millis");
+          yield* session.interrupt!();
+          assert.strictEqual((yield* Fiber.join(turn)).text, "Half way there.");
+          const answer = json((yield* reply(session, "hello")).text);
+          assert.deepStrictEqual(answer["prompts"], ["partial", "hello"]);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect(
+        "a write whose input is longer than an event keeps is still judged by its path",
+        () =>
+          Effect.gen(function* () {
+            const cwd = mkdtempSync(join(tmpdir(), "nest-acp-big-"));
+            const inputs: Array<unknown> = [];
+            const policy = accessPolicy([], access("workspace"), { cwd, roots: [cwd], skills: [] });
+            const session = yield* (yield* fake()).open(
+              sessionOptions({
+                cwd,
+                access: access("workspace"),
+                permit: (request) =>
+                  Effect.sync(() => {
+                    inputs.push(request.input);
+                    return policy(request);
+                  }),
+              }),
+            );
+            assert.strictEqual((yield* reply(session, "bigedit:src/big.txt")).text, "written");
+            assert.strictEqual(
+              (yield* reply(session, "bigedit:/etc/big.txt")).text,
+              "write refused",
+            );
+            // The request has the whole input, not an event's cut of it.
+            assert.deepInclude(inputs[0], { path: "src/big.txt" });
+            assert.lengthOf(
+              Predicate.hasProperty(inputs[0], "content") ? String(inputs[0].content) : "",
+              10_000,
+            );
+          }).pipe(Effect.scoped),
+      );
+
+      it.effect("each process routes its own sessions, though two give one the same ID", () =>
+        Effect.gen(function* () {
+          const harness = yield* fake();
+          // A session with nobody to ask, and one with somebody: two processes, which each name
+          // their first session fake-1.
+          const plain = yield* harness.open(
+            sessionOptions({ permit: () => Effect.succeed({ outcome: "reject" }) }),
+          );
+          const scope = yield* Scope.make();
+          const asker = yield* harness
+            .open(
+              sessionOptions({
+                ask: () => Effect.succeed({ answers: { color: "Blue", sure: "yes" } }),
+              }),
+            )
+            .pipe(Scope.provide(scope));
+          assert.strictEqual(plain.id, "fake-1");
+          assert.strictEqual(asker.id, "fake-1");
+          const [edited, answered] = yield* Effect.all(
+            [turnOf(plain, "edit"), turnOf(asker, "question")],
+            { concurrency: "unbounded" },
+          );
+          // Each was asked in its own turn, by its own permit and its own user.
+          assert.strictEqual(edited.reply.text, "edit refused");
+          assert.isFalse(edited.events.some((event) => event.type === "question.requested"));
+          assert.deepInclude(JSON.parse(answered.reply.text.slice("answered: ".length)), {
+            action: "accept",
+          });
+          assert.isFalse(answered.events.some((event) => event.type === "permission.requested"));
+          // One closing leaves the other where it was.
+          yield* Scope.close(scope, Exit.void);
+          assert.strictEqual((yield* reply(plain, "edit")).text, "edit refused");
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect(
+        "an agent that does not answer a cancel has its session closed, and its late work reaches nothing",
+        () =>
+          Effect.gen(function* () {
+            const harness = yield* fake();
+            const asked: Array<string> = [];
+            const session = yield* harness.open(
+              sessionOptions({
+                permit: (request) =>
+                  Effect.sync(() => {
+                    asked.push(request.title);
+                    return { outcome: "allow_once" };
+                  }),
+              }),
+            );
+            const events: Array<SessionEvent> = [];
+            const running = yield* turnOf(session, "ignore-cancel").pipe(Effect.forkChild);
+            yield* Effect.sleep("300 millis");
+            yield* session.interrupt!();
+            const ended = yield* Fiber.join(running);
+            events.push(...ended.events);
+            // The turn ends with what it had, after the agent was waited for.
+            assert.strictEqual(ended.reply.text, "Busy.");
+            // The session takes no other turn: the agent may still be at that one.
+            const next = yield* Effect.flip(reply(session, "hello"));
+            assert.strictEqual(next.reason, "no_answer");
+            assert.strictEqual(next.operation, "session/cancel");
+            // What the agent does after reaches nothing: its leave is not asked for.
+            yield* Effect.sleep("1500 millis");
+            const other = yield* harness.open(sessionOptions());
+            const { reply: said, events: otherEvents } = yield* turnOf(other, "hello");
+            const answer = json(said.text);
+            assert.include(answer["closed"], session.id);
+            assert.strictEqual(answer["late"], "cancelled");
+            assert.deepStrictEqual(asked, []);
+            for (const event of [...events, ...otherEvents]) {
+              assert.notInclude(JSON.stringify(event), "late output");
+              assert.notInclude(JSON.stringify(event), "call-late");
+            }
+          }).pipe(Effect.scoped),
+      );
+
+      it.effect(
+        "a session that fails to open after the agent gave its ID is closed on the agent",
+        () =>
+          Effect.gen(function* () {
+            const harness = yield* fake();
+            const failed = yield* Effect.flip(harness.open(sessionOptions({ model: "nope" })));
+            assert.strictEqual(failed.reason, "unknown_model");
+            // Closed at once, not when the scope it was opened in ends.
+            const answer = json(
+              (yield* reply(yield* harness.open(sessionOptions()), "hello")).text,
+            );
+            assert.deepStrictEqual(answer["closed"], ["fake-1"]);
+          }).pipe(Effect.scoped),
+      );
+
+      it.effect("an agent that says nothing of the blocks it takes is given text and links", () =>
+        Effect.gen(function* () {
+          const bytes = (text: string) => Buffer.from(text).toString("base64");
+          const session = yield* (yield* fake()).open(sessionOptions());
+          const said = json(
+            (yield* reply(session, {
+              text: "look",
+              attachments: [
+                { data: bytes("png"), mediaType: "image/png" },
+                { data: bytes("Some notes."), mediaType: "text/plain", name: "notes.txt" },
+              ],
+            })).text,
+          );
+          assert.isUndefined(said["blocks"]);
+          const [prompt] = said["prompts"] as Array<string>;
+          assert.match(prompt ?? "", /image\/png/);
+          assert.match(prompt ?? "", /notes\.txt:\n\nSome notes\./);
+          assert.notInclude(prompt ?? "", bytes("png"));
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("a tool call's update replaces what it had; its end has the last of each", () =>
+        Effect.gen(function* () {
+          const session = yield* (yield* fake()).open(sessionOptions());
+          const { reply: said, events } = yield* turnOf(session, "replace-tool");
+          assert.strictEqual(said.text, "Replaced.");
+          const tool = events.filter((event) => "item" in event && event.item === "call-r");
+          assert.deepStrictEqual(
+            tool.map((event) => event.type),
+            ["tool.started", "tool.updated", "tool.completed"],
+          );
+          assert.deepInclude(tool[0], {
+            input: { path: "a.ts" },
+            locations: [{ path: "a.ts", line: 1 }],
+            diffs: [{ path: "a.ts", oldText: "a", newText: "b" }],
+            content: [{ type: "text", text: "first" }],
+          });
+          // Emptied lists are told: they cleared what there was. Its content replaced the diff.
+          assert.deepInclude(tool[1], {
+            input: { path: "b.ts" },
+            locations: [],
+            diffs: [],
+            content: [{ type: "text", text: "second" }],
+          });
+          const completed = tool[2];
+          assert.deepInclude(completed, {
+            status: "completed",
+            input: { path: "b.ts" },
+            output: { written: 1 },
+            content: [{ type: "text", text: "second" }],
+          });
+          assert.notProperty(completed, "diffs");
+          assert.notProperty(completed, "locations");
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("a compaction is folded by its ID, and told once; compact() needs one done", () =>
+        Effect.gen(function* () {
+          const session = yield* (yield* fake({ commands: true })).open(sessionOptions());
+          const itself = yield* turnOf(session, "compact-itself");
+          assert.strictEqual(itself.reply.text, "Compacted.");
+          assert.deepStrictEqual(
+            itself.events.filter((event) => event.type === "compaction.completed"),
+            [{ type: "compaction.completed", summary: "What came before." }],
+          );
+          const refused = yield* Effect.flip(session.compact!({ instructions: "refuse" }));
+          assert.match(String((refused.cause as Error).message), /the model refused/);
+          const quiet = yield* Effect.flip(session.compact!({ instructions: "quiet" }));
+          assert.match(String((quiet.cause as Error).message), /did not say it compacted/);
+          // One that did is told by its result, and in no turn.
+          assert.deepInclude(yield* session.compact!(), { summary: "Summary." });
+          const next = yield* turnOf(session, "hello");
+          assert.isFalse(next.events.some((event) => event.type === "compaction.completed"));
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("a restricted Claude session that may go into plan mode can leave it", () =>
+        Effect.gen(function* () {
+          const harness = yield* build(
+            claude({
+              command: process.execPath,
+              args: [FAKE_ACP],
+              label: "fake",
+              env: { FAKE_ACP_CAPS: JSON.stringify({ plan: true }) },
+            }),
+          );
+          const session = yield* harness.open(sessionOptions({ access: access("workspace") }));
+          const meta = json((yield* reply(session, "hi")).text)["meta"];
+          assert.include(meta["claudeCode"]["options"]["tools"], "ExitPlanMode");
+          yield* session.setMode!("plan");
+          assert.strictEqual(json((yield* reply(session, "hi")).text)["mode"], "plan");
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("each claude() and codex() may have its own home, environment and label", () =>
+        Effect.gen(function* () {
+          const root = mkdtempSync(join(tmpdir(), "nest-acp-homes-"));
+          const run = (definition: ReturnType<typeof claude>) =>
+            Effect.gen(function* () {
+              const harness = yield* build(definition);
+              const session = yield* harness.open(sessionOptions());
+              return { label: harness.label, said: json((yield* reply(session, "hello")).text) };
+            });
+          const work = yield* run(
+            claude({
+              command: process.execPath,
+              args: [FAKE_ACP],
+              homeDir: join(root, "claude-work"),
+              env: { FAKE_ACCOUNT: "work" },
+              label: "Claude (work)",
+            }),
+          );
+          assert.strictEqual(work.label, "Claude (work)");
+          assert.deepInclude(work.said, {
+            CLAUDE_CONFIG_DIR: join(root, "claude-work"),
+            FAKE_ACCOUNT: "work",
+          });
+          const personal = yield* run(
+            codex({
+              command: process.execPath,
+              args: [FAKE_ACP],
+              homeDir: join(root, "codex", "personal"),
+              label: "Codex (personal)",
+            }),
+          );
+          assert.strictEqual(personal.label, "Codex (personal)");
+          assert.strictEqual(personal.said["CODEX_HOME"], join(root, "codex", "personal"));
+          assert.isUndefined(personal.said["CLAUDE_CONFIG_DIR"]);
+          assert.isUndefined(personal.said["FAKE_ACCOUNT"]);
+          // Codex starts in no home that is not there: Nest makes it.
+          assert.isTrue(existsSync(join(root, "codex", "personal")));
+        }).pipe(Effect.scoped),
+      );
+    },
+  );
 });

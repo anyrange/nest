@@ -1,0 +1,1192 @@
+// A thread as a chat shows it: its runs, each with what it was asked and, in order, what its agent
+// said, thought, ran, planned and asked. `buildTimeline` folds it from a thread's runs and events,
+// and `applyEvent` folds one event more into it, so a client that read a timeline keeps it current
+// from the feed. Both are pure and read no clock, and nothing here is of Node's: it loads in a
+// browser too.
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
+
+import * as Events from "./Events.ts";
+import * as Harness from "./Harness.ts";
+import * as History from "./History.ts";
+import * as Store from "./Store.ts";
+
+// --- the timeline ------------------------------------------------------------------------------
+
+/** A tool call. */
+export const TimelineToolCall = Schema.Struct({
+  id: Schema.String,
+  /** The subagent that made it; without one, the session's own agent. */
+  agent: Schema.optional(Schema.String),
+  title: Schema.String,
+  /** ACP's tool kinds: `read`, `edit`, `delete`, `move`, `search`, `execute`, `fetch`, ... */
+  kind: Schema.String,
+  tool: Schema.optional(Schema.String),
+  /** One whose turn ended before it did is `failed`. */
+  status: Schema.Literals(["running", "completed", "failed"]),
+  input: Schema.optional(Schema.Unknown),
+  output: Schema.optional(Schema.Unknown),
+  /** What it has printed so far. Left out once `output` has the whole. */
+  outputStream: Schema.optional(Schema.String),
+  locations: Schema.optional(Schema.Array(Harness.ToolLocation)),
+  diffs: Schema.optional(Schema.Array(Harness.ToolDiff)),
+  /** What it shows besides: text, images, links. */
+  content: Schema.optional(Schema.Array(Harness.ContentBlock)),
+  startedAt: Schema.String,
+  completedAt: Schema.optional(Schema.String),
+});
+export type TimelineToolCall = typeof TimelineToolCall.Type;
+
+/**
+ * A message of the agent's. Until it is `completed` its text is what came of it so far; one whose
+ * turn ended first stays so (the store has no such message, so a timeline built later has not).
+ */
+export const TimelineMessage = Schema.Struct({
+  id: Schema.String,
+  agent: Schema.optional(Schema.String),
+  text: Schema.String,
+  completed: Schema.Boolean,
+  /** When it began, or when it was completed if that is all that is known. */
+  at: Schema.String,
+});
+export type TimelineMessage = typeof TimelineMessage.Type;
+
+/** The model's reasoning, as a `TimelineMessage`. */
+export const TimelineReasoning = Schema.Struct({ ...TimelineMessage.fields });
+export type TimelineReasoning = typeof TimelineReasoning.Type;
+
+/** What an agent means to do, as it last said: each update replaces the one before. */
+export const TimelinePlan = Schema.Struct({
+  steps: Schema.optional(Schema.Array(Harness.PlanStep)),
+  markdown: Schema.optional(Schema.String),
+  updatedAt: Schema.String,
+});
+export type TimelinePlan = typeof TimelinePlan.Type;
+
+/**
+ * An approval or a question. `id` is what it is answered by: Nest's own request, once the store
+ * has one (`request.opened`), and until then, or for one the access policy answers, the harness's
+ * (which the `payload` has as its `id` too).
+ */
+export const TimelineRequest = Schema.Struct({
+  id: Schema.String,
+  kind: Events.RequestKind,
+  status: Schema.Literals(["open", "resolved", "cancelled"]),
+  /** A `PermissionRequest`, or for a question a `QuestionRequest`. */
+  payload: Schema.Unknown,
+  /** A `Decision`, or for a question a `QuestionAnswer`. */
+  response: Schema.optional(Schema.Unknown),
+  /** Who answered: `policy` (the agent's access), or the caller by its label or id. */
+  resolvedBy: Schema.optional(Schema.String),
+  openedAt: Schema.String,
+  resolvedAt: Schema.optional(Schema.String),
+});
+export type TimelineRequest = typeof TimelineRequest.Type;
+
+/** The session's context was compacted. */
+export const TimelineCompaction = Schema.Struct({
+  ...Harness.CompactionResult.fields,
+  at: Schema.String,
+});
+export type TimelineCompaction = typeof TimelineCompaction.Type;
+
+/** The workspace's files as they were kept, before or after the run or a turn of it. */
+export const TimelineCheckpoint = Schema.Struct({
+  checkpoint: Schema.String,
+  phase: Schema.optional(Schema.Literals(["before", "after"])),
+  turn: Schema.optional(Schema.Int),
+  /** The commit that holds the files, the ref that names it, and the commit then checked out. */
+  commit: Schema.optional(Schema.String),
+  ref: Schema.optional(Schema.String),
+  head: Schema.optional(Schema.String),
+  at: Schema.String,
+});
+export type TimelineCheckpoint = typeof TimelineCheckpoint.Type;
+
+/** A message the turn in progress took. */
+export const TimelineSteer = Schema.Struct({
+  steer: Schema.optional(Schema.String),
+  text: Schema.String,
+  attachments: Schema.optional(Schema.Array(Events.Attachment)),
+  by: Schema.optional(Events.Actor),
+  at: Schema.String,
+});
+export type TimelineSteer = typeof TimelineSteer.Type;
+
+const { type: _handoffType, ...handoffFields } = Events.ContextHandoff.fields;
+
+/** A session was told what it had not heard of the thread: the fields of `context.handoff`. */
+export const TimelineHandoff = Schema.Struct({ ...handoffFields, at: Schema.String });
+export type TimelineHandoff = typeof TimelineHandoff.Type;
+
+/** A problem with its task or environment that the agent reported. */
+export const TimelineProblem = Schema.Struct({
+  problem: Schema.String,
+  details: Schema.optional(Schema.String),
+  at: Schema.String,
+});
+export type TimelineProblem = typeof TimelineProblem.Type;
+
+/** A subagent the harness ran, with its own work as `items`. */
+export type TimelineSubagent = {
+  readonly id: string;
+  /** The tool call that launched it. */
+  readonly launch?: string | undefined;
+  readonly title?: string | undefined;
+  readonly description?: string | undefined;
+  readonly prompt?: string | undefined;
+  readonly state: "running" | "idle";
+  readonly stopReason?: string | undefined;
+  readonly error?: string | undefined;
+  readonly items: ReadonlyArray<TimelineItem>;
+};
+
+/**
+ * One thing of a run, under its kind's name: a tool call and a request have a `kind` of their own.
+ * An item keeps its place in its list, and is replaced, never changed, when it goes on.
+ */
+export type TimelineItem =
+  | { readonly kind: "message"; readonly message: TimelineMessage }
+  | { readonly kind: "reasoning"; readonly reasoning: TimelineReasoning }
+  | { readonly kind: "tool"; readonly tool: TimelineToolCall }
+  | { readonly kind: "subagent"; readonly subagent: TimelineSubagent }
+  | { readonly kind: "plan"; readonly plan: TimelinePlan }
+  | { readonly kind: "request"; readonly request: TimelineRequest }
+  | { readonly kind: "compaction"; readonly compaction: TimelineCompaction }
+  | { readonly kind: "checkpoint"; readonly checkpoint: TimelineCheckpoint }
+  | { readonly kind: "steer"; readonly steer: TimelineSteer }
+  | { readonly kind: "handoff"; readonly handoff: TimelineHandoff }
+  | { readonly kind: "problem"; readonly problem: TimelineProblem };
+
+export const TimelineSubagent = Schema.Struct({
+  id: Schema.String,
+  launch: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  prompt: Schema.optional(Schema.String),
+  state: Schema.Literals(["running", "idle"]),
+  stopReason: Schema.optional(Schema.String),
+  error: Schema.optional(Schema.String),
+  items: Schema.Array(Schema.suspend((): Schema.Codec<TimelineItem> => TimelineItem)),
+});
+
+export const TimelineItem: Schema.Codec<TimelineItem> = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("message"), message: TimelineMessage }),
+  Schema.Struct({ kind: Schema.Literal("reasoning"), reasoning: TimelineReasoning }),
+  Schema.Struct({ kind: Schema.Literal("tool"), tool: TimelineToolCall }),
+  Schema.Struct({ kind: Schema.Literal("subagent"), subagent: TimelineSubagent }),
+  Schema.Struct({ kind: Schema.Literal("plan"), plan: TimelinePlan }),
+  Schema.Struct({ kind: Schema.Literal("request"), request: TimelineRequest }),
+  Schema.Struct({ kind: Schema.Literal("compaction"), compaction: TimelineCompaction }),
+  Schema.Struct({ kind: Schema.Literal("checkpoint"), checkpoint: TimelineCheckpoint }),
+  Schema.Struct({ kind: Schema.Literal("steer"), steer: TimelineSteer }),
+  Schema.Struct({ kind: Schema.Literal("handoff"), handoff: TimelineHandoff }),
+  Schema.Struct({ kind: Schema.Literal("problem"), problem: TimelineProblem }),
+]);
+
+/** A run: what was asked, what its agent did about it, and how it ended. */
+export const TimelineRun = Schema.Struct({
+  run: Schema.String,
+  state: Events.RunState,
+  agent: Schema.String,
+  /** The model that answered, or the one trying, as `harness/model`. */
+  model: Schema.optional(Schema.String),
+  /** The effort its session runs at, where the harness says. */
+  effort: Schema.optional(Schema.String),
+  /** The mode the dispatch asked for, then the one the harness says its session is in. */
+  mode: Schema.optional(Schema.String),
+  /** What it was asked, as text. Its attachments are beside it. */
+  prompt: Schema.String,
+  attachments: Schema.optional(Schema.Array(Events.Attachment)),
+  items: Schema.Array(TimelineItem),
+  text: Schema.optional(Schema.String),
+  output: Schema.optional(Schema.Unknown),
+  error: Schema.optional(Schema.Unknown),
+  /** What it has used, over its turns. */
+  usage: Schema.optional(Events.UsageTotals),
+  /** While it runs: what the turns before the one in progress used, which `usage` counts in. */
+  usageBefore: Schema.optional(Events.UsageTotals),
+  worktree: Schema.optional(Events.WorktreeReport),
+  createdAt: Schema.String,
+  completedAt: Schema.optional(Schema.String),
+});
+export type TimelineRun = typeof TimelineRun.Type;
+
+/** A page of a thread's runs, oldest first. */
+export const ThreadTimeline = Schema.Struct({
+  /** The thread's id. */
+  thread: Schema.String,
+  title: Schema.String,
+  status: Store.ThreadStatus,
+  /** How many runs the thread has, on this page or not, without those rolled back. */
+  totalRuns: Schema.Int,
+  /** Whether there are runs before this page's: they are read with `beforeRun: nextCursor`. */
+  hasMore: Schema.Boolean,
+  /** Whether there are runs after this page's: a page that takes no new ones. */
+  hasNewer: Schema.Boolean,
+  nextCursor: Schema.optional(Schema.String),
+  /** The tokens in the session's context window, as last told, and its size. */
+  contextUsed: Schema.optional(Schema.Number),
+  contextSize: Schema.optional(Schema.Number),
+  /** The `gseq` of the last stored event folded in: a feed `after` it goes on from here. */
+  after: Schema.optional(Schema.Int),
+  runs: Schema.Array(TimelineRun),
+});
+export type ThreadTimeline = typeof ThreadTimeline.Type;
+
+// --- reading events ----------------------------------------------------------------------------
+
+const TimelineEvent = Schema.Union([
+  Events.ThreadTitled,
+  Events.ThreadRolledBack,
+  Schema.Struct({
+    ...Events.CheckpointCaptured.fields,
+    ref: Schema.optional(Schema.String),
+    head: Schema.optional(Schema.String),
+  }),
+  Events.RunStarted,
+  Events.AttemptStarted,
+  Events.AttemptFailed,
+  Events.RunWaiting,
+  Events.RunPaused,
+  Events.RunResumed,
+  Events.RunSucceeded,
+  Events.RunFailed,
+  Events.RunCancelled,
+  Events.RunInterrupted,
+  Events.RequestOpened,
+  Events.RequestResolved,
+  Events.RequestCancelled,
+  Events.ContextHandoff,
+  Events.TurnSteered,
+  Events.ProblemReported,
+  Harness.TurnStarted,
+  Harness.TurnCompleted,
+  Harness.SessionUpdated,
+  Harness.MessageStarted,
+  Harness.MessageDelta,
+  Harness.MessageCompleted,
+  Harness.ReasoningStarted,
+  Harness.ReasoningDelta,
+  Harness.ReasoningCompleted,
+  Harness.ToolStarted,
+  Harness.ToolUpdated,
+  Harness.ToolOutputDelta,
+  Harness.ToolCompleted,
+  Harness.SubagentUpdated,
+  Harness.PlanUpdated,
+  Harness.PermissionRequested,
+  Harness.PermissionResolved,
+  Harness.PermissionCancelled,
+  Harness.QuestionRequested,
+  Harness.QuestionResolved,
+  Harness.QuestionCancelled,
+  Harness.CompactionCompleted,
+  Harness.Usage,
+]);
+type TimelineEvent = typeof TimelineEvent.Type;
+
+/** An event the timeline folds; none for any other type, or one this Nest cannot read. */
+const readEvent = Schema.decodeUnknownOption(TimelineEvent);
+
+type Of<T extends TimelineEvent["type"]> = Extract<TimelineEvent, { readonly type: T }>;
+
+// --- items -------------------------------------------------------------------------------------
+
+type Items = ReadonlyArray<TimelineItem>;
+
+/** An item of an agent: a subagent by its id, or without one the session's own. */
+interface ItemRef {
+  readonly item: string;
+  readonly agent?: string | undefined;
+}
+
+const isItem = (
+  known: { readonly id: string; readonly agent?: string | undefined },
+  ref: ItemRef,
+): boolean => known.id === ref.item && known.agent === ref.agent;
+
+const ofAgent = (agent: string | undefined) => (agent === undefined ? {} : { agent });
+
+/**
+ * The items with one replaced: the last, subagents' items among them, for which `change` gives
+ * another. None when it gives none for any.
+ */
+const replaceLast = (
+  items: Items,
+  change: (item: TimelineItem) => TimelineItem | undefined,
+): Items | undefined => {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    const changed = item === undefined ? undefined : (change(item) ?? replaceWithin(item, change));
+    if (changed !== undefined) {
+      return changed === item ? items : items.with(index, changed);
+    }
+  }
+  return undefined;
+};
+
+const replaceWithin = (
+  item: TimelineItem,
+  change: (item: TimelineItem) => TimelineItem | undefined,
+): TimelineItem | undefined => {
+  if (item.kind !== "subagent") {
+    return undefined;
+  }
+  const items = replaceLast(item.subagent.items, change);
+  return items === undefined
+    ? undefined
+    : items === item.subagent.items
+      ? item
+      : { kind: "subagent", subagent: { ...item.subagent, items } };
+};
+
+/** Changes an agent's own items. A subagent nothing was told of yet is taken to have begun. */
+const changeOwn = (items: Items, agent: string | undefined, change: (own: Items) => Items): Items =>
+  agent === undefined
+    ? change(items)
+    : (replaceLast(items, (item) =>
+        item.kind === "subagent" && item.subagent.id === agent
+          ? { kind: "subagent", subagent: { ...item.subagent, items: change(item.subagent.items) } }
+          : undefined,
+      ) ?? [
+        ...items,
+        { kind: "subagent", subagent: { id: agent, state: "running", items: change([]) } },
+      ]);
+
+const addItem = (items: Items, agent: string | undefined, item: TimelineItem): Items =>
+  changeOwn(items, agent, (own) => [...own, item]);
+
+/** An item's text, when it is this kind of text. */
+const textOf = (item: TimelineItem, kind: "message" | "reasoning"): TimelineMessage | undefined =>
+  item.kind === "message" && kind === "message"
+    ? item.message
+    : item.kind === "reasoning" && kind === "reasoning"
+      ? item.reasoning
+      : undefined;
+
+const textItem = (kind: "message" | "reasoning", text: TimelineMessage): TimelineItem =>
+  kind === "message" ? { kind, message: text } : { kind, reasoning: text };
+
+/** A piece of a text, put after those that came, or, with `completed`, the whole of it. */
+const writeText = (
+  items: Items,
+  kind: "message" | "reasoning",
+  ref: ItemRef,
+  piece: { readonly text: string; readonly completed: boolean },
+  at: string,
+): Items =>
+  replaceLast(items, (item) => {
+    const known = textOf(item, kind);
+    if (known === undefined || !isItem(known, ref)) {
+      return undefined;
+    }
+    if (piece.completed) {
+      return textItem(kind, { ...known, ...piece });
+    }
+    // A piece that comes after the whole says nothing new.
+    return known.completed || piece.text === ""
+      ? item
+      : textItem(kind, { ...known, text: known.text + piece.text });
+  }) ??
+  addItem(
+    items,
+    ref.agent,
+    textItem(kind, {
+      id: ref.item,
+      ...ofAgent(ref.agent),
+      text: piece.text,
+      completed: piece.completed,
+      at,
+    }),
+  );
+
+/** Changes a tool call; one nothing was told of yet began now. */
+const writeTool = (
+  items: Items,
+  ref: ItemRef,
+  at: string,
+  change: (known: TimelineToolCall) => TimelineToolCall,
+): Items =>
+  replaceLast(items, (item) => {
+    if (item.kind !== "tool" || !isItem(item.tool, ref)) {
+      return undefined;
+    }
+    const tool = change(item.tool);
+    return tool === item.tool ? item : { kind: "tool", tool };
+  }) ??
+  addItem(items, ref.agent, {
+    kind: "tool",
+    tool: change({
+      id: ref.item,
+      ...ofAgent(ref.agent),
+      title: "",
+      kind: "other",
+      status: "running",
+      startedAt: at,
+    }),
+  });
+
+/** What an event says of a tool call; a later one replaces each thing it says. */
+const toldOf = (event: Of<"tool.started"> | Of<"tool.updated"> | Of<"tool.completed">) => ({
+  ...(event.title === undefined ? {} : { title: event.title }),
+  ...(event.kind === undefined ? {} : { kind: event.kind }),
+  ...(!("tool" in event) || event.tool === undefined ? {} : { tool: event.tool }),
+  ...(event.input === undefined ? {} : { input: event.input }),
+  ...(event.locations === undefined ? {} : { locations: event.locations }),
+  ...(event.diffs === undefined ? {} : { diffs: event.diffs }),
+  ...(event.content === undefined ? {} : { content: event.content }),
+});
+
+const completeTool = (
+  known: TimelineToolCall,
+  event: Of<"tool.completed">,
+  at: string,
+): TimelineToolCall => {
+  const { outputStream, ...rest } = known;
+  return {
+    ...rest,
+    ...toldOf(event),
+    status: event.status,
+    ...(event.output !== undefined
+      ? { output: event.output }
+      : outputStream === undefined
+        ? {}
+        : { outputStream }),
+    completedAt: at,
+  };
+};
+
+/** The subagent whose own tool call this is; none for one of the session's agent. */
+const launcherOf = (items: Items, launch: string): string | undefined => {
+  for (const item of items) {
+    if (item.kind === "subagent") {
+      const { id, items: own } = item.subagent;
+      const launcher = own.some((each) => each.kind === "tool" && each.tool.id === launch)
+        ? id
+        : launcherOf(own, launch);
+      if (launcher !== undefined) {
+        return launcher;
+      }
+    }
+  }
+  return undefined;
+};
+
+const writeSubagent = (items: Items, event: Of<"subagent.updated">): Items => {
+  const { type: _type, agent, state, ...said } = event;
+  return (
+    replaceLast(items, (item) => {
+      if (item.kind !== "subagent" || item.subagent.id !== agent) {
+        return undefined;
+      }
+      const { stopReason, error, ...rest } = item.subagent;
+      // One that works again has not stopped.
+      const stopped =
+        state === "running"
+          ? {}
+          : {
+              ...(stopReason === undefined ? {} : { stopReason }),
+              ...(error === undefined ? {} : { error }),
+            };
+      return {
+        kind: "subagent",
+        subagent: { ...rest, ...stopped, ...said, ...(state === undefined ? {} : { state }) },
+      };
+    }) ??
+    addItem(items, said.launch === undefined ? undefined : launcherOf(items, said.launch), {
+      kind: "subagent",
+      subagent: { id: agent, ...said, state: state ?? "running", items: [] },
+    })
+  );
+};
+
+/** Each agent has one plan, where it first gave it. */
+const writePlan = (items: Items, event: Of<"plan.updated">, at: string): Items => {
+  const { type: _type, agent, ...said } = event;
+  const plan: TimelineItem = { kind: "plan", plan: { ...said, updatedAt: at } };
+  return changeOwn(items, agent, (own) => {
+    const index = own.findLastIndex((item) => item.kind === "plan");
+    return index === -1 ? [...own, plan] : own.with(index, plan);
+  });
+};
+
+// --- requests ----------------------------------------------------------------------------------
+
+/** The harness's own id of what it asked, which its `permission.*` and `question.*` events name. */
+const askedId = (payload: unknown): string | undefined =>
+  Predicate.hasProperty(payload, "id") && Predicate.isString(payload.id) ? payload.id : undefined;
+
+/**
+ * A request, asked by the harness (`permission.requested`) and, when a caller is to answer it,
+ * opened in the store (`request.opened`) under an id of its own: two events, in either order, of
+ * one request.
+ */
+const openRequest = (
+  items: Items,
+  asked: Pick<TimelineRequest, "id" | "kind" | "payload">,
+  at: string,
+): Items => {
+  const harness = askedId(asked.payload);
+  return (
+    replaceLast(items, (item) => {
+      if (item.kind !== "request" || item.request.kind !== asked.kind) {
+        return undefined;
+      }
+      const { request } = item;
+      if (request.id === asked.id) {
+        return item;
+      }
+      if (harness === undefined || askedId(request.payload) !== harness) {
+        return undefined;
+      }
+      // Nest's id is the one it is answered by, whichever came last.
+      return asked.id === harness ? item : { kind: "request", request: { ...request, ...asked } };
+    }) ?? [...items, { kind: "request", request: { ...asked, status: "open", openedAt: at } }]
+  );
+};
+
+/** Ends an open request, named by Nest's id or the harness's. The first to end it is the one kept. */
+const endRequest = (
+  items: Items,
+  id: string,
+  end: Pick<TimelineRequest, "status" | "response" | "resolvedBy">,
+  at: string,
+): Items =>
+  replaceLast(items, (item) =>
+    item.kind === "request" &&
+    item.request.status === "open" &&
+    (item.request.id === id || askedId(item.request.payload) === id)
+      ? { kind: "request", request: { ...item.request, ...end, resolvedAt: at } }
+      : undefined,
+  ) ?? items;
+
+/** Whether the store has the request: one it has not is the harness's alone. */
+const isStored = (request: TimelineRequest): boolean => askedId(request.payload) !== request.id;
+
+/**
+ * Whether a request keeps its thread waiting for a caller. An approval the store does not have
+ * does not: the access policy answers it at once.
+ */
+const isWaitedFor = (request: TimelineRequest): boolean =>
+  request.status === "open" && (request.kind === "question" || isStored(request));
+
+// --- ends --------------------------------------------------------------------------------------
+
+/**
+ * The items with what a turn's end, or the run's, leaves unfinished ended: its tool calls failed,
+ * its subagents stopped, and the requests nobody will answer cancelled. A turn's end leaves one
+ * the store has to its own event.
+ */
+const endItems = (items: Items, ended: "turn" | "run", at: string): Items => {
+  const next = items.map((item) => endItem(item, ended, at));
+  return next.every((item, index) => item === items[index]) ? items : next;
+};
+
+const endItem = (item: TimelineItem, ended: "turn" | "run", at: string): TimelineItem => {
+  switch (item.kind) {
+    case "tool":
+      return item.tool.status === "running"
+        ? { kind: "tool", tool: { ...item.tool, status: "failed", completedAt: at } }
+        : item;
+    case "subagent": {
+      const { subagent } = item;
+      const items = endItems(subagent.items, ended, at);
+      if (subagent.state === "running") {
+        const stopped = { state: "idle", stopReason: "cancelled" } as const;
+        return { kind: "subagent", subagent: { ...subagent, ...stopped, items } };
+      }
+      return items === subagent.items
+        ? item
+        : { kind: "subagent", subagent: { ...subagent, items } };
+    }
+    case "request":
+      return item.request.status === "open" && (ended === "run" || !isStored(item.request))
+        ? { kind: "request", request: { ...item.request, status: "cancelled", resolvedAt: at } }
+        : item;
+    default:
+      return item;
+  }
+};
+
+/** A run as it ended, for the first time it is told. */
+const settle = (run: TimelineRun, state: Events.SettledState, at: string): TimelineRun => {
+  const { usageBefore: _before, ...rest } = run;
+  return { ...rest, state, items: endItems(run.items, "run", at), completedAt: at };
+};
+
+// --- a run -------------------------------------------------------------------------------------
+
+const TOKENS = [
+  "inputTokens",
+  "outputTokens",
+  "cachedReadTokens",
+  "cachedWriteTokens",
+  "reasoningTokens",
+  "totalTokens",
+] as const;
+
+/** The context window as a usage tells it. */
+const windowOf = (usage: Events.UsageTotals) => ({
+  ...(usage.contextUsed === undefined ? {} : { contextUsed: usage.contextUsed }),
+  ...(usage.contextSize === undefined ? {} : { contextSize: usage.contextSize }),
+});
+
+/**
+ * A run's usage with its turn's so far: each field the event has counts from what the turns
+ * before used, so a later event of the same turn replaces the one before it.
+ */
+const writeUsage = (run: TimelineRun, event: Of<"usage">): TimelineRun => {
+  const before = run.usageBefore;
+  const usage: { -readonly [K in keyof Events.UsageTotals]: Events.UsageTotals[K] } = {
+    ...run.usage,
+    ...windowOf(event),
+  };
+  for (const key of TOKENS) {
+    const value = event[key];
+    if (value !== undefined) {
+      usage[key] = (before?.[key] ?? 0) + value;
+    }
+  }
+  if (event.cost !== undefined) {
+    usage.cost = {
+      amount: (before?.cost?.amount ?? 0) + event.cost.amount,
+      currency: before?.cost?.currency ?? event.cost.currency,
+    };
+  }
+  return Object.keys(usage).length === 0 ? run : { ...run, usage };
+};
+
+const newRun = (
+  id: string,
+  given: { readonly agent: string; readonly input: Events.TurnInput },
+  at: string,
+): TimelineRun => {
+  const attachments = History.attachmentsOf(given.input);
+  return {
+    run: id,
+    state: "queued",
+    agent: given.agent,
+    prompt: History.textOf(given.input, false),
+    ...(attachments.length === 0 ? {} : { attachments }),
+    items: [],
+    createdAt: at,
+  };
+};
+
+const writeSession = (run: TimelineRun, event: Of<"session.updated">): TimelineRun => {
+  const { effort, ...rest } = run;
+  // One with a model is the whole setting: without an effort, the model has none.
+  const next = event.model === undefined ? (event.effort ?? effort) : event.effort;
+  return {
+    ...rest,
+    ...(next === undefined ? {} : { effort: next }),
+    ...(event.mode === undefined ? {} : { mode: event.mode }),
+  };
+};
+
+const SETTLES = {
+  "run.succeeded": "succeeded",
+  "run.failed": "failed",
+  "run.cancelled": "cancelled",
+  "run.interrupted": "interrupted",
+} as const satisfies Record<string, Events.SettledState>;
+
+const settleWith = (
+  run: TimelineRun,
+  event: Of<"run.succeeded"> | Of<"run.failed"> | Of<"run.cancelled"> | Of<"run.interrupted">,
+  at: string,
+): TimelineRun => {
+  const settled = {
+    ...settle(run, SETTLES[event.type], at),
+    ...(event.type === "run.interrupted" || event.worktree === undefined
+      ? {}
+      : { worktree: event.worktree }),
+  };
+  switch (event.type) {
+    case "run.succeeded":
+      return {
+        ...settled,
+        text: event.text,
+        model: event.model,
+        ...(event.output === undefined ? {} : { output: event.output }),
+        ...(event.usage === undefined ? {} : { usage: event.usage }),
+      };
+    case "run.failed":
+      return { ...settled, error: event.error };
+    default:
+      return settled;
+  }
+};
+
+/** The items of a run once an event is folded into them: the same ones when it is none of theirs. */
+const writeItems = (items: Items, event: TimelineEvent, at: string): Items => {
+  switch (event.type) {
+    case "message.started":
+      return writeText(items, "message", event, { text: "", completed: false }, at);
+    case "message.delta":
+      return writeText(items, "message", event, { text: event.text, completed: false }, at);
+    case "message.completed":
+      return writeText(items, "message", event, { text: event.text, completed: true }, at);
+    case "reasoning.started":
+      return writeText(items, "reasoning", event, { text: "", completed: false }, at);
+    case "reasoning.delta":
+      return writeText(items, "reasoning", event, { text: event.text, completed: false }, at);
+    case "reasoning.completed":
+      return writeText(items, "reasoning", event, { text: event.text, completed: true }, at);
+    case "tool.started":
+    case "tool.updated":
+      return writeTool(items, event, at, (known) =>
+        known.completedAt === undefined ? { ...known, ...toldOf(event) } : known,
+      );
+    case "tool.output.delta":
+      return writeTool(items, event, at, (known) =>
+        known.completedAt === undefined
+          ? { ...known, outputStream: (known.outputStream ?? "") + event.text }
+          : known,
+      );
+    case "tool.completed":
+      return writeTool(items, event, at, (known) => completeTool(known, event, at));
+    case "subagent.updated":
+      return writeSubagent(items, event);
+    case "plan.updated":
+      return writePlan(items, event, at);
+    case "permission.requested":
+    case "question.requested": {
+      const { request } = event;
+      const kind = event.type === "question.requested" ? "question" : "approval";
+      return openRequest(items, { id: request.id, kind, payload: request }, at);
+    }
+    case "request.opened": {
+      const { request: id, kind, payload } = event;
+      return openRequest(items, { id, kind, payload }, at);
+    }
+    case "permission.resolved":
+    case "question.resolved": {
+      const end = {
+        status: "resolved",
+        response: event.type === "question.resolved" ? event.answer : event.decision,
+        ...(event.by === undefined ? {} : { resolvedBy: event.by }),
+      } as const;
+      return endRequest(items, event.request, end, at);
+    }
+    case "request.resolved": {
+      const end = {
+        status: "resolved",
+        response: event.response,
+        ...(event.by === undefined ? {} : { resolvedBy: event.by.label ?? event.by.id }),
+      } as const;
+      return endRequest(items, event.request, end, at);
+    }
+    case "permission.cancelled":
+    case "question.cancelled":
+    case "request.cancelled":
+      return endRequest(items, event.request, { status: "cancelled" }, at);
+    case "compaction.completed": {
+      const { type: _type, ...compaction } = event;
+      return [...items, { kind: "compaction", compaction: { ...compaction, at } }];
+    }
+    case "checkpoint.captured": {
+      const { type: _type, run: _run, when, ...said } = event;
+      const checkpoint = { ...said, ...(when === undefined ? {} : { phase: when }), at };
+      return [...items, { kind: "checkpoint", checkpoint }];
+    }
+    case "context.handoff": {
+      const { type: _type, ...handoff } = event;
+      return [...items, { kind: "handoff", handoff: { ...handoff, at } }];
+    }
+    case "problem.reported": {
+      const { type: _type, ...problem } = event;
+      return [...items, { kind: "problem", problem: { ...problem, at } }];
+    }
+    case "turn.steered": {
+      const attachments = History.attachmentsOf(event.input);
+      const steer = {
+        ...(event.steer === undefined ? {} : { steer: event.steer }),
+        text: History.textOf(event.input, false),
+        ...(attachments.length === 0 ? {} : { attachments }),
+        ...(event.by === undefined ? {} : { by: event.by }),
+        at,
+      };
+      return [...items, { kind: "steer", steer }];
+    }
+    // Nothing of a turn goes on after it, nor after the worker that ran it died (`run.resumed`).
+    case "turn.completed":
+    case "attempt.failed":
+    case "run.resumed":
+      return endItems(items, "turn", at);
+    default:
+      return items;
+  }
+};
+
+const applyToRun = (before: TimelineRun, event: TimelineEvent, at: string): TimelineRun => {
+  const items = writeItems(before.items, event, at);
+  const run = items === before.items ? before : { ...before, items };
+  switch (event.type) {
+    case "run.succeeded":
+    case "run.failed":
+    case "run.cancelled":
+    case "run.interrupted":
+      return settleWith(run, event, at);
+    default:
+      break;
+  }
+  // Its row may tell how a run ended before its events do: it stays as it ended.
+  if (Events.isSettled(run.state)) {
+    return run;
+  }
+  switch (event.type) {
+    case "run.started":
+      return event.mode === undefined ? run : { ...run, mode: event.mode };
+    case "attempt.started": {
+      const { effort: _effort, ...rest } = run;
+      return { ...rest, state: "running", model: event.model };
+    }
+    case "turn.started":
+      return run.usage === undefined ? run : { ...run, usageBefore: run.usage };
+    case "session.updated":
+      return writeSession(run, event);
+    case "usage":
+      return writeUsage(run, event);
+    case "run.waiting":
+      return { ...run, state: "waiting_children" };
+    case "run.paused":
+      return { ...run, state: "paused" };
+    case "run.resumed":
+      return { ...run, state: "running" };
+    default:
+      return run;
+  }
+};
+
+// --- the thread --------------------------------------------------------------------------------
+
+/** What a thread's status is, by the run that holds its slot: its first that has not ended. */
+const statusOf = (
+  runs: ReadonlyArray<Pick<TimelineRun, "state" | "items">>,
+): Store.ThreadStatus => {
+  const active = runs.find(({ state }) => !Events.isSettled(state));
+  if (active === undefined) {
+    const last = runs.at(-1)?.state;
+    return last === "failed" || last === "interrupted" ? last : "idle";
+  }
+  if (active.state === "running") {
+    const waited = active.items.flatMap((item) =>
+      item.kind === "request" && isWaitedFor(item.request) ? [item.request.kind] : [],
+    );
+    return waited.includes("question")
+      ? "waiting_question"
+      : waited.length > 0
+        ? "waiting_approval"
+        : "running";
+  }
+  return active.state === "waiting_children" || active.state === "paused" ? active.state : "queued";
+};
+
+/** The timeline with other runs. An older page cannot tell its thread's status. */
+const withRuns = (timeline: ThreadTimeline, runs: ReadonlyArray<TimelineRun>): ThreadTimeline => {
+  // The status is as it was given until something it is made of changes: an active run before
+  // the page is not seen here.
+  const was = statusOf(timeline.runs);
+  const now = statusOf(runs);
+  return { ...timeline, runs, ...(timeline.hasNewer || was === now ? {} : { status: now }) };
+};
+
+const ENDED: ReadonlySet<Store.ThreadStatus> = new Set(["idle", "failed", "interrupted"]);
+
+const addRun = (
+  timeline: ThreadTimeline,
+  event: Of<"run.started">,
+  at: string,
+): ThreadTimeline => ({
+  ...timeline,
+  runs: [
+    ...timeline.runs,
+    {
+      ...newRun(event.run, event, at),
+      ...(event.mode === undefined ? {} : { mode: event.mode }),
+    },
+  ],
+  totalRuns: timeline.totalRuns + 1,
+  // One dispatched behind a run that has not ended waits for it.
+  status: ENDED.has(timeline.status) ? "queued" : timeline.status,
+});
+
+/**
+ * The context window as the runs left it, the last told of each winning: each run's usage, then
+ * a compaction after it ended. A timeline built again without the runs rolled back has the same.
+ */
+const contextOfRuns = (runs: ReadonlyArray<TimelineRun>): ReturnType<typeof windowOf> => {
+  const context: { contextUsed?: number; contextSize?: number } = {};
+  for (const run of runs) {
+    Object.assign(context, run.usage === undefined ? {} : windowOf(run.usage));
+    const compacted = run.items.findLast(
+      (item) =>
+        item.kind === "compaction" &&
+        run.completedAt !== undefined &&
+        item.compaction.at >= run.completedAt,
+    );
+    if (compacted?.kind === "compaction" && compacted.compaction.afterTokens !== undefined) {
+      context.contextUsed = compacted.compaction.afterTokens;
+    }
+  }
+  return context;
+};
+
+const rollBack = (timeline: ThreadTimeline, event: Of<"thread.rolled_back">): ThreadTimeline => {
+  const gone = new Set(event.runs);
+  const {
+    contextUsed: _used,
+    contextSize: _size,
+    ...rest
+  } = withRuns(
+    timeline,
+    timeline.runs.filter(({ run }) => !gone.has(run)),
+  );
+  return {
+    ...rest,
+    ...contextOfRuns(rest.runs),
+    totalRuns: Math.max(0, timeline.totalRuns - gone.size),
+  };
+};
+
+/** The context window as an event tells it. */
+const contextOf = (event: TimelineEvent): ReturnType<typeof windowOf> => {
+  switch (event.type) {
+    case "usage":
+      return windowOf(event);
+    case "run.succeeded":
+      return event.usage === undefined ? {} : windowOf(event.usage);
+    case "compaction.completed":
+      return event.afterTokens === undefined ? {} : { contextUsed: event.afterTokens };
+    default:
+      return {};
+  }
+};
+
+export interface ApplyOptions {
+  /** Whether subagents have their own work as `items`. Default true; give what the build had. */
+  readonly includeSubagentItems?: boolean | undefined;
+}
+
+/** The types of a session's items, which a subagent's own work comes as, with its `agent`. */
+const WORK_TYPES: ReadonlySet<string> = new Set([
+  "message.started",
+  "message.delta",
+  "message.completed",
+  "reasoning.started",
+  "reasoning.delta",
+  "reasoning.completed",
+  "tool.started",
+  "tool.updated",
+  "tool.output.delta",
+  "tool.completed",
+  "plan.updated",
+]);
+
+/**
+ * Whether an event is a subagent's own work, not what is told of it (`subagent.updated`), nor a
+ * run's (`run.started` names the run's agent).
+ */
+const isSubagentWork = (event: TimelineEvent): boolean =>
+  WORK_TYPES.has(event.type) && "agent" in event && event.agent !== undefined;
+
+/**
+ * The run a compaction on the thread's own stream (one asked for between runs) goes with: the
+ * last that had started by then. None on a page of older runs, as a newer one may have.
+ */
+const compactedRun = (timeline: ThreadTimeline, at: string): number =>
+  timeline.hasNewer ? -1 : timeline.runs.findLastIndex(({ createdAt }) => createdAt <= at);
+
+/**
+ * A thread's timeline with one event more, as the feed gives it: stored or live. Each run and item
+ * the event does not touch is the same object as before. A stored event already folded in (by its
+ * `gseq`) changes nothing, nor does another thread's.
+ */
+export const applyEvent = (
+  timeline: ThreadTimeline,
+  event: Events.FeedEvent,
+  options: ApplyOptions = {},
+): ThreadTimeline => {
+  const live = Events.isLive(event);
+  if (
+    event.thread !== timeline.thread ||
+    (!live && timeline.after !== undefined && event.gseq <= timeline.after)
+  ) {
+    return timeline;
+  }
+  const read = Option.getOrUndefined(readEvent(event.event));
+  const seen: ThreadTimeline = {
+    ...timeline,
+    ...(live ? {} : { after: event.gseq }),
+    ...(read === undefined ? {} : contextOf(read)),
+  };
+  if (read === undefined) {
+    return seen;
+  }
+  if (read.type === "thread.titled") {
+    return { ...seen, title: read.title };
+  }
+  if (read.type === "thread.rolled_back") {
+    return rollBack(seen, read);
+  }
+  if (options.includeSubagentItems === false && isSubagentWork(read)) {
+    return seen;
+  }
+  // A checkpoint is on the thread's stream, and names its run; a compaction there goes with the
+  // run before it.
+  const onThread = event.run === undefined && read.type === "compaction.completed";
+  const id = event.run ?? (read.type === "checkpoint.captured" ? read.run : undefined);
+  const index = onThread
+    ? compactedRun(seen, event.at)
+    : seen.runs.findLastIndex(({ run }) => run === id);
+  const run = seen.runs[index];
+  if (run === undefined) {
+    return read.type === "run.started" && !seen.hasNewer ? addRun(seen, read, event.at) : seen;
+  }
+  // A live event still on its way when the run ended says nothing the run's end does not.
+  if (live && Events.isSettled(run.state) && !onThread) {
+    return seen;
+  }
+  const changed = applyToRun(run, read, event.at);
+  return changed === run ? seen : withRuns(seen, seen.runs.with(index, changed));
+};
+
+// --- a page of the thread ----------------------------------------------------------------------
+
+export interface BuildInput {
+  readonly thread: Store.Thread;
+  /** Every run of the thread, whichever page is asked for. */
+  readonly runs: ReadonlyArray<Store.Run>;
+  /**
+   * The thread's own events and those of the page's runs, read after `runs`. Those of its other
+   * runs may be left out; with them, any page has the thread's latest context window.
+   */
+  readonly events: ReadonlyArray<Events.FeedEvent>;
+  /** How many runs a page has at most: the newest. Default: all. */
+  readonly limit?: number | undefined;
+  /** Only runs before this one: another page's `nextCursor`. One the thread has not gives none. */
+  readonly beforeRun?: string | undefined;
+  /** Whether subagents have their own work as `items`. Default true. */
+  readonly includeSubagentItems?: boolean | undefined;
+}
+
+/** Where an event comes in the feed: a live one right after the stored one it followed. */
+const positionOf = (event: Events.FeedEvent): number =>
+  Events.isLive(event) ? event.after + 0.5 : event.gseq;
+
+/** The runs the thread took back, as its events say. */
+const rolledBack = (events: ReadonlyArray<Events.FeedEvent>): ReadonlySet<string> =>
+  new Set(
+    events.flatMap(({ event }) => {
+      if (event.type !== "thread.rolled_back") {
+        return [];
+      }
+      const read = Option.getOrUndefined(readEvent(event));
+      return read?.type === "thread.rolled_back" ? read.runs : [];
+    }),
+  );
+
+/**
+ * A run as its events fold, completed by what its row says: how it ended, when the events stop
+ * before that, and where it is, when they do not have it at all (`told`).
+ */
+const withRow = (run: TimelineRun, row: Store.Run, told: boolean): TimelineRun => {
+  const session = {
+    ...(row.model === undefined ? {} : { model: row.model }),
+    ...(row.settings?.effort === undefined ? {} : { effort: row.settings.effort }),
+  };
+  if (!Events.isSettled(row.state)) {
+    return told ? run : { ...run, ...session, state: row.state };
+  }
+  return {
+    ...(Events.isSettled(run.state) ? run : settle(run, row.state, row.endedAt ?? row.updatedAt)),
+    ...session,
+    ...(row.text === undefined ? {} : { text: row.text }),
+    ...(row.output === undefined ? {} : { output: row.output }),
+    ...(row.error === undefined ? {} : { error: row.error }),
+    ...(row.usage === undefined ? {} : { usage: row.usage }),
+    ...(row.worktree === undefined ? {} : { worktree: row.worktree }),
+  };
+};
+
+/** A page of a thread's timeline, from its runs and their events, in whatever order they come. */
+export const buildTimeline = (input: BuildInput): ThreadTimeline => {
+  const { thread, beforeRun, limit } = input;
+  const gone = rolledBack(input.events);
+  const known = new Set(input.runs.map(({ id }) => id));
+  const rows = input.runs
+    .filter((run) => run.thread === thread.id && !gone.has(run.id))
+    .toSorted((a, b) => a.gseq - b.gseq);
+  // A run since rolled back is a cursor still.
+  const before =
+    beforeRun === undefined
+      ? Number.POSITIVE_INFINITY
+      : (input.runs.find(({ id }) => id === beforeRun)?.gseq ?? Number.NEGATIVE_INFINITY);
+  const older = rows.filter(({ gseq }) => gseq < before);
+  const start =
+    limit === undefined ? 0 : Math.max(0, older.length - Math.max(1, Math.floor(limit)));
+  const page = older.slice(start);
+  const onPage = new Map(page.map((row) => [row.id, row]));
+  const told = new Set<string>();
+
+  let timeline: ThreadTimeline = {
+    thread: thread.id,
+    title: thread.title,
+    status: thread.status,
+    totalRuns: rows.length,
+    hasMore: start > 0,
+    hasNewer: older.length < rows.length,
+    ...(start > 0 && page[0] !== undefined ? { nextCursor: page[0].id } : {}),
+    runs: page.map((row) => newRun(row.id, row, row.createdAt)),
+  };
+  // A compaction on the thread's own stream goes with the run before it, on this page or not.
+  const ofThread = input.runs
+    .filter((row) => row.thread === thread.id)
+    .toSorted((a, b) => a.gseq - b.gseq);
+  const withOwner = (event: Events.FeedEvent): Events.FeedEvent => {
+    if (
+      Events.isLive(event) ||
+      event.run !== undefined ||
+      event.event.type !== "compaction.completed"
+    ) {
+      return event;
+    }
+    const owner = ofThread.findLast(({ gseq }) => gseq < event.gseq);
+    return owner === undefined ? event : { ...event, run: owner.id };
+  };
+  for (const given of input.events.toSorted((a, b) => positionOf(a) - positionOf(b))) {
+    const event = withOwner(given);
+    const { run } = event;
+    const isStart = event.event.type === "run.started";
+    if (run !== undefined && isStart) {
+      told.add(run);
+    }
+    // Left out already: the runs rolled back, and the start of a run that is on another page.
+    const isLeftOut =
+      event.event.type === "thread.rolled_back" ||
+      (run !== undefined && (gone.has(run) || (isStart && known.has(run) && !onPage.has(run))));
+    if (!isLeftOut) {
+      timeline = applyEvent(timeline, event, input);
+    } else if (!Events.isLive(event) && event.thread === thread.id) {
+      timeline = { ...timeline, after: Math.max(timeline.after ?? 0, event.gseq) };
+    }
+  }
+
+  const runs = timeline.runs.map((run) => {
+    const row = onPage.get(run.run);
+    return row === undefined ? run : withRow(run, row, told.has(run.run));
+  });
+  // The thread's status is its row's, unless the run that makes it was folded here: its events
+  // may have gone on past the row.
+  const folded = new Map(runs.map((run) => [run.run, run]));
+  const every = [
+    ...rows.map((row) => folded.get(row.id) ?? { run: row.id, state: row.state, items: [] }),
+    ...runs.filter(({ run }) => !known.has(run)),
+  ];
+  const holder = every.find(({ state }) => !Events.isSettled(state)) ?? every.at(-1);
+  const isFolded = holder !== undefined && folded.has(holder.run) && told.has(holder.run);
+  return { ...timeline, runs, status: isFolded ? statusOf(every) : thread.status };
+};

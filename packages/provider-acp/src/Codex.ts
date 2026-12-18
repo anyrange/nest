@@ -12,7 +12,7 @@ import * as Schema from "effect/Schema";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Access from "@nest/core/Access";
-import type { Discovery, ModelInfo } from "@nest/core/Harness";
+import type { Discovery, ModelInfo, ModelSetting } from "@nest/core/Harness";
 import * as JsonLines from "@nest/core/JsonLines";
 
 import * as JsonRpc from "./JsonRpc.ts";
@@ -39,6 +39,22 @@ export const modeFor = (access: Access.Settings): string => {
     case "full":
       return "agent-full-access";
   }
+};
+
+/** The standard modes, from the most held to the least. */
+const MODES = ["read-only", "workspace-write", "agent-full-access"];
+
+/**
+ * Whether a session at `access` may be put in a mode: one no looser than its access's own
+ * (`modeFor`). Any other (`agent`, in which Codex reviews its own requests, or a permission
+ * profile of the machine's) decides in Nest's place, so it needs `full` without prompts.
+ */
+export const allowsMode = (mode: string, access: Access.Settings): boolean => {
+  if (access.level === "full" && access.permissions === "auto") {
+    return true;
+  }
+  const rank = MODES.indexOf(mode);
+  return rank !== -1 && rank <= MODES.indexOf(modeFor(access));
 };
 
 // What its sandbox was seen to do (Codex 0.174.0 on macOS): a command in `read-only` could write
@@ -144,6 +160,8 @@ const ModelList = Schema.Struct({
       supportedReasoningEfforts: Schema.optional(Schema.NullOr(Schema.Array(Effort))),
       defaultReasoningEffort: Schema.optional(Schema.NullOr(Schema.String)),
       isDefault: Schema.optional(Schema.NullOr(Schema.Boolean)),
+      /** The tiers faster than the default one. Newer Codexes list `serviceTiers` too. */
+      additionalSpeedTiers: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
     }),
   ),
   nextCursor: Schema.optional(Schema.NullOr(Schema.String)),
@@ -168,7 +186,22 @@ const decodeModelList = Schema.decodeUnknownEffect(ModelList);
 const decodeConfig = Schema.decodeUnknownOption(ConfigAnswer);
 const decodeAccount = Schema.decodeUnknownOption(AccountAnswer);
 
-/** A listed model, its efforts, and its default: the config's effort where the model has it. */
+/**
+ * Codex's fast service tier, as a setting: what the adapter's `fast-mode` option sets. The adapter
+ * reaches no other tier, so no other is offered.
+ */
+const FAST_MODE: ModelSetting = {
+  id: "fastMode",
+  label: "Fast mode",
+  kind: "boolean",
+  role: "speed",
+  values: [],
+};
+
+/**
+ * A listed model, its efforts, with its default (the config's effort where the model has it), and
+ * fast mode where it has the tier.
+ */
 const modelOf =
   (configEffort: string | undefined) =>
   (model: ListedModel): ModelInfo => {
@@ -183,8 +216,8 @@ const modelOf =
       id: model.id,
       label: model.displayName ?? model.id,
       ...(Predicate.isNotNullish(model.description) ? { description: model.description } : {}),
-      options:
-        efforts.length === 0
+      options: [
+        ...(efforts.length === 0
           ? []
           : [
               {
@@ -199,7 +232,9 @@ const modelOf =
                 })),
                 ...(effortDefault === undefined ? {} : { default: effortDefault }),
               },
-            ],
+            ]),
+        ...(model.additionalSpeedTiers?.includes("fast") === true ? [FAST_MODE] : []),
+      ],
     };
   };
 
@@ -219,6 +254,8 @@ export interface Program {
   readonly args?: ReadonlyArray<string> | undefined;
   /** Added to Nest's own environment. */
   readonly env?: Readonly<Record<string, string>> | undefined;
+  /** For messages. Default: `Codex`. */
+  readonly label?: string | undefined;
 }
 
 /**
@@ -230,7 +267,7 @@ export const appServer = Effect.fnUntraced(function* (
   onNotification: JsonRpc.Options["onNotification"] = () => Effect.void,
 ) {
   const peer = yield* JsonRpc.connect({
-    label: "Codex",
+    label: program.label ?? "Codex",
     command: program.command,
     args: [...(program.args ?? []), "app-server"],
     env: program.env ?? {},
@@ -266,6 +303,7 @@ export const discover = (
   options: Program,
 ): Effect.Effect<Discovery, never, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
+    const label = options.label ?? "Codex";
     const version = JsonLines.versionOf(
       yield* JsonLines.output({
         command: options.command,
@@ -274,7 +312,7 @@ export const discover = (
       }),
     );
     if (version === undefined) {
-      return failed("Codex did not start to say its version.");
+      return failed(`${label} did not start to say its version.`);
     }
     const answers = yield* Effect.gen(function* () {
       const peer = yield* appServer(options);
@@ -294,7 +332,7 @@ export const discover = (
       return { listed, config, signedIn: yield* account(peer) };
     }).pipe(Effect.scoped, Effect.option);
     if (Option.isNone(answers)) {
-      return failed("Codex's app-server did not answer with its models.", version);
+      return failed(`${label}'s app-server did not answer with its models.`, version);
     }
     const { listed, config, signedIn } = answers.value;
     const pinned = Option.getOrUndefined(config)?.config;
@@ -324,7 +362,7 @@ export const discover = (
         ? {
             unavailable: {
               reason: "signed_out" as const,
-              message: "Codex is not signed in: run `codex login`, or set CODEX_API_KEY.",
+              message: `${label} is not signed in: run \`codex login\`, or set CODEX_API_KEY.`,
             },
           }
         : {}),

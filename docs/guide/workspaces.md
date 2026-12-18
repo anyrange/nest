@@ -177,17 +177,100 @@ const readFileAt = defineTool({
 resolves to `{ exitCode, output, truncated, timedOut }`, with the last 32,000 characters of its
 output. It rejects only when the command could not be run; a command that fails resolves with its
 exit code. Its environment is Nest's, less Nest's own credentials (`NEST_TOKEN`,
-`NEST_MCP_TOKEN`, `NEST_MCP_URL`, `NEST_MCP_HEADERS`). In `@anyrange/nest/effect` the context is `Tool.ToolContext`, whose
+`NEST_MCP_TOKEN`, `NEST_MCP_URL`, `NEST_MCP_HEADERS`, `NEST_EXTRA_MCP_SERVERS`). In `@anyrange/nest/effect` the context is `Tool.ToolContext`, whose
 `workspace.exec` is an Effect failing with `WorkspaceError`.
+
+## What changed
+
+A diff of a workspace's files is git's, from a commit to another or to the working tree, with each
+file's lines counted and the patch:
+
+```ts
+await nest.runs.diff(runId); // what a run changed
+await nest.threads.diff(threadId); // what a thread changed since it began
+await nest.workspaces.diff(worktreeId); // what is not committed in a worktree
+// { base?, head?, files: [{ path, oldPath?, status, additions, deletions, binary }], patch, truncated, totalAdditions, totalDeletions }
+```
+
+| Of         | From                                                                  | To                                                                           |
+| ---------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| A run      | The checkpoint before it; without one, the commit its worktree was at | The checkpoint after it; else the commit the thread's next run found, or now |
+| A thread   | Its first checkpoint; without one, the commit its worktree began at   | Now                                                                          |
+| A worktree | `HEAD`                                                                | The working tree                                                             |
+
+Where there is neither a checkpoint nor a worktree, a run's or a thread's diff is what is not
+committed now. Each takes `DiffOptions`, over those:
+
+| Option             | Default  | Description                                                                                      |
+| ------------------ | -------- | ------------------------------------------------------------------------------------------------ |
+| `fromRef`, `toRef` | as above | A commit, branch or tag; for a run or a thread, a checkpoint's id too                            |
+| `ignoreWhitespace` | `false`  | Leave out changes of whitespace alone                                                            |
+| `maxPatchBytes`    | `256000` | `patch` up to its last whole line within it; `truncated` says it was cut. `files` has every file |
+| `includeUntracked` | `true`   | Count new files git does not track, in the working tree                                          |
+| `excludePaths`     | —        | Files and directories to leave out, from the repository's root                                   |
+
+A `status` is `added`, `modified`, `deleted`, `renamed`, `copied` or `untracked`. A directory in no
+git repository is a `WorkspaceError`. In `@anyrange/nest/effect`, `Workspace.diff(dir, options)`
+diffs any directory. `@anyrange/nest/schemas` has `DiffResult` and `DiffFile`.
+
+## Checkpoints
+
+With `checkpoints: true` (on `createNest` or `layer`, an agent, or a dispatch; default `false`),
+Nest keeps the files of a run's workspace before the run and after it, to see what it changed and
+to go back to:
+
+```ts
+const fixer = defineAgent({
+  name: "fixer",
+  access: "workspace",
+  workspace: "worktree",
+  checkpoints: true,
+});
+
+const run = await nest.dispatch(fixer, { key: "issue-42", message: "Fix the parser." });
+await run.wait();
+await nest.runs.diff(run.id); // from the checkpoint before it to the one after
+await nest.threads.rollback(run.thread); // its files, and the thread, as before the run
+```
+
+- A checkpoint is a commit of the working tree under a hidden ref, `refs/nest/checkpoints/<id>`
+  (`cp_...`), which no branch has. It is made through a copy of the index: your branch, your
+  `HEAD` and what you staged do not change.
+- It holds the files git tracks and the new ones it does not ignore. Ignored files, repositories
+  nested in this one and what is inside a submodule are not in it, and a restore leaves them as
+  they are, unless one is in the way of a file it writes, and then only with `force` (below).
+- Each is a `checkpoint.captured` event on the thread (`checkpoint`, `run`, `when`: `before` or
+  `after`, `commit`), so `thread.checkpoints` lists them, and the timeline shows them.
+- A workspace in no git repository has none, and a checkpoint that cannot be made is logged and
+  stops no run.
+- `nest.threads.rollback` puts the files back to one ([runs-and-threads.md](runs-and-threads.md#rolling-a-thread-back)):
+  to the checkpoint after `toRun` (or before the run after it), to a `checkpoint` by its id, or to
+  the one before the last run.
+- **A rollback discards, without `force`,** every edit made since to a file the checkpoint has,
+  and deletes every file made since, tracked or untracked, that git does not ignore. Those were
+  captured by the checkpoints after it, so they can be had back by rolling forward to one, but
+  they are gone from the workspace. Diff first (`nest.threads.diff`) to see what would go.
+- What it will not lose without `force` is what no checkpoint holds: an ignored file, or a
+  repository nested in this one, in the way of a file it must write or delete. Then it is refused
+  (`CheckpointError`, `unsafe_restore`, naming them in its `cause`, with nothing changed);
+  `force: true` deletes them. A path the checkpoint excluded is never deleted, forced or not: one
+  in the way is `unsafe_restore` even with `force`. Over HTTP, `unsafe_restore` is `409`, and its
+  message names no path.
+- The refs are in the repository for good, so deleting the thread (`nest.threads.remove`) deletes
+  its checkpoints too. A worktree's are in its repository's mirror, which its worktrees share.
+
+`CheckpointError` has a `reason`: `not_a_repo`, `missing_checkpoint`, `git_failed` or
+`unsafe_restore`.
 
 ## Listing and removing worktrees
 
-`nest.workspaces` lists the worktrees Nest made and has not removed, from the store, and removes
-one for good:
+`nest.workspaces` lists the worktrees Nest made and has not removed, from the store, removes one
+for good, and diffs one ([above](#what-changed)):
 
 ```ts
 const worktrees = await nest.workspaces.list({ thread }); // { id, thread, project, agent, path, retain, details, createdAt }
 await nest.workspaces.remove(id, { force: false });
+await nest.workspaces.diff(id);
 ```
 
 ```sh

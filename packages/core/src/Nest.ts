@@ -16,12 +16,16 @@ import type * as Stream from "effect/Stream";
 
 import * as Agent from "./Agent.ts";
 import * as Agents from "./Agents.ts";
+import * as Attachments from "./Attachments.ts";
 import type * as Auth from "./Auth.ts";
 import * as Catalog from "./Catalog.ts";
+import type * as Checkpoints from "./Checkpoints.ts";
 import * as Commands from "./Commands.ts";
 import { InvalidOptions, UnknownRun } from "./Errors.ts";
 import type {
+  CompactError,
   DispatchError,
+  InvalidAnswer,
   InvalidDispatch,
   ScheduleError,
   RunError,
@@ -42,6 +46,8 @@ import * as Schedules from "./Schedules.ts";
 import * as SignIns from "./SignIns.ts";
 import * as Storage from "./Storage.ts";
 import * as Store from "./Store.ts";
+import * as Threads from "./Threads.ts";
+import type * as Timeline from "./Timeline.ts";
 import * as ToolHost from "./ToolHost.ts";
 import * as Toolkit from "./Toolkit.ts";
 import * as Toolkits from "./Toolkits.ts";
@@ -55,6 +61,7 @@ export type {
   RunsListOptions,
   ThreadDetail,
   ThreadsListOptions,
+  TimelineOptions,
   TranscriptEntry,
 } from "./Queries.ts";
 export type { Role } from "./Worker.ts";
@@ -63,7 +70,16 @@ export type {
   CreateOptions as ScheduleOptions,
   ListOptions as SchedulesListOptions,
 } from "./Schedules.ts";
+export type { CompactOptions, ForkOptions, RollbackOptions, RolledBack } from "./Threads.ts";
 export type { Services } from "./Runtime.ts";
+
+/** Why what a thread or a run changed cannot be told. */
+export type DiffError =
+  | Checkpoints.CheckpointError
+  | InvalidDispatch
+  | Store.StoreError
+  | ThreadError
+  | Workspace.WorkspaceError;
 
 /**
  * Everything Nest runs with, as values: Nest reads no file of a project. `nest/project` reads a
@@ -124,12 +140,50 @@ export interface Options {
    */
   readonly idleTimeout?: Duration.Input;
   /**
+   * How long a harness may take to open a session (start its process, sign in, load the
+   * session) before the attempt fails (`HarnessError` `timeout`, `no_answer` of `session/open`)
+   * and the next model is tried. Default 90 seconds; 0 as long as it takes.
+   */
+  readonly openTimeout?: Duration.Input;
+  /**
    * The most runs that work at the same time, in the store's worker: a whole number, 1 or more.
    * One over it stays `queued` and starts, in dispatch order, as places free up. A run that is
    * `paused` or `waiting_children` holds no place, and gets the next one before any queued run
    * once it goes on. Default: no limit.
    */
   readonly maxConcurrentRuns?: number;
+  /**
+   * How long a harness's session that no run uses stays open, its process with it: the thread's
+   * next run opens it again. Default 5 minutes; 0 keeps each open until Nest stops.
+   */
+  readonly sessionIdleTimeout?: Duration.Input;
+  /**
+   * The most sessions open at once, a whole number, 1 or more: one more closes the idle one least
+   * lately used. One a run works in is never closed, so more runs than this have more. Default 32.
+   */
+  readonly maxLiveSessions?: number;
+  /**
+   * Where what messages carry is kept (`Nest.attachments`): a store, or a directory, from `cwd`
+   * when relative, outside any workspace an agent may write to. Default: beside a SQLite store's
+   * file (`nest.db-attachments`), and in memory for one in memory.
+   */
+  readonly attachments?: Attachments.Attachments | string;
+  /** The mode every agent's harness works in, as it names its modes, unless one names its own. */
+  readonly mode?: string;
+  /** What every agent is told with each message, before its own `context`. */
+  readonly context?: string;
+  /**
+   * What an agent's instructions do to its harness's own system prompt, where neither it nor the
+   * dispatch says: `append` (the default) adds to it, `replace` takes its place.
+   */
+  readonly instructionsMode?: Agent.InstructionsMode;
+  /** MCP servers for every agent's harness: an agent's or a dispatch's of a name replaces it. */
+  readonly mcpServers?: ReadonlyArray<Harness.McpServerConfig>;
+  /**
+   * Whether the files of a run's workspace, in a git repository, are kept before and after it, to
+   * go back to (`threads.rollback`) and to see what it changed (`runs.diff`). Default `false`.
+   */
+  readonly checkpoints?: boolean;
   /**
    * The host's own toolkits, beside the built-in `orchestration` and `schedules`: agents and
    * dispatches switch them on by name (`toolkits: { browser: {...} }`).
@@ -181,6 +235,17 @@ export interface Run<A = unknown> {
     readonly actor?: Events.Actor;
     readonly reason?: string;
   }) => Effect.Effect<void, Store.StoreError | UnknownRun>;
+  /**
+   * Ends the turn in progress where it is, from any process, and waits for the run to end: with
+   * what its agent had said so far (`succeeded`; an agent with a typed result it has not given
+   * fails with `NoResult`). The runs it started go on, and the thread's next message goes on in
+   * the same session. `false` when there was no turn to end: a run that is queued, paused,
+   * waiting for its children or ended is left as it is.
+   */
+  readonly interrupt: (options?: {
+    readonly actor?: Events.Actor;
+    readonly reason?: string;
+  }) => Effect.Effect<boolean, Store.StoreError | UnknownRun>;
   /** The run as the store has it now. */
   readonly status: Effect.Effect<Store.Run, Store.StoreError | UnknownRun>;
   /**
@@ -193,12 +258,12 @@ export interface Run<A = unknown> {
   readonly requests: {
     /** Its requests waiting for an answer. */
     readonly pending: Effect.Effect<ReadonlyArray<Store.Request>, Store.StoreError>;
-    /** Answers one, from any process. */
+    /** Answers one, from any process: an approval with a decision, a question with answers. */
     readonly answer: (
       request: string,
-      decision: Harness.Decision,
+      answer: Harness.RequestAnswer,
       options?: { readonly actor?: Events.Actor },
-    ) => Effect.Effect<void, UnknownRequest | Store.StoreError>;
+    ) => Effect.Effect<void, InvalidAnswer | UnknownRequest | Store.StoreError>;
   };
 }
 
@@ -294,6 +359,16 @@ export class Nest extends Context.Service<
       ) => Effect.Effect<ReadonlyArray<Store.Run>, Store.StoreError>;
       /** The runs a run started, oldest first. */
       readonly children: (id: string) => Effect.Effect<ReadonlyArray<Store.Run>, Store.StoreError>;
+      /**
+       * What a run changed in its files: from the checkpoint before it to the one after it. Where
+       * none were kept, from the commit its worktree was at, to the one the thread's next run
+       * found, or to now; and in no worktree, what is not committed now. `fromRef` and `toRef`
+       * may be checkpoints' ids.
+       */
+      readonly diff: (
+        id: string,
+        options?: Workspace.DiffOptions,
+      ) => Effect.Effect<Workspace.DiffResult, DiffError | UnknownRun>;
     };
     readonly schedules: {
       /**
@@ -369,6 +444,63 @@ export class Nest extends Context.Service<
       readonly read: (
         id: string,
       ) => Effect.Effect<Option.Option<Queries.ThreadDetail>, Store.StoreError>;
+      /**
+       * A thread as a chat shows it: each run with its message, what its agent said, its tools,
+       * plans, requests and subagents, without the runs rolled back. With `limit`, the newest
+       * runs; `nextCursor` as `beforeRun` gives the ones before. `Timeline.applyEvent` keeps it
+       * current with `events({ thread, after })`.
+       */
+      readonly timeline: (
+        id: string,
+        options?: Queries.TimelineOptions,
+      ) => Effect.Effect<Timeline.ThreadTimeline, Store.StoreError | ThreadError>;
+      /**
+       * Makes a thread that goes on as this one was after a run (`fromRun`, by default the last
+       * that ended), with the same agent, data and workspace. Its first run goes on in the
+       * harness's own copy of the session, where there is one, and is told what was said where
+       * there is none.
+       */
+      readonly fork: (
+        id: string,
+        options?: Threads.ForkOptions,
+      ) => Effect.Effect<Store.Thread, Store.StoreError | ThreadError | UnknownRun>;
+      /**
+       * Has the harness make the context of the thread's session smaller, between its runs, and
+       * gives what it says of it: `{}` when there is no session to compact. Fails with
+       * `UnsupportedCapability` where its harness cannot.
+       */
+      readonly compact: (
+        id: string,
+        options?: Threads.CompactOptions,
+      ) => Effect.Effect<Harness.CompactionResult, CompactError>;
+      /**
+       * Takes the thread back to where it was after a run (`toRun`) or at a `checkpoint`; with
+       * neither, before its last run. The runs since stay in the store, and are no longer part of
+       * the conversation: the next run begins a new session, told what came before them. The
+       * files of its workspace go back too, where a checkpoint was kept. Refuses while a run has
+       * not ended, and to overwrite files no checkpoint has, unless `force`.
+       */
+      readonly rollback: (
+        id: string,
+        options?: Threads.RollbackOptions,
+      ) => Effect.Effect<
+        Threads.RolledBack,
+        Checkpoints.CheckpointError | DispatchError | UnknownRun
+      >;
+      /**
+       * What the thread changed in its files since it began, by its first checkpoint or the
+       * commit its worktree began at; with neither, what is not committed now.
+       */
+      readonly diff: (
+        id: string,
+        options?: Workspace.DiffOptions,
+      ) => Effect.Effect<Workspace.DiffResult, DiffError>;
+      /** Gives it another title. */
+      readonly rename: (
+        id: string,
+        title: string,
+        options?: { readonly actor?: Events.Actor },
+      ) => Effect.Effect<void, Store.StoreError | ThreadError>;
       readonly archive: (
         id: string,
         options?: { readonly actor?: Events.Actor },
@@ -404,13 +536,21 @@ export class Nest extends Context.Service<
         readonly thread?: string;
         readonly run?: string;
       }) => Effect.Effect<ReadonlyArray<Store.Request>, Store.StoreError>;
-      /** Answers one, from any process. */
+      /**
+       * Answers one, from any process: an approval with a `Decision`, a question with a
+       * `QuestionAnswer`. Fails with `InvalidAnswer` for one its request does not take.
+       */
       readonly answer: (
         request: string,
-        decision: Harness.Decision,
+        answer: Harness.RequestAnswer,
         options?: { readonly actor?: Events.Actor },
-      ) => Effect.Effect<void, UnknownRequest | Store.StoreError>;
+      ) => Effect.Effect<void, InvalidAnswer | UnknownRequest | Store.StoreError>;
     };
+    /**
+     * The bytes messages carry: kept here under an id, which a dispatch's or a steer's
+     * `attachments` then name (`{ id }`). A harness that takes attachments is given the bytes.
+     */
+    readonly attachments: Pick<Attachments.Attachments, "get" | "list" | "meta" | "put" | "remove">;
     /**
      * Every event that matches, in order, then each new one: the store's, and the live deltas of
      * the runs this process works. It does not end.
@@ -418,6 +558,11 @@ export class Nest extends Context.Service<
     readonly events: (
       filter?: Queries.EventsFilter,
     ) => Stream.Stream<Events.FeedEvent, Store.StoreError>;
+    /**
+     * The `gseq` of the last event the store has now (0 for none): give it as `events`' `after`
+     * to read from here on, or ask `events` for `after: "now"`.
+     */
+    readonly eventsHead: Effect.Effect<number, Store.StoreError>;
     /**
      * The stored events that match, as the store has them now, in order: after `after` (a
      * `gseq`), at most `limit` (default 100, at most 1000). Give the last `gseq` to page on.
@@ -443,6 +588,14 @@ export class Nest extends Context.Service<
         id: string,
         options?: { readonly force?: boolean },
       ) => Effect.Effect<void, Workspace.WorkspaceError | Store.StoreError>;
+      /** What changed in a worktree: by default, what is not committed. */
+      readonly diff: (
+        id: string,
+        options?: Workspace.DiffOptions,
+      ) => Effect.Effect<
+        Workspace.DiffResult,
+        Checkpoints.CheckpointError | Workspace.WorkspaceError | Store.StoreError
+      >;
     };
     /**
      * Signing the harnesses in and out, each by its name and by its own program, which keeps the
@@ -542,8 +695,11 @@ export const run: {
 
 const DEFAULT_TURN_TIMEOUT = Duration.minutes(30);
 const DEFAULT_IDLE_TIMEOUT = Duration.minutes(10);
+const DEFAULT_OPEN_TIMEOUT = Duration.seconds(90);
 const DEFAULT_MAX_PAUSE = Duration.hours(6);
 const DEFAULT_LEASE = Duration.seconds(30);
+const DEFAULT_SESSION_IDLE = Duration.minutes(5);
+const DEFAULT_MAX_SESSIONS = 32;
 const PROJECT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 const millis = (input: Duration.Input) => Duration.toMillis(Duration.fromInputUnsafe(input));
@@ -577,12 +733,13 @@ const handleOf = (rt: Runtime, run: Store.Run): Run => {
       return Option.some(yield* Queries.exitOf(rt, now.value));
     }),
     cancel: (options = {}) => Commands.cancel(rt, id, options),
+    interrupt: (options = {}) => Commands.interrupt(rt, id, options),
     status,
     events: (options = {}) => Queries.follow(rt, id, options),
     requests: {
       pending: rt.store.requests.list({ run: id, status: "open" }),
-      answer: (request, decision, options = {}) =>
-        Commands.answer(rt, request, decision, { ...options, run: id }),
+      answer: (request, answer, options = {}) =>
+        Commands.answer(rt, request, answer, { ...options, run: id }),
     },
   };
 };
@@ -593,8 +750,10 @@ const make = Effect.fnUntraced(function* (
   agents: ReadonlyMap<string, Agents.Named>,
   definitions: ReadonlyMap<string, Harness.Definition>,
   toolkits: ReadonlyMap<string, Toolkit.Kit<Runtime>>,
+  attachments: Attachments.Attachments,
 ) {
   const store = yield* Store.Store;
+  const path = yield* Path.Path;
   const services = yield* Effect.context<Services>();
   const harnesses = yield* Harnesses.make(definitions);
   const catalog = Catalog.make(harnesses);
@@ -609,15 +768,32 @@ const make = Effect.fnUntraced(function* (
       models: options.models,
       turnTimeoutMillis: millis(options.turnTimeout ?? DEFAULT_TURN_TIMEOUT),
       idleTimeoutMillis: millis(options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT),
+      openTimeoutMillis: millis(options.openTimeout ?? DEFAULT_OPEN_TIMEOUT),
+      ownedPaths: [
+        ...(store.ownedPaths ?? []),
+        ...(typeof options.attachments === "string"
+          ? [path.resolve(root, options.attachments)]
+          : []),
+      ],
       maxPauseMillis: millis(options.maxPause ?? DEFAULT_MAX_PAUSE),
       leaseMillis: millis(options.lease ?? DEFAULT_LEASE),
       maxConcurrentRuns: options.maxConcurrentRuns ?? Number.POSITIVE_INFINITY,
+      sessionIdleMillis: millis(options.sessionIdleTimeout ?? DEFAULT_SESSION_IDLE),
+      maxLiveSessions: options.maxLiveSessions ?? DEFAULT_MAX_SESSIONS,
+      session: {
+        mode: options.mode,
+        instructionsMode: options.instructionsMode,
+        context: options.context,
+        mcpServers: options.mcpServers ?? [],
+        checkpoints: options.checkpoints ?? false,
+      },
     },
     agents,
     harnesses,
     catalog,
     dispatchTools: new Map(),
     store,
+    attachments,
     live,
     worktrees,
     services,
@@ -685,6 +861,7 @@ const make = Effect.fnUntraced(function* (
       follow: (id, followOptions = {}) => Queries.follow(rt, id, followOptions),
       list: (listOptions) => Queries.listRuns(rt, listOptions),
       children: (id) => store.runs.list({ parentRun: id }),
+      diff: (id, diffOptions) => Threads.diffRun(rt, id, diffOptions),
     },
     schedules: {
       create: (scheduleOptions) => Schedules.create(rt, scheduleOptions),
@@ -709,9 +886,15 @@ const make = Effect.fnUntraced(function* (
     threads: {
       list: (listOptions) => Queries.listThreads(rt, listOptions),
       read: (id) => Queries.readThread(rt, id),
+      timeline: (id, timelineOptions) => Queries.timeline(rt, id, timelineOptions),
+      fork: (id, forkOptions) => Threads.fork(rt, id, forkOptions),
+      compact: (id, compactOptions) => Threads.compact(rt, id, compactOptions),
+      rollback: (id, rollbackOptions) => Threads.rollback(rt, id, rollbackOptions),
+      diff: (id, diffOptions) => Threads.diffThread(rt, id, diffOptions),
+      rename: (id, title, renameOptions) => Commands.rename(rt, id, title, renameOptions),
       archive: (id, archiveOptions) => Commands.setArchived(rt, id, true, archiveOptions),
       unarchive: (id, archiveOptions) => Commands.setArchived(rt, id, false, archiveOptions),
-      remove: (id, removeOptions) => Commands.removeThread(rt, id, removeOptions),
+      remove: (id, removeOptions) => Threads.remove(rt, id, removeOptions),
     },
     steers: {
       read: (id) => store.steers.get(id),
@@ -719,16 +902,25 @@ const make = Effect.fnUntraced(function* (
     },
     requests: {
       list: (filter = {}) => store.requests.list({ ...filter, status: "open" }),
-      answer: (request, decision, answerOptions) =>
-        Commands.answer(rt, request, decision, answerOptions),
+      answer: (request, answer, answerOptions) =>
+        Commands.answer(rt, request, answer, answerOptions),
+    },
+    attachments: {
+      put: attachments.put,
+      get: attachments.get,
+      meta: attachments.meta,
+      list: attachments.list,
+      remove: attachments.remove,
     },
     events: (filter) => Queries.events(rt, filter),
+    eventsHead: store.head,
     readEvents: (filter = {}) =>
       store.page({ ...filter, limit: Math.min(Math.max(filter.limit ?? 100, 1), 1000) }),
     export: (target) => Queries.exportEvents(rt, target),
     workspaces: {
       list: (filter = {}) => store.workspaces.list(filter),
       remove: (id, removeOptions) => Commands.removeWorkspace(rt, id, removeOptions),
+      diff: (id, diffOptions) => Threads.diffWorkspace(rt, id, diffOptions),
     },
     planUsage: (name) =>
       harnesses.use(name).pipe(
@@ -846,14 +1038,29 @@ export const layer = (
       if (options.project !== undefined && !PROJECT.test(options.project)) {
         return yield* new InvalidOptions({ reason: "bad_project", name: options.project });
       }
-      const limit = options.maxConcurrentRuns;
-      if (limit !== undefined && !(Number.isInteger(limit) && limit >= 1)) {
-        return yield* new InvalidOptions({ reason: "bad_limit", name: "maxConcurrentRuns" });
+      for (const name of ["maxConcurrentRuns", "maxLiveSessions"] as const) {
+        const limit = options[name];
+        if (limit !== undefined && !(Number.isInteger(limit) && limit >= 1)) {
+          return yield* new InvalidOptions({ reason: "bad_limit", name });
+        }
       }
+      const servers = Agents.mcpServersProblem(options.mcpServers ?? []);
+      if (servers !== undefined) {
+        return yield* new InvalidOptions({ reason: "bad_mcp_servers", problem: servers });
+      }
+      const attachments =
+        typeof options.attachments === "string"
+          ? Attachments.directory(path.resolve(root, options.attachments))
+          : (options.attachments ??
+            (storage === undefined ? undefined : Storage.attachmentsOf(storage)) ??
+            Attachments.memory());
       const backend =
         (storage === undefined ? undefined : Storage.backendOf(storage)) ?? Store.layerMemory();
       const toolkits = yield* toolkitsOf(options.toolkits ?? [], agents);
-      return Layer.effect(Nest, make(options, root, agents, definitions, toolkits)).pipe(
+      return Layer.effect(
+        Nest,
+        make(options, root, agents, definitions, toolkits, attachments),
+      ).pipe(
         Layer.provide([
           ToolHost.layer,
           Failover.layer(

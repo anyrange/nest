@@ -147,6 +147,100 @@ describe("Nest's HTTP routes", () => {
     }
   });
 
+  it("refuses a steer to a run dispatched with more than its agent's own, running or ended", async () => {
+    let release: (() => void) | undefined;
+    const held = scripted(async (turn) => {
+      if (turn.prompt.endsWith("hold")) {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+          turn.signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+      return "ok";
+    });
+    const nest = await createNest({
+      harnesses: { s: held.harness, ...off },
+      models: ["s"],
+      http: { token: "s3cret" },
+    });
+    const steer = (run: string) =>
+      nest.fetch(
+        new Request(`http://127.0.0.1:3000/runs/${run}/steer`, {
+          method: "POST",
+          headers: { authorization: "Bearer s3cret", "content-type": "application/json" },
+          body: JSON.stringify({ message: "and more" }),
+        }),
+      );
+    try {
+      // Dispatched in process, where no rule of HTTP's holds: at full access, without asking.
+      const run = await nest.dispatch("default", {
+        message: "hold",
+        access: "full",
+        permissions: "auto",
+      });
+      await until(
+        () => run.status(),
+        (info) => info.state === "running",
+      );
+      const running = await steer(run.id);
+      assert.strictEqual(running.status, 400);
+      assert.match(await running.text(), /raiseAccess/);
+      release?.();
+      await run.wait();
+      const ended = await steer(run.id);
+      assert.strictEqual(ended.status, 400);
+      // Neither reached the session, nor queued a run with its settings.
+      assert.deepStrictEqual(held.steers, []);
+      assert.lengthOf(await nest.runs.list({}), 1);
+      assert.deepStrictEqual(await nest.steers.list({ run: run.id }), []);
+      // A run at its agent's own access is steered as before.
+      const plain = await nest.dispatch("default", { message: "plain" });
+      await plain.wait();
+      const queued = await steer(plain.id);
+      assert.strictEqual(queued.status, 200);
+      await settle(nest);
+    } finally {
+      release?.();
+      await nest.close();
+    }
+  });
+
+  it("answers with no path of the server's: an attachment, a workspace", async () => {
+    const nest = await createNest({
+      harnesses: { s: harness.harness, ...off },
+      models: ["s"],
+      http: { token: "s3cret" },
+    });
+    const send = (path: string, body?: unknown) =>
+      nest.fetch(
+        new Request(`http://127.0.0.1:3000${path}`, {
+          method: body === undefined ? "GET" : "POST",
+          headers: { authorization: "Bearer s3cret", "content-type": "application/json" },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      );
+    const cwd = process.cwd();
+    try {
+      const answers = [
+        await send("/attachments/nope"),
+        await send("/attachments/att_nope"),
+        await send("/attachments", { data: "not base64!", mediaType: "text/plain" }),
+        await send("/attachments", { bytes: "x", mediaType: "not a type" }),
+        await send("/workspaces/wsp_nope/diff"),
+        await send("/agents/default/dispatch", { message: "x", workspace: { worktree: "wsp_x" } }),
+      ];
+      for (const answer of answers) {
+        const text = await answer.text();
+        assert.isAtLeast(answer.status, 400, text);
+        assert.isBelow(answer.status, 500, text);
+        assert.notInclude(text, cwd);
+        assert.notMatch(text, /\/(Users|home|tmp|private|var)\//);
+      }
+    } finally {
+      await nest.close();
+    }
+  });
+
   it("refuses an empty bearer token, malformed IPv6 Host suffixes, and non-JSON binary bodies", async () => {
     const nest = await createNest({
       harnesses: { s: harness.harness, ...off },

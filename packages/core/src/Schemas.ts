@@ -10,6 +10,42 @@ import * as Schema from "effect/Schema";
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "effect/StandardSchema";
 
 export type { StandardSchemaV1 } from "effect/StandardSchema";
+// The schemas a host and a harness share, for whoever writes a tool, a client or a harness.
+export {
+  Attachment,
+  CompactionResult,
+  ContentBlock,
+  McpServerConfig,
+  PlanStep,
+  QuestionAnswer,
+  QuestionItem,
+  QuestionOption,
+  QuestionRequest,
+  RequestAnswer,
+  SlashCommand,
+  ToolDiff,
+  ToolLocation,
+} from "./Harness.ts";
+export { AttachmentMeta } from "./Attachments.ts";
+export { Entry as CatalogEntry } from "./Catalog.ts";
+export { AttemptFailed, AttemptSkipped, ContextHandoff, TurnSteered, WaitArmed } from "./Events.ts";
+export { CheckpointEntry, CheckpointSnapshot, DiffFile, DiffResult } from "./Snapshots.ts";
+export {
+  ThreadTimeline,
+  TimelineCheckpoint,
+  TimelineCompaction,
+  TimelineHandoff,
+  TimelineItem,
+  TimelineMessage,
+  TimelinePlan,
+  TimelineProblem,
+  TimelineReasoning,
+  TimelineRequest,
+  TimelineRun,
+  TimelineSteer,
+  TimelineSubagent,
+  TimelineToolCall,
+} from "./Timeline.ts";
 
 /**
  * A schema whose decoding and encoding need no services, which is what Nest can decode a model's

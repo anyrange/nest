@@ -26,7 +26,7 @@ import * as Attempt from "./Attempt.ts";
 import * as Commands from "./Commands.ts";
 import * as Delegation from "./Delegation.ts";
 import { withCauses } from "./errorText.ts";
-import { storeError, WorkerUnavailable } from "./Errors.ts";
+import { storeCompactError, storeError, WorkerUnavailable } from "./Errors.ts";
 import type { RunError } from "./Errors.ts";
 import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
@@ -53,7 +53,13 @@ const ResumePayload = Schema.Struct({
   wait: Schema.optional(Schema.String),
   reason: Schema.optional(Schema.String),
 });
+const CompactPayload = Schema.Struct({
+  thread: Schema.String,
+  request: Schema.String,
+  instructions: Schema.optional(Schema.String),
+});
 const decodeCancel = Schema.decodeUnknownOption(CancelPayload);
+const decodeCompact = Schema.decodeUnknownOption(CompactPayload);
 const decodeResume = Schema.decodeUnknownOption(ResumePayload);
 const decodeTimeout = Schema.decodeUnknownOption(Executions.TimeoutPayload);
 
@@ -61,6 +67,7 @@ const decodeTimeout = Schema.decodeUnknownOption(Executions.TimeoutPayload);
 const WATCH: ReadonlyArray<string> = [
   "run.started",
   "run.cancel_requested",
+  "run.interrupt_requested",
   "steer.requested",
   "request.resolved",
   ...Events.SETTLE_TYPES,
@@ -92,6 +99,8 @@ const cancelFields = (cancel: Cancel) => ({
 /** The outbox rows the worker does. */
 const KINDS: ReadonlyArray<string> = [
   "run.cancel",
+  "run.interrupt",
+  Commands.COMPACT,
   "run.resume",
   "run.wake",
   "child.notify",
@@ -173,6 +182,16 @@ const runOf = (item: Store.OutboxItem) =>
     ? Option.getOrUndefined(Option.map(decodeResume(item.payload), ({ run }) => run))
     : undefined;
 
+/** Whether a compaction request has its answer on its thread's stream already. */
+const answered = (reads: Pick<Store.Reads, "stream">, thread: string, request: string) =>
+  Effect.map(reads.stream(Events.threadStream(thread)), (events) =>
+    events.some(
+      ({ event }) =>
+        (event.type === "compaction.completed" || event.type === "compaction.failed") &&
+        event["request"] === request,
+    ),
+  );
+
 /** Starts the worker, or the client that may become it, in the caller's scope. */
 export const make = Effect.fnUntraced(function* (
   rt: Omit<Runtime, "local">,
@@ -191,6 +210,12 @@ export const make = Effect.fnUntraced(function* (
   /** Until when this process's worker lease holds, by its own clock. */
   let expiresAt = 0;
   const running = new Map<string, Running>();
+  /**
+   * The compactions this worker does for other processes, by request: their rows stay leased to
+   * it until each has written what came of it, and a worker that stops being one stops them.
+   */
+  const compacting = new Map<string, Fiber.Fiber<unknown, unknown>>();
+
   /**
    * The schedules whose firing failed, and the executions whose run did not start: when each is
    * tried again, and how many times it failed.
@@ -255,12 +280,16 @@ export const make = Effect.fnUntraced(function* (
     scope: runs,
   });
 
-  /** Stops every run of this process; each ends without writing what it came to. */
+  /**
+   * Stops every run of this process, and the compactions it does for others; each ends without
+   * writing what it came to.
+   */
   const stopAll = Effect.suspend(() =>
-    Effect.forEach([...running.values()], (entry) => Fiber.interrupt(entry.fiber), {
-      discard: true,
-      concurrency: "unbounded",
-    }),
+    Effect.forEach(
+      [...[...running.values()].map((entry) => entry.fiber), ...compacting.values()],
+      (fiber) => Fiber.interrupt(fiber),
+      { discard: true, concurrency: "unbounded" },
+    ),
   );
 
   /** Stops working: the runs stop, and whoever takes the lease recovers them. */
@@ -550,6 +579,10 @@ export const make = Effect.fnUntraced(function* (
           if (Option.isNone(current) || current.value.state !== (resume ? "paused" : "queued")) {
             return Option.none<Store.Run>();
           }
+          // Not while a rollback puts its thread's or its workspace's files back.
+          if (yield* Commands.heldBack(rt, tx, current.value)) {
+            return "held" as const;
+          }
           if (!(yield* tx.runs.acquireLease({ run: run.id, owner, ttl }))) {
             return Option.none<Store.Run>();
           }
@@ -563,9 +596,13 @@ export const make = Effect.fnUntraced(function* (
           return yield* tx.runs.get(run.id);
         }),
       ).pipe(Store.keyNotTaken);
+      if (taken === "held") {
+        return "held" as const;
+      }
       if (Option.isSome(taken)) {
         yield* launch(taken.value, false);
       }
+      return "done" as const;
     });
 
   /**
@@ -587,6 +624,9 @@ export const make = Effect.fnUntraced(function* (
           const { cutOff, armed } = interruptedTurn(yield* tx.stream(Events.runStream(run.id)));
           const reported = !rt.agents.has(run.agent) || (policy === "report" && cutOff);
           if (!reported && !hasPlace()) {
+            return Option.none<{ run: Store.Run; cutOff: boolean }>();
+          }
+          if (!reported && (yield* Commands.heldBack(rt, tx, current.value))) {
             return Option.none<{ run: Store.Run; cutOff: boolean }>();
           }
           if (!(yield* tx.runs.acquireLease({ run: run.id, owner, ttl }))) {
@@ -649,6 +689,9 @@ export const make = Effect.fnUntraced(function* (
           ) {
             return Option.none<Store.Run>();
           }
+          if (yield* Commands.heldBack(rt, tx, current)) {
+            return "held" as const;
+          }
           if (!(yield* tx.runs.acquireLease({ run: id, owner, ttl }))) {
             return Option.none<Store.Run>();
           }
@@ -667,6 +710,9 @@ export const make = Effect.fnUntraced(function* (
           return yield* tx.runs.get(id);
         }),
       ).pipe(Store.keyNotTaken);
+      if (taken === "held") {
+        return "retry" as const;
+      }
       if (Option.isSome(taken)) {
         yield* launch(taken.value, false);
       }
@@ -710,13 +756,60 @@ export const make = Effect.fnUntraced(function* (
     ).pipe(Store.keyNotTaken);
 
   /**
-   * Does an outbox row: a cancel; a resume (of a paused run, or of one whose children have
+   * Compacts a thread's context for another process, which reads what came of it on its stream:
+   * written with the row's end, as this worker, while it still holds the row. A compaction
+   * stopped part way writes nothing, and the next worker does it again.
+   */
+  const compactFor = (
+    item: Store.OutboxItem,
+    { thread, request, instructions }: typeof CompactPayload.Type,
+  ) => {
+    const answer = (event: Events.Fields) =>
+      logged(
+        Store.retryTransient(
+          Store.keyNotTaken(
+            asWorker((tx) =>
+              Effect.gen(function* () {
+                const row = yield* tx.outbox.get(item.id);
+                // Another worker holds the row now: what it comes to is its own to write.
+                if (Option.isSome(row) && row.value.lease?.owner !== owner) {
+                  return;
+                }
+                if (!(yield* answered(tx, thread, request))) {
+                  yield* tx.append(Events.threadStream(thread), [event]);
+                }
+                if (Option.isSome(row)) {
+                  yield* tx.outbox.remove(item.id);
+                }
+              }),
+            ),
+          ),
+        ),
+      );
+    return executor.compact(thread, instructions, request).pipe(
+      Effect.matchEffect({
+        onFailure: (error) =>
+          answer(
+            Events.encode({ type: "compaction.failed", request, error: storeCompactError(error) }),
+          ),
+        onSuccess: (result) =>
+          answer(Events.encode({ type: "compaction.completed", ...result, request })),
+      }),
+      Effect.ensuring(Effect.sync(() => compacting.delete(request))),
+    );
+  };
+
+  /**
+   * Does an outbox row: a cancel; an interrupt; a compaction another process asked for; a resume
+   * (of a paused run, or of one whose children have
    * ended); a wait's timeout; a child's outcome for its parent's thread; a scheduled run past its
    * schedule's timeout; a schedule's outcome for the thread it tells. `retry` gives it back
    * for later, without counting it as failed, and `no_place` for when a run ends; a failure is
    * tried again, later and later.
    */
-  const handle = (item: Store.OutboxItem): Effect.Effect<"done" | "retry" | "no_place", unknown> =>
+  const handle = (
+    item: Store.OutboxItem,
+  ): Effect.Effect<"done" | "retry" | "no_place" | "held", unknown> =>
     Effect.gen(function* () {
       if (item.kind === "run.cancel") {
         const payload = decodeCancel(item.payload);
@@ -733,6 +826,31 @@ export const make = Effect.fnUntraced(function* (
         }
         return yield* cancelUnheld(payload.value.run, cancel);
       }
+      if (item.kind === "run.interrupt") {
+        const payload = decodeCancel(item.payload);
+        // One that runs here no more has no turn left to end. Its request is on its run already.
+        if (Option.isSome(payload)) {
+          const { run, by, reason } = payload.value;
+          yield* executor.interrupt(run, { by, reason }, true);
+        }
+        return "done";
+      }
+      if (item.kind === Commands.COMPACT) {
+        const payload = Option.getOrUndefined(decodeCompact(item.payload));
+        if (payload === undefined) {
+          return "done";
+        }
+        // Claimed again while it runs (its lease ran out): it is still this worker's.
+        if (compacting.has(payload.request)) {
+          return "held";
+        }
+        if (yield* answered(store, payload.thread, payload.request)) {
+          return "done";
+        }
+        // Apart from the loop: it takes the harness a turn of the model. The row stays leased.
+        compacting.set(payload.request, yield* Effect.forkIn(compactFor(item, payload), runs));
+        return "held";
+      }
       if (item.kind === "run.resume" || item.kind === "run.wake") {
         const payload = decodeResume(item.payload);
         if (Option.isNone(payload)) {
@@ -747,7 +865,9 @@ export const make = Effect.fnUntraced(function* (
           return "no_place";
         }
         if (Option.isSome(run) && run.value.state === "paused") {
-          yield* start(run.value, true);
+          if ((yield* start(run.value, true)) === "held") {
+            return "retry";
+          }
         } else if (Option.isSome(run) && run.value.state === "waiting_children") {
           return yield* resumeWaiting(
             run.value.id,
@@ -849,6 +969,10 @@ export const make = Effect.fnUntraced(function* (
       }
       if (Exit.isSuccess(exit)) {
         const came = exit.value;
+        // Its work goes on apart, and writes its end itself.
+        if (came === "held") {
+          return;
+        }
         return yield* came === "done"
           ? write((tx) => tx.outbox.complete({ id: item.id, owner }))
           : write((tx) =>
@@ -1192,12 +1316,17 @@ export const make = Effect.fnUntraced(function* (
     if (!worker && role === "auto") {
       yield* acquire;
     }
+    // Also once it is no longer the worker: its sessions outlive that.
+    yield* executor.closeIdle;
     if (!worker) {
       return interval;
     }
     yield* tick;
-    const due = yield* nextDue;
-    return due === undefined ? interval : Math.min(interval, Math.max(MIN_SLEEP, due - Date.now()));
+    const due = Math.min(
+      (yield* nextDue) ?? Number.POSITIVE_INFINITY,
+      executor.nextIdle() ?? Number.POSITIVE_INFINITY,
+    );
+    return Math.min(interval, Math.max(MIN_SLEEP, due - Date.now()));
   });
 
   // The loop: a pass, then a sleep until something is due or the feed wakes it. A pass the store
@@ -1236,6 +1365,9 @@ export const make = Effect.fnUntraced(function* (
     owner,
     wake: signal,
     stop,
+    interrupt: executor.interrupt,
+    forkSession: executor.forkSession,
+    compact: executor.compact,
     closeThreads: executor.closeThreads,
     closeRetired: executor.closeRetired,
     isWorker: () => worker,
