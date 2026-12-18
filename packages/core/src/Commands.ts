@@ -1,7 +1,8 @@
 // What any process may write: a dispatch (a queued run, in the thread it names or a new one), a
 // cancel, an answer to a request, a change to a thread or a workspace. Each is one transaction
 // of the store; the worker, wherever it runs, takes it from there.
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
+import * as NodePath from "node:path";
 
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -972,6 +973,26 @@ export const realDirectory = (dir: string): string => {
 };
 
 /**
+ * The canonical Git working-tree root containing `dir`, or `realDirectory(dir)` when `dir` is not
+ * inside a Git working tree. Used for rollback reservations because a restore rewrites the whole
+ * working tree, not just one subdirectory of it.
+ */
+export const workingTreeRoot = (dir: string): string => {
+  const real = realDirectory(dir);
+  let current = real;
+  for (;;) {
+    if (existsSync(NodePath.join(current, ".git"))) {
+      return current;
+    }
+    const parent = NodePath.dirname(current);
+    if (parent === current) {
+      return real;
+    }
+    current = parent;
+  }
+};
+
+/**
  * Whether a run must wait for a rollback: one of its thread's, or of the directory it works in.
  * Read in the transaction that would start it.
  */
@@ -999,7 +1020,7 @@ export const heldBack = Effect.fnUntraced(function* (
     thread,
     run,
   ).pipe(Effect.orElseSucceed(() => undefined));
-  return place !== undefined && paths.has(realDirectory(place.path));
+  return place !== undefined && paths.has(workingTreeRoot(place.path));
 });
 
 /** How long a cancel waits to see the run end. */

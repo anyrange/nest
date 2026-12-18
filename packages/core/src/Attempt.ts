@@ -1095,6 +1095,7 @@ export const make = Effect.fnUntraced(function* (
     const existing = live.get(run.thread);
     if (
       existing !== undefined &&
+      existing.session.isClosed?.() !== true &&
       existing.session.id === resume &&
       existing.kits === kits.key &&
       existing.model === model.ref &&
@@ -1428,11 +1429,13 @@ export const make = Effect.fnUntraced(function* (
     const ownEvents = yield* store.stream(Events.runStream(run.id));
     // A caller that may not raise access keeps the agent in its workspace: a symbolic link out of
     // it is followed before it is allowed.
-    const restricted = ownEvents.some(
-      ({ event }) =>
-        event.type === "run.started" &&
-        Option.exists(decodeStarted(event), (started) => started.restrictCwd === true),
-    );
+    const restricted =
+      run.restrictCwd === true ||
+      ownEvents.some(
+        ({ event }) =>
+          event.type === "run.started" &&
+          Option.exists(decodeStarted(event), (started) => started.restrictCwd === true),
+      );
     if (restricted && !isInside(realOf(cwd), realOf(workspace.path))) {
       return yield* new InvalidDispatch({
         reason: "invalid_workspace",
@@ -2050,15 +2053,17 @@ export const make = Effect.fnUntraced(function* (
             : Effect.void,
         ),
       Effect.ensuring(
-        Effect.flatMap(Clock.currentTimeMillis, (now) =>
-          Effect.sync(() => {
-            const current = live.get(run.thread);
-            if (current !== undefined) {
-              current.turn = undefined;
-              current.lastUsedAt = now;
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
+          const current = live.get(run.thread);
+          if (current !== undefined) {
+            current.turn = undefined;
+            current.lastUsedAt = now;
+            if (current.session.isClosed?.() === true) {
+              yield* closeLive(run.thread);
             }
-          }),
-        ),
+          }
+        }),
       ),
     );
 

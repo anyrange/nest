@@ -108,6 +108,24 @@ const fullTree = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run) {
 const isCaused = (run: Store.Run) =>
   run.ceiling !== undefined || run.origin.kind !== "caller" || run.rootRun !== run.id;
 
+const RollbackHoldPayload = Schema.Struct({
+  thread: Schema.String,
+  path: Schema.optional(Schema.String),
+  expiresAt: Schema.Number,
+});
+const decodeRollbackHold = Schema.decodeUnknownOption(RollbackHoldPayload);
+
+/** Whether `thread` is currently held by an in-progress rollback. */
+const isRollingBack = (tx: Store.Tx, thread: string) =>
+  Effect.map(tx.outbox.list({ kind: "thread.rollback" }), (rows) =>
+    rows.some((row) =>
+      Option.exists(
+        decodeRollbackHold(row.payload),
+        (hold) => hold.thread === thread && hold.expiresAt > tx.now,
+      ),
+    ),
+  );
+
 /**
  * Writes a run that says `steer` as its thread's next message, held to all that `run` was: its
  * models with their settings, mode, access, approvals, toolkits, instructions, context, MCP
@@ -141,6 +159,7 @@ const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, stee
       models: run.models,
       permissions: run.permissions,
       ...(run.cwd === undefined ? {} : { cwd: run.cwd }),
+      ...(run.restrictCwd === true ? { restrictCwd: true } : {}),
       ...(run.workspace === undefined ? {} : { workspace: run.workspace }),
       ...(ref === undefined ? {} : { ref }),
       ...(run.turnTimeout === undefined ? {} : { turnTimeout: run.turnTimeout }),
@@ -168,6 +187,13 @@ const queue = Effect.fnUntraced(function* (
   steer: Store.Steer,
   reason: string,
 ) {
+  if (yield* isRollingBack(tx, run.thread)) {
+    return yield* settled(tx, steer, {
+      outcome: "failed",
+      reason: "thread_busy",
+      detail: "The thread is rolling back.",
+    });
+  }
   const full = yield* fullTree(tx, run);
   if (full !== undefined) {
     return yield* settled(tx, steer, { outcome: "failed", reason: "max_runs", detail: full });
@@ -266,6 +292,9 @@ const request = (store: Reads, runId: string, agent: string, ask: Ask) =>
       const thread = Option.getOrUndefined(yield* tx.threads.get(run.thread));
       if (thread?.deletedAt !== undefined) {
         return yield* new ThreadError({ thread: run.thread, reason: "deleted" });
+      }
+      if (yield* isRollingBack(tx, run.thread)) {
+        return yield* new ThreadError({ thread: run.thread, reason: "busy" });
       }
       const id = Events.makeId("str");
       yield* tx.append(Events.threadStream(run.thread), [

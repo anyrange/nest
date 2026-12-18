@@ -1317,6 +1317,8 @@ export interface Session {
   readonly setMode?: (mode: string) => Effect.Effect<void, HarnessError>;
   /** Stops the turn in progress, if there is one. */
   readonly cancel: Effect.Effect<void>;
+  /** Whether this session has already closed or been abandoned and must not be reused. */
+  readonly isClosed?: () => boolean;
   /** Ends the session; closing the scope `open` ran in does the same. */
   readonly close: Effect.Effect<void>;
 }

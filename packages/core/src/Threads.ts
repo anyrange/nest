@@ -270,13 +270,13 @@ const planOf = (
 /** How long a rollback holds its thread and workspace at most, should its process stop. */
 const HOLD_MILLIS = 30 * 60_000;
 
-/** The thread's open runs, and those of other threads that work in the directory `dir`. */
+/** The thread's open runs, and those of other threads that work in the working tree of `dir`. */
 const openIn = Effect.fnUntraced(function* (rt: Runtime, id: string, dir: string | undefined) {
   const open = yield* rt.store.runs.list({ states: Commands.OPEN_STATES });
-  const real = dir === undefined ? undefined : Commands.realDirectory(dir);
+  const root = dir === undefined ? undefined : Commands.workingTreeRoot(dir);
   const others: Array<Store.Run> = [];
   for (const run of open) {
-    if (run.thread === id || real === undefined) {
+    if (run.thread === id || root === undefined) {
       continue;
     }
     const thread = Option.getOrUndefined(yield* rt.store.threads.get(run.thread));
@@ -284,7 +284,7 @@ const openIn = Effect.fnUntraced(function* (rt: Runtime, id: string, dir: string
       continue;
     }
     const there = yield* directoryOf(rt, thread, run).pipe(Effect.orElseSucceed(() => undefined));
-    if (there !== undefined && Commands.realDirectory(there) === real) {
+    if (there !== undefined && Commands.workingTreeRoot(there) === root) {
       others.push(run);
     }
   }
@@ -343,24 +343,29 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
   if (first.checkpoint !== undefined && held === undefined) {
     return yield* missing(before.workspace?.path ?? rt.config.root);
   }
-  const holdPath = held === undefined ? undefined : Commands.realDirectory(held);
+  const holdPath = held === undefined ? undefined : Commands.workingTreeRoot(held);
   if ((yield* openIn(rt, id, held)).others.length > 0) {
     return yield* busy;
   }
 
-  // Nothing of the thread runs while its files go back, nor anything else in its directory.
+  // Nothing of the thread runs while its files go back, nor anything else in its working tree.
   const cancel: Cancel = { by, reason: "rolled_back", supersededBy: undefined };
   const asked = yield* Store.keyNotTaken(
     rt.store.transaction((tx) =>
       Effect.gen(function* () {
         yield* Commands.threadIn(tx, id);
         const key = Commands.rollbackKey(id);
+        const activeHolds = yield* Commands.rollbackHolds(tx, tx.now);
+        if (
+          activeHolds.some(
+            (hold) => hold.thread === id || (holdPath !== undefined && hold.path === holdPath),
+          )
+        ) {
+          return yield* busy;
+        }
         const holding = yield* tx.outbox.byKey(key);
         if (Option.isSome(holding)) {
-          // One whose process stopped before it let go holds no longer than its time.
-          if ((yield* Commands.rollbackHolds(tx, tx.now)).some((hold) => hold.thread === id)) {
-            return yield* busy;
-          }
+          // Expired hold from a process that stopped before letting go.
           yield* tx.outbox.remove(holding.value.id);
         }
         const open = yield* tx.runs.list({ thread: id, states: Commands.OPEN_STATES });
@@ -434,8 +439,8 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
       if (dir === undefined) {
         return yield* missing(rt.config.root);
       }
-      // A directory the hold does not cover is written to only with nothing else at work in it.
-      if (holdPath !== undefined && Commands.realDirectory(dir) !== holdPath) {
+      // A working tree the hold does not cover is written to only with nothing else at work in it.
+      if (holdPath !== undefined && Commands.workingTreeRoot(dir) !== holdPath) {
         return yield* busy;
       }
       if (holdPath === undefined) {

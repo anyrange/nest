@@ -960,6 +960,22 @@ const checkSteer = (options: Options, nest: Nest["Service"], run: Store.Run) => 
       accessRaised(run.agent, `${run.agent}, the agent of ${run.id}, is not known here.`),
     );
   }
+  if (run.tools !== undefined && run.tools.length > 0) {
+    return Effect.fail(
+      accessRaised(
+        run.agent,
+        `Run ${run.id} was dispatched with private tools, which HTTP cannot reach without raiseAccess.`,
+      ),
+    );
+  }
+  if (run.cwd !== undefined && run.restrictCwd !== true) {
+    return Effect.fail(
+      accessRaised(
+        run.agent,
+        `Run ${run.id} was dispatched with an unrestricted cwd, which HTTP cannot reach without raiseAccess.`,
+      ),
+    );
+  }
   const raised = raisedOver(run.agent, named, {
     access: run.access,
     permissions: run.permissions,

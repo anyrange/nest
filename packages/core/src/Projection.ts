@@ -429,6 +429,7 @@ const started = (
     ...(event.idempotencyKey === undefined ? {} : { idempotencyKey: event.idempotencyKey }),
     ...(event.supersede === undefined ? {} : { supersede: event.supersede }),
     ...(event.cwd === undefined ? {} : { cwd: event.cwd }),
+    ...(event.restrictCwd === true ? { restrictCwd: true } : {}),
     ...(event.workspace === undefined ? {} : { workspace: event.workspace }),
     ...(event.ref === undefined ? {} : { ref: event.ref }),
     ...(event.turnTimeout === undefined ? {} : { turnTimeout: event.turnTimeout }),

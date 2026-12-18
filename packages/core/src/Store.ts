@@ -208,6 +208,8 @@ export const Run = Schema.Struct({
   idempotencyKey: Schema.optional(Schema.String),
   supersede: Schema.optional(Schema.String),
   cwd: Schema.optional(Schema.String),
+  /** Whether `cwd` is held inside its workspace, symlinks resolved. */
+  restrictCwd: Schema.optional(Schema.Boolean),
   workspace: Schema.optional(Events.WorkspaceChoice),
   ref: Schema.optional(Schema.String),
   turnTimeout: Schema.optional(Schema.Number),

@@ -1706,7 +1706,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     }).pipe(
       Scope.provide(scope),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.tapError(() => Scope.close(scope, Exit.void)),
+      Effect.onError(() => Scope.close(scope, Exit.void)),
     );
   });
 
@@ -2936,6 +2936,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       interrupt,
       setMode: changeMode,
       cancel,
+      isClosed: () => closed || broken !== undefined,
       close,
     } satisfies Session;
   });
