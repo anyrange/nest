@@ -340,6 +340,22 @@ describe("a session's settings", () => {
     }).pipe(withNest(harness, { context: "Nest-wide." }, [informed]));
   });
 
+  it.live("an agent's context may come of its thread's data", () => {
+    const harness = telling();
+    const placed = Agent.make({
+      name: "placed",
+      data: Schema.Struct({ project: Schema.String }),
+      context: (data) => `Project: ${data.project}.`,
+    });
+    return Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const first = yield* answered(nest, "placed", { message: "one", data: { project: "web" } });
+      assert.match(JSON.parse(first.text).prompt as string, /<context>[\s\S]*Project: web\./);
+      const other = yield* answered(nest, "placed", { message: "two", data: { project: "api" } });
+      assert.match(JSON.parse(other.text).prompt as string, /Project: api\./);
+    }).pipe(withNest(harness, {}, [placed]));
+  });
+
   it.live("the host's MCP servers: Nest's, the agent's and the dispatch's, by name", () => {
     const harness = telling({ externalMcp: true });
     const docs: McpServerConfig = { name: "docs", transport: "http", url: "https://docs.example" };

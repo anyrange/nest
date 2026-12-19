@@ -1,4 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,7 +24,15 @@ import * as Stream from "effect/Stream";
 import { build, HarnessError } from "@nest/core/Harness";
 import type { QuestionRequest, SessionEvent, SteerAnswer } from "@nest/core/Harness";
 import { accessPolicy } from "@nest/core/Policy";
-import { acp, claude, codex, harnessErrorOf, matchModel } from "@nest/provider-acp/Acp";
+import {
+  acp,
+  claude,
+  codex,
+  harnessErrorOf,
+  installedBin,
+  matchModel,
+  npxDirectory,
+} from "@nest/provider-acp/Acp";
 import * as Claude from "@nest/provider-acp/Claude";
 import * as JsonLines from "@nest/core/JsonLines";
 import { RpcError } from "@nest/provider-acp/JsonRpc";
@@ -115,6 +130,36 @@ describe("acp harness", () => {
             unknown?.type === "session.updated" ? (unknown.notice ?? "") : "",
             /no effort max for this model \(it has default, low, medium, high\)/,
           );
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("changes an open session's model and effort in place", () =>
+        Effect.gen(function* () {
+          const harness = yield* fake();
+          const session = yield* harness.open(sessionOptions({ model: "opus", effort: "high" }));
+          yield* turnOf(session, "hello");
+          yield* session.setModel!({ effort: "low" });
+          const low = yield* turnOf(session, "hello");
+          assert.strictEqual(json(low.reply.text)["effort"], "low");
+          assert.deepInclude(low.events, {
+            type: "session.updated",
+            model: "opus",
+            modelName: "Opus",
+            effort: "low",
+            effortName: "Low",
+          });
+          yield* session.setModel!({ model: "Sonnet" });
+          const sonnet = yield* turnOf(session, "hello");
+          assert.strictEqual(json(sonnet.reply.text)["model"], "sonnet");
+          assert.deepInclude(sonnet.events, {
+            type: "session.updated",
+            model: "sonnet",
+            modelName: "Sonnet",
+          });
+          // One it does not have fails, and the session stays as it was.
+          const unknown = yield* Effect.flip(session.setModel!({ model: "haiku" }));
+          assert.deepInclude(unknown, { reason: "unknown_model" });
+          assert.strictEqual(json((yield* reply(session, "hello")).text)["model"], "sonnet");
         }).pipe(Effect.scoped),
       );
 
@@ -928,6 +973,29 @@ describe("acp helpers", () => {
   });
 });
 
+describe("the adapters a preset runs", () => {
+  it("finds Claude Code's adapter from Nest's own package, wherever the host runs", () => {
+    // The root of this workspace has no copy: it is found from the provider's own file.
+    const path = installedBin("@agentclientprotocol/claude-agent-acp", "claude-agent-acp");
+    assert.isDefined(path);
+    assert.isTrue(existsSync(path));
+    assert.isUndefined(installedBin("@agentclientprotocol/not-a-package", "nothing"));
+  });
+
+  it.effect("runs npx in an empty project of its own, gone with the harness", () =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const directory = yield* npxDirectory.pipe(Scope.provide(scope));
+      assert.deepStrictEqual(readdirSync(directory), ["package.json"]);
+      assert.deepStrictEqual(JSON.parse(readFileSync(join(directory, "package.json"), "utf8")), {
+        private: true,
+      });
+      yield* Scope.close(scope, Exit.void);
+      assert.isFalse(existsSync(directory));
+    }),
+  );
+});
+
 describe("acp harness, beyond a turn", () => {
   it.layer(Layer.mergeAll(NodeServices.layer, ToolHost.layer), { excludeTestServices: true })(
     (it) => {
@@ -1481,7 +1549,17 @@ describe("acp harness, beyond a turn", () => {
           assert.deepInclude(work.said, {
             CLAUDE_CONFIG_DIR: join(root, "claude-work"),
             FAKE_ACCOUNT: "work",
+            // Its thinking is shown, summarized, unless the host says otherwise.
+            CLAUDE_CODE_THINKING_DISPLAY: "summarized",
           });
+          const quiet = yield* run(
+            claude({
+              command: process.execPath,
+              args: [FAKE_ACP],
+              env: { CLAUDE_CODE_THINKING_DISPLAY: "omitted" },
+            }),
+          );
+          assert.strictEqual(quiet.said["CLAUDE_CODE_THINKING_DISPLAY"], "omitted");
           const personal = yield* run(
             codex({
               command: process.execPath,
@@ -1494,6 +1572,7 @@ describe("acp harness, beyond a turn", () => {
           assert.strictEqual(personal.said["CODEX_HOME"], join(root, "codex", "personal"));
           assert.isUndefined(personal.said["CLAUDE_CONFIG_DIR"]);
           assert.isUndefined(personal.said["FAKE_ACCOUNT"]);
+          assert.isUndefined(personal.said["CLAUDE_CODE_THINKING_DISPLAY"]);
           // Codex starts in no home that is not there: Nest makes it.
           assert.isTrue(existsSync(join(root, "codex", "personal")));
         }).pipe(Effect.scoped),

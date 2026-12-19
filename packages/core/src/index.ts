@@ -212,8 +212,11 @@ export interface AgentOptions<
    * it, `replace` takes its place, where the harness can.
    */
   readonly instructionsMode?: Agent.InstructionsMode;
-  /** What the agent is told with each message, before a dispatch's own `context`: facts. */
-  readonly context?: string;
+  /**
+   * What the agent is told with each message, before a dispatch's own `context`: facts. Or a
+   * function of the thread's creation data that gives it.
+   */
+  readonly context?: string | ((data: Data<D>) => string | undefined);
   /** The mode its harness works in, as it names its modes (`plan`). Default: the harness's own. */
   readonly mode?: string;
   /** Shown where agents are listed. */

@@ -50,7 +50,7 @@ load modules of `packages/core` and `Builtins.ts`, and no harness package, `node
 - Integrations: `@anyrange/nest/github`, `@anyrange/nest/mcp`
 - Project convention and CLI: `@anyrange/nest/project`, `src/cli.ts`
 - Testing: `@anyrange/nest/testing`
-- Schemas for clients: `@anyrange/nest/schemas` (no Node)
+- Schemas for clients, and the timeline's fold: `@anyrange/nest/schemas` (no Node)
 
 ### Packages
 
@@ -123,7 +123,10 @@ The `Store` service is the record of everything: there is no other state on disk
   kept beside it: a setting, with no event.
 - Deltas (`message.delta`, `reasoning.delta`, `tool.output.delta`, `tool.updated`) are never stored. The worker's
   process publishes them on its live feed; `nest.events()` merges them into the stored feed, after
-  the stored event they followed.
+  the stored event they followed. It also keeps, in memory, those of each item the store has not
+  completed (joined, with the turn's last usage), until the item's own event is stored or the
+  turn ends: a timeline read in that process during a turn folds them in. Each delta has its
+  `offset` in its item's text, so the fold takes one it has already once.
 
 `memory()` keeps it in the process. `sqlite(file)` keeps it in a SQLite file on `node:sqlite`: WAL,
 `BEGIN IMMEDIATE` for every write (retried on the event loop while another process holds the
@@ -305,7 +308,15 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
   dispatch's choice is recorded as JSON, so a worktree's `auth` and directories are the agent's.
   A run without a `ref` records the ref it inherited.
 - **Errors read back lose their cause.** A failed run is stored with its error's tag, message
-  and fields, not its `cause`, which may hold a harness's stderr.
+  and fields, not its `cause`, which may hold a harness's stderr. The message is the one its class
+  builds from its fields, kept beside them for a client that knows none of them; decoding ignores
+  it.
+- **Nest ships Claude Code's adapter.** `@anyrange/nest` depends on
+  `@agentclientprotocol/claude-agent-acp` and runs it with Node: `claude` in the catalog is then
+  what a run starts. Fetching it with `npx` at run time failed inside a workspace whose
+  dependencies held a copy with no bin linked, and would have reported a harness available that
+  cannot start offline. Codex's adapter is a native binary per platform, and is left to `npx`,
+  which runs in an empty directory of Nest's own (a `package.json` and nothing else).
 - **What a session has heard is read from the events**, not kept as state of its own: the turns
   that ran in it, and everything before its last one, which it was there for or was handed
   (`Handoff.heldBy`). So every attempt works out what its session missed from the store alone, in
@@ -320,6 +331,13 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 - **A session belongs to its harness, not its model.** Another model of the harness goes on in it.
   The exception is the harness's default (`claude`), which cannot be asked of a session that ran a
   named model.
+- **A session open in this process changes model and effort in place.** A run on another model or
+  effort of the same harness asks the open session's `setModel` between turns, as t3code switches
+  a live Claude session, instead of closing it and resuming: measured on Claude Code, a few
+  milliseconds against two or three seconds. It reopens where it must: a harness without
+  `setModel` (Pi today), the harness's default model asked after a named one, an effort cleared
+  after one was set (the model's own is not known), a `setModel` that fails, and anything else the
+  session was opened with (access, tools, workspace).
 - **A wait is recorded before the tool answers.** `run.wait_armed` carries the targets, mode,
   failure policy and absolute deadline. At the turn's end one transaction either resumes at once
   or writes `run.waiting`, the wait and its timeout row, and gives the lease up. A worker recovering
@@ -416,7 +434,8 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 - **Loose model names can surprise.** Where the catalog lists models, a name that is not an id
   or label is matched by its words; two candidates refuse, but one partial match runs.
 - **Deltas are best effort.** Live events can be overtaken by the stored event after them, and
-  a reader that starts late misses deltas (the stored message is whole).
+  a reader that starts late misses deltas (the stored message is whole). Only the worker's process
+  has them: a timeline read in another process has a message once it is completed.
 - **A catalog question is not cut short by a change.** One that waits on a harness replaced
   meanwhile waits for its answer (or `timeout`), then asks the new one.
 - **A sign-in that needs a terminal is not offered**: Nest has no PTY. That is Pi's, and an ACP

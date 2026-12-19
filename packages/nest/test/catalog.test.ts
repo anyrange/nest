@@ -97,7 +97,9 @@ describe("the catalog", () => {
             ["silent", true, "unknown", "none"],
           ],
         );
-        const [first] = entries;
+        const [first, second] = entries;
+        // A scripted harness is called what it is given, else `Scripted`.
+        assert.deepStrictEqual([first?.label, second?.label], ["Demo", "Scripted"]);
         assert.deepStrictEqual(first?.models, found.models);
         assert.strictEqual(first?.defaultModel, "m");
         assert.strictEqual(first?.version, "1.0.0");
@@ -115,7 +117,10 @@ describe("the catalog", () => {
       }).pipe(
         Effect.provide(
           catalogLayer({
-            scripted: scriptedEffect(() => Effect.succeed("ok"), { discovery: found }).harness,
+            scripted: scriptedEffect(() => Effect.succeed("ok"), {
+              discovery: found,
+              label: "Demo",
+            }).harness,
             silent: scriptedEffect(() => Effect.succeed("ok")).harness,
           }),
         ),

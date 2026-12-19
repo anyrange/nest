@@ -14,6 +14,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -263,10 +264,11 @@ interface Usable extends Models.ModelRef {
 
 /** A harness session kept open for a thread between its runs. */
 interface LiveSession {
-  readonly model: string;
+  /** The model it runs on, as `harness/model`: another of its harness may be set in place. */
+  model: string;
   /** The harness it is open on: one since replaced is not the next run's. */
   readonly slot: Harnesses.Slot;
-  readonly effort: string | undefined;
+  effort: string | undefined;
   readonly access: Harness.Access;
   /** A session opened under `best` may lack the access: a `strict` run opens its own. */
   readonly enforce: Access.Enforce;
@@ -387,10 +389,99 @@ const detailsOf = (event: Events.Fields): ToolDetails => {
   };
 };
 
+/** A live event's item, for those that have one. */
+const itemOf = (event: Events.Fields): string | undefined =>
+  Predicate.isString(event["item"]) ? event["item"] : undefined;
+
+/** What completes a live event's item in the store: its own `*.completed`. */
+const COMPLETES: Readonly<Record<string, string>> = {
+  "message.started": "message.completed",
+  "message.delta": "message.completed",
+  "reasoning.started": "reasoning.completed",
+  "reasoning.delta": "reasoning.completed",
+  "tool.updated": "tool.completed",
+  "tool.output.delta": "tool.completed",
+};
+
+const DELTAS: ReadonlySet<string> = new Set([
+  "message.delta",
+  "reasoning.delta",
+  "tool.output.delta",
+]);
+
+/**
+ * A run's unfinished live events with one more: a delta that goes on from the one before it (of
+ * its item, after the same stored event) is joined to it, and a turn's usage replaces the one
+ * before.
+ */
+const withUnfinished = (
+  kept: ReadonlyArray<Events.Live>,
+  live: Events.Live,
+): Array<Events.Live> => {
+  const { event } = live;
+  if (event.type === "usage") {
+    return [...kept.filter((each) => each.event.type !== "usage"), live];
+  }
+  const last = kept.at(-1);
+  const text = event["text"];
+  const before = last?.event["text"];
+  if (
+    last !== undefined &&
+    DELTAS.has(event.type) &&
+    last.event.type === event.type &&
+    last.after === live.after &&
+    itemOf(last.event) === itemOf(event) &&
+    last.event["agent"] === event["agent"] &&
+    Predicate.isString(text) &&
+    Predicate.isString(before)
+  ) {
+    return [...kept.slice(0, -1), { ...last, event: { ...last.event, text: before + text } }];
+  }
+  return [...kept, live];
+};
+
+const TURN_ENDS: ReadonlySet<string> = new Set([
+  "turn.completed",
+  "turn.interrupted",
+  "attempt.failed",
+]);
+
+/**
+ * A run's unfinished live events without those the stored events finish: an item's, by its
+ * completion, and all of them by the turn's end.
+ */
+const finishedBy = (
+  kept: ReadonlyArray<Events.Live>,
+  stored: ReadonlyArray<Events.Fields>,
+): ReadonlyArray<Events.Live> => {
+  if (stored.some(({ type }) => TURN_ENDS.has(type))) {
+    return [];
+  }
+  const completed = new Set(
+    stored.flatMap((event) => {
+      const item = itemOf(event);
+      return item === undefined ? [] : [`${event.type}\0${String(event["agent"])}\0${item}`];
+    }),
+  );
+  if (completed.size === 0) {
+    return kept;
+  }
+  return kept.filter(({ event }) => {
+    const item = itemOf(event);
+    const completes = COMPLETES[event.type];
+    return (
+      item === undefined ||
+      completes === undefined ||
+      !completed.has(`${completes}\0${String(event["agent"])}\0${item}`)
+    );
+  });
+};
+
 /**
  * What a run's events go through: the store, one event a transaction, by its rules (deltas only
  * live, a tool's updates folded into its `tool.completed`, a turn's last usage, inputs, outputs
- * and contents bounded), and the live bus.
+ * and contents bounded), and the live bus. The live events of what the store has not completed
+ * are kept for a timeline read meanwhile (`Runtime.unfinished`).
  */
 const recorder = (rt: Omit<Runtime, "local">, run: Store.Run, fence: Fence) => {
   let usage: typeof Harness.Usage.Type | undefined;
@@ -406,14 +497,23 @@ const recorder = (rt: Omit<Runtime, "local">, run: Store.Run, fence: Fence) => {
       Effect.tap((stored) =>
         Effect.sync(() => {
           after = Math.max(after, ...stored.map(({ gseq }) => gseq));
+          const kept = rt.unfinished.get(run.id);
+          if (kept !== undefined) {
+            const left = finishedBy(kept, events);
+            if (left.length === 0) {
+              rt.unfinished.delete(run.id);
+            } else if (left !== kept) {
+              rt.unfinished.set(run.id, [...left]);
+            }
+          }
         }),
       ),
       Effect.asVoid,
       Effect.catch((error) => Effect.logWarning(`Nest: ${withCauses(error)}`)),
     );
   const publish = (event: Events.Fields) =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      PubSub.publish(rt.live, {
+    Effect.flatMap(Clock.currentTimeMillis, (now) => {
+      const live: Events.Live = {
         live: true as const,
         at: new Date(now).toISOString(),
         project: run.project,
@@ -421,8 +521,10 @@ const recorder = (rt: Omit<Runtime, "local">, run: Store.Run, fence: Fence) => {
         run: run.id,
         after,
         event,
-      }),
-    ).pipe(Effect.asVoid);
+      };
+      rt.unfinished.set(run.id, withUnfinished(rt.unfinished.get(run.id) ?? [], live));
+      return PubSub.publish(rt.live, live);
+    }).pipe(Effect.asVoid);
   const takeUsage = (): Array<Events.Fields> => {
     const taken = usage;
     usage = undefined;
@@ -1083,6 +1185,47 @@ export const make = Effect.fnUntraced(function* (
     );
   };
 
+  /**
+   * Puts an open session on another model or effort of its harness, in place, where its harness
+   * can; `false` when it cannot be, and the session is opened again. The harness's default model
+   * is not asked of a session on another (its name is not known), nor no effort of one that has
+   * one (the harness's default for the model is not known either).
+   */
+  const setModel = (entry: LiveSession, model: Usable) => {
+    const sameModel = entry.model === model.ref;
+    if (sameModel && entry.effort === model.effort) {
+      return Effect.succeed(true);
+    }
+    const { session } = entry;
+    if (
+      session.setModel === undefined ||
+      (!sameModel && model.model === undefined) ||
+      (model.effort === undefined && entry.effort !== undefined)
+    ) {
+      return Effect.succeed(false);
+    }
+    return session
+      .setModel({
+        ...(sameModel || model.model === undefined ? {} : { model: model.model }),
+        ...(model.effort === undefined ? {} : { effort: model.effort }),
+      })
+      .pipe(
+        Effect.map(() => {
+          entry.model = model.ref;
+          entry.effort = model.effort;
+          return true;
+        }),
+        Effect.catch((error) =>
+          Effect.as(
+            Effect.logWarning(
+              `Nest: the session's model was not changed in place, so it is opened again: ${withCauses(error)}`,
+            ),
+            false,
+          ),
+        ),
+      );
+  };
+
   const sessionFor = Effect.fnUntraced(function* (
     setup: Setup,
     model: Usable,
@@ -1098,9 +1241,7 @@ export const make = Effect.fnUntraced(function* (
       existing.session.isClosed?.() !== true &&
       existing.session.id === resume &&
       existing.kits === kits.key &&
-      existing.model === model.ref &&
       existing.slot === model.on.slot &&
-      existing.effort === model.effort &&
       sameAccess(existing.access, access) &&
       existing.enforce === agent.enforce &&
       existing.cwd === cwd &&
@@ -1108,7 +1249,11 @@ export const make = Effect.fnUntraced(function* (
     ) {
       // Its tools are this run's from now on: the dispatch's are new closures by the same names.
       const { set } = yield* toolsFor(setup, native, existing.activity, () => existing);
-      if (existing.toolShape === shapeOf(set) && (yield* setMode(existing, settings.mode))) {
+      if (
+        existing.toolShape === shapeOf(set) &&
+        (yield* setModel(existing, model)) &&
+        (yield* setMode(existing, settings.mode))
+      ) {
         yield* existing.toolSet.swap(set);
         return existing;
       }
@@ -1445,13 +1590,15 @@ export const make = Effect.fnUntraced(function* (
     }
     const timeoutMillis = run.turnTimeout ?? config.turnTimeoutMillis;
     const idleMillis = run.idleTimeout ?? agent.idleTimeout ?? config.idleTimeoutMillis;
-    const settings = Agents.sessionSettingsOf(config.session, agent, run);
+    const settings = Agents.sessionSettingsOf(config.session, agent, run, data);
     // The input of its next turn: the children it waited for, once it has, else its message. A
     // turn that went on at once with its children's outcomes makes them the input a fallback
     // model is given.
     let nextInput = run.resumeInput ?? run.input;
     const cutOff = options.cutOff;
     const events = recorder(rt, run, fence);
+    // What a turn left unfinished goes with the run's work here, however it ends.
+    yield* Effect.addFinalizer(() => Effect.sync(() => rt.unfinished.delete(run.id)));
     let turnIndex = ownEvents.filter(({ event }) => event.type === "turn.started").length;
 
     const models = yield* Agents.parseModels(agent.name, run.models);
@@ -2231,7 +2378,7 @@ export const make = Effect.fnUntraced(function* (
     }
     const workspace = Workspace.onHost(spawner, path, place);
     const access = accessOf(agent, run.permissions);
-    const settings = Agents.sessionSettingsOf(config.session, agent, run);
+    const settings = Agents.sessionSettingsOf(config.session, agent, run, data);
     const opened = yield* sessionFor(
       {
         agent,

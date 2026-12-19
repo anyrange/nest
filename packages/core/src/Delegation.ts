@@ -45,6 +45,12 @@ export interface Orchestration {
   readonly maxDepth: number;
   readonly maxChildren: number;
   readonly maxRuns: number;
+  /**
+   * The threads `read_thread` and `list_threads` reach: those it started and theirs (`started`,
+   * the default), or every thread of its project (`project`). Only reading: it messages, waits
+   * for and cancels only what it started.
+   */
+  readonly read: "started" | "project";
 }
 
 const Limit = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -60,6 +66,7 @@ const OrchestrationShape = Schema.Struct({
   maxDepth: Schema.optional(Limit),
   maxChildren: Schema.optional(Limit),
   maxRuns: Schema.optional(Limit),
+  read: Schema.optional(Schema.Literals(["started", "project"])),
 });
 const SchedulesShape = Schema.Struct({
   scope: Schema.optional(Schema.Literals(["thread", "project"])),
@@ -76,7 +83,7 @@ const isSchedules = Schema.is(SchedulesShape);
 /** The orchestration options as given, read; none valid gives none to start. */
 export const orchestrationOf = (raw: unknown): Orchestration => {
   if (!isOrchestration(raw)) {
-    return { agents: new Map(), ...DEFAULT_LIMITS };
+    return { agents: new Map(), ...DEFAULT_LIMITS, read: "started" };
   }
   const agents = new Map<string, DataFor | undefined>();
   for (const entry of raw.agents ?? []) {
@@ -92,6 +99,7 @@ export const orchestrationOf = (raw: unknown): Orchestration => {
     maxDepth: raw.maxDepth ?? DEFAULT_LIMITS.maxDepth,
     maxChildren: raw.maxChildren ?? DEFAULT_LIMITS.maxChildren,
     maxRuns: raw.maxRuns ?? DEFAULT_LIMITS.maxRuns,
+    read: raw.read ?? "started",
   };
 };
 
@@ -118,7 +126,7 @@ export const checkOrchestration = (
   context: Toolkit.CheckContext,
 ): string | undefined => {
   if (!isOrchestration(raw)) {
-    return "its options are { agents?: [names, or { agent, data }], maxDepth?, maxChildren?, maxRuns? }.";
+    return "its options are { agents?: [names, or { agent, data }], maxDepth?, maxChildren?, maxRuns?, read?: started or project }.";
   }
   const own = context.access(context.agent);
   for (const entry of raw.agents ?? []) {
@@ -338,6 +346,30 @@ export const reachThread = (rt: Runtime, scope: Toolkit.AgentCaller, id: string)
     }
     return thread;
   }).pipe(Effect.catchTag("StoreError", failWith));
+
+/**
+ * A thread an agent may read: one it may reach, or, when its orchestration options say
+ * `read: "project"`, any thread of its project.
+ */
+export const readableThread = (
+  rt: Runtime,
+  scope: Toolkit.AgentCaller,
+  orchestration: Orchestration,
+  id: string,
+) =>
+  orchestration.read === "started"
+    ? reachThread(rt, scope, id)
+    : Effect.gen(function* () {
+        const thread = Option.getOrUndefined(yield* rt.store.threads.get(id));
+        if (
+          thread === undefined ||
+          thread.deletedAt !== undefined ||
+          thread.project !== scope.project
+        ) {
+          return yield* Effect.fail(`There is no thread ${id}.`);
+        }
+        return thread;
+      }).pipe(Effect.catchTag("StoreError", failWith));
 
 /** A run an agent may reach: one on a thread it may reach. */
 export const reachRun = (rt: Runtime, scope: Toolkit.AgentCaller, id: string) =>

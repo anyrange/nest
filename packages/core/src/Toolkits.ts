@@ -276,14 +276,18 @@ const isDepthLeft = (scope: Toolkit.CallerScope) =>
 const ORCHESTRATION_INSTRUCTIONS = (scope: Toolkit.AgentCaller, options: unknown) => {
   const orchestration = Delegation.orchestrationOf(options);
   const agents = [...orchestration.agents.keys()];
+  const reads =
+    orchestration.read === "project"
+      ? " You can also read any thread of your project with list_threads and read_thread, when you need what it says."
+      : "";
   if (scope.depth >= scope.limits.maxDepth || agents.length === 0) {
-    return "You have Nest's orchestration tools to read the runs and threads you started, and to cancel them. You cannot start more: this run is as deep as its tree goes.";
+    return `You have Nest's orchestration tools to read the runs and threads you started, and to cancel them. You cannot start more: this run is as deep as its tree goes.${reads}`;
   }
   return [
     `You can hand work to other agents with Nest's orchestration tools: ${agents.join(", ")}.`,
     "start_thread starts one on a new thread and returns at once with its run; send_message gives a thread you started its next message.",
     "To use what they answer, call wait_children with their runs and then end your turn: Nest stops this turn, and your next turn starts with their outcomes as its message. Do not poll.",
-    `Each run you start counts against your limits: at most ${orchestration.maxChildren} children, ${scope.limits.maxRuns} runs in the whole tree, ${scope.limits.maxDepth} levels deep.`,
+    `Each run you start counts against your limits: at most ${orchestration.maxChildren} children, ${scope.limits.maxRuns} runs in the whole tree, ${scope.limits.maxDepth} levels deep.${reads}`,
   ].join(" ");
 };
 
@@ -680,7 +684,7 @@ const cancelRun = Toolkit.builtin({
 const listThreads = Toolkit.builtin({
   name: "list_threads",
   description:
-    "Lists threads, most recently changed first: each one's id, agent, project, key, title, status (idle, queued, running, waiting for an answer, paused, failed, interrupted), and how many runs it has had. Archived threads only with archived: true. Inside a run, the threads you started and theirs.",
+    "Lists threads, most recently changed first: each one's id, agent, project, key, title, status (idle, queued, running, waiting for an answer, paused, failed, interrupted), and how many runs it has had. Archived threads only with archived: true. Inside a run, the threads you started and theirs, or, where the host allows it, every thread of your project.",
   input: Schema.Struct({
     agent: Schema.optional(Schema.String),
     project: Schema.optional(Schema.String),
@@ -692,7 +696,7 @@ const listThreads = Toolkit.builtin({
   run: (input, call, rt: Rt) =>
     Effect.gen(function* () {
       const scope = call.scope;
-      if (scope.kind === "agent") {
+      if (scope.kind === "agent" && Delegation.orchestrationOf(call.options).read === "started") {
         const reached = yield* Delegation.reachableThreads(rt, scope);
         return {
           threads: reached.filter(
@@ -715,14 +719,19 @@ const listThreads = Toolkit.builtin({
 const readThread = Toolkit.builtin({
   name: "read_thread",
   description:
-    "Reads a thread by its id: what the store has of it, every run with its state and result, and its transcript (each message and what answered it).",
+    "Reads a thread by its id: what the store has of it, every run with its state and result, and its transcript (each message and what answered it). Inside a run, a thread you started or one of theirs, or, where the host allows it, any thread of your project.",
   input: Schema.Struct({ thread: NonEmpty }),
   output: ThreadRead,
   audience: "both",
   effect: "read",
   run: ({ thread }, call, rt: Rt) =>
     Effect.gen(function* () {
-      yield* threadOf(rt, call, thread);
+      if (call.scope.kind === "agent") {
+        const orchestration = Delegation.orchestrationOf(call.options);
+        yield* Delegation.readableThread(rt, call.scope, orchestration, thread);
+      } else {
+        yield* threadOf(rt, call, thread);
+      }
       const found = yield* Queries.readThread(rt, thread);
       if (Option.isNone(found)) {
         return yield* Effect.fail(`There is no thread ${thread}.`);

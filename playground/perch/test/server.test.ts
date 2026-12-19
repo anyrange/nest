@@ -1,0 +1,295 @@
+// Perch's backend on the demo harness, driven as the window drives it: its own routes under /api
+// and Nest's under /nest, over HTTP on loopback. No login and no network.
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import * as NodePath from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
+
+import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
+
+import { openPerch } from "../server/app.ts";
+import type { Perch } from "../server/app.ts";
+import { cloneName, cloneUrl } from "../server/projects.ts";
+
+const run = promisify(execFile);
+
+let dir: string;
+let repo: string;
+let perch: Perch;
+let server: Server;
+let base: string;
+
+// What the tests read of the answers: each route's JSON, as the test expects it to be.
+interface Started {
+  readonly run: string;
+  readonly thread: string;
+}
+interface ThreadRow {
+  readonly id: string;
+  readonly origin: { readonly kind: string; readonly parentThread?: string };
+  readonly workspace?: { readonly kind: string; readonly path: string };
+}
+interface Decision {
+  readonly outcome: "allow_once" | "reject";
+}
+interface Named {
+  readonly id: string;
+  readonly path: string;
+}
+
+const call = async <T = Record<string, never>>(
+  path: string,
+  init: { method?: string; body?: unknown; token?: string | null } = {},
+): Promise<{ status: number; json: T }> => {
+  const token = init.token === undefined ? perch.token : init.token;
+  const response = await fetch(`${base}${path}`, {
+    method: init.method ?? (init.body === undefined ? "GET" : "POST"),
+    headers: {
+      ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+      ...(init.body === undefined ? {} : { "content-type": "application/json" }),
+    },
+    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+  });
+  const text = await response.text();
+  return { status: response.status, json: (text === "" ? undefined : JSON.parse(text)) as T };
+};
+
+/** Waits for a run to end: `GET /runs/:id` answers 202 until it has. */
+const settled = async (id: string, answer?: Decision): Promise<number> => {
+  // Under the suite's load a run of the demo harness can take seconds; the test allows 30.
+  const deadline = Date.now() + 25_000;
+  while (Date.now() < deadline) {
+    const { status } = await call(`/nest/runs/${id}`);
+    if (status !== 202) {
+      return status;
+    }
+    if (answer !== undefined) {
+      const open = await call<ReadonlyArray<{ id: string }>>(`/nest/requests?run=${id}`);
+      for (const request of open.json) {
+        await call(`/nest/requests/${request.id}`, { body: answer });
+      }
+    }
+    await sleep(50);
+  }
+  throw new Error(`run ${id} did not end`);
+};
+
+const firstProject = async () => {
+  const projects = await call<ReadonlyArray<Named>>("/api/projects");
+  return projects.json[0]?.id ?? "";
+};
+
+const dispatch = (message: string, project: string, extra: Record<string, unknown> = {}) =>
+  call<Started>("/nest/agents/coder/runs", {
+    body: {
+      message,
+      project,
+      data: { project, root: repo, workspace: "local" },
+      model: "demo/swift",
+      access: "workspace",
+      permissions: "auto",
+      toolkits: { orchestration: false },
+      ...extra,
+    },
+  });
+
+beforeAll(async () => {
+  dir = await mkdtemp(NodePath.join(tmpdir(), "perch-test-"));
+  repo = NodePath.join(dir, "repo");
+  await run("git", ["init", "-q", "-b", "main", repo]);
+  await writeFile(NodePath.join(repo, "README.md"), "# Demo\n");
+  await run("git", ["-C", repo, "add", "."]);
+  await run("git", [
+    "-C",
+    repo,
+    "-c",
+    "user.name=t",
+    "-c",
+    "user.email=t@t",
+    "commit",
+    "-q",
+    "-m",
+    "init",
+  ]);
+  perch = await openPerch({ dataDir: NodePath.join(dir, "data"), harnesses: {}, token: "secret" });
+  server = createServer((request, response) => {
+    void perch.handle(request, response).then((handled) => {
+      if (!handled) {
+        response.writeHead(404).end();
+      }
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(async () => {
+  server.close();
+  await perch.close();
+  await rm(dir, { recursive: true, force: true });
+});
+
+// The demo harness streams its answers a word at a time, so a run with tools takes seconds.
+describe("Perch's backend", { timeout: 20_000 }, () => {
+  it("answers only with its token", async () => {
+    assert.strictEqual((await call("/api/boot", { token: null })).status, 401);
+    assert.strictEqual((await call("/nest/threads", { token: "wrong" })).status, 401);
+    const boot = await call<{ agent: string }>("/api/boot");
+    assert.strictEqual(boot.status, 200);
+    assert.strictEqual(boot.json.agent, "coder");
+  });
+
+  it("adds a project by its repository and reads its git", async () => {
+    const added = await call<{ id: string; git: boolean }>("/api/projects", {
+      body: { path: repo },
+    });
+    assert.strictEqual(added.status, 201);
+    assert.isTrue(added.json.git);
+    const git = await call<{ branch: string; branches: ReadonlyArray<string> }>(
+      `/api/projects/${added.json.id}/git`,
+    );
+    assert.strictEqual(git.json.branch, "main");
+    assert.include(git.json.branches, "main");
+    const files = await call<{ files: ReadonlyArray<string> }>(
+      `/api/projects/${added.json.id}/files?q=read`,
+    );
+    assert.strictEqual(files.json.files[0], "README.md");
+    const again = await call<{ id: string }>("/api/projects", { body: { path: repo } });
+    assert.strictEqual(again.json.id, added.json.id);
+  });
+
+  it("lists the demo harness in Nest's catalog", async () => {
+    const catalog =
+      await call<
+        ReadonlyArray<{ name: string; available: boolean; models: ReadonlyArray<{ id: string }> }>
+      >("/nest/catalog");
+    const demo = catalog.json.find((entry) => entry.name === "demo");
+    assert.isTrue(demo?.available);
+    assert.include(
+      demo?.models.map((model) => model.id),
+      "swift",
+    );
+  });
+
+  it("removes a harness and brings it back on the Nest that is running", async () => {
+    const names = async () =>
+      (await call<ReadonlyArray<{ name: string }>>("/nest/catalog")).json.map(({ name }) => name);
+    assert.strictEqual((await call("/api/agents/demo", { method: "DELETE" })).status, 204);
+    assert.notInclude(await names(), "demo");
+    assert.strictEqual((await call("/api/agents", { body: { builtin: "demo" } })).status, 204);
+    assert.include(await names(), "demo");
+  });
+
+  it("runs an approved edit and shows it in the thread's diff", async () => {
+    const project = await firstProject();
+    const started = await dispatch("Note it /edit", project, { permissions: "ask" });
+    assert.strictEqual(started.status, 202);
+    assert.strictEqual(await settled(started.json.run, { outcome: "allow_once" }), 200);
+    assert.include(await readFile(NodePath.join(repo, "PERCH.md"), "utf8"), "Note it /edit");
+    const diff = await call<{ files: ReadonlyArray<Named> }>(
+      `/nest/threads/${started.json.thread}/diff?includeUntracked=1`,
+    );
+    assert.include(
+      diff.json.files.map((file) => file.path),
+      "PERCH.md",
+    );
+    const timeline = await call<{
+      runs: ReadonlyArray<{ items: ReadonlyArray<{ kind: string }> }>;
+    }>(`/nest/threads/${started.json.thread}/timeline`);
+    const kinds = timeline.json.runs[0]?.items.map((item) => item.kind) ?? [];
+    assert.include(kinds, "tool");
+    assert.include(kinds, "request");
+  });
+
+  it("starts child threads that point back at their parent", async () => {
+    const project = await firstProject();
+    const started = await dispatch("Split it /children 2", project, { toolkits: {} });
+    assert.strictEqual(await settled(started.json.run), 200);
+    const threads = await call<ReadonlyArray<ThreadRow>>("/nest/threads?limit=50");
+    const children = threads.json.filter(
+      (thread) =>
+        thread.origin.kind === "agent" && thread.origin.parentThread === started.json.thread,
+    );
+    assert.strictEqual(children.length, 2);
+  });
+
+  it("keeps a worktree thread's edits out of the checkout", async () => {
+    const project = await firstProject();
+    const before = await readFile(NodePath.join(repo, "PERCH.md"), "utf8");
+    const started = await dispatch("In a worktree /edit", project, {
+      data: { project, root: repo, workspace: "worktree", base: "main" },
+    });
+    assert.strictEqual(await settled(started.json.run), 200);
+    assert.strictEqual(await readFile(NodePath.join(repo, "PERCH.md"), "utf8"), before);
+    const threads = await call<ReadonlyArray<ThreadRow>>("/nest/threads?limit=50");
+    const workspace = threads.json.find((each) => each.id === started.json.thread)?.workspace;
+    assert.strictEqual(workspace?.kind, "worktree");
+    assert.include(
+      await readFile(NodePath.join(workspace?.path ?? "", "PERCH.md"), "utf8"),
+      "In a worktree",
+    );
+  });
+});
+
+describe("adding a project", () => {
+  it("creates a repository, clones one and finds a project's icon", async () => {
+    const places = NodePath.join(dir, "places");
+    const made = await call<Named & { git: boolean }>("/api/projects", {
+      body: { create: "fresh", parent: places },
+    });
+    assert.strictEqual(made.status, 201);
+    assert.strictEqual(made.json.path, NodePath.join(places, "fresh"));
+    assert.isTrue(made.json.git);
+    const again = await call("/api/projects", { body: { create: "fresh", parent: places } });
+    assert.strictEqual(again.status, 400);
+    assert.strictEqual(
+      (await call("/api/projects", { body: { create: "a/b", parent: places } })).status,
+      400,
+    );
+
+    const cloned = await call<Named>("/api/projects", {
+      body: { clone: `file://${repo}`, parent: places },
+    });
+    assert.strictEqual(cloned.status, 201);
+    assert.strictEqual(cloned.json.path, NodePath.join(places, "repo"));
+    assert.strictEqual(
+      await readFile(NodePath.join(cloned.json.path, "README.md"), "utf8"),
+      "# Demo\n",
+    );
+    const missing = await call("/api/projects", {
+      body: { clone: `file://${dir}/nowhere`, parent: places },
+    });
+    assert.strictEqual(missing.status, 400);
+
+    // New projects go beside the last one added, unless told otherwise.
+    const where = await call<{ parent: string }>("/api/places");
+    assert.strictEqual(where.json.parent, places);
+
+    const none = await fetch(`${base}/api/projects/${made.json.id}/icon`, {
+      headers: { authorization: `Bearer ${perch.token}` },
+    });
+    assert.strictEqual(none.status, 404);
+    await writeFile(NodePath.join(made.json.path, "favicon.svg"), "<svg/>");
+    const icon = await fetch(`${base}/api/projects/${made.json.id}/icon`, {
+      headers: { authorization: `Bearer ${perch.token}` },
+    });
+    assert.strictEqual(icon.status, 200);
+    assert.strictEqual(icon.headers.get("content-type"), "image/svg+xml");
+  });
+});
+
+describe("clone URLs", () => {
+  it("reads GitHub's owner/repo and names the folder", () => {
+    assert.strictEqual(cloneUrl("pingdotgg/t3code"), "https://github.com/pingdotgg/t3code.git");
+    assert.strictEqual(cloneUrl("git@github.com:a/b.git"), "git@github.com:a/b.git");
+    assert.strictEqual(cloneName("git@github.com:a/b.git"), "b");
+    assert.strictEqual(cloneName("https://example.com/x/y/"), "y");
+  });
+});

@@ -1,7 +1,7 @@
 // A harness that runs a coding agent over the Agent Client Protocol: one agent process per
 // harness, started on the first session and again if it dies, with every session of the
 // harness on it. The presets `claude` and `codex` run the ACP adapters of Claude Code and Codex.
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -1371,6 +1371,8 @@ type SessionMeta = (
 /** What a preset adds to an ACP agent: how it holds an access, and how it opens a session for one. */
 interface Preset {
   readonly meta?: SessionMeta | undefined;
+  /** The directory the agent's processes start in. Default: Nest's own. */
+  readonly cwd?: string | undefined;
   /** The mode a session at an access runs in; it wins over `AcpOptions.mode`. */
   readonly mode?: ((access: Access.Settings) => string) | undefined;
   /** Whether a session at an access may be put in a mode. Default: `allowsMode`. */
@@ -1648,6 +1650,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         command: options.command,
         args: options.args ?? [],
         env: options.env ?? {},
+        ...(preset.cwd === undefined ? {} : { cwd: preset.cwd }),
         debug,
         onRequest: (method, params) => {
           if (debug) {
@@ -2239,6 +2242,66 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
      * Puts the session in a mode: one of the agent's, where its access allows it, or Codex's plan
      * mode. Fails where it has none, may not, or the agent leaves it in another.
      */
+    /** Puts the open session on another model or effort, by the options it set them with. */
+    const changeModel = Effect.fnUntraced(function* (wanted: {
+      readonly model?: string | undefined;
+      readonly effort?: string | undefined;
+    }) {
+      if (wanted.model !== undefined) {
+        const option = settable.find(isModelOption);
+        if (option === undefined || option.type !== "select") {
+          return yield* new HarnessError({
+            kind: "provider",
+            harness: label,
+            reason: "fixed_model",
+            model: wanted.model,
+          });
+        }
+        const values = (option.options ?? []).flatMap((entry) =>
+          "options" in entry ? entry.options : [entry],
+        );
+        const value =
+          preset.resolvesModels === true
+            ? (values.find((entry) => entry.value === wanted.model)?.value ?? wanted.model)
+            : matchModel(values, wanted.model);
+        if (value === undefined) {
+          return yield* new HarnessError({
+            kind: "provider",
+            harness: label,
+            reason: "unknown_model",
+            model: wanted.model,
+          });
+        }
+        if (option.currentValue !== value) {
+          yield* setOption(option, value);
+        }
+      }
+      if (wanted.effort !== undefined) {
+        // As it opens: an effort the model does not have is said, and not set.
+        const option = settable.find(isEffortOption);
+        const value = option?.type === "select" ? valueFor(option, wanted.effort) : undefined;
+        if (option === undefined || value === undefined) {
+          tell({
+            type: "session.updated",
+            notice:
+              option === undefined
+                ? `${label} has no effort setting for this model: effort ${wanted.effort} is not set.`
+                : `${label} has no effort ${wanted.effort} for this model (it has ${takes(option)}): it is not set.`,
+          });
+        } else if (option.currentValue !== value) {
+          yield* setOption(option, value);
+        }
+      }
+      const next = settingsOf(settable);
+      if (next.model !== undefined) {
+        model = next.model;
+      }
+      if (Object.keys(next).length > 0 && !sameSettings(next, settings)) {
+        settings = next;
+        tell({ type: "session.updated", ...settings });
+      }
+    });
+
     const changeMode = Effect.fnUntraced(function* (wanted: string) {
       if (broken !== undefined) {
         return yield* broken;
@@ -2935,6 +2998,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       fork,
       interrupt,
       setMode: changeMode,
+      setModel: changeModel,
       cancel,
       isClosed: () => closed || broken !== undefined,
       close,
@@ -3093,10 +3157,10 @@ const decodeManifest = Schema.decodeUnknownSync(
 );
 
 /**
- * Where an npm package's bin is, from the project or from Nest itself, so a preset runs the
- * adapter the project installed without a shell or `npx`.
+ * Where an npm package's bin is, from the project or from Nest itself (whose package depends on
+ * Claude Code's adapter), so a preset runs the installed adapter without a shell or `npx`.
  */
-const installedBin = (pkg: string, bin: string): string | undefined => {
+export const installedBin = (pkg: string, bin: string): string | undefined => {
   for (const base of [join(process.cwd(), "noop.js"), import.meta.filename]) {
     try {
       const manifest = createRequire(base).resolve(`${pkg}/package.json`);
@@ -3133,6 +3197,22 @@ const notInstalled = (label: string, program: string, variable: string): Discove
 /** Any agent that speaks ACP over stdio, such as `acp({ command: "gemini", args: ["--acp"] })`. */
 export const acp = (options: AcpOptions): Definition => define(make(options));
 
+/**
+ * A directory of Nest's own for `npx` to start in, removed with the harness: an empty project
+ * (`package.json` and nothing else), so `npx` looks for the package in no other. From inside a
+ * workspace whose dependencies hold the adapter, `npx` takes that copy, whose bin nothing
+ * linked, and the command is not found; from under a shared directory, another user's
+ * `node_modules` could answer.
+ */
+export const npxDirectory = Effect.acquireRelease(
+  Effect.sync(() => {
+    const directory = mkdtempSync(join(tmpdir(), "nest-npx-"));
+    writeFileSync(join(directory, "package.json"), '{ "private": true }\n');
+    return directory;
+  }),
+  (directory) => Effect.sync(() => rmSync(directory, { recursive: true, force: true })),
+);
+
 const preset = (
   pkg: string,
   version: string,
@@ -3147,9 +3227,17 @@ const preset = (
     }
     const path = installedBin(pkg, bin);
     return path === undefined
-      ? make({ ...options, label, command: "npx", args: ["-y", `${pkg}@${version}`] }, extra)
+      ? Effect.flatMap(npxDirectory, (cwd) =>
+          make(
+            { ...options, label, command: "npx", args: ["-y", `${pkg}@${version}`] },
+            { ...extra, cwd },
+          ),
+        )
       : make({ ...options, label, command: process.execPath, args: [path] }, extra);
   });
+
+/** The Claude adapter's variable for how a session's thinking is shown: `summarized` or `omitted`. */
+const THINKING_DISPLAY = "CLAUDE_CODE_THINKING_DISPLAY";
 
 /** A `homeDir` as a path: `~` is the machine's user's, and a relative one is from Nest's directory. */
 const homePath = (directory: string) =>
@@ -3160,8 +3248,10 @@ const homePath = (directory: string) =>
   );
 
 /**
- * Claude Code through its ACP adapter, signed in as `claude` is on this machine. Runs the
- * installed `@agentclientprotocol/claude-agent-acp`, or fetches it with `npx`. The adapter runs
+ * Claude Code through its ACP adapter, signed in as `claude` is on this machine. Its sessions
+ * show their thinking summarized (`CLAUDE_CODE_THINKING_DISPLAY`, unless set). Runs the
+ * `@agentclientprotocol/claude-agent-acp` Nest's package depends on (or the project's), or, where
+ * neither is found, fetches it with `npx`. The adapter runs
  * the machine's own `claude` (by `CLAUDE_CODE_EXECUTABLE`) when there is one, rather than the
  * copy bundled with the Claude Agent SDK. Below `full` access a session has the level's tools,
  * runs its shell in Claude Code's sandbox where it can start, and reads no settings file
@@ -3198,6 +3288,11 @@ export const claude = ({
           ...options,
           env: {
             ...(executable === undefined ? {} : { CLAUDE_CODE_EXECUTABLE: executable }),
+            // Recent models send their thinking empty unless it is asked for summarized; how much
+            // they think is their effort's. The machine's or the host's own setting wins.
+            ...(process.env[THINKING_DISPLAY] === undefined
+              ? { [THINKING_DISPLAY]: "summarized" }
+              : {}),
             ...env,
           },
         },

@@ -209,9 +209,14 @@ All commands and flags: [docs/integrations/cli.md](docs/integrations/cli.md).
 
 ## Examples
 
-`examples/` has a headless script, a product's backend, a reviewer, a project run by the CLI,
-and [`examples/workbench`](examples/workbench/README.md): a local web app for driving coding
-agents on your repositories, with Nest as its only orchestrator, and a bench that measures it.
+- [`minimal`](examples/minimal): one message to whichever harness is installed, streamed.
+- [`kitchen-sink`](examples/kitchen-sink): the plain API end to end: a tool and a typed result,
+  threads by key, child runs, a worktree with approvals, the catalog, a SQLite store and HTTP.
+- [`project`](examples/project): the file convention, run by the CLI, with Effect tools, HTTP
+  routes and a GitHub webhook.
+
+[`playground/perch`](playground/perch) is a desktop app for coding agents with Nest as its only
+engine.
 
 ## Documentation
 

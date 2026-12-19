@@ -1315,6 +1315,16 @@ export interface Session {
   readonly interrupt?: () => Effect.Effect<void, HarnessError>;
   /** Changes the session's mode, for one with `capabilities.modes`. */
   readonly setMode?: (mode: string) => Effect.Effect<void, HarnessError>;
+  /**
+   * Changes the model or the effort of the open session between turns, in place: `model` as
+   * `open` takes it (left out, the model stays), `effort` left out to leave it as it is. Fails
+   * when it cannot, and Nest opens the thread's session again with the new ones. A harness whose
+   * sessions cannot change either leaves it out.
+   */
+  readonly setModel?: (settings: {
+    readonly model?: string | undefined;
+    readonly effort?: string | undefined;
+  }) => Effect.Effect<void, HarnessError>;
   /** Stops the turn in progress, if there is one. */
   readonly cancel: Effect.Effect<void>;
   /** Whether this session has already closed or been abandoned and must not be reused. */

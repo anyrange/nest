@@ -17,6 +17,7 @@ const lead = defineAgent({
       maxDepth: 2, // how deep the tree of runs goes (default 2)
       maxChildren: 8, // children per run (default 8)
       maxRuns: 32, // runs in the whole tree, the root among them (default 32)
+      read: "started", // what read_thread and list_threads reach (default), or "project"
     },
   },
 });
@@ -34,7 +35,7 @@ Nest refuses to start otherwise (`InvalidOptions`, `bad_toolkit`).
 | `send_message`  | `thread`, `message`, optional `notify`                                 | Gives a thread this run's thread started its next message                |
 | `wait_children` | `runs`, optional `mode`, `failFast`, `timeoutSeconds`, `inlineSeconds` | Waits for runs it started (below)                                        |
 | `read_run`      | `run`, optional `events`                                               | A run it started, or one of theirs: state, result, last events           |
-| `read_thread`   | `thread`                                                               | A thread it started, or one of theirs                                    |
+| `read_thread`   | `thread`                                                               | A thread it started, or one of theirs (any of its project with `read`)   |
 | `list_threads`  | optional `agent`, `archived`                                           | The threads it started, and theirs                                       |
 | `cancel_run`    | `run`, optional `reason`                                               | Cancels a run it started, or one of theirs, with the runs they started   |
 
@@ -46,7 +47,10 @@ Each call is checked against the run as the store has it now (a session outlives
 refused, as a tool error that says the limit, when it does not hold:
 
 - It reaches only the threads its own thread started, and theirs: never its own thread, a
-  sibling, or anything a client started.
+  sibling, or anything a client started. With `read: "project"`, `read_thread` and `list_threads`
+  reach every thread of its project, as t3code's agents read any thread (a message that names
+  another thread, and the model reads it); it still messages, waits for and cancels only what it
+  started, and reads nothing of another project.
 - It never chooses a child's `data`, `models`, `workspace`, `permissions`, `access` or `project`.
   The child thread's data is what the host's `data` function makes of the parent's; its
   permissions are `ask` when the parent's are; its project is the parent's.

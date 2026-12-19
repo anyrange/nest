@@ -100,10 +100,10 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "catalog:",
     "@octokit/webhooks-types": "catalog:"
   },
   "devDependencies": {
-    "@agentclientprotocol/claude-agent-acp": "catalog:",
     "@agentclientprotocol/sdk": "catalog:",
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",

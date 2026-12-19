@@ -896,6 +896,61 @@ describe("what an agent inside a run reaches", () => {
     }),
   );
 
+  it.live(
+    'with read: "project", reads every thread of its project, and still reaches no more',
+    () =>
+      Effect.gen(function* () {
+        const open = yield* Deferred.make<void>();
+        yield* Deferred.succeed(open, undefined);
+        const reader = Agent.make({
+          name: "reader",
+          instructions: "ROLE:reader",
+          toolkits: { orchestration: { read: "project" } },
+        });
+        const seen: Record<string, Outcome> = {};
+        const targets = { near: "", far: "" };
+        const harness = harnessOf(
+          (turn) =>
+            Effect.gen(function* () {
+              assert.include(turn.instructions, "read any thread of your project");
+              seen.near = yield* turn.callTool("read_thread", { thread: targets.near });
+              seen.far = yield* turn.callTool("read_thread", { thread: targets.far });
+              seen.list = yield* turn.callTool("list_threads", {});
+              seen.send = yield* turn.callTool("send_message", {
+                thread: targets.near,
+                message: "more",
+              });
+              return "read";
+            }),
+          { open },
+        );
+        return yield* Effect.gen(function* () {
+          const nest = yield* Nest.Nest;
+          const near = yield* nest.dispatch("worker", { message: "near", project: "mine" });
+          yield* near.await;
+          const far = yield* nest.dispatch("worker", { message: "far", project: "theirs" });
+          yield* far.await;
+          targets.near = near.thread;
+          targets.far = far.thread;
+          const run = yield* nest.dispatch("reader", { message: "look", project: "mine" });
+          assert.strictEqual((yield* run.await).text, "read");
+          assert.isFalse(seen.near?.isError);
+          assert.include(JSON.stringify(seen.near?.structured), "did near");
+          assert.strictEqual(seen.far?.text, `There is no thread ${far.thread}.`);
+          const listed =
+            (seen.list?.structured as { threads: Array<Store.Thread> } | undefined)?.threads ?? [];
+          assert.sameMembers(
+            listed.map((thread) => thread.id),
+            [near.thread, run.thread],
+          );
+          assert.match(
+            seen.send?.text ?? "",
+            /^Refused: thread thr_\S+ is outside what you started/,
+          );
+        }).pipe(Effect.provide(nestLayer(harness, { agents: [...agents, reader] })));
+      }),
+  );
+
   it.live("only its own subtree, never the client tools, and nothing once its run ended", () =>
     Effect.gen(function* () {
       const open = yield* Deferred.make<void>();

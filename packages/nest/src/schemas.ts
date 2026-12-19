@@ -3,8 +3,10 @@
 // into, the schedules with their executions, a plan's usage, a harness's sign-in with the answers
 // to it, what a chat shows and sends (a thread's timeline, attachments, questions, plans,
 // commands, a tool's content, places and diffs), what a diff and a checkpoint of a workspace
-// come to, and a harness as the catalog has it (`CatalogEntry`). It loads `effect` and Nest's schema modules, and nothing of Node: a test of the
-// sources and the build's check of `dist/` hold to that.
+// come to, and a harness as the catalog has it (`CatalogEntry`); and the timeline's fold
+// (`applyEvent`, `buildTimeline`), to keep a timeline read from Nest current from the event feed. It
+// loads `effect` and Nest's schema modules, and nothing of Node: a test of the sources and the
+// build's check of `dist/` hold to that.
 //
 // ```ts
 // import * as Schema from "effect/Schema";
@@ -92,6 +94,8 @@ export {
 } from "@nest/core/Auth";
 export { EntrySchema as ModelEntry, OptionsSchema as ModelOptions } from "@nest/core/Models";
 export {
+  applyEvent,
+  buildTimeline,
   ThreadTimeline,
   TimelineCheckpoint,
   TimelineCompaction,
@@ -106,4 +110,6 @@ export {
   TimelineSteer,
   TimelineSubagent,
   TimelineToolCall,
+  type ApplyOptions as TimelineApplyOptions,
+  type BuildInput as TimelineBuildInput,
 } from "@nest/core/Timeline";

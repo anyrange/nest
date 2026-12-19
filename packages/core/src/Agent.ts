@@ -158,8 +158,8 @@ export interface Spec extends Any {
   readonly mode: string | undefined;
   /** What its instructions do to the harness's own system prompt. Default: Nest's, else `append`. */
   readonly instructionsMode: InstructionsMode | undefined;
-  /** What its agent reads beside its instructions, with every message. */
-  readonly context: string | undefined;
+  /** What its agent reads beside its instructions, with every message, given the thread's data. */
+  readonly context: (data: unknown) => string | undefined;
   /** Whether its workspace's files are kept before and after each run. Default: Nest's. */
   readonly checkpoints: boolean | undefined;
 }
@@ -286,10 +286,11 @@ export interface Options<R, D> {
    */
   readonly instructionsMode?: InstructionsMode;
   /**
-   * What the agent reads beside its instructions with every message: facts, not rules. A
+   * What the agent reads beside its instructions with every message: facts, not rules. Or a
+   * function of the thread's creation data that gives it (which project, which checkout). A
    * dispatch's `context` is for what changes from one message to the next.
    */
-  readonly context?: string;
+  readonly context?: string | ((data: DataOf<D>) => string | undefined);
   /**
    * Whether its workspace's files are kept before and after each run, to go back to
    * (`threads.rollback`), where it is in a git repository. Default: Nest's, else no.
@@ -316,9 +317,10 @@ export interface Toolkits<D = unknown> {
 export interface OrchestrationOptions<D = unknown> {
   /**
    * The agents it may start threads of: names, or `{ agent, data }` where `data` makes the
-   * child thread's creation data from this thread's (the model never chooses it).
+   * child thread's creation data from this thread's (the model never chooses it). None: it
+   * starts none, and only reads and cancels.
    */
-  readonly agents: ReadonlyArray<
+  readonly agents?: ReadonlyArray<
     // oxlint-disable-next-line quality/no-unknown-returns -- the child's creation data, which its agent's schema decodes.
     string | { readonly agent: string; readonly data?: (parent: D) => unknown }
   >;
@@ -328,6 +330,12 @@ export interface OrchestrationOptions<D = unknown> {
   readonly maxChildren?: number;
   /** How many runs its root run's tree has at most, the root included. Default 32. */
   readonly maxRuns?: number;
+  /**
+   * What `read_thread` and `list_threads` reach: the threads it started and theirs (`started`,
+   * the default), or every thread of its project (`project`), as t3code's agents read any
+   * thread. Reading only: it messages, waits for and cancels only what it started.
+   */
+  readonly read?: "started" | "project";
 }
 
 /** The `schedules` toolkit's options. */
@@ -375,6 +383,7 @@ type InputOf<D> = [D] extends [undefined] ? undefined : Schemas.InputOf<D>;
 const build = (options: Options<Schemas.Any | undefined, Schemas.Any | undefined>): Spec => {
   const what = options.name === undefined ? "The agent" : `Agent ${options.name}`;
   const tools = options.tools ?? [];
+  const context = options.context;
   const access = options.access ?? "read";
   const identity: Identity = { result: undefined, data: undefined, input: undefined };
   return {
@@ -409,7 +418,7 @@ const build = (options: Options<Schemas.Any | undefined, Schemas.Any | undefined
     mcpServers: options.mcpServers ?? [],
     mode: options.mode,
     instructionsMode: options.instructionsMode,
-    context: options.context,
+    context: typeof context === "function" ? context : () => context,
     checkpoints: options.checkpoints,
   };
 };

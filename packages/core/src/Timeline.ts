@@ -190,7 +190,10 @@ export const TimelineRun = Schema.Struct({
   run: Schema.String,
   state: Events.RunState,
   agent: Schema.String,
-  /** The model that answered, or the one trying, as `harness/model`. */
+  /**
+   * The model that answered, or the one trying, as `harness/model`; for a run no model answered,
+   * the last one tried.
+   */
   model: Schema.optional(Schema.String),
   /** The effort its session runs at, where the harness says. */
   effort: Schema.optional(Schema.String),
@@ -369,12 +372,33 @@ const textOf = (item: TimelineItem, kind: "message" | "reasoning"): TimelineMess
 const textItem = (kind: "message" | "reasoning", text: TimelineMessage): TimelineItem =>
   kind === "message" ? { kind, message: text } : { kind, reasoning: text };
 
+/**
+ * A text with a piece more, where its `offset` (where it starts in the whole) says it goes: a piece
+ * of what the text has already is not added again, and one that overlaps its end adds the rest.
+ * A piece after a gap (pieces missed) is put after what came: the completed text has the whole.
+ * None when it adds nothing.
+ */
+const joinPiece = (text: string, piece: string, offset: number | undefined): string | undefined => {
+  if (piece === "") {
+    return undefined;
+  }
+  if (offset === undefined || offset >= text.length) {
+    return text + piece;
+  }
+  const rest = piece.slice(text.length - offset);
+  return rest === "" ? undefined : text + rest;
+};
+
 /** A piece of a text, put after those that came, or, with `completed`, the whole of it. */
 const writeText = (
   items: Items,
   kind: "message" | "reasoning",
   ref: ItemRef,
-  piece: { readonly text: string; readonly completed: boolean },
+  piece: {
+    readonly text: string;
+    readonly completed: boolean;
+    readonly offset?: number | undefined;
+  },
   at: string,
 ): Items =>
   replaceLast(items, (item) => {
@@ -383,12 +407,11 @@ const writeText = (
       return undefined;
     }
     if (piece.completed) {
-      return textItem(kind, { ...known, ...piece });
+      return textItem(kind, { ...known, text: piece.text, completed: true });
     }
     // A piece that comes after the whole says nothing new.
-    return known.completed || piece.text === ""
-      ? item
-      : textItem(kind, { ...known, text: known.text + piece.text });
+    const text = known.completed ? undefined : joinPiece(known.text, piece.text, piece.offset);
+    return text === undefined ? item : textItem(kind, { ...known, text });
   }) ??
   addItem(
     items,
@@ -726,13 +749,15 @@ const writeItems = (items: Items, event: TimelineEvent, at: string): Items => {
     case "message.started":
       return writeText(items, "message", event, { text: "", completed: false }, at);
     case "message.delta":
-      return writeText(items, "message", event, { text: event.text, completed: false }, at);
+    case "reasoning.delta": {
+      const kind = event.type === "message.delta" ? "message" : "reasoning";
+      const { text, offset } = event;
+      return writeText(items, kind, event, { text, completed: false, offset }, at);
+    }
     case "message.completed":
       return writeText(items, "message", event, { text: event.text, completed: true }, at);
     case "reasoning.started":
       return writeText(items, "reasoning", event, { text: "", completed: false }, at);
-    case "reasoning.delta":
-      return writeText(items, "reasoning", event, { text: event.text, completed: false }, at);
     case "reasoning.completed":
       return writeText(items, "reasoning", event, { text: event.text, completed: true }, at);
     case "tool.started":
@@ -741,11 +766,13 @@ const writeItems = (items: Items, event: TimelineEvent, at: string): Items => {
         known.completedAt === undefined ? { ...known, ...toldOf(event) } : known,
       );
     case "tool.output.delta":
-      return writeTool(items, event, at, (known) =>
-        known.completedAt === undefined
-          ? { ...known, outputStream: (known.outputStream ?? "") + event.text }
-          : known,
-      );
+      return writeTool(items, event, at, (known) => {
+        const stream =
+          known.completedAt === undefined
+            ? joinPiece(known.outputStream ?? "", event.text, event.offset)
+            : undefined;
+        return stream === undefined ? known : { ...known, outputStream: stream };
+      });
     case "tool.completed":
       return writeTool(items, event, at, (known) => completeTool(known, event, at));
     case "subagent.updated":
@@ -844,6 +871,10 @@ const applyToRun = (before: TimelineRun, event: TimelineEvent, at: string): Time
       const { effort: _effort, ...rest } = run;
       return { ...rest, state: "running", model: event.model };
     }
+    // The model that failed is the last one tried, until another starts: a run no model could
+    // start has one too.
+    case "attempt.failed":
+      return run.model === event.model ? run : { ...run, model: event.model };
     case "turn.started":
       return run.usage === undefined ? run : { ...run, usageBefore: run.usage };
     case "session.updated":

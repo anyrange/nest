@@ -147,6 +147,12 @@ export interface Runtime {
   readonly attachments: Attachments.Attachments;
   /** The live events of this process's runs: deltas the store does not keep. */
   readonly live: PubSub.PubSub<Events.Live>;
+  /**
+   * The live events of each run this process works whose item the store has not yet completed
+   * (a message, reasoning, a tool call's output) and its turn's usage so far, by run: what a
+   * timeline read meanwhile folds in (`Queries.timeline`). A run's go when its turn ends.
+   */
+  readonly unfinished: Map<string, Array<Events.Live>>;
   readonly worktrees: Workspace.Worktrees;
   readonly local: Local;
   readonly services: Context.Context<Services>;

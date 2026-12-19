@@ -28,7 +28,7 @@ Or pass an MCP config JSON file to a single `claude -p` run:
   "mcpServers": {
     "nest": {
       "command": "nest",
-      "args": ["mcp", "--root", "examples/triage"]
+      "args": ["mcp", "--root", "examples/project"]
     }
   }
 }

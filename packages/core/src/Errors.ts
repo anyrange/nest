@@ -2,6 +2,7 @@
 // request; and how a run's error is stored, so that another process reads it back as the same
 // error.
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as Events from "./Events.ts";
@@ -493,12 +494,26 @@ const withoutCauses = (value: unknown): unknown => {
   );
 };
 
-/** A run's error as the store keeps it. */
+/**
+ * An encoded error with its message beside its fields, as its class builds it from them: a
+ * client reads why without knowing every error's fields. Decoding takes no notice of it.
+ */
+// oxlint-disable-next-line quality/no-unknown-returns -- the encoded error, JSON, with one key more.
+const withMessage = (error: unknown, encoded: unknown): unknown =>
+  Predicate.isObject(encoded) &&
+  !Array.isArray(encoded) &&
+  Predicate.hasProperty(error, "message") &&
+  Predicate.isString(error.message) &&
+  error.message !== ""
+    ? { ...encoded, message: error.message }
+    : encoded;
+
+/** A run's error as the store keeps it: its tag, its fields and its message, without causes. */
 // oxlint-disable-next-line quality/no-unknown-returns -- the encoded error, JSON, for `run.failed`.
 export const storeError = (error: unknown): unknown =>
   Option.match(encodeError(error), {
     onNone: () => ({ message: "The run failed with an error Nest cannot store." }),
-    onSome: withoutCauses,
+    onSome: (encoded) => withMessage(error, withoutCauses(encoded)),
   });
 
 /** A stored run error read back, or a generic one when it does not decode. */
@@ -523,7 +538,7 @@ const decodeCompactError = Schema.decodeUnknownOption(StoredCompactError);
 
 // oxlint-disable-next-line quality/no-unknown-returns -- the encoded error, JSON, for `compaction.failed`.
 export const storeCompactError = (error: CompactError): unknown =>
-  withoutCauses(encodeCompactError(error));
+  withMessage(error, withoutCauses(encodeCompactError(error)));
 
 export const readCompactError = (stored: unknown): CompactError =>
   Option.getOrElse(
