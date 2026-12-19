@@ -2,7 +2,7 @@
 
 # Nest
 
-An orchestration layer to build on, over the native harnesses of Claude Code, Codex and Pi, or any [ACP](https://agentclientprotocol.com) agent.
+An orchestration layer to build on, over native harnesses like Claude Code, Codex, and Antigravity, as well as OpenCode, Pi, or any [ACP](https://agentclientprotocol.com) agent.
 
 [![npm version](https://img.shields.io/npm/v/@anyrange/nest)](https://www.npmjs.com/package/@anyrange/nest)
 [![CI](https://github.com/anyrange/nest/actions/workflows/release.yml/badge.svg)](https://github.com/anyrange/nest/actions/workflows/release.yml)
@@ -11,7 +11,7 @@ An orchestration layer to build on, over the native harnesses of Claude Code, Co
 > [!WARNING]
 > Experimental and not stable yet. APIs and behavior change often, including between minor versions.
 
-The core library is what you build on, from a design tool like [pen.dev](https://pen.dev) to an agent GUI like [T3 Code](https://github.com/pingdotgg/t3code). [Project mode](#project-mode) adds a framework mode for [Flue](https://github.com/withastro/flue) / [Eve](https://github.com/vercel/eve)-style agent projects, with agents in folders and a `nest.config.ts`. A [CLI](#cli) runs both from the terminal.
+Nest gives you a harness orchestration toolkit to embed agents in your product and build anything from in-app AI workflows to a full agentic development environment (ADE). [Project mode](#project-mode) adds a folder-based convention for organizing agents and skills. A [CLI](#cli) is included for dispatching runs, inspecting harnesses, and serving HTTP or MCP.
 
 ## Install
 
@@ -222,7 +222,9 @@ agents on your repositories, with Nest as its only orchestrator, and a bench tha
 ## Acknowledgements
 
 - [Flue](https://github.com/withastro/flue) (Apache 2.0)
+- [Eve](https://github.com/vercel/eve) (Apache 2.0)
 - [T3 Code](https://github.com/pingdotgg/t3code) (MIT)
+- [Modal](https://modal.com)
 
 ## License
 
