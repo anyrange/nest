@@ -34,7 +34,6 @@ import {
 import { Composer, useComposerSettings } from "./Composer.tsx";
 import { api } from "./lib/api.ts";
 import type { ThreadInfo } from "./lib/api.ts";
-import { statusWords } from "./lib/model.ts";
 import {
   fail,
   go,
@@ -214,13 +213,6 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
             <span className="chip" title={root}>
               <GitBranch size={11} />
               {branch ?? "worktree"}
-            </span>
-          ) : null}
-          {thread.status !== "idle" ? (
-            <span
-              className={`chip ${thread.status === "failed" ? "bad" : thread.status.startsWith("waiting_") && thread.status !== "waiting_children" ? "warn" : "accent"}`}
-            >
-              {statusWords[thread.status]}
             </span>
           ) : null}
           {thread.archived ? <span className="chip">Archived</span> : null}

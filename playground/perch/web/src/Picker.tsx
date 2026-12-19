@@ -1,6 +1,6 @@
 // A searchable list by the button that opened it, as T3's project and model pickers are: a search
 // field on top, rows with an icon, the chosen one ticked. Typing filters; arrows, Enter and Esc work.
-import { Check, Folder, FolderGit2, Search } from "lucide-react";
+import { Check, Search } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -114,6 +114,13 @@ export const Picker = ({
     ),
   );
   const position = useAnchored(anchor, ref, width, align, onClose);
+  // The height it opened at, kept while a search narrows the list: the box does not jump.
+  const [opened, setOpened] = useState<number>();
+  useLayoutEffect(() => {
+    if (opened === undefined && position !== undefined && ref.current !== null) {
+      setOpened(ref.current.offsetHeight);
+    }
+  }, [opened, position]);
 
   useEffect(() => {
     list.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
@@ -131,7 +138,12 @@ export const Picker = ({
       ref={ref}
       className="picker-pop"
       role="dialog"
-      style={{ left: position?.left ?? -9999, top: position?.top ?? -9999, width }}
+      style={{
+        left: position?.left ?? -9999,
+        top: position?.top ?? -9999,
+        width,
+        ...(opened === undefined ? {} : { height: opened }),
+      }}
     >
       <label className="picker-search">
         <Search size={15} />
@@ -213,5 +225,42 @@ export const ProjectIcon = ({
       <img className="project-icon" src={url} alt="" width={size} height={size} draggable={false} />
     );
   }
-  return project.git ? <FolderGit2 size={size - 1} /> : <Folder size={size - 1} />;
+  return <ProjectInitial name={project.name} size={size} />;
+};
+
+/** A hue for a name, the same each time: the tile of a project with no icon of its own. */
+const hueOf = (name: string): number => {
+  let hash = 0;
+  for (const char of name) {
+    hash = (Math.imul(hash, 31) + (char.codePointAt(0) ?? 0)) | 0;
+  }
+  // Steps of the golden angle, so names close in their letters land far apart on the wheel.
+  return Math.round((Math.abs(hash) * 137.508) % 360);
+};
+
+/** The first letter a person sees in `name`, an emoji or an accented letter whole. */
+const firstLetter = (name: string): string => {
+  for (const { segment } of new Intl.Segmenter().segment(name.trim())) {
+    return segment.toUpperCase();
+  }
+  return "?";
+};
+
+/** A project with no icon of its own: its first letter on a tile tinted by its name, as t3code. */
+const ProjectInitial = ({ name, size }: { readonly name: string; readonly size: number }) => {
+  const hue = hueOf(name);
+  return (
+    <span
+      className="project-initial"
+      style={{
+        width: size,
+        height: size,
+        fontSize: Math.round(size * 0.6),
+        color: `hsl(${hue} 55% 68%)`,
+        background: `hsl(${hue} 30% 22%)`,
+      }}
+    >
+      {firstLetter(name)}
+    </span>
+  );
 };

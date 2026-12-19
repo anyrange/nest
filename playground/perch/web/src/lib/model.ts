@@ -110,6 +110,28 @@ export const rowStatus = (thread: ThreadInfo, unread: boolean): RowStatus => {
   }
 };
 
+/**
+ * The word a row shows at its right: "waiting" while its run is blocked on the person (an
+ * approval, a question) or on its child threads, "working" while it otherwise goes on, "done"
+ * when it finished and the person has not opened it since. A failed thread has its red dot.
+ */
+export const rowBadge = (
+  thread: ThreadInfo,
+  unread: boolean,
+): "working" | "waiting" | "done" | undefined => {
+  if (thread.status === "waiting_children") {
+    return "waiting";
+  }
+  const status = rowStatus(thread, unread);
+  return status === "running"
+    ? "working"
+    : status === "waiting"
+      ? "waiting"
+      : status === "unread"
+        ? "done"
+        : undefined;
+};
+
 export const statusWords: Record<ThreadInfo["status"], string> = {
   idle: "Idle",
   // A run waits in the queue only for the moment before its session takes it: to the person it

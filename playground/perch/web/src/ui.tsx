@@ -328,9 +328,9 @@ export const Mark = ({
     />
     <path
       d="M9.5 21c0-5.4 3.8-9.6 8.6-9.6 1.2 0 2.3.2 3.2.7l3.2-2.2.2 3.9c1.2 1.6 1.8 3.6 1.8 5.6 0 .6 0 1.1-.1 1.6H9.5Z"
-      fill="#ffb27f"
+      fill="var(--ink-2)"
     />
-    <circle cx="20.6" cy="15.2" r="1.2" fill="#2a1a10" />
+    <circle cx="20.6" cy="15.2" r="1.2" fill="var(--ground)" />
     <path d="M14 21v4.5M18 21v4.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
   </svg>
 );

@@ -9,7 +9,8 @@ A desktop app for coding agents, built on [Nest](../../README.md). Claude Code, 
 
 - **Every agent in one place.** Pick any model from any harness in the composer, star the ones you use, and change models mid-thread.
 - **Your subscriptions.** Perch drives the CLIs you are already signed in to. Settings shows each one's models, access and plan usage.
-- **Threads by project.** A sidebar of projects and their threads, child threads nested under the one that started them, and archived threads folded away. Drag a thread into the composer to give it as context.
+- **Threads by project.** A sidebar of projects and their threads, each marked Working, Waiting or Done, child threads nested under the one that started them, and settled threads folded away at the bottom. Drag a thread into the composer to give it as context.
+- **Attachments that open.** An image opens in a viewer in the window, with the message's other images beside it; any other file opens in its default app.
 - **Answers in place.** Approvals, questions and plans appear in the transcript as the run streams.
 - **Git built in.** A thread works in the project's checkout or in its own worktree. Its changes, runs and checkpoints sit beside it, and you can fork or roll back from any reply.
 - **Add agents.** Add any agent from the ACP registry, or a local command, from Settings.

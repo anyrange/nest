@@ -5,11 +5,14 @@
 // in its store and goes on with them at the next start.
 import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
+import { mkdtemp, stat, writeFile } from "node:fs/promises";
 import * as NodePath from "node:path";
 import { createInterface } from "node:readline";
 
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell } from "electron";
 import type { MenuItemConstructorOptions } from "electron";
+
+import { checkedFileUrl, checkedPath, runsWhenOpened, safeName } from "./open.ts";
 
 const here = import.meta.dirname;
 const root = NodePath.dirname(here);
@@ -232,6 +235,45 @@ ipcMain.handle("perch:open-external", async (_event, url: unknown) => {
   if (typeof url === "string" && /^https?:\/\//.test(url)) {
     await shell.openExternal(url);
   }
+});
+
+/** Opens a file in the system's default app, or shows it in Finder if opening it would run it. */
+const openInApp = async (path: string) => {
+  const info = await stat(path);
+  if (!info.isFile()) {
+    throw new Error(`${path} is not a file.`);
+  }
+  if (runsWhenOpened(path, info.mode)) {
+    shell.showItemInFolder(path);
+    return;
+  }
+  const error = await shell.openPath(path);
+  if (error !== "") {
+    throw new Error(error);
+  }
+};
+// An attachment on this machine, by its path.
+ipcMain.handle("perch:open-path", async (event, path: unknown) => {
+  const checked = checkedPath(path);
+  if (event.sender !== window?.webContents || checked === undefined) {
+    throw new Error("Perch opens only an absolute path to a file.");
+  }
+  await openInApp(checked);
+});
+// Bytes the backend keeps (or a `data:` URL): written to a folder of their own, then opened.
+ipcMain.handle("perch:open-file", async (event, url: unknown, name: unknown) => {
+  const checked = connection === undefined ? undefined : checkedFileUrl(url, connection.url);
+  if (event.sender !== window?.webContents || checked === undefined) {
+    throw new Error("Perch opens only its own attachments.");
+  }
+  const response = await fetch(checked);
+  if (!response.ok) {
+    throw new Error(`Could not read the attachment (${response.status}).`);
+  }
+  const folder = await mkdtemp(NodePath.join(app.getPath("temp"), "perch-attachment-"));
+  const path = NodePath.join(folder, safeName(name));
+  await writeFile(path, Buffer.from(await response.arrayBuffer()));
+  await openInApp(path);
 });
 
 let quitting = false;

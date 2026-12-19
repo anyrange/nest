@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld("perch", {
   pickFolder: () => ipcRenderer.invoke("perch:pick-folder"),
   reveal: (path) => ipcRenderer.invoke("perch:reveal", path),
   openExternal: (url) => ipcRenderer.invoke("perch:open-external", url),
+  openPath: (path) => ipcRenderer.invoke("perch:open-path", path),
+  openFile: (url, name) => ipcRenderer.invoke("perch:open-file", url, name),
   onMenu: (listener) => {
     const handler = (_event, command) => listener(command);
     ipcRenderer.on("perch:menu", handler);

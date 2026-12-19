@@ -1,5 +1,6 @@
-/* Perch. Synara's neutral greys at 1×: a quiet, tightly set workspace where the work itself
-   carries the colour. */
+/* Perch. Neutral greys at 1×: a quiet, tightly set workspace where the work itself carries the
+   colour. The one accent is a muted steel blue, kept for focus, links, progress and selection;
+   icons and labels stay grey. */
 :root {
   --ground: #171717;
   --rail: #1a1a1a;
@@ -23,15 +24,15 @@
   --hover: rgba(255, 255, 255, 0.05);
   --selected: rgba(255, 255, 255, 0.1);
   --press: rgba(255, 255, 255, 0.13);
-  --accent: #ffb27f;
-  --accent-ink: #ffd1b3;
-  --accent-fill: rgba(255, 178, 127, 0.14);
+  --accent: #8ea6c9;
+  --accent-ink: #c3d0e3;
+  --accent-fill: rgba(142, 166, 201, 0.12);
   --add: #4ec27a;
   --add-fill: #14281b;
   --remove: #f0605c;
   --remove-fill: #2e1715;
-  --warn: #f0c454;
-  --warn-fill: rgba(255, 179, 89, 0.12);
+  --warn: #d6b25e;
+  --warn-fill: rgba(214, 178, 94, 0.12);
   --sans: "Inter Variable", Inter, system-ui, sans-serif;
   --mono: "JetBrains Mono Variable", "JetBrains Mono", Menlo, monospace;
   --r-row: 9px;
@@ -100,7 +101,7 @@ button[aria-expanded="true"]:focus-visible,
 }
 
 ::selection {
-  background: rgba(255, 178, 127, 0.3);
+  background: rgba(142, 166, 201, 0.3);
 }
 
 ::-webkit-scrollbar {
@@ -397,7 +398,7 @@ kbd {
   height: 16px;
   display: grid;
   place-items: center;
-  color: var(--accent);
+  color: var(--ink-soft);
   flex: none;
 }
 .project-row .chevron {
@@ -466,7 +467,7 @@ kbd {
 }
 .status.waiting .dot {
   background: var(--warn);
-  box-shadow: 0 0 0 3px rgba(255, 179, 89, 0.18);
+  box-shadow: 0 0 0 3px rgba(214, 178, 94, 0.18);
 }
 .status.failed .dot {
   background: var(--remove);
@@ -547,7 +548,7 @@ kbd {
   color: var(--ink);
 }
 .crumbs .project > svg {
-  color: var(--accent);
+  color: var(--ink-soft);
 }
 .crumbs .sep {
   color: var(--ink-faint);
@@ -961,36 +962,6 @@ kbd {
   padding: 0 12px 12px;
 }
 
-.changes-card .file-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 12px;
-  text-align: left;
-  border-top: 0.5px solid var(--line);
-}
-.changes-card .file-line:hover {
-  background: var(--hover);
-}
-.changes-card .file-line .path {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--ink-soft);
-}
-.changes-card .file-line .path b {
-  color: var(--ink);
-  font-weight: 450;
-}
-.progress-line {
-  width: 72px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--accent);
-}
 .plus {
   color: var(--add);
   font-variant-numeric: tabular-nums;
@@ -1001,8 +972,8 @@ kbd {
 }
 
 .request-card {
-  border-color: rgba(255, 179, 89, 0.28);
-  background: linear-gradient(180deg, rgba(255, 179, 89, 0.05), transparent 70%), var(--panel);
+  border-color: rgba(214, 178, 94, 0.24);
+  background: linear-gradient(180deg, rgba(214, 178, 94, 0.04), transparent 70%), var(--panel);
 }
 .request-card .card-head svg {
   color: var(--warn);
@@ -1573,15 +1544,15 @@ kbd {
   letter-spacing: inherit;
   color: var(--ink);
   text-decoration: underline;
-  text-decoration-thickness: 2px;
-  text-underline-offset: 6px;
-  text-decoration-color: var(--line-3);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 7px;
+  text-decoration-color: var(--line-2);
   border-radius: 6px;
   transition: text-decoration-color 120ms var(--ease);
 }
 .home-project:hover,
 .home-project[aria-expanded="true"] {
-  text-decoration-color: var(--ink-soft);
+  text-decoration-color: var(--ink-faint);
 }
 .home .lede {
   color: var(--ink-soft);
@@ -2163,14 +2134,8 @@ code.set-dim {
 .spin-slow {
   animation: spin 1.4s linear infinite;
 }
-.shimmer-line {
-  background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  background-size: 200% 100%;
-  animation: shimmer 1.6s linear infinite;
-}
 @media (prefers-reduced-motion: reduce) {
-  .spin-slow,
-  .shimmer-line {
+  .spin-slow {
     animation: none;
   }
 }
@@ -2348,6 +2313,14 @@ code.set-dim {
 .picker-empty {
   padding: 8px 10px;
   color: var(--ink-faint);
+}
+.project-initial {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 4px;
+  font-weight: 600;
+  line-height: 1;
 }
 .project-icon {
   border-radius: 4px;
@@ -2593,7 +2566,8 @@ kbd {
 
 /* --- Ara's look (Raycast Agents, measured): ara-clean-look's theme, on Perch's parts ---------- */
 
-/* Sidebar: rows at 9px, no times, the status as its icon alone. */
+/* Sidebar: rows at 9px, titles muted but the open one's and the hovered one's, the time or the
+   status at the right. */
 .sidebar {
   border-right-color: transparent;
 }
@@ -2603,8 +2577,13 @@ kbd {
 .sidebar .row[aria-current="true"] {
   background: var(--row-selected);
 }
-.sidebar .thread-row .row-meta {
-  display: none;
+.sidebar .thread-row .row-title {
+  color: var(--ink-soft);
+  transition: color 120ms var(--ease);
+}
+.sidebar .thread-row:hover .row-title,
+.sidebar .thread-row[aria-current="true"] .row-title {
+  color: var(--ink);
 }
 .sidebar-top {
   gap: 6px;
@@ -2691,12 +2670,12 @@ kbd {
   align-items: center;
   gap: 4px;
 }
-/* The access, beside +: its colour says how much it may do. */
+/* The access, beside +: full access reads a step brighter than the rest, without a colour. */
 .access-picker {
   color: var(--ink-soft);
 }
 .access-picker.access-full {
-  color: var(--accent);
+  color: var(--ink-2);
 }
 .composer-plus {
   width: 30px;
@@ -2760,7 +2739,7 @@ kbd {
   color: var(--ink);
 }
 .model-star.on {
-  color: #f5a524;
+  color: var(--warn);
 }
 .model-star.on svg {
   fill: currentColor;
@@ -2795,11 +2774,17 @@ kbd {
   background: var(--warn);
 }
 
-/* Archived threads, folded at the end of the list as t3code's Settled. */
+/* Settled threads, pinned at the bottom of the rail above its foot, as t3code's Settled: opened,
+   they scroll in a part of their own. */
+.sidebar-settled {
+  flex: none;
+  max-height: 45%;
+  overflow-y: auto;
+  padding: 0 8px;
+}
 .settled-head {
   gap: 6px;
   width: 100%;
-  margin-top: 10px;
   text-align: left;
   border-radius: var(--r-row);
 }
@@ -2879,4 +2864,135 @@ kbd {
   border-radius: 12px;
   background: var(--control);
   color: var(--ink);
+}
+
+/* A thread row's run status, at its right where its buttons come on hover: no spinner, a word. */
+.row .row-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.row .row-badge.working,
+.project-row .status.running {
+  color: var(--accent);
+}
+.row .row-badge.waiting {
+  color: var(--ink-soft);
+}
+.row .row-badge.done {
+  color: var(--add);
+}
+.row .row-badge.done svg circle {
+  fill: currentColor;
+}
+.row .row-badge.done svg path {
+  stroke: var(--rail);
+}
+
+/* --- attachments: opening one, and the image viewer ----------------------------------------- */
+
+.thumb-button {
+  display: block;
+  border-radius: 10px;
+}
+.thumb-button .thumb {
+  display: block;
+  transition: opacity 120ms var(--ease);
+}
+.thumb-button:hover .thumb {
+  opacity: 0.85;
+}
+.speech .attachments .file-chip,
+.chip-open {
+  font: inherit;
+  transition: color 120ms var(--ease);
+}
+.speech .attachments .file-chip:hover,
+.chip-open:hover {
+  color: var(--ink);
+}
+.chip-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: inherit;
+}
+.thumb-button:focus-visible,
+.chip-open:focus-visible,
+.speech .attachments .file-chip:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.image-viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+  display: grid;
+  place-items: center;
+  padding: 72px 80px 40px;
+  background: color-mix(in srgb, var(--ground) 82%, transparent);
+  backdrop-filter: blur(2px);
+  animation: fade 120ms var(--ease);
+  /* Over the title bar too: its drag region would take the clicks. */
+  -webkit-app-region: no-drag;
+}
+.image-viewer-top {
+  position: absolute;
+  top: 18px;
+  left: 80px;
+  right: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  pointer-events: none;
+}
+.image-viewer-top > * {
+  pointer-events: auto;
+}
+.image-viewer-name {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.image-viewer-image {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--r-control);
+  box-shadow: 0 0 0 1px var(--line-2);
+  background: var(--panel);
+}
+.image-viewer-button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: var(--r-control);
+  background: var(--glass);
+  color: var(--ink-soft);
+  transition:
+    background 120ms var(--ease),
+    color 120ms var(--ease);
+}
+.image-viewer-button:hover {
+  background: var(--glass-hover);
+  color: var(--ink);
+}
+.image-viewer-step {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.image-viewer-step.previous {
+  left: 24px;
+}
+.image-viewer-step.next {
+  right: 24px;
 }

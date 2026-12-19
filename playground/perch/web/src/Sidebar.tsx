@@ -1,7 +1,12 @@
 // The rail: projects, each with its threads, children under the thread that started them, the
-// status of each as Nest's thread row has it, and the archive below.
+// status of each as Nest's thread row has it, and the settled threads below.
 import {
+  Archive,
+  ArchiveRestore,
   ChevronDown,
+  CircleCheck,
+  CircleDashed,
+  CircleDotDashed,
   LogIn,
   MoreHorizontal,
   PanelLeft,
@@ -24,7 +29,7 @@ import {
   removeProject,
 } from "./actions.ts";
 import type { ThreadInfo } from "./lib/api.ts";
-import { ago, rowStatus, statusWords, treeOf } from "./lib/model.ts";
+import { ago, rowBadge, rowStatus, statusWords, treeOf } from "./lib/model.ts";
 import { THREAD_DRAG } from "./lib/mention.ts";
 import type { ThreadNode } from "./lib/model.ts";
 import { go, openSettings, refreshThreads, setState, useStore } from "./lib/store.ts";
@@ -33,18 +38,57 @@ import { ProjectIcon } from "./Picker.tsx";
 import { Menu, mod, useConfirm } from "./ui.tsx";
 import type { MenuEntry } from "./ui.tsx";
 
-/** Archived threads shown before "Show more". */
+/** Settled threads shown before "Show more". */
 const SETTLED = 8;
 const NONE: ReadonlyArray<ThreadInfo> = [];
 
+/** A red dot for a failure the person has not seen. */
 const Status = ({ thread, unread }: { readonly thread: ThreadInfo; readonly unread: boolean }) => {
   const status = rowStatus(thread, unread);
-  if (status === "idle") {
+  if (status !== "failed") {
     return null;
   }
   return (
     <span className={`status ${status}`} title={statusWords[thread.status]}>
-      {status === "running" ? <span className="spinner" /> : <span className="dot" />}
+      <span className="dot" />
+    </span>
+  );
+};
+
+/**
+ * The right of a row, where its buttons come on hover: "Working" while it runs, "Waiting" while
+ * it waits on the person or its child threads, "Done" once it has finished and the person has
+ * not opened it, else how long ago it changed.
+ */
+const RowMeta = ({ thread, unread }: { readonly thread: ThreadInfo; readonly unread: boolean }) => {
+  const badge = rowBadge(thread, unread);
+  if (badge === "working") {
+    return (
+      <span className="row-meta hide-on-hover row-badge working" title={statusWords[thread.status]}>
+        <CircleDashed size={13} strokeWidth={2} />
+        Working
+      </span>
+    );
+  }
+  if (badge === "waiting") {
+    return (
+      <span className="row-meta hide-on-hover row-badge waiting" title={statusWords[thread.status]}>
+        <CircleDotDashed size={13} strokeWidth={2} />
+        Waiting
+      </span>
+    );
+  }
+  if (badge === "done") {
+    return (
+      <span className="row-meta hide-on-hover row-badge done">
+        <CircleCheck size={13} strokeWidth={2.5} />
+        Done
+      </span>
+    );
+  }
+  return (
+    <span className="row-meta hide-on-hover">
+      {rowStatus(thread, false) === "idle" ? ago(thread.updatedAt) : ""}
     </span>
   );
 };
@@ -63,6 +107,7 @@ const ThreadRow = ({
   readonly onMenu: (thread: ThreadInfo, anchor: HTMLElement) => void;
 }) => {
   const { thread } = node;
+  const isUnread = unread[thread.id] !== undefined;
   return (
     <>
       <div
@@ -90,11 +135,20 @@ const ThreadRow = ({
         }}
       >
         <span className="row-title">{thread.title}</span>
-        <Status thread={thread} unread={unread[thread.id] !== undefined} />
-        <span className="row-meta hide-on-hover">
-          {rowStatus(thread, false) === "idle" ? ago(thread.updatedAt) : ""}
-        </span>
+        <Status thread={thread} unread={isUnread} />
+        <RowMeta thread={thread} unread={isUnread} />
         <span className="row-actions">
+          <button
+            type="button"
+            className="icon-button"
+            title={thread.archived ? "Restore" : "Settle"}
+            onClick={(event) => {
+              event.stopPropagation();
+              void archiveThread(thread, !thread.archived);
+            }}
+          >
+            {thread.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+          </button>
           <button
             type="button"
             className="icon-button"
@@ -175,7 +229,7 @@ const ProjectGroup = ({
         </span>
         {collapsed && (busy || waiting) ? (
           <span className={`status ${waiting ? "waiting" : "running"}`}>
-            {waiting ? <span className="dot" /> : <span className="spinner" />}
+            {waiting ? <span className="dot" /> : <CircleDashed size={13} strokeWidth={2} />}
           </span>
         ) : null}
         <span className="row-actions">
@@ -267,7 +321,7 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
         { key: "fork", label: "Fork from here", onSelect: () => void forkThread(thread.id) },
         {
           key: "archive",
-          label: thread.archived ? "Unarchive" : "Archive",
+          label: thread.archived ? "Restore" : "Settle",
           onSelect: () => void archiveThread(thread, !thread.archived),
         },
         { separator: true },
@@ -405,49 +459,45 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
             ))}
           </>
         ) : null}
-        {settled.length > 0 ? (
-          <>
-            <button
-              type="button"
-              className="section-label settled-head"
-              aria-expanded={showArchived}
-              onClick={() => {
-                setState({ showArchived: !showArchived });
-                if (!showArchived) {
-                  void refreshThreads();
-                }
-              }}
-            >
-              <span>Archived</span>
-              <span className="grow" />
-              <span className="settled-count">{settled.length}</span>
-              <ChevronDown size={13} className="settled-chevron" />
-            </button>
-            {showArchived
-              ? (settledAll ? settled : settled.slice(0, SETTLED)).map((node) => (
-                  <ThreadRow
-                    key={node.thread.id}
-                    node={node}
-                    depth={0}
-                    current={current}
-                    unread={{}}
-                    onMenu={threadMenu}
-                  />
-                ))
-              : null}
-            {showArchived && !settledAll && settled.length > SETTLED ? (
-              <button
-                type="button"
-                className="row settled-more"
-                onClick={() => setSettledAll(true)}
-              >
-                <ChevronDown size={14} />
-                <span className="row-title">Show {settled.length - SETTLED} more</span>
-              </button>
-            ) : null}
-          </>
-        ) : null}
       </div>
+      {settled.length > 0 ? (
+        <div className="sidebar-settled">
+          <button
+            type="button"
+            className="section-label settled-head"
+            aria-expanded={showArchived}
+            onClick={() => {
+              setState({ showArchived: !showArchived });
+              if (!showArchived) {
+                void refreshThreads();
+              }
+            }}
+          >
+            <span>Settled</span>
+            <span className="grow" />
+            <span className="settled-count">{settled.length}</span>
+            <ChevronDown size={13} className="settled-chevron" />
+          </button>
+          {showArchived
+            ? (settledAll ? settled : settled.slice(0, SETTLED)).map((node) => (
+                <ThreadRow
+                  key={node.thread.id}
+                  node={node}
+                  depth={0}
+                  current={current}
+                  unread={{}}
+                  onMenu={threadMenu}
+                />
+              ))
+            : null}
+          {showArchived && !settledAll && settled.length > SETTLED ? (
+            <button type="button" className="row settled-more" onClick={() => setSettledAll(true)}>
+              <ChevronDown size={14} />
+              <span className="row-title">Show {settled.length - SETTLED} more</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="sidebar-foot">
         <button type="button" className="account" onClick={() => setLogin(true)}>
           <LogIn size={15} />

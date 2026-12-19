@@ -236,6 +236,34 @@ describe("Perch's backend", { timeout: 20_000 }, () => {
       "In a worktree",
     );
   });
+
+  it("settles a thread out of the list and restores it, in Nest's store", async () => {
+    const project = await firstProject();
+    const started = await dispatch("Settle me", project);
+    assert.strictEqual(await settled(started.json.run), 200);
+    const thread = started.json.thread;
+    const listed = async (archived: boolean) =>
+      (
+        await call<ReadonlyArray<ThreadRow & { archived?: boolean }>>(
+          `/nest/threads?limit=500${archived ? "&archived=1" : ""}`,
+        )
+      ).json
+        .filter((each) => each.archived === archived)
+        .map((each) => each.id);
+    assert.strictEqual(
+      (await call(`/nest/threads/${thread}`, { method: "PATCH", body: { archived: true } })).status,
+      200,
+    );
+    assert.notInclude(await listed(false), thread);
+    assert.include(await listed(true), thread);
+    assert.strictEqual(
+      (await call(`/nest/threads/${thread}`, { method: "PATCH", body: { archived: false } }))
+        .status,
+      200,
+    );
+    assert.include(await listed(false), thread);
+    assert.notInclude(await listed(true), thread);
+  });
 });
 
 describe("adding a project", () => {

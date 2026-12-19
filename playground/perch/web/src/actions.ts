@@ -84,7 +84,6 @@ export const archiveThread = async (thread: ThreadInfo, archived: boolean) => {
   try {
     await api.archive(thread.id, archived);
     await refreshThreads();
-    toast(archived ? `Archived “${thread.title}”` : `Unarchived “${thread.title}”`);
     const route = getState().route;
     if (archived && route.kind === "thread" && route.thread === thread.id) {
       go({ kind: "home", project: thread.project });

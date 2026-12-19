@@ -17,7 +17,7 @@ import { hasMod, mod } from "./ui.tsx";
 const AgentIcon = ({ harness, size }: { readonly harness: string; readonly size: number }) => {
   const icon = useStore((state) => state.agents.find((agent) => agent.id === harness)?.icon);
   return icon === undefined ? (
-    <Sparkles size={size} color="#ffb359" />
+    <Sparkles size={size} color="var(--ink-soft)" />
   ) : (
     <MaskIcon url={icon} size={size} />
   );

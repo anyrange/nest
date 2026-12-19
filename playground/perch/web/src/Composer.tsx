@@ -21,8 +21,11 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
 import type { AccessMode } from "../../shared/api.ts";
+import { useAttachmentOpener } from "./Attachments.tsx";
 import { api } from "./lib/api.ts";
 import type { Attachment, SendSettings } from "./lib/api.ts";
+import { openTarget } from "./lib/attachments.ts";
+import type { OpenTarget } from "./lib/attachments.ts";
 import { ago, findModel, startingModel } from "./lib/model.ts";
 import { THREAD_DRAG, threadFile } from "./lib/mention.ts";
 import { load, save } from "./lib/persist.ts";
@@ -306,6 +309,18 @@ export const Composer = ({
     }
   };
 
+  const { open: openAttachment, element: viewer } = useAttachmentOpener();
+  // What a chip opens: an image from its preview at once, any other file once it is uploaded.
+  const openable = pending.flatMap((each): ReadonlyArray<{ key: string; target: OpenTarget }> => {
+    if (each.kind === "image" && each.preview !== undefined) {
+      return [{ key: each.key, target: { kind: "image", name: each.name, src: each.preview } }];
+    }
+    if (each.kind === "file" && each.meta !== undefined) {
+      const target = openTarget({ ...each.meta, name: each.name }, api.attachmentUrl);
+      return [{ key: each.key, target }];
+    }
+    return [];
+  });
   const ready = pending.every((each) => each.meta !== undefined || each.failed === true);
   const attachments = pending.flatMap((each) =>
     each.meta === undefined ? [] : [{ id: each.meta.id }],
@@ -480,14 +495,38 @@ export const Composer = ({
                 className="file-chip"
                 style={each.failed === true ? { color: "var(--remove)" } : undefined}
               >
-                {each.kind === "thread" ? (
-                  <MessagesSquare size={12} />
-                ) : each.preview === undefined ? (
-                  <Paperclip size={12} />
-                ) : (
-                  <img src={each.preview} alt="" />
-                )}
-                {each.name}
+                {(() => {
+                  const content = (
+                    <>
+                      {each.kind === "thread" ? (
+                        <MessagesSquare size={12} />
+                      ) : each.preview === undefined ? (
+                        <Paperclip size={12} />
+                      ) : (
+                        <img src={each.preview} alt="" />
+                      )}
+                      {each.name}
+                    </>
+                  );
+                  const at = openable.findIndex((other) => other.key === each.key);
+                  return at === -1 ? (
+                    content
+                  ) : (
+                    <button
+                      type="button"
+                      className="chip-open"
+                      title={`Open ${each.name}`}
+                      onClick={() =>
+                        openAttachment(
+                          openable.map((other) => other.target),
+                          at,
+                        )
+                      }
+                    >
+                      {content}
+                    </button>
+                  );
+                })()}
                 {each.meta === undefined && each.failed !== true ? (
                   <span className="spinner" style={{ width: 10, height: 10 }} />
                 ) : null}
@@ -504,6 +543,7 @@ export const Composer = ({
             ))}
           </div>
         ) : null}
+        {viewer}
         <textarea
           ref={area}
           rows={1}

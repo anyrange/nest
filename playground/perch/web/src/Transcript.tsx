@@ -18,7 +18,6 @@ import {
   FileDiff,
   FilePen,
   FileText,
-  GitBranch,
   GitFork,
   Globe,
   ListTodo,
@@ -38,8 +37,10 @@ import { Decision, PermissionRequest, QuestionAnswer, QuestionRequest } from "ne
 import type { TimelineItem, TimelineRun } from "nest/schemas";
 
 import { forkThread, rollbackThread } from "./actions.ts";
+import { useAttachmentOpener } from "./Attachments.tsx";
 import { api } from "./lib/api.ts";
 import type { Catalog, ThreadInfo } from "./lib/api.ts";
+import { openTarget } from "./lib/attachments.ts";
 import { countLines, diffTexts } from "./lib/diff.ts";
 import {
   basename,
@@ -50,7 +51,7 @@ import {
   relative,
   tokens,
 } from "./lib/model.ts";
-import { fail, go, setState, useStore } from "./lib/store.ts";
+import { fail, go, useStore } from "./lib/store.ts";
 import type { Outgoing } from "./lib/store.ts";
 import { Markdown } from "./Markdown.tsx";
 import { useConfirm } from "./ui.tsx";
@@ -218,15 +219,7 @@ const summarize = (tools: ReadonlyArray<Tool>, running: boolean): string => {
   return running ? `${text}…` : text;
 };
 
-const ToolCall = ({
-  tool,
-  root,
-  live,
-}: {
-  readonly tool: Tool;
-  readonly root: string | undefined;
-  readonly live: boolean;
-}) => {
+const ToolCall = ({ tool, root }: { readonly tool: Tool; readonly root: string | undefined }) => {
   const command = commandOf(tool);
   const file = fileOf(tool);
   const hasBody =
@@ -235,16 +228,8 @@ const ToolCall = ({
     (tool.diffs !== undefined && tool.diffs.length > 0) ||
     (tool.kind === "execute" && tool.output !== undefined) ||
     tool.status === "failed";
-  const [open, setOpen] = useState(live && tool.status === "running" && tool.kind === "execute");
-  // A command's output folds away once it has finished.
-  const done = !live && tool.status !== "running";
-  const [wasDone, setWasDone] = useState(done);
-  if (wasDone !== done) {
-    setWasDone(done);
-    if (done && tool.kind === "execute") {
-      setOpen(false);
-    }
-  }
+  // A call starts folded to its one-line head, running or not; a click opens it.
+  const [open, setOpen] = useState(false);
   const output =
     tool.outputStream ??
     (typeof tool.output === "string"
@@ -360,8 +345,9 @@ const Activity = ({
   readonly root: string | undefined;
   readonly live: boolean;
 }) => {
+  // Folded until clicked, even while the run works: the head says what it is doing.
   const [open, setOpen] = useState(false);
-  const shown = open || live;
+  const shown = open;
   const failed = tools.filter((tool) => tool.status === "failed").length;
   return (
     <div className="activity">
@@ -383,7 +369,7 @@ const Activity = ({
             </div>
           ) : null}
           {tools.map((tool) => (
-            <ToolCall key={tool.id} tool={tool} root={root} live={live} />
+            <ToolCall key={tool.id} tool={tool} root={root} />
           ))}
         </div>
       ) : null}
@@ -404,7 +390,7 @@ const Reasoning = ({ text, live }: { readonly text: string; readonly live: boole
         <span className={live ? "shimmer" : ""}>{live ? "Thinking…" : "Thought"}</span>
         <ChevronRight size={12} className="caret" />
       </button>
-      {open || live ? <div className="reasoning-body">{text}</div> : null}
+      {open ? <div className="reasoning-body">{text}</div> : null}
     </div>
   );
 };
@@ -689,80 +675,6 @@ const Plan = ({ plan }: { readonly plan: Extract<Item, { kind: "plan" }>["plan"]
   );
 };
 
-/** The files a run changed, from its tool calls' diffs, with their lines added and removed. */
-const changesOf = (items: ReadonlyArray<Item>) => {
-  const files = new Map<string, { before: string | undefined; after: string | undefined }>();
-  for (const item of items) {
-    if (item.kind !== "tool") {
-      continue;
-    }
-    for (const diff of item.tool.diffs ?? []) {
-      const known = files.get(diff.path);
-      files.set(diff.path, {
-        before: known === undefined ? diff.oldText : known.before,
-        after: diff.newText,
-      });
-    }
-  }
-  return [...files.entries()].map(([path, texts]) => ({
-    path,
-    ...countLines(diffTexts(texts.before, texts.after)),
-  }));
-};
-
-const Changes = ({
-  run,
-  root,
-  live,
-}: {
-  readonly run: Run;
-  readonly root: string | undefined;
-  readonly live: boolean;
-}) => {
-  const files = useMemo(() => changesOf(run.items), [run.items]);
-  if (files.length === 0) {
-    return null;
-  }
-  return (
-    <div className="card changes-card">
-      <div className="card-head">
-        <span>Changes</span>
-        <span className="grow" />
-        {live ? <span className="progress-line shimmer-line" /> : null}
-      </div>
-      {files.map((file) => (
-        <button
-          key={file.path}
-          type="button"
-          className="file-line"
-          onClick={() => setState({ inspector: true, inspectorTab: "changes" })}
-        >
-          <FileText size={13} style={{ color: "var(--ink-faint)", flex: "none" }} />
-          <span className="path">
-            {dirname(relative(file.path, root)) === ""
-              ? ""
-              : `${dirname(relative(file.path, root))}/`}
-            <b>{basename(file.path)}</b>
-          </span>
-          <span className="plus">+{file.additions}</span>
-          <span className="minus">−{file.deletions}</span>
-        </button>
-      ))}
-      {run.worktree === undefined || run.worktree.commits.length === 0 ? null : (
-        <div className="card-body" style={{ paddingTop: 8, borderTop: "0.5px solid var(--line)" }}>
-          {run.worktree.commits.map((commit) => (
-            <div key={commit.sha} style={{ display: "flex", gap: 8, color: "var(--ink-soft)" }}>
-              <GitBranch size={13} style={{ marginTop: 3 }} />
-              <code style={{ color: "var(--ink-faint)" }}>{commit.sha.slice(0, 7)}</code>
-              <span>{commit.subject}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
-
 const Subagent = ({ item }: { readonly item: Extract<Item, { kind: "subagent" }>["subagent"] }) => (
   <div className="card subagent-card">
     <div className="card-head">
@@ -996,6 +908,11 @@ const RunView = memo(function RunView({
   const live = isRunning(run);
   const blocks = useMemo(() => blocksOf(run.items), [run.items]);
   const { confirm, element } = useConfirm();
+  const { open: openAttachment, element: viewer } = useAttachmentOpener();
+  const attachmentTargets = useMemo(
+    () => (run.attachments ?? []).map((each) => openTarget(each, api.attachmentUrl)),
+    [run.attachments],
+  );
   const lastBlock = blocks.at(-1);
   const streamingText =
     live &&
@@ -1013,26 +930,30 @@ const RunView = memo(function RunView({
     <div className="turn">
       <Switch run={run} before={before} catalog={catalog} />
       <div className="speech">
-        {run.attachments !== undefined && run.attachments.length > 0 ? (
+        {attachmentTargets.length > 0 ? (
           <div className="attachments">
-            {run.attachments.map((attachment, index) =>
-              "id" in attachment && attachment.mediaType?.startsWith("image/") === true ? (
-                <img
+            {attachmentTargets.map((target, index) =>
+              target.kind === "image" ? (
+                <button
                   key={index}
-                  className="thumb"
-                  src={api.attachmentUrl(attachment.id)}
-                  alt={attachment.name ?? "Attached image"}
-                />
+                  type="button"
+                  className="thumb-button"
+                  title={`Open ${target.name}`}
+                  onClick={() => openAttachment(attachmentTargets, index)}
+                >
+                  <img className="thumb" src={target.src} alt={target.name} />
+                </button>
               ) : (
-                <span key={index} className="file-chip">
+                <button
+                  key={index}
+                  type="button"
+                  className="file-chip"
+                  title={`Open ${target.name}`}
+                  onClick={() => openAttachment(attachmentTargets, index)}
+                >
                   <Paperclip size={12} />
-                  {attachment.name ??
-                    ("path" in attachment
-                      ? basename(attachment.path)
-                      : "url" in attachment
-                        ? attachment.url
-                        : "Attachment")}
-                </span>
+                  {target.name}
+                </button>
               ),
             )}
           </div>
@@ -1138,7 +1059,6 @@ const RunView = memo(function RunView({
           </span>
         </div>
       ) : null}
-      <Changes run={run} root={root} live={live} />
       <ChildThreads run={run} threads={threads} />
       {run.state === "failed" ? (
         <div className="problem">
@@ -1197,6 +1117,7 @@ const RunView = memo(function RunView({
         </div>
       )}
       {element}
+      {viewer}
     </div>
   );
 });
