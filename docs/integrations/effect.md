@@ -120,6 +120,9 @@ See [testing.md](testing.md#effect-api-scriptedeffect) for testing with `@effect
 The Effect Schemas of what Nest reads back, for a client that decodes it, in a browser too (no
 Node): the events, `Run`, `Thread`, `Request`, `Steer`, schedules and plan usage, and:
 
+- the timeline's fold: `applyEvent(timeline, event)`, to keep a timeline read from Nest current
+  from the feed, and `buildTimeline`;
+
 - a thread as a chat shows it: `ThreadTimeline`, `TimelineRun`, `TimelineItem` and each item
   (`TimelineMessage`, `TimelineToolCall`, `TimelinePlan`, `TimelineRequest`, ...);
 - what a session reports: `ContentBlock`, `ToolLocation`, `ToolDiff`, `ToolOutputDelta`,

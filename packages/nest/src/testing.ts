@@ -172,6 +172,8 @@ const authOf = (auth: ScriptedAuth): Auth.Capability => {
 
 /** What a scripted harness can do, beside its script. */
 export interface ScriptedOptions {
+  /** What the catalog and messages call it. Default: `Scripted`. */
+  readonly label?: string;
   /** Whether a session can be resumed by its ID. Default true. */
   readonly resume?: boolean;
   /** Whether results come back as `output`. */
@@ -365,7 +367,7 @@ export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): S
   const interrupting = options.interrupt ?? true;
   const hasMode = (mode: string) => modes === true || (modes !== false && modes.includes(mode));
   const harness: Harness = {
-    label: "Scripted",
+    label: options.label ?? "Scripted",
     capabilities: {
       structuredOutput: options.structuredOutput ?? false,
       nativeSkills: options.nativeSkills ?? false,

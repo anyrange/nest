@@ -107,9 +107,9 @@ try {
 
 By default the store is in memory (`@anyrange/nest/storage/memory`). Pass `storage: sqlite(".nest/nest.db")` from `@anyrange/nest/storage/sqlite` to keep threads and runs in a file, which other processes can share: one of them runs the runs, the others are its clients ([runs-and-threads.md](runs-and-threads.md#storage-workers-and-clients)).
 
-See [`examples/headless`](../../examples/headless) for a complete runnable version with a tool and
-test, and [`examples/product`](../../examples/product) for a product with no agents: the catalog as
-a model picker, a chosen model and effort, and a streamed reply.
+See [`examples/minimal`](../../examples/minimal) for the smallest runnable version, and
+[`examples/kitchen-sink`](../../examples/kitchen-sink) for the rest of the plain API: a tool and a
+typed result, threads by key, child runs, a worktree with approvals, the catalog and HTTP.
 
 ## Project and CLI
 
@@ -158,7 +158,7 @@ import { loadProject } from "@anyrange/nest/project";
 const nest = await createNest(await loadProject("."));
 ```
 
-See [`examples/triage`](../../examples/triage) for a full project with tools, HTTP routes, and GitHub webhooks.
+See [`examples/project`](../../examples/project) for a full project with tools, HTTP routes, and GitHub webhooks.
 
 ## Next steps
 

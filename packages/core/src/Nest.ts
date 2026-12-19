@@ -795,6 +795,7 @@ const make = Effect.fnUntraced(function* (
     store,
     attachments,
     live,
+    unfinished: new Map(),
     worktrees,
     services,
   };

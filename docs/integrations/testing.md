@@ -55,7 +55,8 @@ it("checks the pantry and returns a typed result", async () => {
 
 ### `scripted(script, options?)`
 
-- Options (`ScriptedOptions`): `{ resume?, structuredOutput?, nativeSkills?, subagents?, steer?, attachments?, compaction?, fork?, modes?, questions?, externalMcp?, interrupt?, planUsage?, discovery?, auth?, access? }`:
+- Options (`ScriptedOptions`): `{ label?, resume?, structuredOutput?, nativeSkills?, subagents?, steer?, attachments?, compaction?, fork?, modes?, questions?, externalMcp?, interrupt?, planUsage?, discovery?, auth?, access? }`:
+  - `label` is what the catalog and messages call it (default `Scripted`): a demo harness in an app.
   - `resume: false` simulates non-resumable sessions.
   - `structuredOutput: true` passes `result` as a JSON Schema on `turn.output`.
   - `subagents: false` has none to allow, so a run of an agent with `subagents: true` says so. By default a script reports them with `emit({ type: "subagent.updated", ... })` and events with an `agent`.

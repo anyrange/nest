@@ -21,7 +21,7 @@ import type { Discovery, PlanUsage } from "@nest/core/Harness";
 import type * as Nest from "@nest/core/Nest";
 import { Nest as NestService } from "@nest/core/Nest";
 import { withBuiltins } from "../src/Builtins.ts";
-import { claude } from "../src/acp.ts";
+import { acp, claude } from "../src/acp.ts";
 import { createNest } from "../src/index.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scripted, scriptedEffect } from "../src/testing.ts";
@@ -229,6 +229,50 @@ describe("a harness in use", () => {
         Effect.sync(() => [a.counts.stopped, b.counts.stopped]),
         (stopped) => stopped.every((times) => times === 1),
       );
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("a message on another model or effort goes on in the session open on the thread", () =>
+    Effect.gen(function* () {
+      const nest = yield* open({
+        harnesses: { h: acp({ command: process.execPath, args: [FAKE_ACP], label: "fake" }) },
+        models: ["h/opus"],
+      });
+      const said = (run: { readonly await: Effect.Effect<{ readonly text: string }, unknown> }) =>
+        Effect.map(run.await, ({ text }) => JSON.parse(text) as Record<string, unknown>);
+      const first = yield* nest.dispatch("echo", { message: "one", options: { effort: "high" } });
+      assert.deepInclude(yield* said(first), { model: "opus", effort: "high" });
+      const thread = first.thread;
+      const lower = yield* nest.dispatch("echo", {
+        thread,
+        message: "two",
+        options: { effort: "low" },
+      });
+      assert.deepInclude(yield* said(lower), { model: "opus", effort: "low" });
+      const other = yield* nest.dispatch("echo", {
+        thread,
+        message: "three",
+        model: "h/sonnet",
+        options: { effort: "low" },
+      });
+      assert.deepInclude(yield* said(other), { model: "sonnet" });
+      // No effort, after one: the model's own is not known, so the session is opened again.
+      const plain = yield* nest.dispatch("echo", { thread, message: "four", model: "h/opus" });
+      yield* plain.await;
+      const attempts = yield* Effect.forEach([first, lower, other, plain], (run) =>
+        Effect.map(nest.runs.events(run.id), (events) =>
+          events.flatMap(({ event }) =>
+            event.type === "attempt.started" ? [[event["session"], event["resumed"]]] : [],
+          ),
+        ),
+      );
+      const session = attempts[0]?.[0]?.[0];
+      assert.deepStrictEqual(attempts.slice(0, 3), [
+        [[session, false]],
+        [[session, false]],
+        [[session, false]],
+      ]);
+      assert.deepStrictEqual(attempts[3], [[session, true]]);
     }).pipe(Effect.scoped),
   );
 

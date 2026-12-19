@@ -145,13 +145,20 @@ describe("a worker and its clients on one store", () => {
   it.live("a failed run's error is read back as the same error, without its cause", () => {
     const database = fresh();
     return Effect.gen(function* () {
-      const error = yield* Effect.gen(function* () {
+      const { error, thread } = yield* Effect.gen(function* () {
         const run = yield* Nest.dispatch("echo", { message: "limit" });
-        return yield* Effect.flip(run.await);
+        return { error: yield* Effect.flip(run.await), thread: run.thread };
       }).pipe(asClient(database));
       assert.strictEqual(error._tag, "ModelsExhausted");
       assert.match(error.message, /s: usage_limit: s hit its usage limit/);
       assert.notMatch(JSON.stringify(error), /secret stderr/);
+      // Stored with its message, for a client that knows none of its fields.
+      const nest = yield* Nest.Nest;
+      const [row] = yield* nest.runs.list({ thread });
+      assert.deepInclude(row?.error, { _tag: "ModelsExhausted", message: error.message });
+      const timeline = yield* nest.threads.timeline(thread);
+      assert.deepInclude(timeline.runs[0]?.error, { message: error.message });
+      assert.strictEqual(timeline.runs[0]?.model, "s");
     }).pipe(Effect.provide(on(database, { role: "worker" })));
   });
 

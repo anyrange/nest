@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import * as Events from "@nest/core/Events";
 import * as Store from "@nest/core/Store";
 import * as Timeline from "@nest/core/Timeline";
+import { applyEvent, buildTimeline } from "../src/schemas.ts";
 
 // --- a thread, written by hand -----------------------------------------------------------------
 
@@ -273,6 +274,37 @@ describe("buildTimeline", () => {
     );
   });
 
+  it("names the model a run last tried, when none answered", () => {
+    const log = feed();
+    log.run("run_1", started("run_1", "go", { models: ["claude/opus", "codex/gpt"] }));
+    const failed = (model: string) => ({
+      type: "attempt.failed",
+      model,
+      error: { kind: "provider", reason: "failed", message: "It exited (code 127)." },
+    });
+    log.run("run_1", failed("claude/opus"));
+    log.run("run_1", failed("codex/gpt"));
+    log.run(
+      "run_1",
+      Events.encode({
+        type: "run.failed",
+        error: { _tag: "ModelsExhausted", attempts: [], message: "No model could answer." },
+      }),
+    );
+    // Through the browser's entry, as a client folds it.
+    const timeline = log.events.reduce(
+      (folded, event) => applyEvent(folded, event),
+      buildTimeline({ thread: thread(), runs: [], events: [] }),
+    );
+    assert.deepInclude(only(timeline), { state: "failed", model: "codex/gpt" });
+    const built = Timeline.buildTimeline({
+      thread: thread({ status: "failed" }),
+      runs: [row("run_1", 1, { state: "failed" })],
+      events: log.events,
+    });
+    assert.strictEqual(only(built).model, "codex/gpt");
+  });
+
   it("gives the same timeline whatever order the events come in, and however often", () => {
     const log = feed();
     everything(log);
@@ -390,6 +422,39 @@ describe("items", () => {
       completed: true,
       at: time(2.5),
     });
+  });
+
+  it("places each piece by its offset: one folded twice once, one that overlaps by its rest", () => {
+    const { log, build } = running();
+    const delta = (type: string, text: string, offset: number) => ({
+      type,
+      item: "m1",
+      text,
+      offset,
+    });
+    log.live("run_1", { type: "message.started", item: "m1" });
+    log.live("run_1", delta("message.delta", "Hel", 0));
+    log.live("run_1", delta("message.delta", "lo", 3));
+    // A feed that went on from a timeline that had these already.
+    log.live("run_1", delta("message.delta", "Hel", 0));
+    log.live("run_1", delta("message.delta", "lo", 3));
+    log.live("run_1", delta("message.delta", "lo, wor", 3));
+    log.live("run_1", delta("message.delta", "ld", 10));
+    // Pieces missed: what comes is put after what came.
+    log.live("run_1", delta("message.delta", "?", 15));
+    log.live("run_1", delta("reasoning.delta", "Why", 0));
+    log.live("run_1", delta("reasoning.delta", "Why", 0));
+    log.run("run_1", { type: "tool.started", item: "c1", title: "ls", kind: "execute" });
+    log.live("run_1", { type: "tool.output.delta", item: "c1", text: "a.ts\n", offset: 0 });
+    log.live("run_1", { type: "tool.output.delta", item: "c1", text: "a.ts\n", offset: 0 });
+    log.live("run_1", { type: "tool.output.delta", item: "c1", text: "b.ts", offset: 5 });
+    const { items } = only(build());
+    assert.strictEqual(pick(items, "message").message.text, "Hello, world?");
+    assert.strictEqual(pick(items, "reasoning").reasoning.text, "Why");
+    assert.strictEqual(pick(items, "tool").tool.outputStream, "a.ts\nb.ts");
+    // A piece without an offset is put after what came, as before.
+    log.live("run_1", { type: "message.delta", item: "m1", text: "!" });
+    assert.strictEqual(pick(only(build()).items, "message").message.text, "Hello, world?!");
   });
 
   it("joins a message midway, and keeps reasoning of the same id apart", () => {

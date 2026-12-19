@@ -1028,7 +1028,12 @@ acp
           : { systemPromptMode: session.systemPromptMode }),
         ...(caps.fast === true ? { fast: session.fast } : {}),
         ...Object.fromEntries(
-          ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "FAKE_ACCOUNT"].flatMap((name) => {
+          [
+            "CLAUDE_CONFIG_DIR",
+            "CODEX_HOME",
+            "FAKE_ACCOUNT",
+            "CLAUDE_CODE_THINKING_DISPLAY",
+          ].flatMap((name) => {
             const value = process.env[name];
             return value === undefined ? [] : [[name, value]];
           }),

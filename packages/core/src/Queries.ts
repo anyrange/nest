@@ -268,7 +268,9 @@ export interface TimelineOptions {
 
 /**
  * A thread as a chat shows it: its runs with their messages, tools, plans and requests, from the
- * stored events. Feed `events({ thread, after })` to `Timeline.applyEvent` to keep it current.
+ * stored events and, in the worker's process, what its runs' turns have said so far of what the
+ * store has not yet (a message in progress). Feed `events({ thread, after })` to
+ * `Timeline.applyEvent` to keep it current.
  */
 export const timeline = Effect.fn("Nest.timeline")(function* (
   rt: Runtime,
@@ -299,11 +301,28 @@ export const timeline = Effect.fn("Nest.timeline")(function* (
       for (const run of page) {
         events.push(...(yield* tx.stream(Events.runStream(run.id))));
       }
-      return { thread, runs, events: events.filter((event) => event.gseq <= head) };
+      return {
+        thread,
+        runs,
+        page,
+        head,
+        events: events.filter((event) => event.gseq <= head),
+      };
     }),
   );
   const { thread, runs } = read;
-  const built = Timeline.buildTimeline({ ...options, thread, runs, events: read.events });
+  // What this process's runs have said of what the store has not completed (the message so far),
+  // as of the same head: a feed from the timeline's `after` goes on from there, and the fold
+  // takes a delta it has by its offset once.
+  const unfinished = read.page.flatMap((run) =>
+    (rt.unfinished.get(run.id) ?? []).filter((live) => live.after <= read.head),
+  );
+  const built = Timeline.buildTimeline({
+    ...options,
+    thread,
+    runs,
+    events: [...read.events, ...unfinished],
+  });
   // An older page's runs do not say how the context is now.
   const contextUsed = built.hasNewer ? thread.contextUsed : built.contextUsed;
   const contextSize = built.contextSize ?? thread.contextSize;

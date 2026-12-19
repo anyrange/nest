@@ -26,13 +26,16 @@ A Vite+ workspace (pnpm). Run commands from the root.
 - A private package exports its modules by path, with no barrel beyond `index.ts`:
   `import * as Harness from "@nest/core/Harness"`. It lists the packages it imports in its
   `package.json`; pnpm links nothing else, so a harness cannot reach the CLI.
-- `examples/headless` uses the plain API from one file, with no harness named;
-  `examples/product` is a product's shape (the catalog, a chosen model and effort, a streamed
-  reply, no agents); `examples/review` is a reviewer in a worktree per run, without a shell;
-  `examples/triage` is a project in the file convention, run by the CLI; `examples/workbench`
-  is a local web app over one Nest (threads per project, approvals, worktrees, child runs, a
-  bench of scripted scenarios), whose `FINDINGS.md` records where Nest was awkward. Each is a
-  workspace package that depends on `nest`.
+- Three examples, each a workspace package that depends on `nest`, with tests on a scripted
+  harness: `examples/minimal` is one message from one file, with nothing named;
+  `examples/kitchen-sink` is the plain API end to end (a tool and a typed result, threads by key,
+  child runs, a worktree with approvals, the catalog, a SQLite store, HTTP on Node's server);
+  `examples/project` is the file convention run by the CLI, in Effect, with HTTP routes and a
+  GitHub channel. Keep it to these three: a feature goes into the one it fits.
+- `playground/perch` is a desktop app on one Nest (Electron, React): projects and threads, a streamed
+  transcript, approvals and questions, child threads, worktrees, every harness behind one
+  composer. It is the stress test of Nest as a product's engine; its `FINDINGS.md` records
+  where Nest was awkward. `pnpm --filter perch dev` opens it.
 - The root holds the workspace config, the `vite.config.ts` for lint, format and tests, `docs/`
   and `scripts/`. `packages/nest/vite.config.ts` has only how the package is bundled.
 - A package is a boundary the tooling holds, not a unit of publishing. Make one for a piece that

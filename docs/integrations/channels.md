@@ -94,7 +94,7 @@ Mount it in `app.ts` with `Layer.mergeAll(routes, github)`.
 ### Local testing
 
 ```sh
-GITHUB_WEBHOOK_SECRET=dev-secret nest serve --root examples/triage --port 4317
+GITHUB_WEBHOOK_SECRET=dev-secret nest serve --root examples/project --port 4317
 
 SIG=$(openssl dgst -sha256 -hmac dev-secret -r < issue.json | cut -d' ' -f1)
 curl -X POST http://127.0.0.1:4317/channels/github \

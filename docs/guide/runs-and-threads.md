@@ -139,7 +139,8 @@ Nest (`createNest` and `layer` take every one):
   Pi's `--system-prompt`), and appends where it cannot. Nest's own lines (the skills, a toolkit's,
   `submit_result`) are still in the instructions.
 - `context`: facts for the agent to read beside its instructions, not rules. Nest's, the agent's and
-  the dispatch's are joined, in that order. A dispatch's is what changes from one message to the
+  the dispatch's are joined, in that order. An agent's may be a function of its thread's creation
+  data (`context: (data) => "Project: " + data.project`). A dispatch's is what changes from one message to the
   next (the file open, what is selected): it is given with this message alone, recorded with the run,
   and never makes the thread begin a new session.
 - `mode`: the mode its harness works in, by the harness's name for it (`plan`), for a harness with
@@ -456,7 +457,9 @@ await nest.threads.remove(id, { force: false });
 ### The timeline
 
 `nest.threads.timeline(id, { limit?, beforeRun?, includeSubagentItems? })` is a thread as a chat
-shows it, from the stored events: its runs, oldest first, each with its prompt and attachments,
+shows it, from the stored events (and, read in the worker's process during a turn, what the turn
+has said so far of a message, reasoning or a tool's output the store does not have yet): its runs,
+oldest first, each with its prompt and attachments,
 its state, model, effort and mode, its usage, and its `items` in order: `message`, `reasoning`,
 `tool` (with its output, locations, diffs and content), `subagent`, `plan`, `request`,
 `compaction`, `checkpoint`, `steer`, `handoff` and `problem`. Runs taken back by a rollback are
@@ -464,9 +467,14 @@ left out.
 
 - With `limit`, the newest runs; `hasMore` says there are older ones, which `beforeRun: nextCursor`
   reads. `totalRuns` counts them all.
-- `after` is the `gseq` of the last event folded in. `Timeline.applyEvent(timeline, event)` in
-  `@anyrange/nest/effect` folds one more, stored or live, so a client keeps it current from
-  `nest.events({ thread, after })`. It is pure, and loads in a browser.
+- `after` is the `gseq` of the last event folded in. `applyEvent(timeline, event)` folds one more,
+  stored or live, so a client keeps it current from `nest.events({ thread, after })`. It is pure,
+  and is in `@anyrange/nest/schemas` (with `buildTimeline`), which loads in a browser, as well as
+  in `@anyrange/nest/effect` (`Timeline.applyEvent`).
+- A delta is placed by its `offset`: one the timeline has already (a feed that overlaps the read,
+  a reconnect that sends it again) adds nothing, and one that overlaps the end adds the rest.
+- A run's `error` is the error encoded (`_tag` and its fields) with its `message`, so a client
+  says why without knowing each error. A run no model answered names the last model it tried.
 - `@anyrange/nest/schemas` has `ThreadTimeline`, `TimelineRun`, `TimelineItem` and each item's
   schema. Over HTTP: `GET /threads/:id/timeline`.
 

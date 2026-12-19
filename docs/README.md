@@ -15,7 +15,7 @@ New to Nest? Start with [Getting started](./guide/getting-started.md).
 
 ## Examples
 
-- [`headless`](../examples/headless) · [`product`](../examples/product) · [`review`](../examples/review) · [`triage`](../examples/triage)
+- [`minimal`](../examples/minimal) · [`kitchen-sink`](../examples/kitchen-sink) · [`project`](../examples/project)
 
 ## Internals
 
@@ -39,4 +39,4 @@ Importing `@anyrange/nest` loads the core and lazy built-in harness definitions;
 | `@anyrange/nest/mcp`            | `handler()`, `serveStdio()`, `route()`, `routes()`, `stdio`, `toolSet()`                                            |
 | `@anyrange/nest/project`        | `defineConfig()`, `loadProject()`, `load()`, `loadApp()`, `loadAgents()`, `loadConfig()`                            |
 | `@anyrange/nest/testing`        | `scripted()`, `HarnessFailure`, `scriptedEffect()`, `layer()`, `projectLayer()`                                     |
-| `@anyrange/nest/schemas`        | `Run`, `Thread`, `Request`, `Schedule`, `Steer`, `FeedEvent`, `Event`, `PlanUsage`, ... (browser-safe, no Node)     |
+| `@anyrange/nest/schemas`        | `Run`, `Thread`, `Request`, `Steer`, `FeedEvent`, `ThreadTimeline`, ..., and `applyEvent` (browser-safe, no Node)   |

@@ -451,7 +451,7 @@ export interface SessionSettings extends SessionDefaults {
 
 /**
  * A run's session settings: each its dispatch's, else its agent's, else Nest's. The contexts are
- * all told, Nest's first; an MCP server takes the place of the one of its name.
+ * all told, Nest's first (the agent's for the thread's data); an MCP server takes the place of the one of its name.
  */
 export const sessionSettingsOf = (
   nest: SessionDefaults,
@@ -460,8 +460,9 @@ export const sessionSettingsOf = (
     Store.Run,
     "checkpoints" | "context" | "instructionsMode" | "mcpServers" | "mode" | "modelOptions"
   >,
+  data: unknown,
 ): SessionSettings => {
-  const context = [nest.context, agent.context, run.context]
+  const context = [nest.context, agent.context(data), run.context]
     .flatMap((part) => {
       const text = part?.trim() ?? "";
       return text === "" ? [] : [text];

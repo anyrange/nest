@@ -5,7 +5,8 @@ import { defineConfig } from "vite-plus";
 const ignored = [
   ".repos/**",
   "**/.nest/**",
-  "**/.workbench/**",
+  "**/.perch/**",
+  "playground/*/web/dist/**",
   "pnpm-lock.yaml",
   "patches/**",
   "taste/**",
@@ -41,7 +42,13 @@ export default defineConfig({
     overrides: [
       {
         // Printing is their job: the examples' command-line output and the repository scripts.
-        files: ["examples/**", "scripts/**"],
+        files: [
+          "examples/**",
+          "scripts/**",
+          "playground/*/server/**",
+          "playground/*/scripts/**",
+          "playground/*/electron/**",
+        ],
         rules: { "no-console": "off" },
       },
       {
@@ -64,7 +71,11 @@ export default defineConfig({
     options: { typeAware: true, typeCheck: true },
   },
   test: {
-    include: ["packages/*/test/**/*.test.ts", "examples/*/test/**/*.test.ts"],
+    include: [
+      "packages/*/test/**/*.test.ts",
+      "examples/*/test/**/*.test.ts",
+      "playground/*/test/**/*.test.ts",
+    ],
     // @effect/vitest reads the suite being collected from the runner. Loaded by Node, outside
     // the runner's module graph, it gets a second copy of the runner that has no suite.
     server: { deps: { inline: ["@effect/vitest"] } },

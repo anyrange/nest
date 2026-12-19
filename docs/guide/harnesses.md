@@ -126,11 +126,11 @@ What else their sessions do, which a thread's operations and a dispatch's option
 
 Runs any agent speaking the [Agent Client Protocol](https://agentclientprotocol.com) over stdio (one shared process per harness, and for Claude Code a second one for sessions with subagents; each is restarted if it dies, and both stop with the harness).
 
-| Helper             | Adapter / Auth                                                                 | Notes                                                                                                                                                                                                                                                                         |
-| ------------------ | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claude(options?)` | `@agentclientprotocol/claude-agent-acp` using local `claude` login             | Sets `CLAUDE_CODE_EXECUTABLE` if needed. Sets session mode `default` so Claude prompts before edits/commands. Below `access: "full"`, opens sessions with the level's tools, its shell in Claude Code's sandbox, and no settings file ([agents.md](agents.md#what-holds-it)). |
-| `codex(options?)`  | `@agentclientprotocol/codex-acp` using `~/.codex/auth.json` or `CODEX_API_KEY` | Sets `CODEX_PATH` to the machine's `codex` if there is one. Sets the session mode by access: `read-only`, `workspace-write` or `agent-full-access` ([agents.md](agents.md#what-holds-it)).                                                                                    |
-| `acp(options)`     | Any ACP stdio command                                                          | Generic ACP harness                                                                                                                                                                                                                                                           |
+| Helper             | Adapter / Auth                                                                 | Notes                                                                                                                                                                                                                                                                                                                                                                   |
+| ------------------ | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude(options?)` | `@agentclientprotocol/claude-agent-acp` using local `claude` login             | `@anyrange/nest` depends on the adapter, and runs that copy (or the project's) with Node. Sets `CLAUDE_CODE_EXECUTABLE` if needed. Sets session mode `default` so Claude prompts before edits/commands. Below `access: "full"`, opens sessions with the level's tools, its shell in Claude Code's sandbox, and no settings file ([agents.md](agents.md#what-holds-it)). |
+| `codex(options?)`  | `@agentclientprotocol/codex-acp` using `~/.codex/auth.json` or `CODEX_API_KEY` | Runs the project's copy of the adapter, else fetches it with `npx` (from an empty directory of Nest's own, so a workspace's copy without its bin is not taken). Sets `CODEX_PATH` to the machine's `codex` if there is one. Sets the session mode by access: `read-only`, `workspace-write` or `agent-full-access` ([agents.md](agents.md#what-holds-it)).              |
+| `acp(options)`     | Any ACP stdio command                                                          | Generic ACP harness                                                                                                                                                                                                                                                                                                                                                     |
 
 `AcpOptions`:
 
@@ -166,6 +166,8 @@ Behavior details:
 - **MCP servers**: The host's `mcpServers` are passed with `session/new` beside Nest's. Every agent takes stdio; an `http` server only where `mcpCapabilities.http` says so.
 - **Mode**: The session mode (`mode`, or the one `claude()` and `codex()` set by access) is what makes permission requests reach Nest, so it is part of holding the access. An agent that lacks the mode, or reports another one (`current_mode_update`) as it sets it, fails the open under `enforce: "strict"` (`HarnessError`, `access_not_held`; failover tries the next model); under `best` the session opens and its first turn says so with a `session.updated` `notice`.
 - **Effort**: Set via the session's `thought_level` / `effort` / `reasoning_effort` config option. Unsupported effort levels emit a `session.updated` `notice` and fall back to the agent default.
+- **Another model or effort**: A message on the thread's open session with another model or effort of the same harness sets them on that session (`session/set_config_option`) instead of opening it again; it reopens, resumed, when the harness's default model is asked after a named one, when the effort is left out after one was set, or when anything else it was opened with changed (access, tools, workspace).
+- **Thinking**: `claude()` sets `CLAUDE_CODE_THINKING_DISPLAY=summarized` unless the machine's environment or `env` sets it: recent Claude models send their thinking empty otherwise, so no `reasoning` item comes. How much a model thinks is its effort's; Nest sets no thinking budget (`MAX_THINKING_TOKENS`), which would replace adaptive thinking with a fixed one.
 - **What it runs on**: The first turn emits `session.updated` with the model option's value and display name and the effort option's current value and display name (`{ model: "opus", modelName: "Opus 5.5", effort: "medium", effortName: "Medium" }`), whether asked for or the agent's default; again whenever a `config_option_update` changes them. No `effort` means the model has no effort setting.
 - **Debug logging**: `NEST_DEBUG=acp` logs JSON-RPC traffic to stderr.
 
@@ -436,6 +438,11 @@ interface Session {
   readonly interrupt?: () => Effect<void, HarnessError>;
   /** Only with `capabilities.modes`. */
   readonly setMode?: (mode: string) => Effect<void, HarnessError>;
+  /**
+   * Between turns, changes the model (left out: it stays) or the effort in place. Without it, or
+   * when it fails, Nest opens the session again on the new settings, resumed.
+   */
+  readonly setModel?: (settings: { model?: string; effort?: string }) => Effect<void, HarnessError>;
   readonly cancel: Effect<void>;
   readonly close: Effect<void>;
 }

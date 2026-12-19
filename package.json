@@ -9,7 +9,7 @@
     "fix": "vp check --fix",
     "test": "vp test",
     "typecheck": "vp run -r typecheck",
-    "example": "pnpm --filter triage-example run start",
+    "example": "pnpm --filter project-example run start",
     "sync:repos": "node scripts/sync-reference-repos.ts",
     "build": "vp run -r build",
     "changeset": "changeset",

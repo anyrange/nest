@@ -14,13 +14,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
 import * as Agent from "@nest/core/Agent";
 import type * as Events from "@nest/core/Events";
 import * as Nest from "@nest/core/Nest";
+import * as Timeline from "@nest/core/Timeline";
 import { sqlite } from "@nest/core/storage/sqlite";
 import * as Workspace from "@nest/core/Workspace";
 import { pi } from "@nest/provider-pi/Pi";
@@ -544,6 +547,77 @@ describe("workspaces.diff", () => {
       }).pipe(withNest(harness, {}, [worker]));
     },
     60_000,
+  );
+});
+
+describe("threads.timeline mid-turn", () => {
+  it.live("has what the turn has said so far, and nothing of it once the turn ends", () =>
+    Effect.gen(function* () {
+      const release = yield* Deferred.make<void>();
+      const harness = scriptedEffect((turn) =>
+        Effect.gen(function* () {
+          turn.emit({ type: "message.started", item: "m1" });
+          turn.emit({ type: "message.delta", item: "m1", text: "Hel" });
+          turn.emit({ type: "message.delta", item: "m1", text: "lo" });
+          turn.emit({ type: "tool.started", item: "c1", title: "ls", kind: "execute" });
+          turn.emit({ type: "tool.output.delta", item: "c1", text: "a.ts" });
+          turn.emit({ type: "usage", inputTokens: 7 });
+          yield* Deferred.await(release);
+          return "Done.";
+        }),
+      );
+      return yield* Effect.gen(function* () {
+        const nest = yield* Nest.Nest;
+        const run = yield* nest.dispatch("echo", { message: "go" });
+        const said = (timeline: Timeline.ThreadTimeline) => {
+          const items = timeline.runs[0]?.items ?? [];
+          const message = items.find((item) => item.kind === "message");
+          const tool = items.find((item) => item.kind === "tool");
+          return {
+            message: message?.kind === "message" ? message.message.text : undefined,
+            output: tool?.kind === "tool" ? tool.tool.outputStream : undefined,
+            usage: timeline.runs[0]?.usage?.inputTokens,
+          };
+        };
+        const midway = yield* nest.threads.timeline(run.thread).pipe(
+          Effect.repeat({
+            until: (timeline) => said(timeline).output !== undefined,
+            schedule: Schedule.spaced("10 millis"),
+          }),
+        );
+        assert.deepStrictEqual(said(midway), { message: "Hello", output: "a.ts", usage: 7 });
+        // The same deltas again, as a feed that overlaps the read may give them, add nothing.
+        const overlapped = [
+          { type: "message.delta", item: "m1", text: "Hel", offset: 0 },
+          { type: "message.delta", item: "m1", text: "lo", offset: 3 },
+        ].reduce(
+          (timeline, event) =>
+            Timeline.applyEvent(timeline, {
+              live: true,
+              at: new Date().toISOString(),
+              project: run.project,
+              thread: run.thread,
+              run: run.id,
+              after: midway.after ?? 0,
+              event,
+            }),
+          midway,
+        );
+        assert.strictEqual(said(overlapped).message, "Hello");
+
+        yield* Deferred.succeed(release, undefined);
+        yield* run.await;
+        const ended = yield* nest.threads.timeline(run.thread);
+        // That message was never completed: the store has none, and nothing was kept of it.
+        assert.deepStrictEqual(
+          ended.runs[0]?.items.flatMap((item) =>
+            item.kind === "message" ? [item.message.text] : [],
+          ),
+          ["Done."],
+        );
+        assert.strictEqual(ended.runs[0]?.text, "Done.");
+      }).pipe(withNest(harness));
+    }),
   );
 });
 

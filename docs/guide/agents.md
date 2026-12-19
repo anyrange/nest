@@ -169,7 +169,7 @@ In `@anyrange/nest/effect`, `check` returns an `Effect` of `Agent.accept(...)` o
 
 - Passed on the dispatch that creates the thread: `nest.dispatch(triage, { key, message, data })`.
 - Validated against `data`, recorded on the thread's `thread.created`, and ignored on later dispatches to the thread.
-- Passed to dynamic `tools(data)`, dynamic `workspace(data)`, `check(value, { data })`, and every tool call's `context.data`.
+- Passed to dynamic `tools(data)`, dynamic `workspace(data)`, dynamic `context(data)`, `check(value, { data })`, and every tool call's `context.data`.
 
 Use this so the model cannot pick trusted targets: bind the destination in `tools: (issue) => [commentOn(issue)]` and let the model supply only the comment body.
 
@@ -261,7 +261,7 @@ defineAgent({ name: "review", instructions: "...", access: "read", shell: false 
 | Pi          | `tools`: Pi's read, edit and write tools have no shell; at `full` not held                                                                                                                       |
 | `acp()`     | `prompts`: a command it asks to run is refused                                                                                                                                                   |
 
-Under `auto`, Nest also refuses any command a harness asks leave to run. The catalog lists each harness's rows with `shell`. A host that wants the agent to run a few commands gives it tools that run them, as `examples/review` gives its reviewer a `git` tool the host runs in the worktree.
+Under `auto`, Nest also refuses any command a harness asks leave to run. The catalog lists each harness's rows with `shell`. A host that wants the agent to run a few commands gives it tools that run them, and the host runs them in the workspace.
 
 ### Subagents
 

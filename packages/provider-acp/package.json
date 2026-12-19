@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "catalog:",
     "@nest/core": "workspace:*",
     "effect": "catalog:"
   },
