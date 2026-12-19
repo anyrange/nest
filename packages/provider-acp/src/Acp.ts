@@ -743,6 +743,8 @@ interface Route {
   readonly access: Access.Settings;
   /** The turn in progress, which permission requests and questions are asked in. */
   readonly turn: () => Turn | undefined;
+  /** A tool call of the turn in progress, by its ID, as its updates left it. */
+  readonly call: (toolCallId: string) => Call | undefined;
   /**
    * Takes the plan the agent asks leave to carry out. The answer, where Nest gives it itself: a
    * turn that was to make a plan, with nobody to approve it, ends with it.
@@ -1511,6 +1513,14 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     const route = routes.get(rootOf(request.sessionId));
     const turn = route?.turn();
     const { toolCall } = request;
+    // A request may name a call the agent already reported and leave out what it said of it, as
+    // ACP's tool call updates do: Codex asks leave for an MCP tool call by its ID alone.
+    const known = Predicate.isNullish(toolCall.toolCallId)
+      ? undefined
+      : route?.call(toolCall.toolCallId);
+    const title = toolCall.title ?? known?.title ?? "";
+    const kind = toolCall.kind ?? known?.kind ?? "other";
+    const input = toolCall.rawInput ?? known?.input;
     // Leave to go on from a plan. What it may do "always" is to leave the modes that ask.
     const leavesPlan = toolCall.kind === "switch_mode";
     const answered = leavesPlan
@@ -1523,10 +1533,10 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         ? undefined
         : yield* turn.ask(answered === undefined ? route.permit : () => Effect.succeed(answered), {
             ...(Predicate.isNullish(toolCall.toolCallId) ? {} : { toolCall: toolCall.toolCallId }),
-            kind: toolCall.kind ?? "other",
-            title: toolCall.title ?? "",
+            kind,
+            title,
             ...(Predicate.isNullish(toolCall.name) ? {} : { tool: toolCall.name }),
-            ...(toolCall.rawInput === undefined ? {} : { input: toolCall.rawInput }),
+            ...(input === undefined ? {} : { input }),
             allowAlways:
               !leavesPlan && request.options.some((option) => option.kind === "allow_always"),
           });
@@ -1919,6 +1929,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           ask: undefined,
           access: session.access,
           turn: () => undefined,
+          call: () => undefined,
           planned: () => undefined,
           kept: () => undefined,
         });
@@ -2122,6 +2133,8 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     let context = session.context === "" ? undefined : session.context;
     let onUpdate: ((update: Update, agent: string | undefined) => void) | undefined;
     let current: Turn | undefined;
+    /** The tool calls of the turn in progress, by their IDs. */
+    let calls: Map<string, Call> | undefined;
     let ending: Ending | undefined;
 
     /** Says it in the turn in progress, or in the next one. */
@@ -2214,6 +2227,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       ask: session.ask,
       access: session.access,
       turn: () => current,
+      call: (toolCallId) => calls?.get(toolCallId),
       planned: (markdown) => {
         if (markdown !== undefined) {
           current?.emit({ type: "plan.updated", markdown });
@@ -2703,7 +2717,8 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
             }
             tellCommands();
             const children: Children = new Map();
-            onUpdate = updateTurn(current_, new Map(), children, spent);
+            calls = new Map();
+            onUpdate = updateTurn(current_, calls, children, spent);
             // The prompt runs in a fiber of the turn's own, so that interrupting the turn can
             // tell the agent to stop and wait for it to answer `cancelled`, as ACP asks: what
             // the agent says until then is this turn's, not the next one's.
@@ -2787,6 +2802,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
             Effect.sync(() => {
               onUpdate = undefined;
               current = undefined;
+              calls = undefined;
               ending = undefined;
             }),
           ),
