@@ -180,7 +180,7 @@ const openWindow = () => {
     minWidth: 820,
     minHeight: 540,
     title: "Perch",
-    backgroundColor: "#151515",
+    backgroundColor: "#171717",
     titleBarStyle: "hiddenInset",
     trafficLightPosition: { x: 18, y: 18 },
     show: false,
