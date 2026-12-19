@@ -23,7 +23,7 @@ import * as Stream from "effect/Stream";
 
 import { build, HarnessError } from "@nest/core/Harness";
 import type { QuestionRequest, SessionEvent, SteerAnswer } from "@nest/core/Harness";
-import { accessPolicy } from "@nest/core/Policy";
+import { accessPolicy, isOurs } from "@nest/core/Policy";
 import {
   acp,
   claude,
@@ -465,6 +465,40 @@ describe("acp harness", () => {
             decision: { outcome: "reject", reason: "read access" },
           });
         }).pipe(Effect.scoped),
+      );
+
+      it.effect(
+        "knows a call of Nest's tool that a request names by its ID alone, as Codex asks",
+        () =>
+          Effect.gen(function* () {
+            const tools = yield* mcpTools({
+              list: [{ name: "add", description: "Adds", inputSchema: { type: "object" } }],
+              call: (_name, input) => {
+                const { a, b } = input as { a: number; b: number };
+                return Effect.succeed({ text: String(a + b), isError: false });
+              },
+            });
+            const session = yield* (yield* fake()).open(
+              sessionOptions({
+                ...tools,
+                permit: (request) =>
+                  Effect.succeed(
+                    isOurs(["add"], request)
+                      ? { outcome: "allow_once" }
+                      : { outcome: "reject", reason: "not Nest's" },
+                  ),
+              }),
+            );
+            const { reply: said, events } = yield* turnOf(session, 'codex-tool:add:{"a":2,"b":3}');
+            assert.strictEqual(said.text, "tool said: 5");
+            const requested = events.find((event) => event.type === "permission.requested");
+            assert.deepInclude(requested?.request, {
+              toolCall: "call-mcp",
+              kind: "execute",
+              title: "nest: add",
+              input: { server: "nest", tool: "add", arguments: { a: 2, b: 3 } },
+            });
+          }).pipe(Effect.scoped),
       );
 
       it.effect(

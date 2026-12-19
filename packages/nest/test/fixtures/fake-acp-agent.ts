@@ -764,6 +764,47 @@ acp
       return { stopReason: "end_turn" };
     }
 
+    // A Nest tool called as Codex calls an MCP tool: it reports the call, then asks leave for it
+    // by its ID alone, and takes a cancel for a refusal.
+    if (command.startsWith("codex-tool:")) {
+      const [, name = "", json = "{}"] = /^codex-tool:([a-z_]+):(.*)$/.exec(command) ?? [];
+      const args: unknown = JSON.parse(json);
+      await context.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-mcp",
+          title: `nest: ${name}`,
+          kind: "execute",
+          status: "pending",
+          rawInput: { server: "nest", tool: name, arguments: args },
+        },
+      });
+      const permission = await context.client.request(
+        acp.methods.client.session.requestPermission,
+        {
+          sessionId,
+          toolCall: { toolCallId: "call-mcp", kind: "execute", status: "pending" },
+          options: [
+            { optionId: "approved", name: "Allow", kind: "allow_once" },
+            { optionId: "cancel", name: "Cancel", kind: "reject_once" },
+          ],
+        },
+      );
+      if (permission.outcome.outcome !== "selected" || permission.outcome.optionId !== "approved") {
+        await say("user cancelled MCP tool call");
+        return { stopReason: "end_turn" };
+      }
+      const output = await callMcp(session, name, args);
+      await context.client.notify(acp.methods.client.session.update, {
+        sessionId,
+        update: { sessionUpdate: "tool_call_update", toolCallId: "call-mcp", status: "completed" },
+      });
+      await say(`tool said: ${output}`);
+
+      return { stopReason: "end_turn" };
+    }
+
     if (command === "edit") {
       const permission = await context.client.request(
         acp.methods.client.session.requestPermission,
