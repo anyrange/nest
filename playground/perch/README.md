@@ -2,10 +2,8 @@
 
 A desktop app for coding agents, built on [Nest](../../README.md). Claude Code, Codex, Pi and any [ACP](https://agentclientprotocol.com) agent work behind one composer, on your machine.
 
-![Perch: a thread where Claude added a --json flag, with its diff open beside it](assets/screenshot.png)
-
 > [!NOTE]
-> A playground, not a product. It exists to put Nest under a real app's load; [FINDINGS.md](FINDINGS.md) records where Nest was awkward to build it on.
+> A playground, not a product. It exists to put Nest under a real app's load.
 
 ## What you get
 
