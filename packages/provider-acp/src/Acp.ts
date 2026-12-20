@@ -1137,7 +1137,12 @@ const formOf = (asked: Elicitation): Form => {
           const number = Number(text);
           if (field.type !== "number" && field.type !== "integer") {
             content[id] = several ? given : text;
-          } else if (Number.isFinite(number)) {
+          } else if (
+            field.type === "integer"
+              ? // Past 2^53 a JSON number rounds: such an answer is left out, not sent changed.
+                Number.isSafeInteger(number)
+              : Number.isFinite(number)
+          ) {
             content[id] = number;
           }
           continue;
