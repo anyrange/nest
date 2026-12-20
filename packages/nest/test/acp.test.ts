@@ -1312,6 +1312,26 @@ describe("acp harness, beyond a turn", () => {
         }).pipe(Effect.scoped),
       );
 
+      it.effect("an integer field takes only a whole number a JSON number keeps exactly", () =>
+        Effect.gen(function* () {
+          const answering = (answers: Record<string, string>) =>
+            Effect.gen(function* () {
+              const session = yield* (yield* fake()).open(
+                sessionOptions({ ask: () => Effect.succeed({ answers }) }),
+              );
+              return json((yield* reply(session, "numbers")).text.slice("answered: ".length));
+            });
+          assert.deepStrictEqual(
+            yield* answering({ count: "2.5", id: "9007199254740993", ratio: "0.5" }),
+            { action: "accept", content: { ratio: 0.5 } },
+          );
+          assert.deepStrictEqual(yield* answering({ count: "3", id: "-12", ratio: "1e3" }), {
+            action: "accept",
+            content: { count: 3, id: -12, ratio: 1000 },
+          });
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("instructions in place of the agent's own, where it takes them so", () =>
         Effect.gen(function* () {
           const overriding = yield* (yield* fake({ override: true })).open(

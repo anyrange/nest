@@ -686,6 +686,26 @@ acp
       return { stopReason: "end_turn" };
     }
 
+    // Asks for numbers: two integers and a decimal.
+    if (command === "numbers") {
+      const answer = await context.client.request(acp.methods.client.elicitation.create, {
+        sessionId,
+        mode: "form",
+        message: "How many?",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            count: { type: "integer", title: "Count" },
+            id: { type: "integer", title: "Record" },
+            ratio: { type: "number", title: "Ratio" },
+          },
+        },
+      } as acp.CreateElicitationRequest);
+      await say(`answered: ${JSON.stringify(answer)}`);
+
+      return { stopReason: "end_turn" };
+    }
+
     // Asks leave to write a long file: its input is longer than an event keeps.
     if (command.startsWith("bigedit:")) {
       const path = command.slice("bigedit:".length);
