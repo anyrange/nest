@@ -1,5 +1,12 @@
 # @anyrange/nest
 
+## 0.10.2
+
+### Patch Changes
+
+- 490e963: An ACP form's integer field takes only a whole number a JSON number keeps exactly: an answer like `2.5`, or one past 2^53, is left out rather than sent to the agent as a fraction or a rounded number.
+- 745f282: An ACP agent that declines a model change and keeps its own model is now reported as running on that model. The session's `model` and its `session.updated` events name the model the agent kept, and a notice says which model it didn't change to. Before, the session reported the model that was asked for.
+
 ## 0.10.1
 
 ### Patch Changes
