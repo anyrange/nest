@@ -37,6 +37,8 @@ const caps = JSON.parse(process.env["FAKE_ACP_CAPS"] ?? "{}") as {
   plan?: boolean;
   /** Whether each session announces its commands, `/compact` among them. */
   commands?: boolean;
+  /** Whether it declines a change of model, answering with the one it keeps. */
+  keepModel?: boolean;
 };
 
 interface FakeSession {
@@ -358,8 +360,10 @@ acp
       if (!MODELS.some((model) => model.value === value)) {
         throw acp.RequestError.invalidParams(undefined, `Invalid value for model: ${wanted}`);
       }
-      session.model = value;
-      session.effort = undefined;
+      if (caps.keepModel !== true) {
+        session.model = value;
+        session.effort = undefined;
+      }
     }
 
     return { configOptions: configOptions(session) };

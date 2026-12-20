@@ -1973,6 +1973,8 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         ? modelOption.currentValue
         : undefined;
 
+    /** A model the agent kept after declining the one asked for, and the one it declined. */
+    let declined: { readonly kept: string; readonly asked: string } | undefined;
     if (session.model !== undefined) {
       if (modelOption === undefined || !isSelect) {
         return yield* new HarnessError({
@@ -2017,9 +2019,16 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         if (Predicate.isNotNullish(changed.configOptions) && state !== undefined) {
           state = { ...state, configOptions: changed.configOptions };
         }
+        // An agent may answer with the model it keeps rather than fail: it runs on that one.
+        const kept = settingsOf(changed.configOptions).model;
+        if (listed !== undefined && kept !== undefined && kept !== value) {
+          declined = { kept, asked: value };
+        }
       }
       // A resolved id comes back as the value the adapter lists it by.
-      model = listed === undefined ? (settingsOf(state?.configOptions).model ?? value) : value;
+      model =
+        declined?.kept ??
+        (listed === undefined ? (settingsOf(state?.configOptions).model ?? value) : value);
     }
 
     /** The session's options as they are now. */
@@ -2059,6 +2068,12 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       told.push({
         type: "session.updated",
         notice: `${label} runs without the access it was given: ${modeIssue}`,
+      });
+    }
+    if (declined !== undefined) {
+      told.push({
+        type: "session.updated",
+        notice: `${label} kept the model ${declined.kept}: it did not change to ${declined.asked}.`,
       });
     }
     // The reasoning effort, by the option the agent has for it.
@@ -2293,6 +2308,18 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         }
         if (option.currentValue !== value) {
           yield* setOption(option, value);
+          // An agent may answer with the model it keeps rather than fail: it runs on that one.
+          const kept = settingsOf(settable).model;
+          if (
+            values.some((entry) => entry.value === value) &&
+            kept !== undefined &&
+            kept !== value
+          ) {
+            tell({
+              type: "session.updated",
+              notice: `${label} kept the model ${kept}: it did not change to ${value}.`,
+            });
+          }
         }
       }
       if (wanted.effort !== undefined) {

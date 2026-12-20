@@ -163,6 +163,32 @@ describe("acp harness", () => {
         }).pipe(Effect.scoped),
       );
 
+      it.effect("an agent that keeps its model runs on it, and says so", () =>
+        Effect.gen(function* () {
+          const harness = yield* fake({ keepModel: true });
+          const session = yield* harness.open(sessionOptions({ model: "opus" }));
+          assert.strictEqual(session.model, "default");
+          const first = yield* turnOf(session, "hello");
+          assert.strictEqual(json(first.reply.text)["model"], "default");
+          assert.deepInclude(first.events, {
+            type: "session.updated",
+            notice: "fake kept the model default: it did not change to opus.",
+          });
+          assert.deepInclude(first.events, {
+            type: "session.updated",
+            model: "default",
+            modelName: "Default (recommended)",
+          });
+          yield* session.setModel!({ model: "sonnet" });
+          const next = yield* turnOf(session, "hello");
+          assert.deepInclude(next.events, {
+            type: "session.updated",
+            notice: "fake kept the model default: it did not change to sonnet.",
+          });
+          assert.strictEqual(json(next.reply.text)["model"], "default");
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("tells what the session runs on: its default, and when the agent changes it", () =>
         Effect.gen(function* () {
           const harness = yield* fake();
