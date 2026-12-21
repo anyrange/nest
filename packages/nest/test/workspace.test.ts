@@ -223,6 +223,39 @@ describe("workspaces", () => {
     );
   });
 
+  it.live("a name a branch and a tag share is the branch's, as a base and as a ref", () => {
+    const { repo, project, home } = repository();
+    const { harness } = shell();
+    // The tag `release` stays at the first commit; the branch `release` moves on.
+    git(repo, "tag", "release");
+    git(repo, "switch", "-q", "-c", "release");
+    git(repo, "commit", "-q", "--allow-empty", "-m", "on the branch");
+    const branch = git(repo, "rev-parse", "refs/heads/release");
+    git(repo, "switch", "-q", "main");
+    const headOf = (options: { base?: string; ref?: string }) =>
+      Nest.run("reader", {
+        message: "git rev-parse HEAD",
+        workspace: Workspace.worktree({
+          retain: "run",
+          ...(options.base === undefined ? {} : { base: options.base }),
+        }),
+        ...(options.ref === undefined ? {} : { ref: options.ref }),
+      }).pipe(Effect.map((result) => said(result.text).output));
+    return Effect.gen(function* () {
+      yield* withEnv("NEST_HOME", home);
+      assert.strictEqual(yield* headOf({ base: "release" }), branch);
+      assert.strictEqual(yield* headOf({ ref: "release" }), branch);
+      // A full name still says which.
+      assert.strictEqual(
+        yield* headOf({ ref: "refs/tags/release" }),
+        git(repo, "rev-parse", "refs/tags/release"),
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(projectLayer({ root: project, config: configOf(harness) })),
+    );
+  });
+
   it.live("current and a path: Nest's own directory, or another", () => {
     const { project } = repository();
     const { harness } = shell();

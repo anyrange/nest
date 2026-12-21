@@ -839,24 +839,32 @@ export const makeWorktrees: Effect.Effect<
   /**
    * The commit a ref names. In a mirror, a name the remote has (`main`, `HEAD`, `refs/heads/main`)
    * is its `refs/remotes/origin/` one: the mirror keeps no branch of the remote's as its own.
+   * A name a branch and a tag share is the branch's: git alone would take the tag.
    */
-  const commitOf = (id: string, repo: string, ref: string, mirrored = false) =>
-    ref.startsWith("-")
-      ? Effect.fail(new WorkspaceError({ workspace: id, reason: "invalid_ref", name: ref }))
-      : git(id, repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).pipe(
-          Effect.catch((error) => {
-            const fallback = mirrored ? mirroredRef(ref) : undefined;
-            return fallback !== undefined
-              ? git(id, repo, ["rev-parse", "--verify", "--quiet", `${fallback}^{commit}`]).pipe(
-                  Effect.mapError(() => error),
-                )
-              : Effect.fail(error);
-          }),
-          Effect.mapError(
-            (cause) =>
-              new WorkspaceError({ workspace: id, reason: "invalid_ref", name: ref, cause }),
-          ),
-        );
+  const commitOf = (id: string, repo: string, ref: string, mirrored = false) => {
+    if (ref.startsWith("-")) {
+      return Effect.fail(new WorkspaceError({ workspace: id, reason: "invalid_ref", name: ref }));
+    }
+    const resolve = (name: string) =>
+      git(id, repo, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`]);
+    const branch = ref.startsWith("refs/")
+      ? undefined
+      : `${mirrored ? "refs/remotes/origin" : "refs/heads"}/${ref}`;
+    const fallback = mirrored ? mirroredRef(ref) : undefined;
+    const asGiven =
+      fallback === undefined
+        ? resolve(ref)
+        : resolve(ref).pipe(
+            Effect.catch((error) => resolve(fallback).pipe(Effect.mapError(() => error))),
+          );
+    return (
+      branch === undefined ? asGiven : resolve(branch).pipe(Effect.catch(() => asGiven))
+    ).pipe(
+      Effect.mapError(
+        (cause) => new WorkspaceError({ workspace: id, reason: "invalid_ref", name: ref, cause }),
+      ),
+    );
+  };
 
   const acquire = Effect.fn("Workspace.acquire")(function* (request: AcquireRequest) {
     const { id, ref, options } = request;
