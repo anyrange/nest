@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { Conversation } from "@/components/nestcn/conversation";
+import { Fold, FoldChevron, FoldContent, FoldTrigger } from "@/components/nestcn/fold";
 import { UserMessage } from "@/components/nestcn/message";
 import { useSmoothText } from "@/components/nestcn/streaming-text";
 
@@ -36,4 +37,27 @@ function Following() {
   );
 }
 
-export default { "Scroll up while it writes": Following };
+const Opened = () => (
+  <Conversation
+    startAt="top"
+    className="h-80 rounded-xl border border-border"
+    contentClassName="p-4"
+  >
+    <UserMessage>Why did the worktree start from the tag and not the branch?</UserMessage>
+    <p className="text-sm leading-relaxed whitespace-pre-wrap">{answer}</p>
+    <Fold>
+      <FoldTrigger className="text-sm text-muted-foreground">
+        Searched for resolveBranch
+        <FoldChevron />
+      </FoldTrigger>
+      <FoldContent className="pt-2 text-sm leading-relaxed whitespace-pre-wrap">
+        {answer}
+      </FoldContent>
+    </Fold>
+  </Conversation>
+);
+
+export default {
+  "Scroll up while it writes": Following,
+  "Starts at the top, and stays when something opens": Opened,
+};

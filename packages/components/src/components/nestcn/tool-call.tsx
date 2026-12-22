@@ -70,7 +70,7 @@ export function ToolCall({
   const isPath = target !== undefined && kind !== "execute" && /^[^\s]*\/[^\s]*$/.test(target);
   const line = (
     <>
-      <span className="grid size-5 shrink-0 place-items-center text-muted-foreground">
+      <span className="grid size-5 shrink-0 place-items-center self-center text-muted-foreground">
         {status === "running" ? (
           <WorkingDots />
         ) : (
@@ -88,7 +88,7 @@ export function ToolCall({
       {target === undefined ? null : (
         <span
           title={target}
-          className="flex min-w-0 items-baseline gap-1.5 font-mono text-[0.92em] text-foreground/85"
+          className="flex min-w-0 items-baseline gap-1.5 font-mono text-[0.92em] leading-4 text-foreground/85"
         >
           <span className="truncate">{isPath ? basename(target) : target}</span>
           {isPath && dirname(target) !== "" ? (
@@ -99,20 +99,21 @@ export function ToolCall({
           ) : null}
         </span>
       )}
-      <span className="ml-auto flex shrink-0 items-center gap-2 pl-2 text-xs text-muted-foreground tabular-nums">
+      <span className="ml-auto flex shrink-0 items-baseline gap-2 pl-2 text-xs text-muted-foreground tabular-nums">
         {meta}
         {failed ? <span className="text-destructive">Failed</span> : null}
         {durationMs === undefined ? null : formatDuration(durationMs)}
       </span>
     </>
   );
-  const row = "min-h-7 w-full gap-1.5 px-1 text-[13px]";
+  // One baseline for its three sizes of text. The title alone sets the height.
+  const row = "w-full items-baseline gap-1.5 px-1 py-1 text-[13px] leading-5";
   if (children === undefined || children === null) {
     return (
       <div
         data-slot="tool-call"
         data-status={status}
-        className={cn("flex min-w-0 items-center", row, className)}
+        className={cn("flex min-w-0", row, className)}
         {...props}
       >
         {line}

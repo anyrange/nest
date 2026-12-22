@@ -11,13 +11,25 @@ import { cn } from "@/lib/utils";
 /** Near enough to the end to still count as there. */
 const NEAR = 48;
 
-/** Keeps `scroller` at its end while `content` grows, until the person scrolls away from it. */
+/** How long what grows after a person opened something counts as theirs, in ms: it animates, and
+ * may load. */
+const HOLD = 1000;
+
+const OPENS = "summary, [aria-expanded]:not([aria-haspopup])";
+
+/**
+ * Keeps `scroller` at its end while `content` grows, until the person scrolls away from it or
+ * opens something in it that does not fit: what they opened stays where it was.
+ */
 export function useStickToEnd(
   scroller: RefObject<HTMLElement | null>,
   content: RefObject<HTMLElement | null>,
+  { startAt = "end" }: { startAt?: "end" | "top" | undefined } = {},
 ) {
   const [atEnd, setAtEnd] = useState(true);
-  const stuck = useRef(true);
+  const stuck = useRef(startAt === "end");
+  // One that starts at its top follows only once the person has been to its end.
+  const follows = useRef(startAt === "end");
   useEffect(() => {
     const box = scroller.current;
     const inner = content.current;
@@ -26,35 +38,54 @@ export function useStickToEnd(
     }
     let last = box.scrollTop;
     const near = () => box.scrollHeight - box.scrollTop - box.clientHeight < NEAR;
+    let heldUntil = 0;
     const set = (next: boolean) => {
       stuck.current = next;
       setAtEnd(next);
+    };
+    const onClick = (event: MouseEvent) => {
+      const path = event.composedPath();
+      if ([...inner.querySelectorAll(OPENS)].some((opener) => path.includes(opener))) {
+        heldUntil = performance.now() + HOLD;
+      }
     };
     const onScroll = () => {
       // Only a move up is the person leaving: content that grew moves the end, not them.
       if (box.scrollTop < last - 1 && !near()) {
         set(false);
       } else if (near()) {
+        follows.current = true;
         set(true);
       }
       last = box.scrollTop;
     };
     const follow = () => {
-      if (stuck.current) {
+      if (stuck.current && performance.now() < heldUntil) {
+        if (!near()) {
+          set(false);
+        }
+      } else if (stuck.current) {
         box.scrollTo({ top: box.scrollHeight, behavior: "instant" });
         last = box.scrollTop;
-      } else if (near()) {
-        set(true);
+      } else if (follows.current) {
+        if (near()) {
+          set(true);
+        }
+      } else {
+        setAtEnd(near());
       }
     };
     const observer = new ResizeObserver(follow);
     observer.observe(inner);
     observer.observe(box);
     box.addEventListener("scroll", onScroll, { passive: true });
+    // Heard on the way down, before the click opens anything.
+    inner.addEventListener("click", onClick, { capture: true });
     follow();
     return () => {
       observer.disconnect();
       box.removeEventListener("scroll", onScroll);
+      inner.removeEventListener("click", onClick, { capture: true });
     };
   }, [scroller, content]);
   const toEnd = useCallback(() => {
@@ -63,6 +94,7 @@ export function useStickToEnd(
       return;
     }
     stuck.current = true;
+    follows.current = true;
     setAtEnd(true);
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     box.scrollTo({ top: box.scrollHeight, behavior: still ? "instant" : "smooth" });
@@ -75,6 +107,7 @@ export function Conversation({
   footer,
   jumpLabel = "Latest",
   viewportRef,
+  startAt,
   className,
   contentClassName,
   ...props
@@ -84,12 +117,14 @@ export function Conversation({
   jumpLabel?: ReactNode;
   /** The element that scrolls, for a minimap or to restore a place. */
   viewportRef?: RefObject<HTMLDivElement | null> | undefined;
+  /** Where it opens. From its top it follows nothing until the person goes to its end. */
+  startAt?: "end" | "top" | undefined;
   contentClassName?: string | undefined;
 }) {
   const own = useRef<HTMLDivElement>(null);
   const scroller = viewportRef ?? own;
   const content = useRef<HTMLDivElement>(null);
-  const { atEnd, toEnd } = useStickToEnd(scroller, content);
+  const { atEnd, toEnd } = useStickToEnd(scroller, content, { startAt });
   return (
     <div
       data-slot="conversation"

@@ -116,6 +116,7 @@ Components take plain props and depend on no agent framework.
 - `ansi`: Parses ANSI escape sequences into styled spans.
 - `use-microphone`: Microphone stream and input level while enabled.
 - `fold`: Animated collapsible used by the other components.
+- `scroll-box`: Scroll area that fades at an edge with more content.
 - `agent-format`: Formatters for durations, relative time, tokens, and cost.
 - `use-now`: Current time on an interval.
 - `tokens`: CSS variables for messages and states, and the keyframes the components use.

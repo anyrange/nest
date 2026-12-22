@@ -48,7 +48,7 @@ function Live() {
 
 function Labelled() {
   return (
-    <Activity calls={calls} label="Worked for 41s">
+    <Activity calls={calls} label="Worked for 41s" meta="12:49 PM">
       <Calls of={calls} />
     </Activity>
   );

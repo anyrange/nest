@@ -13,4 +13,8 @@ const value = {
 
 const Result = () => <DataView label="Result" value={value} openTo={2} />;
 
-export default { "A typed result": Result };
+const Input = () => (
+  <DataView label="Input" value={{ pattern: "resolveBranch", path: "src", head_limit: 40 }} />
+);
+
+export default { "A typed result": Result, "Nothing to open": Input };

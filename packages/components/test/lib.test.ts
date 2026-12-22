@@ -6,6 +6,7 @@ import {
   formatDuration,
   formatElapsed,
   formatTokens,
+  summarizeActivity,
 } from "../src/lib/agent-format.ts";
 import { parseAnsi } from "../src/lib/ansi.ts";
 import { allocate, squarify } from "../src/lib/context-layout.ts";
@@ -115,5 +116,19 @@ describe("context-layout", () => {
     expect(allocate([1, 1, 1], 10).reduce((total, cells) => total + cells, 0)).toBe(10);
     expect(allocate([1, 1, 1], 2).reduce((total, cells) => total + cells, 0)).toBe(2);
     expect(allocate([0, 0], 10)).toEqual([0, 0]);
+  });
+});
+
+describe("summarizeActivity", () => {
+  it("names two files, counts more, and never numbers one it has no name for", () => {
+    const read = (target?: string) => ({ kind: "read", target });
+    expect(summarizeActivity([read("src/a.ts"), read("src/a.ts"), read("src/b.ts")])).toBe(
+      "Read a.ts and b.ts",
+    );
+    expect(summarizeActivity([read()])).toBe("Read a file");
+    expect(summarizeActivity([read(), read()])).toBe("Read 2 files");
+    expect(summarizeActivity([read("src/a.ts"), read(), { kind: "edit" }])).toBe(
+      "Read 2 files and edited a file",
+    );
   });
 });

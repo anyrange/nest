@@ -90,7 +90,7 @@ export function FoldChevron({ className, ...props }: ComponentProps<typeof Chevr
     <ChevronRightIcon
       aria-hidden
       className={cn(
-        "size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 group-disabled/fold:hidden group-aria-expanded/fold:rotate-90 motion-reduce:transition-none",
+        "size-3.5 shrink-0 self-center text-muted-foreground transition-transform duration-200 group-disabled/fold:hidden group-aria-expanded/fold:rotate-90 motion-reduce:transition-none",
         className,
       )}
       {...props}

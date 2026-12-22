@@ -80,3 +80,87 @@ export const basename = (path: string): string => path.slice(path.lastIndexOf("/
 
 export const dirname = (path: string): string =>
   path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+
+export interface ActivityCall {
+  /** ACP's tool kinds: `read`, `edit`, `delete`, `move`, `search`, `execute`, `fetch`. */
+  readonly kind: string;
+  /** The file or command it was about. */
+  readonly target?: string | undefined;
+  readonly status?: "running" | "completed" | "failed" | undefined;
+}
+
+interface Files {
+  readonly named: Set<string>;
+  /** Calls that did not say which file. */
+  unnamed: number;
+}
+
+const add = (files: Files, target: string | undefined) => {
+  if (target === undefined) {
+    files.unnamed++;
+  } else {
+    files.named.add(target);
+  }
+};
+
+const files = ({ named, unnamed }: Files, verb: string) => {
+  const count = named.size + unnamed;
+  if (count === 0) {
+    return undefined;
+  }
+  if (unnamed === 0 && count <= 2) {
+    return `${verb} ${[...named].map(basename).join(" and ")}`;
+  }
+  return count === 1 ? `${verb} a file` : `${verb} ${plural(count, "file")}`;
+};
+
+/** The sentence. A file read twice is one file; past two, names give way to a count. */
+export const summarizeActivity = (calls: ReadonlyArray<ActivityCall>): string => {
+  const read: Files = { named: new Set(), unnamed: 0 };
+  const edited: Files = { named: new Set(), unnamed: 0 };
+  const ran: Array<string> = [];
+  let searches = 0;
+  let pages = 0;
+  let others = 0;
+  for (const { kind, target } of calls) {
+    switch (kind) {
+      case "read":
+        add(read, target);
+        break;
+      case "edit":
+      case "delete":
+      case "move":
+        add(edited, target);
+        break;
+      case "execute":
+        ran.push(target ?? "a command");
+        break;
+      case "search":
+        searches++;
+        break;
+      case "fetch":
+        pages++;
+        break;
+      default:
+        others++;
+    }
+  }
+  const [command = ""] = ran;
+  const parts = [
+    files(read, "read"),
+    searches === 0 ? undefined : searches === 1 ? "searched once" : `searched ${searches} times`,
+    ran.length === 0
+      ? undefined
+      : ran.length === 1 && command.length <= 40
+        ? `ran ${command}`
+        : `ran ${plural(ran.length, "command")}`,
+    pages === 0 ? undefined : `opened ${plural(pages, "page")}`,
+    files(edited, "edited"),
+    others === 0 ? undefined : `used ${plural(others, "tool")}`,
+  ].filter((part) => part !== undefined);
+  const sentence =
+    parts.length < 2
+      ? (parts[0] ?? "worked")
+      : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1) ?? ""}`;
+  return sentence.charAt(0).toUpperCase() + sentence.slice(1);
+};

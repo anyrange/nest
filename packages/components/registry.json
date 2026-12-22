@@ -455,6 +455,7 @@
         "anyrange/nest/agent-format",
         "anyrange/nest/ansi",
         "anyrange/nest/copy-button",
+        "anyrange/nest/scroll-box",
         "anyrange/nest/tokens",
         "anyrange/nest/working"
       ],
@@ -521,7 +522,8 @@
       "registryDependencies": [
         "anyrange/nest/agent-format",
         "anyrange/nest/copy-button",
-        "anyrange/nest/fold"
+        "anyrange/nest/fold",
+        "anyrange/nest/scroll-box"
       ],
       "files": [
         {
@@ -1503,6 +1505,22 @@
           "path": "src/components/nestcn/fold.tsx",
           "type": "registry:component",
           "target": "@components/nestcn/fold.tsx"
+        }
+      ]
+    },
+    {
+      "name": "scroll-box",
+      "title": "Scroll box",
+      "description": "Scroll area that fades at an edge with more content.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:component",
+      "files": [
+        {
+          "path": "src/components/nestcn/scroll-box.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/scroll-box.tsx"
         }
       ]
     },

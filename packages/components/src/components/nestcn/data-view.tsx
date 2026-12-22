@@ -5,6 +5,7 @@ import type { ComponentProps, ReactNode } from "react";
 
 import { CopyButton } from "@/components/nestcn/copy-button";
 import { Fold, FoldChevron, FoldContent, FoldTrigger } from "@/components/nestcn/fold";
+import { ScrollBox } from "@/components/nestcn/scroll-box";
 import { plural } from "@/lib/agent-format";
 import { cn } from "@/lib/utils";
 
@@ -21,6 +22,10 @@ const toJson = (value: unknown): string => {
 
 /** How many entries of one list show: more would be drawn to be scrolled past. */
 const MOST = 100;
+
+/** Whether there is something inside it to open, and it is not one it is already inside. */
+const opens = (value: unknown, within: ReadonlyArray<object>): value is object =>
+  isObject(value) && !within.includes(value) && Object.keys(value).length > 0;
 
 function Scalar({ value }: { readonly value: unknown }) {
   if (typeof value === "string") {
@@ -46,21 +51,26 @@ function Entry({
   depth,
   openTo,
   within,
+  beside,
 }: {
   readonly name: string;
   readonly value: unknown;
   readonly depth: number;
   readonly openTo: number;
   readonly within: ReadonlyArray<object>;
+  /** Whether an entry beside it opens, so that this one leaves room for the chevron it lacks. */
+  readonly beside: boolean;
 }) {
   const key: ReactNode = <span className="shrink-0 text-muted-foreground">{name}</span>;
-  if (!isObject(value) || within.includes(value)) {
+  if (!opens(value, within)) {
     return (
-      <div className="flex min-w-0 gap-2 py-0.5 pl-5">
+      <div className={cn("flex min-w-0 gap-2 py-0.5", beside && "pl-5")}>
         {key}
         <span className="min-w-0">
           {isObject(value) ? (
-            <span className="text-muted-foreground">itself again</span>
+            <span className="text-muted-foreground">
+              {within.includes(value) ? "itself again" : Array.isArray(value) ? "[]" : "{}"}
+            </span>
           ) : (
             <Scalar value={value} />
           )}
@@ -73,15 +83,15 @@ function Entry({
     ? plural(entries.length, "item")
     : plural(entries.length, "field");
   return (
-    <Fold defaultOpen={depth < openTo && entries.length > 0}>
-      <FoldTrigger disabled={entries.length === 0} className="w-full py-0.5">
+    <Fold defaultOpen={depth < openTo}>
+      <FoldTrigger className="w-full py-0.5">
         <span className="grid size-3.5 place-items-center">
           <FoldChevron className="size-3" />
         </span>
         {key}
         <span className="truncate text-muted-foreground/80">{size}</span>
       </FoldTrigger>
-      <FoldContent className="ml-1.75 border-l border-border pl-2">
+      <FoldContent className="ml-1.75 border-l border-border pl-3">
         <Entries entries={entries} depth={depth + 1} openTo={openTo} within={[...within, value]} />
       </FoldContent>
     </Fold>
@@ -97,13 +107,15 @@ function Entries({
   readonly openTo: number;
   readonly within: ReadonlyArray<object>;
 }) {
+  const shown = entries.slice(0, MOST);
+  const beside = shown.some(([, value]) => opens(value, rest.within));
   return (
     <>
-      {entries.slice(0, MOST).map(([name, value]) => (
-        <Entry key={name} name={name} value={value} {...rest} />
+      {shown.map(([name, value]) => (
+        <Entry key={name} name={name} value={value} beside={beside} {...rest} />
       ))}
       {entries.length > MOST ? (
-        <p className="py-0.5 pl-5 text-muted-foreground">
+        <p className={cn("py-0.5 text-muted-foreground", beside && "pl-5")}>
           {entries.length - MOST} more, in the copy
         </p>
       ) : null}
@@ -127,22 +139,20 @@ export function DataView({
   return (
     <div
       data-slot="data-view"
-      className={cn("min-w-0 rounded-xl bg-muted/60 text-xs", className)}
+      className={cn("min-w-0 rounded-xl bg-muted text-xs", className)}
       {...props}
     >
-      <div className="flex h-8 items-center justify-between gap-2 pr-1 pl-3">
+      <div className="flex h-8 items-center justify-between gap-2 pr-1 pl-3.5">
         <span className="truncate text-muted-foreground">{label}</span>
         <CopyButton text={toJson(value)} />
       </div>
-      <div className="max-h-96 min-w-0 overflow-auto px-2 pb-2.5 font-mono leading-5">
+      <ScrollBox className="max-h-96 px-3.5 pb-2.5 font-mono leading-5">
         {isObject(value) ? (
           <Entries entries={Object.entries(value)} depth={1} openTo={openTo} within={[value]} />
         ) : (
-          <div className="px-1">
-            <Scalar value={value} />
-          </div>
+          <Scalar value={value} />
         )}
-      </div>
+      </ScrollBox>
     </div>
   );
 }

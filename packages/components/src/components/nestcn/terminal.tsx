@@ -6,6 +6,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps } from "react";
 
 import { CopyButton } from "@/components/nestcn/copy-button";
+import { ScrollBox } from "@/components/nestcn/scroll-box";
 import { WorkingDots } from "@/components/nestcn/working";
 import { formatDuration, plural } from "@/lib/agent-format";
 import { parseAnsi } from "@/lib/ansi";
@@ -50,7 +51,7 @@ export function Terminal({
   const lines = useMemo(() => parseAnsi(output.replace(/\n+$/, "")), [output]);
   const hidden = all || lines.length <= tail + 3 ? 0 : lines.length - tail;
   const failed = exitCode !== undefined && exitCode !== 0;
-  const box = useRef<HTMLPreElement>(null);
+  const box = useRef<HTMLDivElement>(null);
   const follows = useRef(true);
   useLayoutEffect(() => {
     const element = box.current;
@@ -87,6 +88,7 @@ export function Terminal({
       {hidden === 0 ? null : (
         <button
           type="button"
+          aria-expanded={false}
           onClick={() => setAll(true)}
           className={cn(
             "block w-full px-3.5 pb-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:underline",
@@ -97,37 +99,37 @@ export function Terminal({
         </button>
       )}
       {output === "" ? null : (
-        <pre
+        <ScrollBox
           ref={box}
-          // A scrolled region has to be reachable by keyboard.
-          tabIndex={0}
           onScroll={(event) => {
             const element = event.currentTarget;
             follows.current = element.scrollHeight - element.scrollTop - element.clientHeight < 24;
           }}
           className={cn(
-            "max-h-96 overflow-auto px-3.5 pb-2.5 text-foreground/85 outline-none focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset",
+            "max-h-96 px-3.5 pb-2.5 text-foreground/85",
             command === undefined && hidden === 0 && "pt-2.5",
           )}
         >
-          {lines.slice(hidden).map((line, index) => (
-            <div key={hidden + index} className="min-h-5">
-              {line.map((span, at) => (
-                <span
-                  key={at}
-                  className={cn(
-                    span.color !== undefined && COLORS[span.color],
-                    span.bold === true && "font-semibold",
-                    span.dim === true && "opacity-60",
-                    span.underline === true && "underline",
-                  )}
-                >
-                  {span.text}
-                </span>
-              ))}
-            </div>
-          ))}
-        </pre>
+          <pre>
+            {lines.slice(hidden).map((line, index) => (
+              <div key={hidden + index} className="min-h-5">
+                {line.map((span, at) => (
+                  <span
+                    key={at}
+                    className={cn(
+                      span.color !== undefined && COLORS[span.color],
+                      span.bold === true && "font-semibold",
+                      span.dim === true && "opacity-60",
+                      span.underline === true && "underline",
+                    )}
+                  >
+                    {span.text}
+                  </span>
+                ))}
+              </div>
+            ))}
+          </pre>
+        </ScrollBox>
       )}
       {running || failed || durationMs !== undefined ? (
         <div className="flex items-center gap-2 border-t border-border/60 px-3.5 py-1.5 font-sans text-xs text-muted-foreground tabular-nums">

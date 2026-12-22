@@ -69,10 +69,10 @@ export function Working({
     <div
       role="status"
       data-slot="working"
-      className={cn("flex min-w-0 items-center gap-2 text-sm", className)}
+      className={cn("flex min-w-0 items-baseline gap-2 text-sm", className)}
       {...props}
     >
-      <WorkingDots />
+      <WorkingDots className="self-center" />
       <Shimmer className="min-w-0 truncate">{children}</Shimmer>
       {since === undefined ? null : (
         // Out of the live region, or a screen reader would say every second.

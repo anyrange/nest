@@ -466,6 +466,12 @@ export const items: ReadonlyArray<Item> = [
     group: "Foundations",
   },
   {
+    name: "scroll-box",
+    title: "Scroll box",
+    description: "Scroll area that fades at an edge with more content.",
+    group: "Foundations",
+  },
+  {
     name: "agent-format",
     title: "Agent format",
     description: "Formatters for durations, relative time, tokens, and cost.",
