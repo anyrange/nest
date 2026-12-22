@@ -146,7 +146,7 @@ const asking: TimelineRun = {
     ),
 };
 
-const Finished = () => <NestRun run={run} modelName="Opus 5.5" />;
+const Finished = () => <NestRun run={run} modelName={() => "Opus 5.5"} />;
 
 /** The same run one item at a time, as `applyEvent` would grow it. */
 function Live() {
@@ -177,12 +177,12 @@ function Live() {
                 items: items.slice(0, count),
               }
         }
-        modelName="Opus 5.5"
+        modelName={() => "Opus 5.5"}
       />
     </div>
   );
 }
 
-const WaitingForApproval = () => <NestRun run={asking} modelName="Opus 5.5" />;
+const WaitingForApproval = () => <NestRun run={asking} modelName={() => "Opus 5.5"} />;
 
 export default { Finished, "Waiting for approval": WaitingForApproval, Live };

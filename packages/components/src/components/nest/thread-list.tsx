@@ -31,12 +31,15 @@ export interface Thread {
 export function ThreadRow({
   thread,
   active = false,
+  actions,
   onSelect,
   className,
   ...props
-}: Omit<ComponentProps<"button">, "children" | "onSelect"> & {
+}: Omit<ComponentProps<"div">, "children" | "onSelect"> & {
   thread: Thread;
   active?: boolean | undefined;
+  /** Buttons that take the time's place while the row is pointed at: archive, more. */
+  actions?: ReactNode;
   onSelect?: ((thread: Thread) => void) | undefined;
 }) {
   const now = useNow(true, 30_000);
@@ -54,50 +57,67 @@ export function ThreadRow({
   // A dot says there is something to know: one that is done and read has none.
   const dot = status === "done" && !unread ? undefined : status;
   return (
-    <button
-      type="button"
+    <div
       data-slot="thread-row"
-      aria-current={active ? "true" : undefined}
-      onClick={() => onSelect?.(thread)}
       className={cn(
-        "flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] outline-none hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring/70",
+        "group/thread relative min-w-0 rounded-lg hover:bg-accent/60",
         active && "bg-accent",
         className,
       )}
       {...props}
     >
-      <AgentIcon of={agent} status={dot} className="mt-0.5" />
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="flex min-w-0 items-center gap-2">
-          <span
-            className={cn(
-              "min-w-0 flex-1 truncate",
-              unread && "font-medium",
-              !unread && !live && !active && "text-muted-foreground",
-            )}
-          >
-            {title}
+      <button
+        type="button"
+        aria-current={active ? "true" : undefined}
+        onClick={() => onSelect?.(thread)}
+        className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+      >
+        <AgentIcon of={agent} status={dot} className="mt-0.5" />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-2">
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate",
+                unread && "font-medium",
+                !unread && !live && !active && "text-muted-foreground",
+              )}
+            >
+              {title}
+            </span>
+            <span
+              className={cn(
+                "flex shrink-0 items-center gap-2",
+                actions !== undefined &&
+                  "group-focus-within/thread:opacity-0 group-hover/thread:opacity-0",
+              )}
+            >
+              {pinned ? (
+                <PinIcon aria-label="Pinned" className="size-3 shrink-0 text-muted-foreground" />
+              ) : null}
+              {meta}
+              <time
+                dateTime={new Date(updatedAt).toISOString()}
+                className="shrink-0 text-xs text-muted-foreground tabular-nums"
+              >
+                {formatAgo(new Date(updatedAt).getTime(), now)}
+              </time>
+            </span>
           </span>
-          {pinned ? (
-            <PinIcon aria-label="Pinned" className="size-3 shrink-0 text-muted-foreground" />
+          {live && activity !== undefined ? (
+            status === "running" ? (
+              <Shimmer className="truncate text-xs">{activity}</Shimmer>
+            ) : (
+              <span className="truncate text-xs text-warning-foreground">{activity}</span>
+            )
           ) : null}
-          {meta}
-          <time
-            dateTime={new Date(updatedAt).toISOString()}
-            className="shrink-0 text-xs text-muted-foreground tabular-nums"
-          >
-            {formatAgo(new Date(updatedAt).getTime(), now)}
-          </time>
         </span>
-        {live && activity !== undefined ? (
-          status === "running" ? (
-            <Shimmer className="truncate text-xs">{activity}</Shimmer>
-          ) : (
-            <span className="truncate text-xs text-warning-foreground">{activity}</span>
-          )
-        ) : null}
-      </span>
-    </button>
+      </button>
+      {actions === undefined ? null : (
+        <span className="absolute top-1 right-1.5 flex items-center gap-0.5 opacity-0 group-focus-within/thread:opacity-100 group-hover/thread:opacity-100 pointer-coarse:opacity-100">
+          {actions}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -106,6 +126,7 @@ export function ThreadGroup({
   title,
   threads,
   activeId,
+  actions,
   onSelect,
   defaultOpen = true,
   className,
@@ -114,6 +135,8 @@ export function ThreadGroup({
   title: ReactNode;
   threads: ReadonlyArray<Thread>;
   activeId?: string | undefined;
+  /** Each row's buttons. */
+  actions?: ((thread: Thread) => ReactNode) | undefined;
   onSelect?: ((thread: Thread) => void) | undefined;
   defaultOpen?: boolean | undefined;
 }) {
@@ -131,6 +154,7 @@ export function ThreadGroup({
               key={thread.id}
               thread={thread}
               active={thread.id === activeId}
+              actions={actions?.(thread)}
               onSelect={onSelect}
             />
           ))}

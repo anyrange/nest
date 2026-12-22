@@ -91,7 +91,9 @@ export function Approval({
           )}
         </div>
       </div>
-      {children === undefined ? null : <div className="px-4 pt-3">{children}</div>}
+      {children === undefined || children === null ? null : (
+        <div className="px-4 pt-3">{children}</div>
+      )}
       <div className="flex flex-wrap items-center gap-2 px-4 py-3.5">
         <Button
           size="sm"

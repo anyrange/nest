@@ -36,18 +36,16 @@ export function Attachments({
 }: Omit<ComponentProps<"ul">, "children"> & {
   attachments: ReadonlyArray<Attachment>;
   onRemove?: ((attachment: Attachment) => void) | undefined;
-  /** Opens a file or a thread. Pictures open here, in a viewer, without it. */
+  /** Opens a file or a thread. A picture opens here, in a viewer beside the others. */
   onOpen?: ((attachment: Attachment) => void) | undefined;
 }) {
   const [viewing, setViewing] = useState<string>();
   const images = attachments.filter((each) => each.kind === "image" && each.url !== undefined);
   const open = (attachment: Attachment) => {
-    if (onOpen !== undefined) {
-      return () => onOpen(attachment);
+    if (attachment.kind === "image" && attachment.url !== undefined) {
+      return () => setViewing(attachment.id);
     }
-    return attachment.kind === "image" && attachment.url !== undefined
-      ? () => setViewing(attachment.id)
-      : undefined;
+    return onOpen === undefined ? undefined : () => onOpen(attachment);
   };
   return (
     <>

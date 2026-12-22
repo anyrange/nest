@@ -103,7 +103,11 @@ export function Conversation({
           tabIndex={0}
           role="log"
           aria-label="Conversation"
-          className="size-full overflow-y-auto overscroll-contain outline-none [overflow-anchor:none] focus-visible:ring-2 focus-visible:ring-ring/50"
+          className={cn(
+            "size-full overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            // Away from the end the browser holds the place, so what loads above does not move it.
+            atEnd && "[overflow-anchor:none]",
+          )}
         >
           <div ref={content} className={cn("flex min-w-0 flex-col gap-5", contentClassName)}>
             {children}

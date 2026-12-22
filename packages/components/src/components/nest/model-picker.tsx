@@ -36,6 +36,9 @@ export interface ModelPick {
   readonly effort?: string | undefined;
 }
 
+const isMac = () =>
+  typeof navigator !== "undefined" && /Mac|iP(?:hone|ad)/.test(navigator.userAgent);
+
 const NONE: ReadonlyArray<string> = [];
 const FAVORITES = "★";
 const ALL = "*";
@@ -58,7 +61,7 @@ function Effort({
 }) {
   const level = model.efforts?.find((each) => each.id === effort);
   return level === undefined ? null : (
-    <span className="shrink-0 text-muted-foreground max-sm:sr-only">{level.label}</span>
+    <span className="shrink-0 opacity-65 max-sm:sr-only">{level.label}</span>
   );
 }
 
@@ -66,6 +69,7 @@ function Effort({
 export function ModelTrigger({
   model,
   name,
+  icon,
   children,
   className,
   ...props
@@ -73,6 +77,8 @@ export function ModelTrigger({
   /** Whose icon it gets. */
   model: string | undefined;
   name: string;
+  /** In place of that icon, for a provider that brings its own. */
+  icon?: ReactNode;
 }) {
   return (
     <PopoverTrigger
@@ -83,7 +89,13 @@ export function ModelTrigger({
       )}
       {...props}
     >
-      {model === undefined ? null : <ProviderIcon of={model} className="size-3.5" />}
+      {icon === undefined ? (
+        model === undefined ? null : (
+          <ProviderIcon of={model} className="size-3.5" />
+        )
+      ) : (
+        <span className="shrink-0 [&_svg]:size-3.5">{icon}</span>
+      )}
       <span className="truncate">
         <ModelName>{name}</ModelName>
       </span>
@@ -113,14 +125,16 @@ export function ModelPicker({
   align?: "start" | "center" | "end" | undefined;
 }) {
   const [open, setOpen] = useState(false);
-  const current = providers
-    .flatMap((provider) => provider.models)
-    .find((model) => model.id === value?.model);
+  const own = providers.find((provider) =>
+    provider.models.some((model) => model.id === value?.model),
+  );
+  const current = own?.models.find((model) => model.id === value?.model);
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <ModelTrigger
         model={value?.model}
         name={current?.name ?? value?.model ?? "Pick a model"}
+        icon={own?.icon}
         disabled={disabled}
         className={className}
         {...props}
@@ -348,9 +362,14 @@ function Panel({
                     />
                   </button>
                 )}
-                <span className="grid w-7 shrink-0 place-items-center">
+                <span className="grid w-8 shrink-0 place-items-center text-xs text-muted-foreground tabular-nums">
                   {model.id === value?.model ? (
-                    <CheckIcon aria-label="Current" className="size-3.5" />
+                    <CheckIcon aria-label="Current" className="size-3.5 text-foreground" />
+                  ) : index < 9 ? (
+                    <span aria-hidden suppressHydrationWarning className="opacity-70">
+                      {isMac() ? "⌘" : "^"}
+                      {index + 1}
+                    </span>
                   ) : null}
                 </span>
               </div>

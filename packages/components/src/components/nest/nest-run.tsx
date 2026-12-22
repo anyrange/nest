@@ -18,6 +18,7 @@ import type {
 } from "@anyrange/nest/schemas";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import { createContext, useContext, useMemo } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { Activity } from "@/components/nest/activity";
@@ -35,7 +36,12 @@ import { Reasoning } from "@/components/nest/reasoning";
 import { RunFooter } from "@/components/nest/run-footer";
 import { SubagentRow } from "@/components/nest/subagent";
 import { Terminal } from "@/components/nest/terminal";
-import { Checkpoint, ContextCompacted, TimelineDivider } from "@/components/nest/timeline-divider";
+import {
+  Checkpoint,
+  ContextCompacted,
+  ModelSwitch,
+  TimelineDivider,
+} from "@/components/nest/timeline-divider";
 import { ToolCall } from "@/components/nest/tool-call";
 import { Working } from "@/components/nest/working";
 import { countLines, diffTexts } from "@/lib/patch";
@@ -54,6 +60,24 @@ export interface NestRunHandlers {
   readonly onSelectSubagent?: ((subagent: TimelineSubagent) => void) | undefined;
   readonly onRestore?: ((checkpoint: string) => void) | undefined;
 }
+
+interface RunContext {
+  readonly live: boolean;
+  /** Where the agent works: paths under it are written from it. */
+  readonly root: string | undefined;
+  readonly modelName: (id: string) => string;
+  readonly handlers: NestRunHandlers;
+}
+
+const bareName = (id: string) => id.slice(id.indexOf("/") + 1);
+
+const NO_HANDLERS: NestRunHandlers = {};
+const RunContext = createContext<RunContext>({
+  live: false,
+  root: undefined,
+  modelName: bareName,
+  handlers: NO_HANDLERS,
+});
 
 const time = (at: string) => new Date(at).getTime();
 
@@ -78,17 +102,48 @@ const VERBS: Readonly<Record<string, string>> = {
   fetch: "Fetched",
 };
 
+/** Nest's own tools, as what the agent did with them. */
+const NEST_TOOLS: Readonly<Record<string, string>> = {
+  start_thread: "Started a thread",
+  list_agents: "Looked at the agents it can start",
+  list_threads: "Listed the threads",
+  read_thread: "Read a thread",
+  send_message: "Sent a message to a thread",
+  wait_children: "Waited for its threads",
+  wait_run: "Waited for a run",
+  read_run: "Checked a run",
+  steer_run: "Steered a run",
+  cancel_run: "Stopped a run",
+  answer_request: "Answered a request",
+  list_harnesses: "Looked at the models",
+};
+
+/** The title a harness gave a call, with Nest's tools (`mcp__nest__start_thread`) in words. */
+const titleOf = (title: string): string => {
+  const name = /^(?:mcp__nest__|nest[:_.]\s*)([a-z_]+)/.exec(title)?.[1];
+  return name === undefined ? title : (NEST_TOOLS[name] ?? name.replaceAll("_", " "));
+};
+
+const under = (root: string | undefined, path: string | undefined): string | undefined =>
+  root !== undefined && path?.startsWith(`${root}/`) === true ? path.slice(root.length + 1) : path;
+
 /** What a call was done to, from what its harness said of it. */
-const targetOf = (tool: TimelineToolCall): string | undefined => {
+const targetOf = (tool: TimelineToolCall, root?: string): string | undefined => {
   switch (tool.kind) {
     case "execute":
-      return field(tool.input, "command") ?? tool.title;
+      return field(tool.input, "command") ?? field(tool.input, "cmd") ?? tool.title;
     case "search":
       return field(tool.input, "pattern") ?? field(tool.input, "query") ?? tool.title;
     case "fetch":
       return field(tool.input, "url") ?? tool.title;
     default:
-      return tool.locations?.[0]?.path ?? tool.diffs?.[0]?.path;
+      return under(
+        root,
+        tool.locations?.[0]?.path ??
+          tool.diffs?.[0]?.path ??
+          field(tool.input, "file_path") ??
+          field(tool.input, "path"),
+      );
   }
 };
 
@@ -102,11 +157,12 @@ const outputText = (tool: TimelineToolCall): string => {
 };
 
 function ToolBody({ tool }: { readonly tool: TimelineToolCall }): ReactNode {
+  const { root } = useContext(RunContext);
   if (tool.diffs !== undefined && tool.diffs.length > 0) {
     return tool.diffs.map((diff) => (
       <EditDiff
         key={diff.path}
-        path={diff.path}
+        path={under(root, diff.path) ?? diff.path}
         before={diff.oldText ?? ""}
         after={diff.newText ?? ""}
       />
@@ -131,7 +187,8 @@ function ToolBody({ tool }: { readonly tool: TimelineToolCall }): ReactNode {
 }
 
 function Tool({ tool }: { readonly tool: TimelineToolCall }) {
-  const target = targetOf(tool);
+  const { root } = useContext(RunContext);
+  const target = targetOf(tool, root);
   // A call with nothing to name keeps the title its harness gave it.
   const verb = target === undefined ? undefined : VERBS[tool.kind];
   const changed = tool.diffs?.map((diff) => countLines(diffTexts(diff.oldText, diff.newText)));
@@ -144,7 +201,7 @@ function Tool({ tool }: { readonly tool: TimelineToolCall }) {
   return (
     <ToolCall
       kind={tool.kind}
-      title={verb ?? tool.title}
+      title={verb ?? titleOf(tool.title)}
       target={verb === undefined ? undefined : target}
       status={tool.status}
       durationMs={lasted(tool.startedAt, tool.completedAt)}
@@ -162,20 +219,23 @@ function Tool({ tool }: { readonly tool: TimelineToolCall }) {
   );
 }
 
-function Request({
-  request,
-  onAnswer,
-}: {
-  readonly request: TimelineRequest;
-  readonly onAnswer: NestRunHandlers["onAnswer"];
-}) {
+function Request({ request }: { readonly request: TimelineRequest }) {
+  const {
+    root,
+    handlers: { onAnswer },
+  } = useContext(RunContext);
   const { id, status, payload, response, resolvedBy } = request;
   if (isPermission(payload)) {
     if (status !== "open") {
       const outcome = isDecision(response) ? response.outcome : "cancelled";
+      // What was allowed is the tool call under it: only what did not happen needs saying.
+      if (outcome === "allow_once" || outcome === "allow_always") {
+        return null;
+      }
       return <ApprovalOutcome outcome={outcome} title={payload.title} by={resolvedBy} />;
     }
-    const command = field(payload.input, "command");
+    const command = field(payload.input, "command") ?? field(payload.input, "cmd");
+    const file = under(root, field(payload.input, "file_path") ?? field(payload.input, "path"));
     return (
       <Approval
         title={command === undefined ? payload.title : "Run a command"}
@@ -183,8 +243,13 @@ function Request({
         onDecide={(outcome) => onAnswer?.(id, { outcome })}
       >
         {command === undefined ? (
-          payload.input === undefined ? null : (
-            <DataView label="Input" value={payload.input} />
+          file === undefined ? (
+            payload.input === undefined ? null : (
+              <DataView label="Input" value={payload.input} />
+            )
+          ) : // Its title often names the file already.
+          payload.title.includes(file) ? null : (
+            <code className="font-mono text-[13px] break-all">{file}</code>
           )
         ) : (
           <Terminal command={command} />
@@ -279,7 +344,6 @@ function WorkBlock({
     <Activity
       calls={calls.map(callOf)}
       live={live}
-      defaultOpen={live}
       durationMs={live || first === undefined ? undefined : lasted(first.startedAt, ends.at(-1))}
     >
       {rows}
@@ -287,15 +351,8 @@ function WorkBlock({
   );
 }
 
-function Item({
-  item,
-  live,
-  handlers,
-}: {
-  readonly item: Exclude<TimelineItem, Work>;
-  readonly live: boolean;
-  readonly handlers: NestRunHandlers;
-}): ReactNode {
+function Item({ item }: { readonly item: Exclude<TimelineItem, Work> }): ReactNode {
+  const { live, modelName, handlers } = useContext(RunContext);
   switch (item.kind) {
     case "message":
       return <Markdown streaming={live && !item.message.completed}>{item.message.text}</Markdown>;
@@ -308,7 +365,7 @@ function Item({
         </ProposedPlan>
       );
     case "request":
-      return <Request request={item.request} onAnswer={handlers.onAnswer} />;
+      return <Request request={item.request} />;
     case "subagent": {
       const { subagent } = item;
       const { onSelectSubagent } = handlers;
@@ -340,9 +397,23 @@ function Item({
     case "steer":
       return <UserMessage steered>{item.steer.text}</UserMessage>;
     case "compaction":
-      return <ContextCompacted />;
-    case "handoff":
-      return <TimelineDivider>The new model was told what came before</TimelineDivider>;
+      return (
+        <ContextCompacted
+          before={item.compaction.beforeTokens}
+          after={item.compaction.afterTokens}
+        />
+      );
+    case "handoff": {
+      const { from, model } = item.handoff;
+      const last = from.at(-1);
+      return (
+        <ModelSwitch
+          handoff
+          from={last === undefined ? undefined : { id: last, name: modelName(last) }}
+          to={{ id: model, name: modelName(model) }}
+        />
+      );
+    }
     case "problem":
       return (
         <Notice tone="warning" title={item.problem.problem}>
@@ -383,49 +454,113 @@ const errorText = (error: unknown): string | undefined =>
 export function NestTimeline({
   items,
   live = false,
-  handlers = {},
+  root,
+  modelName = bareName,
+  handlers = NO_HANDLERS,
   className,
   ...props
 }: Omit<ComponentProps<"div">, "children"> & {
   items: ReadonlyArray<TimelineItem>;
   live?: boolean | undefined;
+  /** Where the agent works: paths under it are written from it. */
+  root?: string | undefined;
+  /** What a model is called, by its id. */
+  modelName?: ((id: string) => string) | undefined;
   handlers?: NestRunHandlers | undefined;
 }) {
   const blocks = blocksOf(items);
+  const context = useMemo(
+    () => ({ live, root, modelName, handlers }),
+    [live, root, modelName, handlers],
+  );
   return (
-    <div
-      data-slot="nest-timeline"
-      className={cn("flex min-w-0 flex-col gap-3.5", className)}
-      {...props}
-    >
-      {/* Items keep their place in a run, so a block's place is its key. */}
-      {blocks.map((block, index) =>
-        block.kind === "work" ? (
-          <WorkBlock key={index} items={block.items} live={live && index === blocks.length - 1} />
-        ) : (
-          <Item key={index} item={block.item} live={live} handlers={handlers} />
-        ),
-      )}
-    </div>
+    <RunContext value={context}>
+      <div
+        data-slot="nest-timeline"
+        className={cn("flex min-w-0 flex-col gap-3.5", className)}
+        {...props}
+      >
+        {/* Items keep their place in a run, so a block's place is its key. */}
+        {blocks.map((block, index) =>
+          block.kind === "work" ? (
+            <WorkBlock key={index} items={block.items} live={live && index === blocks.length - 1} />
+          ) : (
+            <Item key={index} item={block.item} />
+          ),
+        )}
+      </div>
+    </RunContext>
   );
 }
 
+/** The model or the effort changed since the run before, unless a handoff already says so. */
+function Switched({
+  run,
+  previous,
+  modelName,
+}: {
+  readonly run: TimelineRun;
+  readonly previous: TimelineRun | undefined;
+  readonly modelName: (id: string) => string;
+}) {
+  if (
+    previous?.model === undefined ||
+    run.model === undefined ||
+    run.items.some((item) => item.kind === "handoff") ||
+    (previous.model === run.model && (previous.effort ?? run.effort) === run.effort)
+  ) {
+    return null;
+  }
+  return (
+    <ModelSwitch
+      from={{ id: previous.model, name: modelName(previous.model), effort: previous.effort }}
+      to={{ id: run.model, name: modelName(run.model), effort: run.effort }}
+    />
+  );
+}
+
+/** What a run used: a harness gives the total, or only its parts. */
+const tokensOf = ({ usage }: TimelineRun): number | undefined =>
+  usage?.totalTokens ??
+  (usage?.outputTokens === undefined ? undefined : (usage.inputTokens ?? 0) + usage.outputTokens);
+
+const ENDED: Readonly<Record<string, string>> = {
+  cancelled: "Stopped",
+  interrupted: "Interrupted: the process running it ended",
+};
+
 export function NestRun({
   run,
-  modelName,
+  previous,
+  root,
+  modelName = bareName,
+  message,
+  status,
+  under: below,
   handlers,
   children,
   className,
   ...props
 }: ComponentProps<"article"> & {
   run: TimelineRun;
-  /** What its model is called; its id without one. */
-  modelName?: string | undefined;
+  /** The run before it on the thread: what changed since is said over the message. */
+  previous?: TimelineRun | undefined;
+  /** Where the agent works: paths under it are written from it. */
+  root?: string | undefined;
+  /** What a model is called, by its id; the id without its harness by default. */
+  modelName?: ((id: string) => string) | undefined;
+  /** In place of the prompt's bubble, such as one with its attachments. */
+  message?: ReactNode;
+  /** In place of what a run in progress says it is doing, such as "Queued after the last one". */
+  status?: ReactNode;
+  /** What stands between its items and its footer, such as the threads it started. */
+  under?: ReactNode;
   handlers?: NestRunHandlers | undefined;
   /** More actions for the row under it: fork, roll back. */
   children?: ReactNode;
 }) {
   const working = LIVE[run.state];
+  const ended = ENDED[run.state];
   const asked = run.items.some((item) => item.kind === "request" && item.request.status === "open");
   const error = errorText(run.error);
   const model = run.model ?? run.agent;
@@ -436,26 +571,37 @@ export function NestRun({
       className={cn("flex min-w-0 flex-col gap-5", className)}
       {...props}
     >
-      <UserMessage>{run.prompt}</UserMessage>
-      <NestTimeline items={run.items} live={run.state === "running"} handlers={handlers} />
+      <Switched run={run} previous={previous} modelName={modelName} />
+      {message ?? <UserMessage>{run.prompt}</UserMessage>}
+      {run.items.length === 0 ? null : (
+        <NestTimeline
+          items={run.items}
+          live={run.state === "running"}
+          root={root}
+          modelName={modelName}
+          handlers={handlers}
+        />
+      )}
+      {below}
       {run.state === "failed" ? (
         <Notice tone="problem" title="The run failed">
           {error}
         </Notice>
       ) : null}
+      {ended === undefined ? null : <TimelineDivider>{ended}</TimelineDivider>}
       {working === undefined ? (
         <RunFooter
-          model={{ id: model, name: modelName ?? model.slice(model.indexOf("/") + 1) }}
+          model={{ id: model, name: modelName(model) }}
           effort={run.effort}
           durationMs={lasted(run.createdAt, run.completedAt)}
-          tokens={run.usage?.totalTokens}
+          tokens={tokensOf(run)}
           cost={run.usage?.cost?.amount}
         >
           {run.text === undefined ? null : <CopyButton text={run.text} />}
           {children}
         </RunFooter>
       ) : asked ? null : (
-        <Working since={run.createdAt}>{working}</Working>
+        <Working since={run.createdAt}>{status ?? working}</Working>
       )}
     </article>
   );

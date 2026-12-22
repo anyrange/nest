@@ -3,8 +3,15 @@
 // Where a message is written. While a run works, Enter steers it, ⌘Enter queues the message
 // after it, and Esc stops it; `@`, `/` or any other trigger opens a menu of what it can name.
 import { ArrowUpIcon, SquareIcon } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
-import type { ClipboardEvent, ComponentProps, DragEvent, KeyboardEvent, ReactNode } from "react";
+import { useEffect, useId, useImperativeHandle, useRef, useState } from "react";
+import type {
+  ClipboardEvent,
+  ComponentProps,
+  DragEvent,
+  KeyboardEvent,
+  ReactNode,
+  Ref,
+} from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -30,6 +37,13 @@ export interface ComposerTrigger {
   ) => ReadonlyArray<ComposerSuggestion> | Promise<ReadonlyArray<ComposerSuggestion>>;
   /** Called once one is picked, such as to attach it. */
   readonly onPick?: ((suggestion: ComposerSuggestion) => void) | undefined;
+}
+
+/** What a button outside the text does to it. */
+export interface ComposerHandle {
+  readonly focus: () => void;
+  /** Writes at the caret, as if typed: a trigger's character opens its menu. */
+  readonly insert: (text: string) => void;
 }
 
 interface OpenTrigger {
@@ -71,6 +85,7 @@ export function Composer({
   end,
   placeholder,
   autoFocus = false,
+  handle,
   className,
   ...props
 }: Omit<ComponentProps<"form">, "children" | "onSubmit"> & {
@@ -94,6 +109,7 @@ export function Composer({
   start?: ReactNode;
   end?: ReactNode;
   placeholder?: string | undefined;
+  handle?: Ref<ComposerHandle> | undefined;
 }) {
   const area = useRef<HTMLTextAreaElement>(null);
   const menuId = useId();
@@ -149,6 +165,22 @@ export function Composer({
       area.current?.setSelectionRange(caret, caret);
     });
   };
+
+  useImperativeHandle(handle, () => ({
+    focus: () => area.current?.focus(),
+    insert: (text) => {
+      const at = area.current?.selectionStart ?? value.length;
+      const before = value.slice(0, at);
+      const written = `${before}${before === "" || /\s$/.test(before) ? "" : " "}${text}`;
+      const next = `${written}${value.slice(area.current?.selectionEnd ?? at)}`;
+      onValueChange(next);
+      requestAnimationFrame(() => {
+        area.current?.focus();
+        area.current?.setSelectionRange(written.length, written.length);
+        setOpen(triggerAt(next, written.length, triggers));
+      });
+    },
+  }));
 
   const send = (queue: boolean) => {
     if (!canSend) {

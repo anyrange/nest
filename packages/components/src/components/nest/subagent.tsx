@@ -4,7 +4,7 @@
 import { GitForkIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
-import { AgentIcon, statusLabel } from "@/components/nest/provider-icon";
+import { AgentIcon, StatusDot, statusLabel } from "@/components/nest/provider-icon";
 import type { AgentStatus } from "@/components/nest/provider-icon";
 import { Fold, FoldChevron, FoldContent, FoldTrigger } from "@/components/nest/fold";
 import { Elapsed, Shimmer } from "@/components/nest/working";
@@ -15,7 +15,7 @@ export interface Subagent {
   readonly id: string;
   /** What it was asked to do, in a few words. */
   readonly title: string;
-  /** Its harness or model: whose icon it gets. */
+  /** Its harness or model: whose icon it gets. Without one, its status is all there is to show. */
   readonly model?: string | undefined;
   readonly status: AgentStatus;
   /** The last thing it did or said. */
@@ -57,7 +57,13 @@ export function SubagentRow({
       )}
       {...props}
     >
-      <AgentIcon of={agent.model} status={agent.status} />
+      {agent.model === undefined ? (
+        <span className="grid size-4 shrink-0 place-items-center">
+          <StatusDot status={agent.status} />
+        </span>
+      ) : (
+        <AgentIcon of={agent.model} status={agent.status} />
+      )}
       <span className="max-w-3/5 shrink-0 truncate">{agent.title}</span>
       {started === 0 ? null : (
         <span
