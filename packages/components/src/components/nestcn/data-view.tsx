@@ -30,7 +30,9 @@ function Scalar({ value }: { readonly value: unknown }) {
     <span
       className={cn(
         "tabular-nums",
-        value === null || value === undefined ? "text-muted-foreground" : "text-live-foreground",
+        value === null || value === undefined
+          ? "text-muted-foreground"
+          : "text-blue-600 dark:text-blue-400",
       )}
     >
       {String(value)}

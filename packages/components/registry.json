@@ -521,8 +521,7 @@
       "registryDependencies": [
         "anyrange/nest/agent-format",
         "anyrange/nest/copy-button",
-        "anyrange/nest/fold",
-        "anyrange/nest/tokens"
+        "anyrange/nest/fold"
       ],
       "files": [
         {
@@ -1542,7 +1541,7 @@
     {
       "name": "tokens",
       "title": "Tokens",
-      "description": "CSS variables, syntax colors, and keyframes used by the components.",
+      "description": "CSS variables for messages and states, and the keyframes the components use.",
       "categories": [
         "Foundations"
       ],
@@ -1557,19 +1556,7 @@
           "success-foreground": "#2a7a4f",
           "warning": "#d9860f",
           "warning-foreground": "#9a5600",
-          "merged": "#8250df",
-          "syntax-keyword": "#b3256b",
-          "syntax-string": "#0a7a5c",
-          "syntax-number": "#9a5600",
-          "syntax-function": "#4b3fd1",
-          "syntax-type": "#1d6fa8",
-          "syntax-comment": "#7a7985",
-          "series-1": "#257de0",
-          "series-2": "#f47230",
-          "series-3": "#00b894",
-          "series-4": "#f2a600",
-          "series-5": "#ee7fac",
-          "series-6": "#008a17"
+          "merged": "#8250df"
         },
         "dark": {
           "message": "#2a2934",
@@ -1580,19 +1567,7 @@
           "success-foreground": "#6fca97",
           "warning": "#e8a03f",
           "warning-foreground": "#efb563",
-          "merged": "#b9a6f5",
-          "syntax-keyword": "#f08bb4",
-          "syntax-string": "#7fd1a8",
-          "syntax-number": "#efb563",
-          "syntax-function": "#aca0ff",
-          "syntax-type": "#7cc0ee",
-          "syntax-comment": "#85848f",
-          "series-1": "#338ced",
-          "series-2": "#e76624",
-          "series-3": "#00a888",
-          "series-4": "#d28e05",
-          "series-5": "#e24d8b",
-          "series-6": "#0aac23"
+          "merged": "#b9a6f5"
         }
       },
       "css": {
@@ -1634,6 +1609,46 @@
           "inherits": "false",
           "initial-value": "0deg"
         },
+        "@utility agent-shimmer": {
+          "color": "transparent",
+          "background-clip": "text",
+          "background-image": "linear-gradient(100deg, var(--muted-foreground) 38%, var(--foreground) 50%, var(--muted-foreground) 62%)",
+          "background-size": "250% 100%",
+          "animation": "agent-shimmer 2.2s linear infinite",
+          "@media (prefers-reduced-motion: reduce)": {
+            "animation": "none",
+            "background-position": "50% 0"
+          }
+        }
+      }
+    },
+    {
+      "name": "syntax-tokens",
+      "title": "Syntax tokens",
+      "description": "CSS variables and classes for highlighted code.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:style",
+      "cssVars": {
+        "light": {
+          "syntax-keyword": "#b3256b",
+          "syntax-string": "#0a7a5c",
+          "syntax-number": "#9a5600",
+          "syntax-function": "#4b3fd1",
+          "syntax-type": "#1d6fa8",
+          "syntax-comment": "#7a7985"
+        },
+        "dark": {
+          "syntax-keyword": "#f08bb4",
+          "syntax-string": "#7fd1a8",
+          "syntax-number": "#efb563",
+          "syntax-function": "#aca0ff",
+          "syntax-type": "#7cc0ee",
+          "syntax-comment": "#85848f"
+        }
+      },
+      "css": {
         ".th-keyword, .th-operator, .th-deleted": {
           "color": "var(--syntax-keyword)"
         },
@@ -1651,17 +1666,33 @@
         },
         ".th-comment, .th-meta": {
           "color": "var(--syntax-comment)"
+        }
+      }
+    },
+    {
+      "name": "series-tokens",
+      "title": "Series tokens",
+      "description": "CSS variables for six colors that tell things apart.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:style",
+      "cssVars": {
+        "light": {
+          "series-1": "#257de0",
+          "series-2": "#f47230",
+          "series-3": "#00b894",
+          "series-4": "#f2a600",
+          "series-5": "#ee7fac",
+          "series-6": "#008a17"
         },
-        "@utility agent-shimmer": {
-          "color": "transparent",
-          "background-clip": "text",
-          "background-image": "linear-gradient(100deg, var(--muted-foreground) 38%, var(--foreground) 50%, var(--muted-foreground) 62%)",
-          "background-size": "250% 100%",
-          "animation": "agent-shimmer 2.2s linear infinite",
-          "@media (prefers-reduced-motion: reduce)": {
-            "animation": "none",
-            "background-position": "50% 0"
-          }
+        "dark": {
+          "series-1": "#338ced",
+          "series-2": "#e76624",
+          "series-3": "#00a888",
+          "series-4": "#d28e05",
+          "series-5": "#e24d8b",
+          "series-6": "#0aac23"
         }
       }
     },
@@ -1677,7 +1708,7 @@
         "@tanstack/highlight"
       ],
       "registryDependencies": [
-        "anyrange/nest/tokens"
+        "anyrange/nest/syntax-tokens"
       ],
       "files": [
         {
@@ -1816,7 +1847,7 @@
       ],
       "type": "registry:lib",
       "registryDependencies": [
-        "anyrange/nest/tokens"
+        "anyrange/nest/series-tokens"
       ],
       "files": [
         {

@@ -17,9 +17,9 @@ const COLORS: Readonly<Record<AnsiColor, string>> = {
   red: "text-destructive",
   green: "text-success-foreground",
   yellow: "text-warning-foreground",
-  blue: "text-live-foreground",
-  magenta: "text-merged",
-  cyan: "text-live-foreground",
+  blue: "text-blue-600 dark:text-blue-400",
+  magenta: "text-purple-600 dark:text-purple-400",
+  cyan: "text-cyan-700 dark:text-cyan-400",
   white: "text-foreground",
 };
 

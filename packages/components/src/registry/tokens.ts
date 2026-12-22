@@ -1,5 +1,5 @@
 // The colors and motion the components need beyond shadcn's own tokens. `pnpm registry` writes
-// them to `styles/agent.css`, which the gallery loads, and into the `tokens` item, which an
+// them to `styles/agent.css`, which the gallery loads, and into the three token items, which an
 // install merges into the project's stylesheet. A project that already has one keeps its own.
 export const light = {
   // A person's message, a step off the ground.
@@ -99,3 +99,11 @@ export const css = {
     },
   },
 } as const;
+
+/** The item that brings a token, a class or a keyframe: a project gets only those it draws with. */
+export const itemOfToken = (name: string): string =>
+  /^(?:syntax-|\.th-)/.test(name)
+    ? "syntax-tokens"
+    : name.startsWith("series-")
+      ? "series-tokens"
+      : "tokens";

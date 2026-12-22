@@ -482,7 +482,21 @@ export const items: ReadonlyArray<Item> = [
   {
     name: "tokens",
     title: "Tokens",
-    description: "CSS variables, syntax colors, and keyframes used by the components.",
+    description: "CSS variables for messages and states, and the keyframes the components use.",
+    group: "Foundations",
+    kind: "tokens",
+  },
+  {
+    name: "syntax-tokens",
+    title: "Syntax tokens",
+    description: "CSS variables and classes for highlighted code.",
+    group: "Foundations",
+    kind: "tokens",
+  },
+  {
+    name: "series-tokens",
+    title: "Series tokens",
+    description: "CSS variables for six colors that tell things apart.",
     group: "Foundations",
     kind: "tokens",
   },

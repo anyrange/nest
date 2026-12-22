@@ -1,7 +1,7 @@
 // `registry.json` and `agent.css` as text. Pure but for the reader it is given, so a test can
 // hold the files in the repository to it.
 import type { Item } from "./items.ts";
-import { css, dark, light } from "./tokens.ts";
+import { css, dark, itemOfToken, light } from "./tokens.ts";
 
 const OWNER = "anyrange/nest";
 
@@ -37,12 +37,20 @@ const targetOf = (item: Item) => {
 // Up to the statement's end, so a `from` in a string or a comment is not one.
 const IMPORT = /^(?:import|export)\s[^;"]*?from "([^"]+)"/gm;
 
-/** Whether a file draws with a token shadcn's own theme does not have. */
-const usesTokens = (source: string) =>
-  /agent-(?:shimmer|pulse|reveal|rise|orbit|angle)|`th-|--series-/.test(source) ||
-  Object.keys(light).some((token) =>
-    new RegExp(`(?:-|--)${token}(?:-foreground)?(?![a-z-])`).test(source),
-  );
+/** The items whose tokens a file draws with: those shadcn's own theme does not have. */
+const tokensOf = (source: string): ReadonlyArray<string> => [
+  ...(/agent-(?:shimmer|pulse|reveal|rise|orbit|angle)/.test(source) ? ["tokens"] : []),
+  ...(source.includes("`th-") ? ["syntax-tokens"] : []),
+  ...(source.includes("--series-") ? ["series-tokens"] : []),
+  ...Object.keys(light).flatMap((token) =>
+    new RegExp(`(?:-|--)${token}(?:-foreground)?(?![a-z-])`).test(source)
+      ? [itemOfToken(token)]
+      : [],
+  ),
+];
+
+const only = <Value>(name: string, tokens: Readonly<Record<string, Value>>) =>
+  Object.fromEntries(Object.entries(tokens).filter(([token]) => itemOfToken(token) === name));
 
 /** What an item needs: npm packages, shadcn's components, and this registry's own items. */
 export const dependenciesOf = (source: string) => {
@@ -63,8 +71,8 @@ export const dependenciesOf = (source: string) => {
       );
     }
   }
-  if (usesTokens(source)) {
-    registry.add(`${OWNER}/tokens`);
+  for (const name of tokensOf(source)) {
+    registry.add(`${OWNER}/${name}`);
   }
   return { packages: [...packages].toSorted(), registry: [...registry].toSorted() };
 };
@@ -77,7 +85,13 @@ const itemJson = (item: Item, read: (path: string) => string) => {
     categories: [item.group],
   };
   if (item.kind === "tokens") {
-    return { ...base, type: "registry:style", cssVars: { light, dark }, css };
+    const rules = only<unknown>(item.name, css);
+    return {
+      ...base,
+      type: "registry:style",
+      cssVars: { light: only(item.name, light), dark: only(item.name, dark) },
+      ...(Object.keys(rules).length === 0 ? {} : { css: rules }),
+    };
   }
   const path = fileOf(item);
   const { packages, registry } = dependenciesOf(read(path));

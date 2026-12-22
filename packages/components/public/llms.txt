@@ -118,7 +118,9 @@ Components take plain props and depend on no agent framework.
 - `fold`: Animated collapsible used by the other components.
 - `agent-format`: Formatters for durations, relative time, tokens, and cost.
 - `use-now`: Current time on an interval.
-- `tokens`: CSS variables, syntax colors, and keyframes used by the components.
+- `tokens`: CSS variables for messages and states, and the keyframes the components use.
+- `syntax-tokens`: CSS variables and classes for highlighted code.
+- `series-tokens`: CSS variables for six colors that tell things apart.
 - `highlight`: Syntax-highlighted code with TanStack Highlight. Synchronous, SSR-safe, themed with CSS classes.
 - `series`: Categorical colors in a fixed, color-blind-safe order.
 - `context-layout`: Squarified treemap and proportional cell allocation.

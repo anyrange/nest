@@ -23,9 +23,9 @@ npx shadcn@latest list anyrange/nest   # everything there is
 `anyrange/nest` is the GitHub repository the registry is read from. For a coding agent, the items
 are listed in [`llms.txt`](https://raw.githubusercontent.com/anyrange/nest/main/packages/components/public/llms.txt).
 
-Files go to `components/nestcn/`, `lib/` and `hooks/`. The first install also adds CSS variables
-(`--message`, `--live`, `--success`, `--warning`, `--merged`, `--series-*`, `--syntax-*`) and
-keyframes to your stylesheet. Dark values go under `.dark`; if your dark theme uses another
+Files go to `components/nestcn/`, `lib/` and `hooks/`. An install also adds the CSS variables it
+draws with (`--message`, `--live`, `--success`, `--warning`, `--merged`; `--syntax-*` for code,
+`--series-*` for charts) and keyframes to your stylesheet. Dark values go under `.dark`; if your dark theme uses another
 selector, move them there.
 
 `code-block`, `markdown` and `diff` highlight with

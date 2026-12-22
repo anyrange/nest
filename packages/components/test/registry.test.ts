@@ -53,7 +53,12 @@ describe("the registry", () => {
   it("adds the tokens to an item that draws with them, and to no other", () => {
     const tokens = "anyrange/nest/tokens";
     expect(dependenciesOf('className="bg-live"').registry).toEqual([tokens]);
-    expect(dependenciesOf("className={`th-${kind}`}").registry).toEqual([tokens]);
+    expect(dependenciesOf("className={`th-${kind}`}").registry).toEqual([
+      "anyrange/nest/syntax-tokens",
+    ]);
+    expect(dependenciesOf('className="bg-series-2"').registry).toEqual([
+      "anyrange/nest/series-tokens",
+    ]);
     expect(dependenciesOf('className="bg-card alive"; const live = 1').registry).toEqual([]);
   });
 });
