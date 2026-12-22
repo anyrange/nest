@@ -1,6 +1,7 @@
 // What the registry offers. An item is a file of `components/nestcn/`, `lib/` or `hooks/` under its
 // name; `scripts/registry.ts` reads what it imports and writes `registry.json` from this list.
 export const groups = [
+  "Blocks",
   "Conversation",
   "Work",
   "Requests",
@@ -22,11 +23,49 @@ export interface Item {
   readonly title: string;
   readonly description: string;
   readonly group: Group;
-  /** Where the file is, when it is not a component. */
-  readonly kind?: "lib" | "hook" | "tokens";
+  /** What it is, when it is not a component. A block is a screen of them, with sample data. */
+  readonly kind?: "block" | "lib" | "hook" | "tokens";
 }
 
 export const items: ReadonlyArray<Item> = [
+  {
+    name: "agent-workspace",
+    title: "Agent workspace",
+    description:
+      "A coding agent's window: thread sidebar, open thread, and a panel of changes and subagents.",
+    group: "Blocks",
+    kind: "block",
+  },
+  {
+    name: "agent-chat",
+    title: "Agent chat",
+    description:
+      "A thread with tool calls, a diff, an approval, a queue, and a composer with model and access.",
+    group: "Blocks",
+    kind: "block",
+  },
+  {
+    name: "thread-sidebar",
+    title: "Thread sidebar",
+    description:
+      "Threads that wait as cards and the rest by project, with search and hover details.",
+    group: "Blocks",
+    kind: "block",
+  },
+  {
+    name: "environments",
+    title: "Environments",
+    description: "Machines as a map or a list, with search and a summary.",
+    group: "Blocks",
+    kind: "block",
+  },
+  {
+    name: "usage-page",
+    title: "Usage page",
+    description: "Plan limits, tokens and cost by model, and runs a day.",
+    group: "Blocks",
+    kind: "block",
+  },
   {
     name: "message",
     title: "Message",

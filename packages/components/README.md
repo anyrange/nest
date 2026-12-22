@@ -45,6 +45,8 @@ pnpm --filter @nest/components registry   # writes registry.json, agent.css and 
 ```
 
 - `src/components/nestcn/`, `src/lib/`, `src/hooks/`: what an install copies, one file per item.
+- `src/components/blocks/`: whole screens made of them with sample data, one export a file. They
+  install to `components/blocks/`.
 - `src/registry/items.ts`: each item's name, title, description and group.
 - `src/registry/tokens.ts`: the colors and keyframes beyond shadcn's own.
 - `src/demos/`: one file per component, its default export the examples by their captions.
@@ -66,3 +68,5 @@ pnpm --filter @nest/components registry   # writes registry.json, agent.css and 
 A component takes plain props and knows no store, no client and no framework. It is for something an agent product has and shadcn does not: no buttons, no cards. Use shadcn's
 color names and those in `tokens.ts`, write `asChild` only around an element (the shadcn CLI turns it into Base UI's `render`), and keep
 `live` for what is running now.
+
+A block is the same but for its place and `kind: "block"`, and needs no demo: it is its own.

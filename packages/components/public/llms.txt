@@ -4,10 +4,20 @@
 
 Add an item with `npx shadcn@latest add anyrange/nest/<name>`. It copies the source to `components/nestcn`, `lib` or `hooks` and
 adds what it depends on. The project needs a `components.json` (`npx shadcn@latest init`).
+An item under Blocks is a whole screen with sample data: it goes to `components/blocks`, to be edited.
 Components take plain props and depend on no agent framework.
 
 - Source of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/nestcn/<name>.tsx
+- Source of a block: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/blocks/<name>.tsx
 - Example of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/demos/<name>.tsx
+
+## Blocks
+
+- `agent-workspace`: A coding agent's window: thread sidebar, open thread, and a panel of changes and subagents.
+- `agent-chat`: A thread with tool calls, a diff, an approval, a queue, and a composer with model and access.
+- `thread-sidebar`: Threads that wait as cards and the rest by project, with search and hover details.
+- `environments`: Machines as a map or a list, with search and a summary.
+- `usage-page`: Plan limits, tokens and cost by model, and runs a day.
 
 ## Conversation
 

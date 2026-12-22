@@ -10,9 +10,16 @@ export type Demos = Readonly<Record<string, ComponentType>>;
 
 const modules = import.meta.glob<Demos>("../demos/*.tsx", { eager: true, import: "default" });
 
+// A block has no demo of its own: it is one. Its file exports the block alone.
+const blocks = import.meta.glob<Readonly<Record<string, ComponentType>>>(
+  "../components/blocks/*.tsx",
+  { eager: true },
+);
+
 const sources = import.meta.glob<string>(
   [
     "../components/nestcn/*.tsx",
+    "../components/blocks/*.tsx",
     "../lib/*.ts",
     "../hooks/*.ts",
     "../styles/agent.css",
@@ -28,7 +35,10 @@ export interface Entry {
 
 export const entries: ReadonlyArray<Entry> = items.map((item) => ({
   item,
-  demos: modules[`../demos/${item.name}.tsx`],
+  demos:
+    item.kind === "block"
+      ? blocks[`../components/blocks/${item.name}.tsx`]
+      : modules[`../demos/${item.name}.tsx`],
 }));
 
 export interface SourceFile {
@@ -48,7 +58,7 @@ export const readFiles = async ({ item, demos }: Entry): Promise<ReadonlyArray<S
     return needed === undefined ? [] : [fileOf(needed)];
   });
   const paths = [
-    ...(demos === undefined ? [] : [`src/demos/${item.name}.tsx`]),
+    ...(demos === undefined || item.kind === "block" ? [] : [`src/demos/${item.name}.tsx`]),
     own,
     ...needs.filter((path) => path !== own),
   ];

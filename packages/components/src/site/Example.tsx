@@ -7,6 +7,9 @@ import { cn } from "@/lib/utils";
 import { Files } from "./Code";
 import type { Entry } from "./demos";
 
+/** Blocks that fill the height they are given. */
+const screens = new Set(["agent-workspace", "agent-chat", "thread-sidebar"]);
+
 const views = ["Preview", "Code"] as const;
 
 export function Example({
@@ -17,7 +20,8 @@ export function Example({
   /** Only the first demo, for the list of them all. */
   readonly first?: boolean;
 }) {
-  const { demos } = entry;
+  const { demos, item } = entry;
+  const block = item.kind === "block";
   const [view, setView] = useState<(typeof views)[number]>(
     demos === undefined ? "Code" : "Preview",
   );
@@ -50,19 +54,37 @@ export function Example({
           <Files entry={entry} />
         ) : (
           <div className="flex min-w-0 flex-col divide-y divide-border">
-            {shown.map(([caption, Demo]) => (
-              <div key={caption} className="flex min-w-0 flex-col gap-4 px-4 py-6 sm:px-8 sm:py-8">
-                {shown.length === 1 ? null : (
-                  <span className="text-xs text-muted-foreground">{caption}</span>
-                )}
-                <div className="mx-auto w-full min-w-0 max-w-[40rem]">
-                  {/* Clocks and streams, which would not match a page rendered ahead. */}
-                  <ClientOnly fallback={<div className="h-24" />}>
-                    <Demo />
-                  </ClientOnly>
-                </div>
-              </div>
-            ))}
+            {block
+              ? shown.map(([name, Block]) => (
+                  <div
+                    key={name}
+                    className={cn(
+                      "min-w-0 overflow-hidden rounded-lg",
+                      screens.has(item.name) ? "h-[44rem] max-h-[85dvh]" : "p-4 sm:p-6",
+                      item.name === "thread-sidebar" && "max-w-72",
+                    )}
+                  >
+                    <ClientOnly fallback={null}>
+                      <Block />
+                    </ClientOnly>
+                  </div>
+                ))
+              : shown.map(([caption, Demo]) => (
+                  <div
+                    key={caption}
+                    className="flex min-w-0 flex-col gap-4 px-4 py-6 sm:px-8 sm:py-8"
+                  >
+                    {shown.length === 1 ? null : (
+                      <span className="text-xs text-muted-foreground">{caption}</span>
+                    )}
+                    <div className="mx-auto w-full min-w-0 max-w-[40rem]">
+                      {/* Clocks and streams, which would not match a page rendered ahead. */}
+                      <ClientOnly fallback={<div className="h-24" />}>
+                        <Demo />
+                      </ClientOnly>
+                    </div>
+                  </div>
+                ))}
           </div>
         )}
       </div>

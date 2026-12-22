@@ -31,6 +31,12 @@ export function Site({ children }: { readonly children: ReactNode }) {
           nestcn
         </Link>
         <Link
+          to="/blocks"
+          className="rounded-md px-2 py-1 text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current]:text-foreground"
+        >
+          Blocks
+        </Link>
+        <Link
           to="/usage"
           className="rounded-md px-2 py-1 text-[13px] text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-[current]:text-foreground"
         >
@@ -73,8 +79,9 @@ function Nav() {
             <section key={group} className="pb-5">
               <h2 className="px-2 pb-1.5 text-[13px] font-medium">
                 <Link
-                  to="/"
-                  hash={sectionOf(group)}
+                  {...(group === "Blocks"
+                    ? { to: "/blocks" }
+                    : { to: "/", hash: sectionOf(group) })}
                   // The address may be this one already: go there all the same.
                   onClick={() => document.getElementById(sectionOf(group))?.scrollIntoView()}
                   className="flex items-baseline justify-between border-b border-border py-1.5 outline-none hover:border-foreground/40 focus-visible:border-ring"

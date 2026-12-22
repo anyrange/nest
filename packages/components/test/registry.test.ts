@@ -21,6 +21,10 @@ describe("the registry", () => {
     const files = readdirSync(new URL("src/components/nestcn/", root));
     const components = items.filter(({ kind }) => kind === undefined);
     expect(components.map(({ name }) => `${name}.tsx`).toSorted()).toEqual(files.toSorted());
+    const blocks = items.filter(({ kind }) => kind === "block");
+    expect(blocks.map(({ name }) => `${name}.tsx`).toSorted()).toEqual(
+      readdirSync(new URL("src/components/blocks/", root)).toSorted(),
+    );
     for (const { name } of components) {
       expect(existsSync(new URL(`src/demos/${name}.tsx`, root)), `${name} has no demo`).toBe(true);
     }

@@ -2,6 +2,143 @@
   "$schema": "https://ui.shadcn.com/schema/registry.json",
   "items": [
     {
+      "name": "agent-workspace",
+      "title": "Agent workspace",
+      "description": "A coding agent's window: thread sidebar, open thread, and a panel of changes and subagents.",
+      "categories": [
+        "Blocks"
+      ],
+      "type": "registry:block",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-chat",
+        "anyrange/nest/agent-lineage",
+        "anyrange/nest/diff",
+        "anyrange/nest/thread-list",
+        "anyrange/nest/thread-sidebar"
+      ],
+      "files": [
+        {
+          "path": "src/components/blocks/agent-workspace.tsx",
+          "type": "registry:component",
+          "target": "@components/blocks/agent-workspace.tsx"
+        }
+      ]
+    },
+    {
+      "name": "agent-chat",
+      "title": "Agent chat",
+      "description": "A thread with tool calls, a diff, an approval, a queue, and a composer with model and access.",
+      "categories": [
+        "Blocks"
+      ],
+      "type": "registry:block",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/access-picker",
+        "anyrange/nest/activity",
+        "anyrange/nest/approval",
+        "anyrange/nest/attachments",
+        "anyrange/nest/composer",
+        "anyrange/nest/context-meter",
+        "anyrange/nest/conversation",
+        "anyrange/nest/copy-button",
+        "anyrange/nest/diff",
+        "anyrange/nest/markdown",
+        "anyrange/nest/message",
+        "anyrange/nest/model-picker",
+        "anyrange/nest/queue",
+        "anyrange/nest/run-footer",
+        "anyrange/nest/terminal",
+        "anyrange/nest/thread-list",
+        "anyrange/nest/tool-call",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/blocks/agent-chat.tsx",
+          "type": "registry:component",
+          "target": "@components/blocks/agent-chat.tsx"
+        }
+      ]
+    },
+    {
+      "name": "thread-sidebar",
+      "title": "Thread sidebar",
+      "description": "Threads that wait as cards and the rest by project, with search and hover details.",
+      "categories": [
+        "Blocks"
+      ],
+      "type": "registry:block",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/machine-icon",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/pull-request-stack",
+        "anyrange/nest/thread-card",
+        "anyrange/nest/thread-list",
+        "anyrange/nest/thread-preview"
+      ],
+      "files": [
+        {
+          "path": "src/components/blocks/thread-sidebar.tsx",
+          "type": "registry:component",
+          "target": "@components/blocks/thread-sidebar.tsx"
+        }
+      ]
+    },
+    {
+      "name": "environments",
+      "title": "Environments",
+      "description": "Machines as a map or a list, with search and a summary.",
+      "categories": [
+        "Blocks"
+      ],
+      "type": "registry:block",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/environment-map",
+        "button"
+      ],
+      "files": [
+        {
+          "path": "src/components/blocks/environments.tsx",
+          "type": "registry:component",
+          "target": "@components/blocks/environments.tsx"
+        }
+      ]
+    },
+    {
+      "name": "usage-page",
+      "title": "Usage page",
+      "description": "Plan limits, tokens and cost by model, and runs a day.",
+      "categories": [
+        "Blocks"
+      ],
+      "type": "registry:block",
+      "registryDependencies": [
+        "anyrange/nest/activity-grid",
+        "anyrange/nest/usage-breakdown",
+        "anyrange/nest/usage-limits"
+      ],
+      "files": [
+        {
+          "path": "src/components/blocks/usage-page.tsx",
+          "type": "registry:component",
+          "target": "@components/blocks/usage-page.tsx"
+        }
+      ]
+    },
+    {
       "name": "message",
       "title": "Message",
       "description": "User message bubble with attachments and clamping, and messages from other threads.",

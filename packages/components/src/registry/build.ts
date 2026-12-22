@@ -8,6 +8,8 @@ const OWNER = "anyrange/nest";
 /** An item's file, from the package's root. */
 export const fileOf = (item: Item): string => {
   switch (item.kind) {
+    case "block":
+      return `src/components/blocks/${item.name}.tsx`;
     case "tokens":
       return "src/styles/agent.css";
     case "lib":
@@ -21,6 +23,8 @@ export const fileOf = (item: Item): string => {
 
 const targetOf = (item: Item) => {
   switch (item.kind) {
+    case "block":
+      return { type: "registry:component", target: `@components/blocks/${item.name}.tsx` };
     case "lib":
       return { type: "registry:lib", target: `@lib/${item.name}.ts` };
     case "hook":
@@ -45,7 +49,7 @@ export const dependenciesOf = (source: string) => {
   const packages = new Set<string>();
   const registry = new Set<string>();
   for (const [, from = ""] of source.matchAll(IMPORT)) {
-    const local = /^@\/(?:components\/(ui|nestcn)|(lib|hooks))\/(.+)$/.exec(from);
+    const local = /^@\/(?:components\/(ui|nestcn|blocks)|(lib|hooks))\/(.+)$/.exec(from);
     if (local !== null) {
       const [, folder, , name = ""] = local;
       if (folder === "ui") {
@@ -80,7 +84,7 @@ const itemJson = (item: Item, read: (path: string) => string) => {
   const { type, target } = targetOf(item);
   return {
     ...base,
-    type,
+    type: item.kind === "block" ? "registry:block" : type,
     ...(packages.length === 0 ? {} : { dependencies: packages }),
     ...(registry.length === 0 ? {} : { registryDependencies: registry }),
     files: [{ path, type, target }],

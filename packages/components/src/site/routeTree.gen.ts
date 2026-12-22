@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from "./routes/__root";
 import { Route as IndexRouteImport } from "./routes/index";
 import { Route as R404RouteImport } from "./routes/404";
+import { Route as BlocksRouteImport } from "./routes/blocks";
 import { Route as UsageRouteImport } from "./routes/usage";
 import { Route as ComponentsNameRouteImport } from "./routes/components/$name";
 
@@ -22,6 +23,11 @@ const IndexRoute = IndexRouteImport.update({
 const R404Route = R404RouteImport.update({
   id: "/404",
   path: "/404",
+  getParentRoute: () => rootRouteImport,
+} as any);
+const BlocksRoute = BlocksRouteImport.update({
+  id: "/blocks",
+  path: "/blocks",
   getParentRoute: () => rootRouteImport,
 } as any);
 const UsageRoute = UsageRouteImport.update({
@@ -38,12 +44,14 @@ const ComponentsNameRoute = ComponentsNameRouteImport.update({
 export interface FileRoutesByFullPath {
   "/": typeof IndexRoute;
   "/404": typeof R404Route;
+  "/blocks": typeof BlocksRoute;
   "/usage": typeof UsageRoute;
   "/components/$name": typeof ComponentsNameRoute;
 }
 export interface FileRoutesByTo {
   "/": typeof IndexRoute;
   "/404": typeof R404Route;
+  "/blocks": typeof BlocksRoute;
   "/usage": typeof UsageRoute;
   "/components/$name": typeof ComponentsNameRoute;
 }
@@ -51,20 +59,22 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport;
   "/": typeof IndexRoute;
   "/404": typeof R404Route;
+  "/blocks": typeof BlocksRoute;
   "/usage": typeof UsageRoute;
   "/components/$name": typeof ComponentsNameRoute;
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath;
-  fullPaths: "/" | "/404" | "/usage" | "/components/$name";
+  fullPaths: "/" | "/404" | "/blocks" | "/usage" | "/components/$name";
   fileRoutesByTo: FileRoutesByTo;
-  to: "/" | "/404" | "/usage" | "/components/$name";
-  id: "__root__" | "/" | "/404" | "/usage" | "/components/$name";
+  to: "/" | "/404" | "/blocks" | "/usage" | "/components/$name";
+  id: "__root__" | "/" | "/404" | "/blocks" | "/usage" | "/components/$name";
   fileRoutesById: FileRoutesById;
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute;
   R404Route: typeof R404Route;
+  BlocksRoute: typeof BlocksRoute;
   UsageRoute: typeof UsageRoute;
   ComponentsNameRoute: typeof ComponentsNameRoute;
 }
@@ -83,6 +93,13 @@ declare module "@tanstack/react-router" {
       path: "/404";
       fullPath: "/404";
       preLoaderRoute: typeof R404RouteImport;
+      parentRoute: typeof rootRouteImport;
+    };
+    "/blocks": {
+      id: "/blocks";
+      path: "/blocks";
+      fullPath: "/blocks";
+      preLoaderRoute: typeof BlocksRouteImport;
       parentRoute: typeof rootRouteImport;
     };
     "/usage": {
@@ -105,6 +122,7 @@ declare module "@tanstack/react-router" {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   R404Route: R404Route,
+  BlocksRoute: BlocksRoute,
   UsageRoute: UsageRoute,
   ComponentsNameRoute: ComponentsNameRoute,
 };

@@ -12,7 +12,7 @@ import { Install } from "./Code";
 import { entries } from "./demos";
 import type { Entry } from "./demos";
 import { Example } from "./Example";
-import { column, link } from "./styles";
+import { column, link, wide } from "./styles";
 
 function CopyPrompt() {
   const [copied, setCopied] = useState(false);
@@ -42,6 +42,39 @@ export const NotFound = () => (
   </div>
 );
 
+/** Every block, one under the other. */
+export const Blocks = () => (
+  <div className={`${wide} gap-14`}>
+    <header className="flex flex-col gap-1.5">
+      <h1 className="text-xl font-semibold">Blocks</h1>
+      <p className="text-muted-foreground">
+        Whole screens made of the components, with sample data to replace.
+      </p>
+    </header>
+    {entries.flatMap((entry) =>
+      entry.item.kind === "block"
+        ? [
+            <article key={entry.item.name} className="flex min-w-0 flex-col gap-3">
+              <div className="flex flex-col gap-0.5">
+                <h2 className="font-medium">
+                  <Link
+                    to="/components/$name"
+                    params={{ name: entry.item.name }}
+                    className="hover:underline"
+                  >
+                    {entry.item.title}
+                  </Link>
+                </h2>
+                <p className="text-[13px] text-muted-foreground">{entry.item.description}</p>
+              </div>
+              <Example entry={entry} />
+            </article>,
+          ]
+        : [],
+    )}
+  </div>
+);
+
 /** Every component, one under the other. */
 export function Index() {
   return (
@@ -57,6 +90,9 @@ export function Index() {
         </div>
       </header>
       {groups.map((group) => {
+        if (group === "Blocks") {
+          return null;
+        }
         const inGroup = entries.filter(
           ({ item }) => item.group === group && item.kind === undefined,
         );
@@ -102,7 +138,7 @@ export function ItemPage({ entry }: { readonly entry: Entry }) {
   const packages = built?.dependencies ?? [];
   const needs = built?.registryDependencies ?? [];
   return (
-    <article className={`${column} gap-8`}>
+    <article className={`${item.kind === "block" ? wide : column} gap-8`}>
       <header className="flex flex-col gap-1.5">
         <h1 className="text-xl font-semibold">{item.title}</h1>
         <p className="text-muted-foreground">{item.description}</p>
