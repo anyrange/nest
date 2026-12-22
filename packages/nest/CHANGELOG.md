@@ -1,5 +1,16 @@
 # @anyrange/nest
 
+## 0.12.0
+
+### Minor Changes
+
+- 7ad8f51: Nest itself costs far less: a commit no longer makes every open feed query the store, so many runs at
+  once no longer slow each other down, and a thread's timeline reads the events of its ended runs once.
+
+### Patch Changes
+
+- a5fefc3: A run on a session that was already open has its model's name and effort again. An agent says what it runs on once, so every run after a thread's first had no `settings` and no `effort` in its timeline, and a chat showed a switch of model nobody made.
+
 ## 0.11.0
 
 ### Minor Changes
