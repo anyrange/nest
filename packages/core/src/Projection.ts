@@ -499,20 +499,9 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
       break;
     }
     case "session.updated": {
-      // One with a model is the whole setting; one with only an effort changes the effort.
-      const effort = {
-        ...(event.effort === undefined ? {} : { effort: event.effort }),
-        ...(event.effortName === undefined ? {} : { effortName: event.effortName }),
-      };
-      if (event.model !== undefined) {
-        next.settings = {
-          model: event.model,
-          ...(event.modelName === undefined ? {} : { modelName: event.modelName }),
-          ...effort,
-        };
-      } else if (event.effort !== undefined) {
-        const { effort: _effort, effortName: _name, ...model } = run.settings ?? {};
-        next.settings = { ...model, ...effort };
+      const settings = Events.settingsAfter(run.settings, event);
+      if (settings !== undefined) {
+        next.settings = settings;
       }
       break;
     }

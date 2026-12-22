@@ -276,6 +276,8 @@ interface LiveSession {
   /** The harness it is open on: one since replaced is not the next run's. */
   readonly slot: Harnesses.Slot;
   effort: string | undefined;
+  /** What it runs on, as its harness last said: it says so once, and each run records it. */
+  said: Events.SessionSettings | undefined;
   readonly access: Harness.Access;
   /** A session opened under `best` may lack the access: a `strict` run opens its own. */
   readonly enforce: Access.Enforce;
@@ -1366,6 +1368,7 @@ export const make = Effect.fnUntraced(function* (
       model: model.ref,
       slot: model.on.slot,
       effort: model.effort,
+      said: undefined,
       access,
       enforce: agent.enforce,
       cwd,
@@ -1779,6 +1782,10 @@ export const make = Effect.fnUntraced(function* (
             preamble: told.handoff === undefined ? "none" : "history",
           }),
         );
+        // On a session open since an earlier run, the harness says it again only once it changes.
+        if (entry.said !== undefined) {
+          yield* events.record({ type: "session.updated", ...entry.said });
+        }
         // Both are stored before the prompt is sent: a worker that stops in between leaves a
         // session nothing shows to have heard it, which is not gone on with (`Handoff.heldBy`).
         if (told.handoff !== undefined) {
@@ -1850,6 +1857,9 @@ export const make = Effect.fnUntraced(function* (
           Effect.flatMap(Clock.currentTimeMillis, (now) => {
             const event = numbered(given);
             activity.last = now;
+            if (event.type === "session.updated") {
+              entry.said = Events.settingsAfter(entry.said, event);
+            }
             if (event.type === "usage" && event.limit?.resetsAt !== undefined) {
               resetsAt = event.limit.resetsAt;
             }
