@@ -327,6 +327,12 @@ export const items: ReadonlyArray<Item> = [
     group: "Agents",
   },
   {
+    name: "diff-lines",
+    title: "Diff lines",
+    description: "Diff lines and stats without a syntax highlighter, with marked lines.",
+    group: "Review",
+  },
+  {
     name: "diff",
     title: "Diff",
     description:
@@ -463,6 +469,12 @@ export const items: ReadonlyArray<Item> = [
     name: "fold",
     title: "Fold",
     description: "Animated collapsible used by the other components.",
+    group: "Foundations",
+  },
+  {
+    name: "row-link",
+    title: "Row link",
+    description: "List row that is a link when it has an address and a button when not.",
     group: "Foundations",
   },
   {

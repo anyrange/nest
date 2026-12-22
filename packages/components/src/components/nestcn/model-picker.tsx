@@ -162,6 +162,9 @@ export function ModelPicker({
   );
 }
 
+/** How long the pointer stays on a model before its levels show, in ms. */
+const REST = 120;
+
 function Panel({
   providers,
   value,
@@ -210,6 +213,13 @@ function Panel({
       : moved?.model === highlighted.model.id
         ? moved.effort
         : keptEffort(highlighted.model, value?.effort);
+  // A row the pointer only crosses on its way to the levels is not the one they are for.
+  const rest = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const point = (index: number) => {
+    clearTimeout(rest.current);
+    rest.current = setTimeout(() => setActive(index), REST);
+  };
+  useEffect(() => () => clearTimeout(rest.current), []);
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     list.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: "nearest" });
@@ -327,8 +337,9 @@ function Panel({
               <div
                 key={model.id}
                 data-active={row === highlighted}
-                onPointerMove={() => setActive(index)}
-                className="group/model flex h-8 min-w-0 items-center rounded-md data-[active=true]:bg-accent"
+                onPointerEnter={() => point(index)}
+                onPointerLeave={() => clearTimeout(rest.current)}
+                className="group/model flex h-8 min-w-0 items-center rounded-md hover:bg-accent/60 data-[active=true]:bg-accent"
               >
                 <button
                   type="button"

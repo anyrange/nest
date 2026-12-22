@@ -432,6 +432,7 @@
         "anyrange/nest/agent-format",
         "anyrange/nest/fold",
         "anyrange/nest/provider-icon",
+        "anyrange/nest/row-link",
         "anyrange/nest/tokens",
         "anyrange/nest/working"
       ],
@@ -612,9 +613,6 @@
       "dependencies": [
         "lucide-react"
       ],
-      "registryDependencies": [
-        "anyrange/nest/tokens"
-      ],
       "files": [
         {
           "path": "src/components/nestcn/composer.tsx",
@@ -747,9 +745,6 @@
         "Composer"
       ],
       "type": "registry:component",
-      "registryDependencies": [
-        "anyrange/nest/tokens"
-      ],
       "files": [
         {
           "path": "src/components/nestcn/effort.tsx",
@@ -881,6 +876,7 @@
         "anyrange/nest/agent-format",
         "anyrange/nest/fold",
         "anyrange/nest/provider-icon",
+        "anyrange/nest/row-link",
         "anyrange/nest/tokens",
         "anyrange/nest/use-now",
         "anyrange/nest/working"
@@ -908,6 +904,7 @@
         "anyrange/nest/agent-format",
         "anyrange/nest/environment-icon",
         "anyrange/nest/provider-icon",
+        "anyrange/nest/row-link",
         "anyrange/nest/thread-list",
         "anyrange/nest/use-now"
       ],
@@ -976,6 +973,7 @@
       "registryDependencies": [
         "anyrange/nest/agent-format",
         "anyrange/nest/provider-icon",
+        "anyrange/nest/row-link",
         "anyrange/nest/tokens",
         "anyrange/nest/working"
       ],
@@ -1057,6 +1055,26 @@
       ]
     },
     {
+      "name": "diff-lines",
+      "title": "Diff lines",
+      "description": "Diff lines and stats without a syntax highlighter, with marked lines.",
+      "categories": [
+        "Review"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/patch",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/diff-lines.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/diff-lines.tsx"
+        }
+      ]
+    },
+    {
       "name": "diff",
       "title": "Diff",
       "description": "Unified diffs from a patch or before/after text, with highlighting, stats, and a changed files list.",
@@ -1069,6 +1087,7 @@
       ],
       "registryDependencies": [
         "anyrange/nest/agent-format",
+        "anyrange/nest/diff-lines",
         "anyrange/nest/fold",
         "anyrange/nest/highlight",
         "anyrange/nest/patch",
@@ -1095,6 +1114,7 @@
       ],
       "registryDependencies": [
         "anyrange/nest/fold",
+        "anyrange/nest/row-link",
         "anyrange/nest/tokens"
       ],
       "files": [
@@ -1271,8 +1291,7 @@
       "type": "registry:component",
       "registryDependencies": [
         "anyrange/nest/agent-format",
-        "anyrange/nest/provider-icon",
-        "anyrange/nest/tokens"
+        "anyrange/nest/provider-icon"
       ],
       "files": [
         {
@@ -1291,8 +1310,7 @@
       ],
       "type": "registry:component",
       "registryDependencies": [
-        "anyrange/nest/agent-format",
-        "anyrange/nest/tokens"
+        "anyrange/nest/agent-format"
       ],
       "files": [
         {
@@ -1505,6 +1523,22 @@
           "path": "src/components/nestcn/fold.tsx",
           "type": "registry:component",
           "target": "@components/nestcn/fold.tsx"
+        }
+      ]
+    },
+    {
+      "name": "row-link",
+      "title": "Row link",
+      "description": "List row that is a link when it has an address and a button when not.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:component",
+      "files": [
+        {
+          "path": "src/components/nestcn/row-link.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/row-link.tsx"
         }
       ]
     },

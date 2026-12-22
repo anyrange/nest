@@ -62,7 +62,7 @@ export function UsageBreakdown({
                 </span>
                 <span aria-hidden className="mt-1.5 block h-1 rounded-full bg-foreground/6">
                   <span
-                    className="block h-full rounded-full bg-live"
+                    className="block h-full rounded-full bg-primary"
                     style={{ width: `${most === 0 ? 0 : (row.cost / most) * 100}%` }}
                   />
                 </span>

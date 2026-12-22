@@ -72,7 +72,7 @@ export function EffortSlider({
             aria-hidden
             className={cn(
               "flex-1 rounded-[4px] transition-[background-color,height] duration-200",
-              index <= at ? "bg-live" : "bg-foreground/10",
+              index <= at ? "bg-primary" : "bg-foreground/10",
             )}
             style={{ height: `${30 + (70 * (index + 1)) / levels.length}%` }}
           />

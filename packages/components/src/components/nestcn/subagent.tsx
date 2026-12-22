@@ -7,6 +7,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { AgentIcon, StatusDot, statusLabel } from "@/components/nestcn/provider-icon";
 import type { AgentStatus } from "@/components/nestcn/provider-icon";
 import { Fold, FoldChevron, FoldContent, FoldTrigger } from "@/components/nestcn/fold";
+import { RowLink } from "@/components/nestcn/row-link";
 import { Elapsed, Shimmer } from "@/components/nestcn/working";
 import { formatDuration, plural } from "@/lib/agent-format";
 import { cn } from "@/lib/utils";
@@ -20,6 +21,8 @@ export interface Subagent {
   readonly status: AgentStatus;
   /** The last thing it did or said. */
   readonly latest?: string | undefined;
+  /** Its own page, which makes its row a link. */
+  readonly href?: string | undefined;
   readonly startedAt?: string | number | undefined;
   readonly durationMs?: number | undefined;
   /** The agents it started itself. */
@@ -38,7 +41,7 @@ export function SubagentRow({
   onSelect,
   className,
   ...props
-}: Omit<ComponentProps<"button">, "children" | "onSelect"> & {
+}: Omit<ComponentProps<typeof RowLink>, "children" | "href" | "onPress" | "onSelect"> & {
   agent: Subagent;
   /** Opens it, such as in a panel beside the thread. */
   onSelect?: ((agent: Subagent) => void) | undefined;
@@ -46,31 +49,30 @@ export function SubagentRow({
   const failed = agent.status === "failed";
   const started = agent.children?.length ?? 0;
   return (
-    <button
-      type="button"
+    <RowLink
       data-slot="subagent-row"
-      disabled={onSelect === undefined}
-      onClick={() => onSelect?.(agent)}
+      href={agent.href}
+      onPress={onSelect === undefined ? undefined : () => onSelect(agent)}
       className={cn(
-        "flex min-h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-2 text-left text-[13px] outline-none transition-colors enabled:hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/70",
+        "flex w-full min-w-0 items-baseline gap-2.5 rounded-lg px-2 py-1.5 text-left text-[13px] leading-5 outline-none transition-colors not-disabled:hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/70",
         className,
       )}
       {...props}
     >
       {agent.model === undefined ? (
-        <span className="grid size-4 shrink-0 place-items-center">
+        <span className="grid size-4 shrink-0 place-items-center self-center">
           <StatusDot status={agent.status} />
         </span>
       ) : (
-        <AgentIcon of={agent.model} status={agent.status} />
+        <AgentIcon of={agent.model} status={agent.status} className="self-center" />
       )}
       <span className="max-w-3/5 shrink-0 truncate">{agent.title}</span>
       {started === 0 ? null : (
         <span
           title={`Started ${plural(started, "agent")}`}
-          className="inline-flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground tabular-nums"
+          className="inline-flex shrink-0 items-baseline gap-0.5 text-xs text-muted-foreground tabular-nums"
         >
-          <GitForkIcon aria-hidden className="size-3" />
+          <GitForkIcon aria-hidden className="size-3 self-center" />
           {started}
         </span>
       )}
@@ -93,7 +95,7 @@ export function SubagentRow({
           <Time agent={agent} />
         )}
       </span>
-    </button>
+    </RowLink>
   );
 }
 
@@ -158,7 +160,7 @@ export function SubagentGroup({
       className={cn("min-w-0 rounded-xl bg-card [--icon-ground:var(--card)]", className)}
       {...props}
     >
-      <FoldTrigger className="h-10 w-full gap-2.5 rounded-xl px-3.5 text-[13px]">
+      <FoldTrigger className="w-full items-baseline gap-2.5 rounded-xl px-3.5 py-2.5 text-[13px] leading-5">
         <span className="font-medium">{title ?? `Started ${plural(all.length, "agent")}`}</span>
         {summary.map(([number, word, tone]) =>
           number === 0 ? null : (

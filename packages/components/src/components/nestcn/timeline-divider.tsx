@@ -1,6 +1,7 @@
 // What happened to a thread between its messages, on a hairline: another model took over, the
 // context was compacted, the files were kept.
 import { ArrowLeftRightIcon, ArrowRightIcon, FoldVerticalIcon, HistoryIcon } from "lucide-react";
+import { Fragment } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { ProviderIcon, ModelName } from "@/components/nestcn/provider-icon";
@@ -51,22 +52,23 @@ export function ModelSwitch({
   handoff = false,
   ...props
 }: Omit<ComponentProps<"div">, "children"> & {
-  /** Without one, the thread starts with `to`. */
-  from?: DividerModel | undefined;
+  /** Several when more than one was tried. Without any, the thread starts with `to`. */
+  from?: DividerModel | ReadonlyArray<DividerModel> | undefined;
   to: DividerModel;
   /** Whether the new model was told what came before, as one of another harness has to be. */
   handoff?: boolean | undefined;
 }) {
+  const before = from === undefined ? [] : "id" in from ? [from] : from;
   return (
     <TimelineDivider {...props}>
       {handoff ? <ArrowLeftRightIcon aria-hidden /> : null}
-      {handoff ? "Context handoff" : from === undefined ? "Started with" : null}
-      {from === undefined ? null : (
-        <>
-          <Model model={from} />
+      {handoff ? "Context handoff" : before.length === 0 ? "Started with" : null}
+      {before.map((model, index) => (
+        <Fragment key={index}>
+          <Model model={model} />
           <Arrow />
-        </>
-      )}
+        </Fragment>
+      ))}
       <Model model={to} />
     </TimelineDivider>
   );

@@ -5,6 +5,7 @@ import { CheckIcon, MinusIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { Fold, FoldChevron, FoldContent, FoldTrigger } from "@/components/nestcn/fold";
+import { RowLink } from "@/components/nestcn/row-link";
 import { cn } from "@/lib/utils";
 
 export type FindingSeverity = 1 | 2 | 3;
@@ -47,9 +48,14 @@ export function Finding({
   line,
   state = "open",
   outcome,
+  href,
   onOpenFile,
+  preview,
+  meta,
   actions,
   defaultOpen,
+  open: shown,
+  onOpenChange,
   children,
   className,
   ...props
@@ -61,10 +67,18 @@ export function Finding({
   state?: FindingState | undefined;
   /** Why it was dismissed, or what fixed it. */
   outcome?: ReactNode;
+  /** Where the place is: a line on GitHub. */
+  href?: string | undefined;
   onOpenFile?: (() => void) | undefined;
+  /** What it says of itself while folded, on one line. */
+  preview?: ReactNode;
+  /** What stands before the chevron, such as how many replied. */
+  meta?: ReactNode;
   /** What can be done about an open one. */
   actions?: ReactNode;
   defaultOpen?: boolean | undefined;
+  open?: boolean | undefined;
+  onOpenChange?: ((open: boolean) => void) | undefined;
   /** Why it is wrong, and the lines it is about: text and a `DiffLines`. */
   children?: ReactNode;
 }) {
@@ -77,7 +91,7 @@ export function Finding({
       className={cn("min-w-0 text-sm", className)}
       {...props}
     >
-      <Fold defaultOpen={defaultOpen ?? open}>
+      <Fold defaultOpen={defaultOpen ?? open} open={shown} onOpenChange={onOpenChange}>
         <FoldTrigger className="w-full items-start gap-2.5 py-1">
           {open ? (
             <SeverityBadge severity={severity} />
@@ -104,23 +118,33 @@ export function Finding({
             )}
           >
             {title}
+            {preview === undefined ? null : (
+              <span className="block truncate text-[13px] font-normal text-muted-foreground group-aria-expanded/fold:hidden">
+                {preview}
+              </span>
+            )}
           </span>
-          <FoldChevron className="mt-0.75" />
+          {meta === undefined ? null : (
+            <span className="shrink-0 text-xs leading-5 text-muted-foreground tabular-nums">
+              {meta}
+            </span>
+          )}
+          <FoldChevron className="mt-0.75 self-start" />
         </FoldTrigger>
         {place === undefined ? null : (
           <div className="min-w-0 pl-9">
-            {onOpenFile === undefined ? (
+            {onOpenFile === undefined && href === undefined ? (
               <code className="block truncate font-mono text-xs text-muted-foreground">
                 {place}
               </code>
             ) : (
-              <button
-                type="button"
-                onClick={onOpenFile}
+              <RowLink
+                href={href}
+                onPress={onOpenFile}
                 className="block max-w-full truncate rounded-sm font-mono text-xs text-muted-foreground underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/70"
               >
                 {place}
-              </button>
+              </RowLink>
             )}
           </div>
         )}

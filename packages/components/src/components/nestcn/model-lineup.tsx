@@ -14,6 +14,8 @@ export interface LineupModel {
   readonly id: string;
   readonly name: string;
   readonly effort?: string | undefined;
+  /** What else its row says, before how it stands. */
+  readonly detail?: ReactNode;
   /** Why it is passed over now: "Limit until 18:40". */
   readonly unavailable?: string | undefined;
 }
@@ -25,7 +27,7 @@ const moved = <T,>(list: ReadonlyArray<T>, from: number, to: number): ReadonlyAr
 };
 
 export function ModelLineup({
-  models,
+  models: saved,
   onModelsChange,
   onRemove,
   children,
@@ -33,6 +35,7 @@ export function ModelLineup({
   ...props
 }: ComponentProps<"div"> & {
   models: ReadonlyArray<LineupModel>;
+  /** Called once for a move: when the row is let go. */
   onModelsChange: (models: ReadonlyArray<LineupModel>) => void;
   onRemove?: ((model: LineupModel) => void) | undefined;
   /** What stands under the list: a picker that adds one. */
@@ -40,14 +43,17 @@ export function ModelLineup({
 }) {
   const list = useRef<HTMLOListElement>(null);
   const [dragging, setDragging] = useState<string>();
+  // The order while a row is held. It is the person's, not yet the setting.
+  const [held, setHeld] = useState<ReadonlyArray<LineupModel>>();
+  const models = held ?? saved;
   const [said, setSaid] = useState("");
   const answers = models.findIndex((model) => model.unavailable === undefined);
-  const move = (from: number, to: number) => {
+  const move = (from: number, to: number, commit: (next: ReadonlyArray<LineupModel>) => void) => {
     const model = models[from];
     if (model === undefined || to < 0 || to >= models.length || to === from) {
       return;
     }
-    onModelsChange(moved(models, from, to));
+    commit(moved(models, from, to));
     setSaid(`${model.name} is now ${to + 1} of ${models.length}`);
   };
   const drag = (event: PointerEvent<HTMLElement>) => {
@@ -61,7 +67,16 @@ export function ModelLineup({
       return box.top + box.height / 2;
     });
     const above = middles.filter((middle, index) => index !== from && event.clientY > middle);
-    move(from, above.length);
+    move(from, above.length, setHeld);
+  };
+  const drop = (keep: boolean) => {
+    if (keep && held !== undefined && held.some((model, index) => model.id !== saved[index]?.id)) {
+      onModelsChange(held);
+    } else {
+      setSaid("");
+    }
+    setHeld(undefined);
+    setDragging(undefined);
   };
   return (
     <div
@@ -86,12 +101,12 @@ export function ModelLineup({
                 setDragging(model.id);
               }}
               onPointerMove={dragging === undefined ? undefined : drag}
-              onPointerUp={() => setDragging(undefined)}
-              onPointerCancel={() => setDragging(undefined)}
+              onPointerUp={() => drop(true)}
+              onPointerCancel={() => drop(false)}
               onKeyDown={(event) => {
                 if (event.key === "ArrowUp" || event.key === "ArrowDown") {
                   event.preventDefault();
-                  move(index, index + (event.key === "ArrowUp" ? -1 : 1));
+                  move(index, index + (event.key === "ArrowUp" ? -1 : 1), onModelsChange);
                 }
               }}
               className="grid h-8 w-6 shrink-0 cursor-grab touch-none place-items-center rounded-md text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing"
@@ -102,20 +117,23 @@ export function ModelLineup({
               of={model.id}
               className={cn(model.unavailable !== undefined && "opacity-40 grayscale")}
             />
-            <span
-              className={cn(
-                "min-w-0 truncate",
-                model.unavailable !== undefined && "text-muted-foreground",
-              )}
-            >
-              <ModelName>{model.name}</ModelName>
-              {model.effort === undefined ? null : (
-                <span className="pl-1.5 text-muted-foreground">{model.effort}</span>
-              )}
-            </span>
-            <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-              {model.unavailable ??
-                (index === answers ? <span className="text-foreground">Answers now</span> : null)}
+            <span className="flex min-w-0 flex-1 items-baseline gap-2.5">
+              <span
+                className={cn(
+                  "min-w-0 truncate",
+                  model.unavailable !== undefined && "text-muted-foreground",
+                )}
+              >
+                <ModelName>{model.name}</ModelName>
+                {model.effort === undefined ? null : (
+                  <span className="pl-1.5 text-muted-foreground">{model.effort}</span>
+                )}
+              </span>
+              {model.detail}
+              <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                {model.unavailable ??
+                  (index === answers ? <span className="text-foreground">Answers now</span> : null)}
+              </span>
             </span>
             {onRemove === undefined || models.length === 1 ? null : (
               <button

@@ -102,7 +102,7 @@ export function ContextBreakdown({
           <span
             key={part.name}
             title={`${part.name}, ${formatTokens(part.tokens)}`}
-            className={cn("h-full bg-live", STEPS[index])}
+            className={cn("h-full bg-primary", STEPS[index])}
             style={{ width: percent(share(part.tokens, limit)) }}
           />
         ))}
@@ -111,7 +111,7 @@ export function ContextBreakdown({
         <ul className="flex flex-col gap-1">
           {shown.map((part, index) => (
             <li key={part.name} className="flex items-center gap-2">
-              <span aria-hidden className={cn("size-2 rounded-[3px] bg-live", STEPS[index])} />
+              <span aria-hidden className={cn("size-2 rounded-[3px] bg-primary", STEPS[index])} />
               <span className="min-w-0 truncate">{part.name}</span>
               <span className="ml-auto text-muted-foreground tabular-nums">
                 {formatTokens(part.tokens)}

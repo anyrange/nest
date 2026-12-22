@@ -97,14 +97,16 @@ export function Sources({
             <span className="w-4 shrink-0 text-right text-xs text-muted-foreground tabular-nums">
               {index + 1}
             </span>
-            <SourceMark source={source} />
+            <span className="self-center">
+              <SourceMark source={source} />
+            </span>
             <span className="min-w-0 truncate">{source.title}</span>
             <span className="ml-auto shrink-0 pl-2 text-xs text-muted-foreground">
               {hostOf(source.url)}
             </span>
           </>
         );
-        const shape = "flex h-8 min-w-0 items-center gap-2 rounded-lg px-1.5";
+        const shape = "flex min-w-0 items-baseline gap-2 rounded-lg px-1.5 py-1.5 leading-5";
         return (
           <li key={source.id}>
             {url === undefined ? (

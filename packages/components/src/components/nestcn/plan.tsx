@@ -66,13 +66,13 @@ export function Plan({
       className={cn("min-w-0 rounded-xl bg-card text-sm", className)}
       {...props}
     >
-      <FoldTrigger className="h-10 w-full gap-2.5 rounded-xl px-3.5">
-        <ListTodoIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      <FoldTrigger className="w-full items-baseline gap-2.5 rounded-xl px-3.5 py-2.5 leading-5">
+        <ListTodoIcon aria-hidden className="size-3.5 shrink-0 self-center text-muted-foreground" />
         <span className="shrink-0 font-medium">{title}</span>
         <span className="min-w-0 flex-1 truncate text-[13px] text-muted-foreground transition-opacity group-aria-expanded/fold:opacity-0">
           {current?.text}
         </span>
-        <span aria-hidden className="flex w-16 shrink-0 gap-0.5">
+        <span aria-hidden className="flex w-16 shrink-0 gap-0.5 self-center">
           {steps.map((step, index) => (
             <span
               key={index}

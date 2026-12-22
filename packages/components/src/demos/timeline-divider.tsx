@@ -8,6 +8,7 @@ const All = () => (
     <ModelSwitch to={opus} />
     <ModelSwitch from={{ ...opus, effort: "Medium" }} to={opus} />
     <ModelSwitch handoff from={opus} to={astra} />
+    <ModelSwitch from={[opus, astra]} to={{ id: "claude/claude-sonnet-5-5", name: "Sonnet 5.5" }} />
     <ContextCompacted before={184_300} after={21_700} />
     <Checkpoint>
       <button

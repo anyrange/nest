@@ -2,7 +2,7 @@
 
 // What an agent says, as it says it. Blocks that arrive while it streams fade in where they
 // land; what was there before them does not move or render again as a block of its own.
-import { isValidElement, memo } from "react";
+import { createContext, isValidElement, memo, use } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import type { Components } from "react-markdown";
@@ -21,6 +21,26 @@ const textOf = (node: ReactNode): string => {
   return isValidElement<{ children?: ReactNode }>(node) ? textOf(node.props.children) : "";
 };
 
+const InLink = createContext(false);
+
+/** An image as a link: loading it would tell its host who reads, at an address a model chose. */
+function ImageLink({ src, alt }: { readonly src?: string | undefined; readonly alt: string }) {
+  const name = alt === "" ? (src ?? "Image") : alt;
+  // One inside a link is that link's text.
+  return use(InLink) || src === undefined || src === "" ? name : <Link href={src}>{name}</Link>;
+}
+
+const Link = ({ children, ...props }: ComponentProps<"a">) => (
+  <a
+    target="_blank"
+    rel="noreferrer"
+    className="font-medium underline decoration-foreground/30 underline-offset-3 hover:decoration-foreground"
+    {...props}
+  >
+    <InLink value>{children}</InLink>
+  </a>
+);
+
 const components: Components = {
   pre: ({ children }) => {
     const language = isValidElement<{ className?: string }>(children)
@@ -34,21 +54,19 @@ const components: Components = {
       {...props}
     />
   ),
-  a: ({ node: _node, children, ...props }) => (
-    <a
-      target="_blank"
-      rel="noreferrer"
-      className="font-medium underline decoration-foreground/30 underline-offset-3 hover:decoration-foreground"
-      {...props}
-    >
-      {children}
-    </a>
-  ),
+  a: ({ node: _node, ...props }) => <Link {...props} />,
   table: ({ node: _node, ...props }) => (
     <div className="my-3 overflow-x-auto">
       <table className="w-full border-collapse text-left text-[0.95em]" {...props} />
     </div>
   ),
+  img: ({ src, alt }) => (
+    <ImageLink src={typeof src === "string" ? src : undefined} alt={alt ?? ""} />
+  ),
+};
+
+const withImages: Components = {
+  ...components,
   img: ({ node: _node, alt, ...props }) => (
     <img alt={alt ?? ""} loading="lazy" className="my-3 max-w-full rounded-xl" {...props} />
   ),
@@ -59,12 +77,15 @@ const plugins = [remarkGfm];
 export const Markdown = memo(function Markdown({
   children,
   streaming = false,
+  images = false,
   className,
   ...props
 }: Omit<ComponentProps<"div">, "children"> & {
   children: string;
   /** Whether more of it is to come. */
   streaming?: boolean | undefined;
+  /** Loads the images it names, from wherever they are. Without it they are links. */
+  images?: boolean | undefined;
 }) {
   return (
     <div
@@ -84,7 +105,7 @@ export const Markdown = memo(function Markdown({
       )}
       {...props}
     >
-      <ReactMarkdown remarkPlugins={plugins} components={components}>
+      <ReactMarkdown remarkPlugins={plugins} components={images ? withImages : components}>
         {children}
       </ReactMarkdown>
     </div>

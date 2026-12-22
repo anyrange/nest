@@ -266,7 +266,7 @@ export function Composer({
       {...drop}
       className={cn(
         "relative min-w-0 rounded-2xl border border-input bg-card text-sm transition-[border-color,box-shadow] focus-within:border-ring/70",
-        dropping && "border-live ring-3 ring-live/20",
+        dropping && "border-ring ring-3 ring-ring/25",
         className,
       )}
       {...props}

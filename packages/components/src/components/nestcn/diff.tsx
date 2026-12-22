@@ -4,82 +4,29 @@ import { FileDiffIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
+import { DiffStat, PlainDiffLines } from "@/components/nestcn/diff-lines";
 import { Fold, FoldChevron, FoldContent, FoldTrigger } from "@/components/nestcn/fold";
 import { basename, dirname, plural } from "@/lib/agent-format";
 import { countFile, diffTexts, parsePatch } from "@/lib/patch";
-import type { DiffHunk, DiffLine, PatchFile } from "@/lib/patch";
+import type { DiffHunk, PatchFile } from "@/lib/patch";
 import { Highlight, languageOf } from "@/components/nestcn/highlight";
 import { cn } from "@/lib/utils";
 
-/** `+12 −3`. */
-export function DiffStat({
-  additions,
-  deletions,
-  className,
-  ...props
-}: Omit<ComponentProps<"span">, "children"> & { additions: number; deletions: number }) {
-  return (
-    <span
-      data-slot="diff-stat"
-      aria-label={`${additions} added, ${deletions} removed`}
-      className={cn("inline-flex shrink-0 gap-1.5 text-xs tabular-nums", className)}
-      {...props}
-    >
-      {additions === 0 && deletions > 0 ? null : (
-        <span className="text-success-foreground">+{additions}</span>
-      )}
-      {deletions === 0 ? null : <span className="text-destructive">−{deletions}</span>}
-    </span>
-  );
-}
+export { DiffStat };
 
-const LINE: Readonly<Record<DiffLine["kind"], string>> = {
-  add: "bg-success/12",
-  remove: "bg-destructive/10",
-  context: "",
-};
-
-const SIGN: Readonly<Record<DiffLine["kind"], string>> = { add: "+", remove: "−", context: "" };
-
-/** A hunk's lines, numbered as the file now is (as it was, for one removed). */
+/** The lines of a hunk, colored as their language. */
 export function DiffLines({
-  lines,
   lang,
-  className,
   ...props
-}: Omit<ComponentProps<"div">, "children"> & {
-  lines: ReadonlyArray<DiffLine>;
+}: Omit<ComponentProps<typeof PlainDiffLines>, "code"> & {
   /** The language its lines are colored as: `languageOf` has a file's. */
   lang?: string | undefined;
 }) {
   return (
-    <div
-      data-slot="diff-lines"
-      className={cn("overflow-x-auto font-mono text-xs leading-5", className)}
+    <PlainDiffLines
+      code={(text) => <Highlight code={text} lang={lang} className="pr-4 whitespace-pre" />}
       {...props}
-    >
-      {/* As wide as its longest line, so a fill reaches the end of what is scrolled to. */}
-      <div className="w-max min-w-full">
-        {lines.map((line, index) => (
-          <div key={index} data-kind={line.kind} className={cn("flex", LINE[line.kind])}>
-            <span
-              aria-hidden
-              className={cn(
-                "sticky left-0 w-11 shrink-0 pr-2.5 text-right text-muted-foreground/70 tabular-nums select-none",
-                line.kind === "add" && "text-success-foreground",
-                line.kind === "remove" && "text-destructive",
-              )}
-            >
-              {line.kind === "remove" ? line.old : line.new}
-            </span>
-            <span aria-hidden className="w-4 shrink-0 text-muted-foreground select-none">
-              {SIGN[line.kind]}
-            </span>
-            <Highlight code={line.text} lang={lang} className="pr-4 whitespace-pre" />
-          </div>
-        ))}
-      </div>
-    </div>
+    />
   );
 }
 
@@ -117,7 +64,7 @@ export function FileDiff({
       {...props}
     >
       <div className="flex items-center gap-1 pr-2">
-        <FoldTrigger className="h-9 flex-1 gap-2 rounded-xl px-3 text-[13px] focus-visible:ring-inset">
+        <FoldTrigger className="flex-1 items-baseline gap-2 rounded-xl px-3 py-2 text-[13px] leading-5 focus-visible:ring-inset">
           <FoldChevron />
           <span className="truncate font-medium">{basename(file.path)}</span>
           <span className="min-w-0 shrink-[4] truncate text-xs text-muted-foreground">
@@ -214,7 +161,7 @@ export function ChangedFiles({
   defaultOpen?: boolean | undefined;
 }) {
   const row =
-    "flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-[13px] outline-none";
+    "flex w-full min-w-0 items-baseline gap-2 rounded-md px-2 py-1 text-left text-[13px] leading-5 outline-none";
   const line = (file: ChangedFile) => (
     <>
       <span className={cn("truncate", file.status === "deleted" && "line-through opacity-70")}>
@@ -236,8 +183,8 @@ export function ChangedFiles({
       className={cn("min-w-0 rounded-xl bg-card", className)}
       {...props}
     >
-      <FoldTrigger className="h-9 w-full gap-2 px-3 text-[13px]">
-        <FileDiffIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      <FoldTrigger className="w-full items-baseline gap-2 px-3 py-2 text-[13px] leading-5">
+        <FileDiffIcon aria-hidden className="size-3.5 shrink-0 self-center text-muted-foreground" />
         <span className="font-medium">{plural(files.length, "file")} changed</span>
         <DiffStat
           additions={files.reduce((sum, file) => sum + file.additions, 0)}

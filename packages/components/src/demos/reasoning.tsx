@@ -21,6 +21,12 @@ function Live() {
 }
 
 const Done = () => <Reasoning text={thought} durationMs={12_400} />;
+const Preview = () => <Reasoning text={thought} durationMs={12_400} preview />;
 const Open = () => <Reasoning text={thought} durationMs={12_400} defaultOpen />;
 
-export default { "As it is had": Live, "Once it is done": Done, Opened: Open };
+export default {
+  "As it is had": Live,
+  "Once it is done": Done,
+  "With its first line": Preview,
+  Opened: Open,
+};

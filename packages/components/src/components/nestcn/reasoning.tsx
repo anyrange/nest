@@ -15,6 +15,7 @@ export function Reasoning({
   live = false,
   durationMs,
   peek = true,
+  preview = false,
   defaultOpen,
   className,
   ...props
@@ -24,6 +25,8 @@ export function Reasoning({
   durationMs?: number | undefined;
   /** Shows the end of the thought as it is had. */
   peek?: boolean | undefined;
+  /** Shows its first line while folded. */
+  preview?: boolean | undefined;
   defaultOpen?: boolean | undefined;
 }) {
   if (live && peek) {
@@ -43,15 +46,20 @@ export function Reasoning({
     >
       <FoldTrigger
         disabled={text === ""}
-        className="py-0.5 text-muted-foreground hover:text-foreground"
+        className="max-w-full items-baseline py-0.5 text-muted-foreground hover:text-foreground"
       >
         {live ? (
-          <Shimmer>Thinking</Shimmer>
-        ) : durationMs === undefined ? (
-          "Thought"
+          <Shimmer className="shrink-0">Thinking</Shimmer>
         ) : (
-          `Thought for ${formatDuration(durationMs)}`
+          <span className="shrink-0">
+            {durationMs === undefined ? "Thought" : `Thought for ${formatDuration(durationMs)}`}
+          </span>
         )}
+        {preview && text !== "" ? (
+          <span className="min-w-0 truncate pl-1 text-[13px] opacity-75 group-aria-expanded/fold:hidden">
+            {text.trim().split("\n", 1)[0]}
+          </span>
+        ) : null}
         <FoldChevron />
       </FoldTrigger>
       <FoldContent className="mt-1 ml-1.5 border-l border-border py-0.5 pl-3.5 leading-relaxed whitespace-pre-wrap text-muted-foreground">

@@ -67,6 +67,7 @@ pnpm --filter @nest/components registry   # writes registry.json, agent.css and 
 
 A component takes plain props and knows no store, no client and no framework. It is for something an agent product has and shadcn does not: no buttons, no cards. Use shadcn's
 color names and those in `tokens.ts`, write `asChild` only around an element (the shadcn CLI turns it into Base UI's `render`), and keep
-`live` for what is running now.
+`live` for what is running now. Text of two sizes on one line sits on one baseline (`items-baseline`, icons
+`self-center`), and a row that can be opened has an `href` as well as a callback (`RowLink`).
 
 A block is the same but for its place and `kind: "block"`, and needs no demo: it is its own.

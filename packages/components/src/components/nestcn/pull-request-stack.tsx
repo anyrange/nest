@@ -28,7 +28,9 @@ export function PullRequestLine({
   const { number, title, state, href, failing } = pull;
   return (
     <a
-      {...(href === undefined ? {} : { href, target: "_blank", rel: "noreferrer" })}
+      href={href}
+      // One of the app's own pages stays in its tab.
+      {...(/^https?:/.test(href ?? "") ? { target: "_blank", rel: "noreferrer" } : {})}
       data-slot="pull-request-line"
       className={cn(
         "flex h-7 min-w-0 items-center gap-2 rounded-md px-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/70",

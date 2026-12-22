@@ -6,6 +6,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { AgentIcon, statusLabel } from "@/components/nestcn/provider-icon";
 import type { AgentStatus } from "@/components/nestcn/provider-icon";
 import { Fold, FoldChevron, FoldContent, FoldTrigger } from "@/components/nestcn/fold";
+import { RowLink } from "@/components/nestcn/row-link";
 import { Shimmer } from "@/components/nestcn/working";
 import { useNow } from "@/hooks/use-now";
 import { formatAgo } from "@/lib/agent-format";
@@ -19,6 +20,8 @@ export interface Thread {
   readonly status: AgentStatus;
   /** What it does now, or what it waits for: under the title while it runs or waits. */
   readonly activity?: string | undefined;
+  /** Its own page, which makes its row a link. */
+  readonly href?: string | undefined;
   readonly updatedAt: string | number | Date;
   /** It ended, and nobody has looked. */
   readonly unread?: boolean | undefined;
@@ -125,19 +128,19 @@ export function ThreadLine({
       )}
       {...props}
     >
-      <button
-        type="button"
+      <RowLink
+        href={thread.href}
         aria-current={active ? "true" : undefined}
-        onClick={() => onSelect?.(thread)}
+        onPress={onSelect === undefined ? undefined : () => onSelect(thread)}
         className={cn(
-          "h-full min-w-0 flex-1 truncate rounded-lg pr-2 pl-8.5 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
+          "h-full min-w-0 flex-1 truncate rounded-lg pr-2 pl-8.5 text-left text-[13px] leading-8 outline-none focus-visible:ring-2 focus-visible:ring-ring/70",
           // One at work needs nobody: it steps back until it does.
           status === "running" && !active && "text-muted-foreground",
           unread && "font-medium",
         )}
       >
         {title}
-      </button>
+      </RowLink>
       {meta}
       {actions === undefined ? null : (
         <span className="hidden shrink-0 items-center group-focus-within/thread:flex group-hover/thread:flex pointer-coarse:flex">
@@ -230,15 +233,15 @@ export function ThreadRow({
       )}
       {...props}
     >
-      <button
-        type="button"
+      <RowLink
+        href={thread.href}
         aria-current={active ? "true" : undefined}
-        onClick={() => onSelect?.(thread)}
+        onPress={onSelect === undefined ? undefined : () => onSelect(thread)}
         className="flex w-full min-w-0 items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
       >
         <AgentIcon of={agent} status={dot} className="mt-0.5" />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="flex min-w-0 items-center gap-2">
+          <span className="flex min-w-0 items-baseline gap-2">
             <span
               className={cn(
                 "min-w-0 flex-1 truncate",
@@ -250,13 +253,16 @@ export function ThreadRow({
             </span>
             <span
               className={cn(
-                "flex shrink-0 items-center gap-2",
+                "flex shrink-0 items-baseline gap-2",
                 actions !== undefined &&
                   "group-focus-within/thread:opacity-0 group-hover/thread:opacity-0",
               )}
             >
               {pinned ? (
-                <PinIcon aria-label="Pinned" className="size-3 shrink-0 text-muted-foreground" />
+                <PinIcon
+                  aria-label="Pinned"
+                  className="size-3 shrink-0 self-center text-muted-foreground"
+                />
               ) : null}
               {meta}
               <time
@@ -275,7 +281,7 @@ export function ThreadRow({
             )
           ) : null}
         </span>
-      </button>
+      </RowLink>
       {actions === undefined ? null : (
         <span className="absolute top-1 right-1.5 flex items-center gap-0.5 opacity-0 group-focus-within/thread:opacity-100 group-hover/thread:opacity-100 pointer-coarse:opacity-100">
           {actions}

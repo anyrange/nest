@@ -20,6 +20,9 @@ function Review() {
         title="A tag wins over the branch of the same name"
         path="packages/core/src/Workspace.ts"
         line={214}
+        href="https://github.com"
+        meta="2 replies"
+        preview="git takes the tag and only warns, so the thread works on last month's release."
         state={state}
         outcome={
           state === "open"

@@ -46,6 +46,7 @@ export function ToolCall({
   kind,
   title,
   target,
+  icon,
   status = "completed",
   durationMs,
   meta,
@@ -60,6 +61,8 @@ export function ToolCall({
   title: ReactNode;
   /** What it was done to, as a machine writes it: a path, a command, a pattern. */
   target?: string | undefined;
+  /** In place of the kind's own, such as the mark of the server a tool is from. */
+  icon?: ReactNode;
   status?: ToolStatus | undefined;
   durationMs?: number | undefined;
   /** What stands before the time, such as the lines an edit changed. */
@@ -67,12 +70,20 @@ export function ToolCall({
   defaultOpen?: boolean | undefined;
 }) {
   const failed = status === "failed";
-  const isPath = target !== undefined && kind !== "execute" && /^[^\s]*\/[^\s]*$/.test(target);
+  // A pattern, a command or an address may hold a slash and still be read as a whole.
+  const isPath =
+    target !== undefined &&
+    kind !== "execute" &&
+    kind !== "search" &&
+    kind !== "fetch" &&
+    /^\S*\/\S*$/.test(target);
   const line = (
     <>
-      <span className="grid size-5 shrink-0 place-items-center self-center text-muted-foreground">
+      <span className="grid size-5 shrink-0 place-items-center self-center text-muted-foreground [&_svg]:size-3.5">
         {status === "running" ? (
           <WorkingDots />
+        ) : icon !== undefined ? (
+          icon
         ) : (
           <ToolIcon kind={kind} className={cn("size-3.5", failed && "text-destructive")} />
         )}
@@ -134,7 +145,7 @@ export function ToolCall({
         {line}
         <FoldChevron />
       </FoldTrigger>
-      <FoldContent className="py-1.5 pl-7.5">{children}</FoldContent>
+      <FoldContent className="flex min-w-0 flex-col gap-1.5 py-1.5 pl-7.5">{children}</FoldContent>
     </Fold>
   );
 }

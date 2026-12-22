@@ -8,6 +8,7 @@ import type { ComponentProps, ReactNode } from "react";
 
 import { AgentIcon, statusLabel } from "@/components/nestcn/provider-icon";
 import type { AgentStatus } from "@/components/nestcn/provider-icon";
+import { RowLink } from "@/components/nestcn/row-link";
 import { Elapsed } from "@/components/nestcn/working";
 import { formatDuration, plural } from "@/lib/agent-format";
 import { cn } from "@/lib/utils";
@@ -20,6 +21,8 @@ export interface LineageAgent {
   readonly status: AgentStatus;
   /** What it does now, or what it came back with. */
   readonly detail?: string | undefined;
+  /** Its own page, which makes its row a link. */
+  readonly href?: string | undefined;
   readonly startedAt?: string | number | undefined;
   readonly durationMs?: number | undefined;
   /** The agents it started itself. */
@@ -30,6 +33,7 @@ export interface LineageParent {
   readonly id: string;
   readonly title: string;
   readonly of?: string | undefined;
+  readonly href?: string | undefined;
 }
 
 const settled = (agent: LineageAgent) =>
@@ -91,10 +95,9 @@ function Row({ agent, folds, setFold, onOpen, onStop }: Shared & { readonly agen
             <Chevron open={open} />
           </button>
         )}
-        <button
-          type="button"
-          disabled={onOpen === undefined}
-          onClick={() => onOpen?.(agent.id)}
+        <RowLink
+          href={agent.href}
+          onPress={onOpen === undefined ? undefined : () => onOpen(agent.id)}
           className={cn(
             "flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-lg py-1 pr-2 pl-0.5 text-left",
             focus,
@@ -137,7 +140,7 @@ function Row({ agent, folds, setFold, onOpen, onStop }: Shared & { readonly agen
               statusLabel(agent.status)
             )}
           </span>
-        </button>
+        </RowLink>
         {stoppable ? (
           <button
             type="button"
@@ -215,20 +218,19 @@ export function AgentLineage({
       {...props}
     >
       {parents.map((parent) => (
-        <button
+        <RowLink
           key={parent.id}
-          type="button"
-          disabled={onOpen === undefined}
-          onClick={() => onOpen?.(parent.id)}
+          href={parent.href}
+          onPress={onOpen === undefined ? undefined : () => onOpen(parent.id)}
           className={cn(
-            "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-1.5 text-left text-muted-foreground enabled:hover:bg-accent/60 enabled:hover:text-foreground",
+            "flex h-8 w-full min-w-0 items-center gap-2.5 rounded-lg px-1.5 text-left text-muted-foreground not-disabled:hover:bg-accent/60 not-disabled:hover:text-foreground",
             focus,
           )}
         >
           <CornerLeftUpIcon aria-hidden className="size-3.5 shrink-0" />
           {parent.of === undefined ? null : <AgentIcon of={parent.of} />}
           <span className="truncate">{parent.title}</span>
-        </button>
+        </RowLink>
       ))}
       <div className="flex min-h-8 items-center gap-3 px-1.5">
         <span className="min-w-0 truncate font-medium">{title}</span>

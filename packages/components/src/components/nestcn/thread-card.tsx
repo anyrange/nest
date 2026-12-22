@@ -7,6 +7,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { EnvironmentIcon } from "@/components/nestcn/environment-icon";
 import type { EnvironmentKind } from "@/components/nestcn/environment-icon";
 import { ProviderIcon } from "@/components/nestcn/provider-icon";
+import { RowLink } from "@/components/nestcn/row-link";
 import { ThreadMark } from "@/components/nestcn/thread-list";
 import type { Thread } from "@/components/nestcn/thread-list";
 import { useNow } from "@/hooks/use-now";
@@ -88,17 +89,17 @@ export function ThreadCard({
         </span>
       </div>
       {/* The button covers the card, so what stands over it can be pressed on its own. */}
-      <button
-        type="button"
+      <RowLink
+        href={thread.href}
         aria-current={active ? "true" : undefined}
-        onClick={() => onSelect?.(thread)}
+        onPress={onSelect === undefined ? undefined : () => onSelect(thread)}
         className={cn(
           "block w-full min-w-0 truncate py-0.5 text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-ring/70",
           unread && "font-medium",
         )}
       >
         {title}
-      </button>
+      </RowLink>
       <div className="flex h-5 min-w-0 items-center gap-2 text-xs text-muted-foreground">
         {live && activity !== undefined ? (
           <span className="min-w-0 flex-1 truncate">{activity}</span>

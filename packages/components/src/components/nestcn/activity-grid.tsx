@@ -12,7 +12,7 @@ export interface ActivityDay {
   readonly count: number;
 }
 
-const LEVELS = ["bg-foreground/7", "bg-live/30", "bg-live/50", "bg-live/75", "bg-live"];
+const LEVELS = ["bg-foreground/7", "bg-primary/30", "bg-primary/50", "bg-primary/75", "bg-primary"];
 
 const dayName = (date: string) =>
   new Date(`${date}T00:00:00Z`).toLocaleDateString(undefined, {

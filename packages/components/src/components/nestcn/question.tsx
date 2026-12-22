@@ -143,8 +143,8 @@ export function Question({
       className={cn("min-w-0 rounded-2xl border border-border bg-background text-sm", className)}
       {...props}
     >
-      <header className="flex items-center gap-2.5 px-4 pt-3.5 text-[13px] text-muted-foreground">
-        <MessageCircleQuestionIcon aria-hidden className="size-4 shrink-0" />
+      <header className="flex items-baseline gap-2.5 px-4 pt-3.5 text-[13px] text-muted-foreground">
+        <MessageCircleQuestionIcon aria-hidden className="size-4 shrink-0 self-center" />
         <span className="min-w-0 truncate">{title ?? "A question for you"}</span>
         {questions.length === 1 ? null : (
           <span className="ml-auto shrink-0 text-xs tabular-nums">
