@@ -2,7 +2,7 @@
 import { assert, describe, it } from "vite-plus/test";
 
 import { checkedFileUrl, checkedPath, runsWhenOpened, safeName } from "../electron/open.ts";
-import { attachmentName, openTarget, stepImage } from "../web/src/lib/attachments.ts";
+import { attachmentName, openTarget } from "../web/src/lib/attachments.ts";
 
 const urlOf = (id: string) => `/nest/attachments/${id}?token=t`;
 
@@ -48,15 +48,6 @@ describe("openTarget", () => {
   it("names an attachment by its own name first", () => {
     assert.strictEqual(attachmentName({ path: "/a/b.txt", name: "Brief" }), "Brief");
     assert.strictEqual(attachmentName({ path: String.raw`C:\a\b.txt` }), "b.txt");
-  });
-});
-
-describe("stepImage", () => {
-  it("goes around from the last image to the first and back", () => {
-    assert.strictEqual(stepImage(0, 1, 3), 1);
-    assert.strictEqual(stepImage(2, 1, 3), 0);
-    assert.strictEqual(stepImage(0, -1, 3), 2);
-    assert.strictEqual(stepImage(0, 1, 0), 0);
   });
 });
 

@@ -38,8 +38,9 @@ A Vite+ workspace (pnpm). Run commands from the root.
   where Nest was awkward. `pnpm --filter perch dev` opens it.
 - `packages/components` is nestcn, a shadcn registry of agent UI components, with its site
   (`pnpm --filter @nest/components dev`). `registry.json` at the root includes its own, so
-  `npx shadcn add anyrange/nest/<name>` installs from `main`: a merge is a release. Nothing
-  imports it. Its `README.md` says how to add a component; run its `registry` script after.
+  `npx shadcn add anyrange/nest/<name>` installs from `main`: a merge is a release. Perch
+  runs its source as it is (the alias `@`), so a change to a component is a change to Perch: look
+  at it there too. Its `README.md` says how to add a component; run its `registry` script after.
   The site, https://nestcn.anyranges.workers.dev, is deployed by hand (`run deploy`).
 - The root holds the workspace config, the `vite.config.ts` for lint, format and tests, `docs/`
   and `scripts/`. `packages/nest/vite.config.ts` has only how the package is bundled.

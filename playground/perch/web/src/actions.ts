@@ -58,7 +58,7 @@ export const checkoutBranch = async (project: string, branch: string) => {
 export const newThreadIn = (project: string | undefined) => {
   go({ kind: "home", project: project ?? getState().projects[0]?.id });
   requestAnimationFrame(() =>
-    document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus(),
+    document.querySelector<HTMLTextAreaElement>('[data-slot="composer"] textarea')?.focus(),
   );
 };
 

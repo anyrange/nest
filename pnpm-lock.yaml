@@ -401,6 +401,9 @@ importers:
       '@fontsource-variable/jetbrains-mono':
         specifier: 5.2.8
         version: 5.2.8
+      '@nest/components':
+        specifier: workspace:*
+        version: link:../../packages/components
       effect:
         specifier: 'catalog:'
         version: 4.2.1
@@ -416,13 +419,10 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
-      react-markdown:
-        specifier: 10.1.0
-        version: 10.1.0(@types/react@19.3.4)(react@19.3.1)
-      remark-gfm:
-        specifier: 4.0.1
-        version: 4.0.1
     devDependencies:
+      '@tailwindcss/vite':
+        specifier: 4.3.3
+        version: 4.3.3(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.11)(jiti@2.7.0)(typescript@7.0.2)(yaml@2.9.1))
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -435,6 +435,15 @@ importers:
       electron:
         specifier: 44.10.1
         version: 44.10.1
+      shadcn:
+        specifier: 'catalog:'
+        version: 4.21.0(typescript@7.0.2)
+      tailwindcss:
+        specifier: 4.3.3
+        version: 4.3.3
+      tw-animate-css:
+        specifier: 1.4.0
+        version: 1.4.0
       typescript:
         specifier: 'catalog:'
         version: 7.0.2

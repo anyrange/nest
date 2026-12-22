@@ -1,0 +1,101 @@
+/* nestcn's components in Perch's colours: shadcn's token names, each one of Perch's own. */
+@layer theme, base, perch, components, utilities;
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@nest/components/src/styles/agent.css";
+@import "./styles.css" layer(perch);
+
+@source "../../../../packages/components/src/components";
+
+@custom-variant dark (&:is(.dark *));
+
+:root,
+.dark {
+  --background: var(--ground);
+  --foreground: var(--ink);
+  --card: var(--panel-2);
+  --card-foreground: var(--ink);
+  --popover: #1e1e1e;
+  --popover-foreground: var(--ink);
+  --primary: #ececec;
+  --primary-foreground: #171717;
+  --secondary: var(--control);
+  --secondary-foreground: var(--ink-2);
+  --muted: #262626;
+  --muted-foreground: var(--ink-soft);
+  --accent: #303030;
+  --accent-foreground: var(--ink);
+  --destructive: var(--remove);
+  --border: var(--line-2);
+  --input: var(--line-2);
+  --ring: var(--tint);
+  --radius: 0.5rem;
+  --message: var(--bubble);
+  --message-foreground: var(--ink);
+  --live: var(--tint);
+  --live-foreground: var(--tint-ink);
+  --success: var(--add);
+  --success-foreground: var(--add);
+  --warning: var(--warn);
+  --warning-foreground: var(--warn);
+}
+
+@theme inline {
+  --font-sans: var(--sans);
+  --font-mono: var(--mono);
+  /* Perch is set a size tighter than the web. */
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-xs: 11.5px;
+  --text-xs--line-height: 16px;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 6px);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+}
+
+/* A float as Perch lifts one, and a card that waits on the person as it marks one. */
+[data-slot="popover-content"],
+[data-slot="composer"] [role="listbox"] {
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgb(0 0 0 / 0.5);
+}
+[data-slot="composer"] [role="listbox"] {
+  max-width: 380px;
+}
+[data-slot="approval"],
+[data-slot="question"] {
+  border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+  background: var(--panel-2);
+}
+
+/* A picker opens over Settings too. */
+[data-radix-popper-content-wrapper] {
+  z-index: 100 !important;
+}

@@ -2,10 +2,7 @@
 // the commit its worktree began at), its runs with their timings, tokens and attempts, and what
 // Nest knows of it.
 import {
-  ChevronDown,
-  ChevronRight,
-  FileDiff,
-  FileText,
+  FileDiffIcon,
   GitCompare,
   History,
   Info,
@@ -16,62 +13,17 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { ContextBreakdown } from "@/components/nest/context-meter";
+import { DiffStat, FileDiff } from "@/components/nest/diff";
+import { parsePatch } from "@/lib/patch";
+
 import { api } from "./lib/api.ts";
 import type { Diff, RunInfo, ThreadInfo } from "./lib/api.ts";
-import { parsePatch } from "./lib/diff.ts";
-import type { PatchFile } from "./lib/diff.ts";
 import { ago, basename, dirname, duration, modelLabel, statusWords, tokens } from "./lib/model.ts";
 import { fail, setState, useStore } from "./lib/store.ts";
 import type { InspectorTab } from "./lib/store.ts";
 import { workspaceOf } from "./ThreadView.tsx";
 import { mod } from "./ui.tsx";
-
-const PatchView = ({
-  file,
-  stats,
-}: {
-  readonly file: PatchFile;
-  readonly stats: { additions: number; deletions: number } | undefined;
-}) => {
-  const [open, setOpen] = useState(true);
-  return (
-    <div className="diff-file">
-      <button type="button" className="diff-file-head" onClick={() => setOpen((was) => !was)}>
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        <FileText size={13} style={{ color: "var(--ink-faint)" }} />
-        <span className="name">{basename(file.path)}</span>
-        <span className="dir">{dirname(file.path)}</span>
-        {stats === undefined ? null : (
-          <>
-            <span className="plus">+{stats.additions}</span>
-            <span className="minus">−{stats.deletions}</span>
-          </>
-        )}
-      </button>
-      {open ? (
-        file.binary ? (
-          <div className="diff-binary">A binary file</div>
-        ) : (
-          <div className="diff-lines">
-            {file.hunks.map((hunk, index) => (
-              <div key={index}>
-                {index === 0 && hunk.lines[0]?.old === 1 ? null : (
-                  <div className="diff-hunk">{hunk.header}</div>
-                )}
-                {hunk.lines.map((line, at) => (
-                  <div key={at} className={`diff-line ${line.kind}`}>
-                    <span className="ln">{line.kind === "remove" ? line.old : line.new}</span>
-                    <span className="tx">{line.text}</span>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-        )
-      ) : null}
-    </div>
-  );
-};
 
 const Changes = ({ thread }: { readonly thread: ThreadInfo }) => {
   const version = useStore((state) => state.changes[thread.id] ?? 0);
@@ -123,8 +75,7 @@ const Changes = ({ thread }: { readonly thread: ThreadInfo }) => {
     <>
       <div className="diff-summary">
         <span>{diff.files.length === 1 ? "1 file" : `${diff.files.length} files`} changed</span>
-        <span className="plus">+{diff.totalAdditions}</span>
-        <span className="minus">−{diff.totalDeletions}</span>
+        <DiffStat additions={diff.totalAdditions} deletions={diff.totalDeletions} />
         <span className="grow" />
         {diff.base === undefined ? null : (
           <code style={{ color: "var(--ink-faint)" }}>{diff.base.slice(0, 7)}</code>
@@ -133,13 +84,11 @@ const Changes = ({ thread }: { readonly thread: ThreadInfo }) => {
           <RefreshCw size={13} />
         </button>
       </div>
-      {files.map((file) => (
-        <PatchView
-          key={file.path}
-          file={file}
-          stats={diff.files.find((each) => each.path === file.path)}
-        />
-      ))}
+      <div className="flex flex-col gap-2 select-text">
+        {files.map((file) => (
+          <FileDiff key={file.path} file={file} />
+        ))}
+      </div>
       {diff.truncated ? (
         <div className="inspector-empty">The rest of the diff is too long to show.</div>
       ) : null}
@@ -148,7 +97,7 @@ const Changes = ({ thread }: { readonly thread: ThreadInfo }) => {
         .map((each) => (
           <div key={each.path} className="diff-file">
             <div className="diff-file-head">
-              <FileDiff size={13} />
+              <FileDiffIcon size={13} />
               <span className="name">{basename(each.path)}</span>
               <span className="dir">{dirname(each.path)}</span>
               <span className="chip">{each.status}</span>
@@ -282,13 +231,7 @@ const About = ({ thread }: { readonly thread: ThreadInfo }) => {
           <>
             <dt>Context</dt>
             <dd>
-              {tokens(used)}
-              {size === undefined ? "" : ` of ${tokens(size)}`}
-              {size === undefined ? null : (
-                <div className="context-meter">
-                  <span style={{ width: `${Math.min(100, (used / size) * 100)}%` }} />
-                </div>
-              )}
+              {size === undefined ? tokens(used) : <ContextBreakdown used={used} limit={size} />}
             </dd>
           </>
         )}

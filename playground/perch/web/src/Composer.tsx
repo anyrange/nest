@@ -1,38 +1,39 @@
-// Where a message is written: the text (with @-mentions of the project's files and pasted or
-// dropped files), and what it is sent with: the model and effort from Nest's catalog, the access
-// (the rows a harness cannot hold are off), plan mode and child threads. While a run works, Enter
-// steers it, ⌘Enter queues the message after it, and Esc stops the turn.
+// Where a message is written: nestcn's composer with what Perch sends it with: the model and effort
+// from Nest's catalog, the access (the levels a harness cannot hold are off), plan mode, and
+// `@` for the project's files and the other threads.
 import {
-  ArrowUp,
-  AtSign,
-  FileText,
-  MessagesSquare,
-  Hand,
-  ListChecks,
-  Lock,
-  Paperclip,
-  Plus,
-  ShieldCheck,
-  Square,
-  Unlock,
-  X,
+  AtSignIcon,
+  FileTextIcon,
+  ListChecksIcon,
+  MessagesSquareIcon,
+  PaperclipIcon,
+  PlusIcon,
 } from "lucide-react";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
+import { AccessPicker } from "@/components/nest/access-picker";
+import type { Access } from "@/components/nest/access-picker";
+import { Composer as Box, ComposerButton } from "@/components/nest/composer";
+import type {
+  ComposerHandle,
+  ComposerSuggestion,
+  ComposerTrigger,
+} from "@/components/nest/composer";
+import { cn } from "@/lib/utils";
+
 import type { AccessMode } from "../../shared/api.ts";
-import { useAttachmentOpener } from "./Attachments.tsx";
+import { attachedOf, Attachments } from "./Attachments.tsx";
+import type { Attached } from "./Attachments.tsx";
 import { api } from "./lib/api.ts";
 import type { Attachment, SendSettings } from "./lib/api.ts";
 import { openTarget } from "./lib/attachments.ts";
-import type { OpenTarget } from "./lib/attachments.ts";
-import { ago, findModel, startingModel } from "./lib/model.ts";
+import { ago, basename, dirname, findModel, startingModel } from "./lib/model.ts";
 import { THREAD_DRAG, threadFile } from "./lib/mention.ts";
 import { load, save } from "./lib/persist.ts";
 import { fail, useStore } from "./lib/store.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
-import { hasMod, MenuButton, mod } from "./ui.tsx";
-import type { MenuEntry } from "./ui.tsx";
+import { MenuButton, mod } from "./ui.tsx";
 
 export interface ComposerSettings {
   readonly model?: string | undefined;
@@ -42,55 +43,18 @@ export interface ComposerSettings {
   readonly delegate: boolean;
 }
 
+/** Perch's word for each of the picker's levels, and what Nest calls it. */
 const ACCESS: ReadonlyArray<{
-  readonly id: AccessMode;
-  readonly label: string;
-  readonly detail: string;
+  readonly id: Access;
+  readonly mode: AccessMode;
   readonly level: string;
   readonly permissions: string;
 }> = [
-  {
-    id: "read",
-    label: "Read only",
-    detail: "Reads and searches; changes nothing",
-    level: "read",
-    permissions: "auto",
-  },
-  {
-    id: "ask",
-    label: "Ask first",
-    detail: "Asks before each edit or command",
-    level: "workspace",
-    permissions: "ask",
-  },
-  {
-    id: "auto",
-    label: "Edit workspace",
-    detail: "Edits and runs commands in its workspace",
-    level: "workspace",
-    permissions: "auto",
-  },
-  {
-    id: "full",
-    label: "Full access",
-    detail: "Everything you may do, network included",
-    level: "full",
-    permissions: "auto",
-  },
+  { id: "read", mode: "read", level: "read", permissions: "auto" },
+  { id: "ask", mode: "ask", level: "workspace", permissions: "ask" },
+  { id: "workspace", mode: "auto", level: "workspace", permissions: "auto" },
+  { id: "full", mode: "full", level: "full", permissions: "auto" },
 ];
-
-const AccessIcon = ({ mode }: { readonly mode: AccessMode }) => {
-  switch (mode) {
-    case "read":
-      return <Lock size={14} />;
-    case "ask":
-      return <Hand size={14} />;
-    case "auto":
-      return <ShieldCheck size={14} />;
-    case "full":
-      return <Unlock size={14} />;
-  }
-};
 
 interface Pending {
   readonly key: string;
@@ -100,6 +64,18 @@ interface Pending {
   readonly meta?: Attachment;
   readonly failed?: boolean;
 }
+
+/** A file on its way as the strip shows it: a picture from its preview at once. */
+const attachedOfPending = ({ key, name, kind, preview, meta, failed }: Pending): Attached => {
+  const status = failed === true ? "failed" : meta === undefined ? "uploading" : "ready";
+  if (preview !== undefined) {
+    return { ...attachedOf(key, { kind: "image", name, src: preview }), status };
+  }
+  if (kind !== "file" || meta === undefined) {
+    return { id: key, name, kind, status };
+  }
+  return { ...attachedOf(key, openTarget({ ...meta, name }, api.attachmentUrl)), status };
+};
 
 /** The settings a composer starts with, for `key` (a thread, or a new one). */
 export const useComposerSettings = (key: string, from?: Partial<ComposerSettings>) => {
@@ -156,6 +132,7 @@ export const Composer = ({
   onStop,
   under,
   branch,
+  meter,
 }: {
   /**
    * A new thread's choices, under the box: where it works on the left, its branch on the
@@ -164,6 +141,8 @@ export const Composer = ({
   readonly under?: ReactNode;
   /** The branch it works on (a picker, or its name), on the right under the box. */
   readonly branch?: ReactNode;
+  /** How full the thread's context is, beside the model. */
+  readonly meter?: ReactNode;
   readonly draftKey: string;
   readonly settings: ComposerSettings;
   readonly onSettings: (change: Partial<ComposerSettings>) => void;
@@ -186,14 +165,12 @@ export const Composer = ({
   readonly onStop?: () => void;
 }) => {
   const catalog = useStore((state) => state.catalog);
+  const threads = useStore((state) => state.threads);
   const [text, setText] = useState(() => load(`draft.${draftKey}`, ""));
   const [pending, setPending] = useState<ReadonlyArray<Pending>>([]);
   const [sending, setSending] = useState(false);
   const [dragging, setDragging] = useState(false);
-  const [mention, setMention] = useState<{ query: string; start: number } | undefined>();
-  const [hits, setHits] = useState<ReadonlyArray<string>>([]);
-  const threads = useStore((state) => state.threads);
-  const area = useRef<HTMLTextAreaElement>(null);
+  const box = useRef<ComposerHandle>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const [draftOf, setDraftOf] = useState(draftKey);
@@ -206,74 +183,23 @@ export const Composer = ({
     const timer = setTimeout(() => save(`draft.${draftKey}`, text === "" ? undefined : text), 200);
     return () => clearTimeout(timer);
   }, [text, draftKey]);
-  // The prompt grows with what is written, up to 260px, then scrolls.
-  useLayoutEffect(() => {
-    const element = area.current;
-    if (element === null) {
-      return;
-    }
-    element.style.height = "0px";
-    element.style.height = `${Math.min(260, element.scrollHeight)}px`;
-  }, [text]);
   useEffect(() => {
     if (autoFocus === true) {
-      area.current?.focus();
+      box.current?.focus();
     }
   }, [autoFocus, draftKey]);
 
-  // @-mentions: the project's files, as git lists them.
-  useEffect(() => {
-    if (mention === undefined || project === undefined) {
-      return;
-    }
-    let live = true;
-    const timer = setTimeout(() => {
-      void api
-        .files(project, mention.query, root)
-        .then((found) => {
-          if (live) {
-            setHits(found.files.slice(0, 12));
-          }
-        })
-        .catch(() => {});
-    }, 60);
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [mention, project, root]);
-
-  // @-mentions of threads: another thread's transcript goes with the message as a file.
-  const query = mention?.query.toLowerCase() ?? "";
-  const threadHits =
-    mention === undefined
-      ? []
-      : threads
-          .filter(
-            (each) =>
-              `thread.${each.id}` !== draftKey &&
-              (query === "" || each.title.toLowerCase().includes(query)),
-          )
-          .slice(0, query === "" ? 4 : 6);
-  const mentions: ReadonlyArray<
-    { kind: "file"; path: string } | { kind: "thread"; thread: (typeof threads)[number] }
-  > =
-    mention === undefined
-      ? []
-      : [
-          ...hits.map((path) => ({ kind: "file" as const, path })),
-          ...threadHits.map((thread) => ({ kind: "thread" as const, thread })),
-        ];
-
   const model = findModel(catalog, settings.model);
   const entry = catalog?.find((each) => each.name === model?.harness);
-  const holds = (mode: AccessMode) => {
-    const row = ACCESS.find((each) => each.id === mode);
-    const held = entry?.access.filter(
-      (each) => each.level === row?.level && each.permissions === row?.permissions,
+  const unavailable: Partial<Record<Access, string>> = {};
+  for (const { id, level, permissions } of ACCESS) {
+    const rows = entry?.access.filter(
+      (each) => each.level === level && each.permissions === permissions,
     );
-    return held === undefined || held.length === 0 || held.some((each) => each.held);
-  };
+    if (rows !== undefined && rows.length > 0 && !rows.some((each) => each.held)) {
+      unavailable[id] = `${model?.harnessLabel ?? "This harness"} cannot hold this`;
+    }
+  }
   const planAvailable =
     model !== undefined &&
     (entry?.models
@@ -309,18 +235,6 @@ export const Composer = ({
     }
   };
 
-  const { open: openAttachment, element: viewer } = useAttachmentOpener();
-  // What a chip opens: an image from its preview at once, any other file once it is uploaded.
-  const openable = pending.flatMap((each): ReadonlyArray<{ key: string; target: OpenTarget }> => {
-    if (each.kind === "image" && each.preview !== undefined) {
-      return [{ key: each.key, target: { kind: "image", name: each.name, src: each.preview } }];
-    }
-    if (each.kind === "file" && each.meta !== undefined) {
-      const target = openTarget({ ...each.meta, name: each.name }, api.attachmentUrl);
-      return [{ key: each.key, target }];
-    }
-    return [];
-  });
   const ready = pending.every((each) => each.meta !== undefined || each.failed === true);
   const attachments = pending.flatMap((each) =>
     each.meta === undefined ? [] : [{ id: each.meta.id }],
@@ -341,28 +255,21 @@ export const Composer = ({
     save(`draft.${draftKey}`, undefined);
   };
 
-  const submit = async (how: "send" | "queue") => {
-    if (!canSend) {
-      return;
-    }
-    const message = text.trim();
+  const submit = async (message: string) => {
     setSending(true);
     try {
-      if (running && how === "queue" && onQueue !== undefined) {
-        onQueue(message, attachments, sendSettings);
-        clear();
-      } else if (running && onSteer !== undefined) {
+      if (running && onSteer !== undefined) {
         if (await onSteer(message, attachments)) {
           clear();
         }
-      } else {
-        // Gone from the box at once, as in T3; back in it if the send fails.
-        const kept = pending;
-        clear();
-        if (!(await onSend(message, attachments, sendSettings))) {
-          setText((now) => (now === "" ? message : now));
-          setPending((now) => (now.length === 0 ? kept : now));
-        }
+        return;
+      }
+      // Gone from the box at once, as in T3; back in it if the send fails.
+      const kept = pending;
+      clear();
+      if (!(await onSend(message, attachments, sendSettings))) {
+        setText((now) => (now === "" ? message : now));
+        setPending((now) => (now.length === 0 ? kept : now));
       }
     } finally {
       setSending(false);
@@ -372,10 +279,11 @@ export const Composer = ({
   /** Another thread, as its transcript in a file that goes with the message. */
   const attachThread = (id: string) => {
     const thread = threads.find((each) => each.id === id);
-    if (thread === undefined || `thread.${id}` === draftKey) {
-      return;
-    }
-    if (pending.some((each) => each.kind === "thread" && each.name === thread.title)) {
+    if (
+      thread === undefined ||
+      `thread.${id}` === draftKey ||
+      pending.some((each) => each.kind === "thread" && each.name === thread.title)
+    ) {
       return;
     }
     void threadFile(thread.id, thread.title)
@@ -383,55 +291,50 @@ export const Composer = ({
       .catch(fail);
   };
 
-  const pickMention = (picked: (typeof mentions)[number] | undefined) => {
-    if (mention === undefined || picked === undefined) {
-      return;
-    }
-    const before = text.slice(0, mention.start);
-    const after = text.slice(mention.start + 1 + mention.query.length);
-    if (picked.kind === "thread") {
-      setText(`${before}${after}`);
-      setMention(undefined);
-      attachThread(picked.thread.id);
-      return;
-    }
-    const path = picked.path;
-    const next = `${before}@${path} ${after}`;
-    setText(next);
-    setMention(undefined);
-    requestAnimationFrame(() => {
-      const caret = before.length + path.length + 2;
-      area.current?.setSelectionRange(caret, caret);
-      area.current?.focus();
-    });
+  const mentions: ComposerTrigger = {
+    character: "@",
+    search: async (query) => {
+      const wanted = query.toLowerCase();
+      const files =
+        project === undefined
+          ? []
+          : (await api.files(project, query, root).catch(() => ({ files: [] }))).files;
+      return [
+        ...files.slice(0, 12).map((path): ComposerSuggestion => ({
+          id: `file:${path}`,
+          label: basename(path),
+          detail: dirname(path),
+          icon: <FileTextIcon />,
+          group: "Files",
+          insert: `@${path}`,
+        })),
+        ...threads
+          .filter(
+            (each) => `thread.${each.id}` !== draftKey && each.title.toLowerCase().includes(wanted),
+          )
+          .slice(0, wanted === "" ? 4 : 6)
+          .map((each): ComposerSuggestion => ({
+            id: each.id,
+            label: each.title,
+            detail: ago(each.updatedAt),
+            icon: <MessagesSquareIcon />,
+            group: "Threads",
+          })),
+      ];
+    },
+    onPick: ({ id, insert }) => {
+      if (insert === undefined) {
+        attachThread(id);
+      }
+    },
   };
-
-  const [mentionIndex, setMentionIndex] = useState(0);
-  const [indexFor, setIndexFor] = useState(mention?.query);
-  if (indexFor !== mention?.query) {
-    setIndexFor(mention?.query);
-    setMentionIndex(0);
-  }
-
-  const accessEntries = (): ReadonlyArray<MenuEntry> =>
-    ACCESS.map((each) => ({
-      key: each.id,
-      label: each.label,
-      detail: holds(each.id)
-        ? each.detail
-        : `${model?.harnessLabel ?? "This harness"} cannot hold this`,
-      checked: settings.access === each.id,
-      disabled: !holds(each.id),
-      onSelect: () => onSettings({ access: each.id }),
-    }));
 
   return (
     <>
       <div
-        className={`composer${dragging ? " dragging" : ""}`}
         onDragOver={(event) => {
-          const { types } = event.dataTransfer;
-          if (types.includes("Files") || types.includes(THREAD_DRAG)) {
+          // Files are the box's own; a thread's row, dragged from the rail, is Perch's.
+          if (event.dataTransfer.types.includes(THREAD_DRAG)) {
             event.preventDefault();
             event.dataTransfer.dropEffect = "copy";
             setDragging(true);
@@ -439,253 +342,109 @@ export const Composer = ({
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={(event) => {
-          event.preventDefault();
           setDragging(false);
           const thread = event.dataTransfer.getData(THREAD_DRAG);
           if (thread !== "") {
+            event.preventDefault();
             attachThread(thread);
-          } else {
-            void upload([...event.dataTransfer.files]);
           }
         }}
       >
-        {mentions.length > 0 ? (
-          <div className="menu static mention-menu" role="listbox">
-            {mentions.map((each, index) => (
-              <Fragment key={each.kind === "file" ? each.path : each.thread.id}>
-                {index === 0 && each.kind === "file" ? (
-                  <div className="menu-label">Files</div>
-                ) : null}
-                {each.kind === "thread" && mentions[index - 1]?.kind !== "thread" ? (
-                  <div className="menu-label">Threads</div>
-                ) : null}
-                <button
-                  type="button"
-                  className="menu-item"
-                  data-active={index === mentionIndex}
-                  onMouseEnter={() => setMentionIndex(index)}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    pickMention(each);
-                  }}
-                >
-                  {each.kind === "file" ? <FileText size={13} /> : <MessagesSquare size={13} />}
-                  <span className="text">
-                    {each.kind === "file"
-                      ? each.path.slice(each.path.lastIndexOf("/") + 1)
-                      : each.thread.title}
-                  </span>
-                  <span className="sub">
-                    {each.kind === "file"
-                      ? each.path.includes("/")
-                        ? each.path.slice(0, each.path.lastIndexOf("/"))
-                        : ""
-                      : ago(each.thread.updatedAt)}
-                  </span>
-                </button>
-              </Fragment>
-            ))}
-          </div>
-        ) : null}
-        {pending.length > 0 ? (
-          <div className="composer-attachments">
-            {pending.map((each) => (
-              <span
-                key={each.key}
-                className="file-chip"
-                style={each.failed === true ? { color: "var(--remove)" } : undefined}
-              >
-                {(() => {
-                  const content = (
-                    <>
-                      {each.kind === "thread" ? (
-                        <MessagesSquare size={12} />
-                      ) : each.preview === undefined ? (
-                        <Paperclip size={12} />
-                      ) : (
-                        <img src={each.preview} alt="" />
-                      )}
-                      {each.name}
-                    </>
-                  );
-                  const at = openable.findIndex((other) => other.key === each.key);
-                  return at === -1 ? (
-                    content
-                  ) : (
-                    <button
-                      type="button"
-                      className="chip-open"
-                      title={`Open ${each.name}`}
-                      onClick={() =>
-                        openAttachment(
-                          openable.map((other) => other.target),
-                          at,
-                        )
-                      }
-                    >
-                      {content}
-                    </button>
-                  );
-                })()}
-                {each.meta === undefined && each.failed !== true ? (
-                  <span className="spinner" style={{ width: 10, height: 10 }} />
-                ) : null}
-                <button
-                  type="button"
-                  className="icon-button"
-                  style={{ width: 18, height: 18 }}
-                  title="Remove"
-                  onClick={() => setPending((was) => was.filter((other) => other.key !== each.key))}
-                >
-                  <X size={11} />
-                </button>
-              </span>
-            ))}
-          </div>
-        ) : null}
-        {viewer}
-        <textarea
-          ref={area}
-          rows={1}
+        <Box
+          handle={box}
           value={text}
+          onValueChange={setText}
+          running={running}
+          sendable={canSend}
           placeholder={running ? `Steer it, or ${mod}↵ to queue a follow-up` : placeholder}
-          onChange={(event) => {
-            const value = event.target.value;
-            setText(value);
-            const caret = event.target.selectionStart;
-            const match = /(^|\s)@([^\s@]*)$/.exec(value.slice(0, caret));
-            setMention(
-              match === null
-                ? undefined
-                : { query: match[2] ?? "", start: caret - (match[2]?.length ?? 0) - 1 },
-            );
-          }}
-          onPaste={(event) => {
-            const files = [...event.clipboardData.files];
-            if (files.length > 0) {
-              event.preventDefault();
-              void upload(files);
-            }
-          }}
-          onKeyDown={(event) => {
-            if (mentions.length > 0) {
-              if (event.key === "ArrowDown") {
-                event.preventDefault();
-                setMentionIndex((index) => (index + 1) % mentions.length);
-                return;
-              }
-              if (event.key === "ArrowUp") {
-                event.preventDefault();
-                setMentionIndex((index) => (index - 1 + mentions.length) % mentions.length);
-                return;
-              }
-              if (event.key === "Enter" || event.key === "Tab") {
-                event.preventDefault();
-                pickMention(mentions[mentionIndex]);
-                return;
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setMention(undefined);
-                return;
-              }
-            }
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-              event.preventDefault();
-              void submit(hasMod(event) ? "queue" : "send");
-            } else if (event.key === "Escape" && running && onStop !== undefined) {
-              event.preventDefault();
-              onStop();
-            }
-          }}
-        />
-        <div className="composer-bar">
-          <div className="bar-start">
-            <MenuButton
-              className="icon-button composer-plus"
-              title="Add files or mentions"
-              label={<Plus size={17} />}
-              entries={() => [
-                {
-                  key: "files",
-                  label: "Attach files",
-                  icon: <Paperclip size={14} />,
-                  onSelect: () => fileInput.current?.click(),
-                },
-                {
-                  key: "mention",
-                  label: "Mention a file or thread",
-                  icon: <AtSign size={14} />,
-                  sub: "@",
-                  onSelect: () => {
-                    const at = area.current?.selectionStart ?? text.length;
-                    const next = `${text.slice(0, at)}${at > 0 && !/\s$/.test(text.slice(0, at)) ? " " : ""}@${text.slice(at)}`;
-                    setText(next);
-                    setMention({ query: "", start: next.indexOf("@", at) });
-                    requestAnimationFrame(() => area.current?.focus());
-                  },
-                },
-              ]}
-            />
-            <MenuButton
-              className={`picker access-picker access-${settings.access}`}
-              title="Access"
-              width={260}
-              label={
-                <>
-                  <AccessIcon mode={settings.access} />
-                  <span className="label">
-                    {ACCESS.find((each) => each.id === settings.access)?.label}
-                  </span>
-                </>
-              }
-              entries={accessEntries}
-            />
-            <input
-              ref={fileInput}
-              type="file"
-              multiple
-              hidden
-              onChange={(event) => {
-                void upload([...(event.target.files ?? [])]);
-                event.target.value = "";
-              }}
-            />
-          </div>
-          <div className="bar-end">
-            {planAvailable ? (
-              <button
-                type="button"
+          triggers={[mentions]}
+          className={cn(
+            "rounded-[18px] border-transparent bg-message shadow-[0_2px_8px_rgb(0_0_0/0.12)] focus-within:border-transparent focus-within:bg-[#242424] [&_textarea]:placeholder:text-(--ink-faint) [&_button[aria-label=Stop]]:bg-(--glass-hover) [&_button[aria-label=Stop]]:text-foreground",
+            dragging && "border-live ring-3 ring-live/20",
+          )}
+          onSend={(message) => void submit(message)}
+          onQueue={
+            onQueue === undefined
+              ? undefined
+              : (message) => {
+                  onQueue(message, attachments, sendSettings);
+                  clear();
+                }
+          }
+          onStop={onStop}
+          onFiles={(files) => void upload(files)}
+          attachments={
+            pending.length === 0 ? undefined : (
+              <Attachments
+                attached={pending.map(attachedOfPending)}
+                onRemove={(key) => setPending((was) => was.filter((each) => each.key !== key))}
+              />
+            )
+          }
+          start={
+            <>
+              <MenuButton
                 className="icon-button"
-                aria-pressed={settings.plan}
-                title={settings.plan ? "Plan mode: it plans and changes nothing" : "Plan first"}
-                onClick={() => onSettings({ plan: !settings.plan })}
-              >
-                <ListChecks size={15} />
-              </button>
-            ) : null}
-            <ModelPicker
-              model={settings.model}
-              effort={settings.effort}
-              onPick={(chosen, effort) => onSettings({ model: chosen, effort })}
-            />
-            {running && text.trim() === "" && onStop !== undefined ? (
-              <button type="button" className="send stop" title="Stop (Esc)" onClick={onStop}>
-                <Square size={11} fill="currentColor" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="send"
-                title={running ? "Steer (↵)" : "Send (↵)"}
-                disabled={!canSend}
-                onClick={() => void submit("send")}
-              >
-                <ArrowUp size={16} strokeWidth={2.4} />
-              </button>
-            )}
-          </div>
-        </div>
+                title="Add files or mentions"
+                label={<PlusIcon size={17} />}
+                entries={() => [
+                  {
+                    key: "files",
+                    label: "Attach files",
+                    icon: <PaperclipIcon size={14} />,
+                    onSelect: () => fileInput.current?.click(),
+                  },
+                  {
+                    key: "mention",
+                    label: "Mention a file or thread",
+                    icon: <AtSignIcon size={14} />,
+                    sub: "@",
+                    onSelect: () => box.current?.insert("@"),
+                  },
+                ]}
+              />
+              <AccessPicker
+                value={ACCESS.find((each) => each.mode === settings.access)?.id ?? "workspace"}
+                unavailable={unavailable}
+                onValueChange={(access) => {
+                  const mode = ACCESS.find((each) => each.id === access)?.mode;
+                  if (mode !== undefined) {
+                    onSettings({ access: mode });
+                  }
+                }}
+              />
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                hidden
+                onChange={(event) => {
+                  void upload([...(event.target.files ?? [])]);
+                  event.target.value = "";
+                }}
+              />
+            </>
+          }
+          end={
+            <>
+              {meter}
+              {planAvailable ? (
+                <ComposerButton
+                  aria-pressed={settings.plan}
+                  title={settings.plan ? "Plan mode: it plans and changes nothing" : "Plan first"}
+                  onClick={() => onSettings({ plan: !settings.plan })}
+                >
+                  <ListChecksIcon />
+                </ComposerButton>
+              ) : null}
+              <ModelPicker
+                model={settings.model}
+                effort={settings.effort}
+                onPick={(chosen, effort) => onSettings({ model: chosen, effort })}
+              />
+            </>
+          }
+        />
       </div>
       {under === undefined ? null : (
         <div className="composer-under">

@@ -85,7 +85,3 @@ export const openTarget = (
     ? { kind: "image", name, src: url }
     : { kind: "file", name, url };
 };
-
-/** The image `delta` steps from `index` among `count`, around from the last to the first. */
-export const stepImage = (index: number, delta: number, count: number): number =>
-  count === 0 ? 0 : (((index + delta) % count) + count) % count;

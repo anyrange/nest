@@ -18,7 +18,13 @@ import {
   SquareTerminal,
   Trash2,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import { ContextMeter } from "@/components/nest/context-meter";
+import { Conversation } from "@/components/nest/conversation";
+import { Notice } from "@/components/nest/notice";
+import { TimelineDivider } from "@/components/nest/timeline-divider";
+import { Working } from "@/components/nest/working";
 
 import { ThreadData } from "../../shared/api.ts";
 import {
@@ -122,6 +128,8 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
       : undefined,
   );
   const { root, worktree } = workspaceOf(thread);
+  const contextUsed = timeline?.contextUsed ?? thread?.contextUsed;
+  const contextSize = timeline?.contextSize ?? thread?.contextSize;
   const lastRun = timeline?.runs.at(-1);
   const liveRun = timeline?.runs.findLast((run) => runIsLive(run));
   const running = liveRun !== undefined;
@@ -131,20 +139,17 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
   });
   const { confirm, element } = useConfirm();
   const scroller = useRef<HTMLDivElement>(null);
-  const pinned = useRef(true);
-
   useEffect(() => {
     void loadTimeline(threadId);
-    pinned.current = true;
   }, [threadId]);
 
-  // Stays at the bottom while it was at the bottom.
-  useLayoutEffect(() => {
+  /** A message of one's own is read from the end, wherever one was. */
+  const toEnd = () => {
     const element = scroller.current;
-    if (element !== null && pinned.current) {
+    if (element !== null) {
       element.scrollTop = element.scrollHeight;
     }
-  });
+  };
 
   const projectOf = thread?.project;
   useEffect(() => {
@@ -318,54 +323,45 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
           </button>
         </div>
       </div>
-      <div
-        ref={scroller}
-        className="transcript"
-        onScroll={(event) => {
-          const element = event.currentTarget;
-          pinned.current = element.scrollHeight - element.scrollTop - element.clientHeight < 60;
-        }}
+      <Conversation
+        viewportRef={scroller}
+        className="flex-1 cursor-auto select-text"
+        contentClassName="mx-auto max-w-[760px] gap-7 px-7 pt-3.5 pb-7"
       >
-        <div className="transcript-inner">
-          {timeline?.hasMore === true ? (
-            <div className="load-older">
-              <button
-                type="button"
-                className="button ghost small"
-                onClick={() => void loadOlder(threadId).catch(fail)}
-              >
-                Show {timeline.totalRuns - timeline.runs.length} earlier
-              </button>
-            </div>
-          ) : null}
-          {thread.forkedFrom === undefined ? null : (
-            <div className="marker">
-              Forked from{" "}
-              <button
-                type="button"
-                className="button ghost small"
-                onClick={() => go({ kind: "thread", thread: thread.forkedFrom?.thread ?? "" })}
-              >
-                the original thread
-              </button>
-            </div>
-          )}
-          {error !== undefined ? <div className="problem">{error}</div> : null}
-          {timeline === undefined && error === undefined ? (
-            <div className="thinking">
-              <span className="spinner" /> Loading
-            </div>
-          ) : null}
-          {timeline === undefined ? null : (
-            <Transcript
-              runs={timeline.runs}
-              root={root}
-              thread={threadId}
-              parent={timeline.hasMore ? undefined : parent}
-            />
-          )}
-        </div>
-      </div>
+        {timeline?.hasMore === true ? (
+          <div className="load-older">
+            <button
+              type="button"
+              className="button ghost small"
+              onClick={() => void loadOlder(threadId).catch(fail)}
+            >
+              Show {timeline.totalRuns - timeline.runs.length} earlier
+            </button>
+          </div>
+        ) : null}
+        {thread.forkedFrom === undefined ? null : (
+          <TimelineDivider>
+            Forked from
+            <button
+              type="button"
+              className="button ghost small"
+              onClick={() => go({ kind: "thread", thread: thread.forkedFrom?.thread ?? "" })}
+            >
+              the original thread
+            </button>
+          </TimelineDivider>
+        )}
+        {error === undefined ? null : <Notice tone="problem" title={error} />}
+        {timeline === undefined && error === undefined ? <Working>Loading</Working> : null}
+        {timeline === undefined ? null : (
+          <Transcript
+            runs={timeline.runs}
+            root={root}
+            thread={threadId}
+            parent={timeline.hasMore ? undefined : parent}
+          />
+        )}
+      </Conversation>
       <div className="composer-wrap">
         <Composer
           draftKey={`thread.${threadId}`}
@@ -376,10 +372,15 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
           running={running}
           placeholder="Ask anything. @ files or threads"
           autoFocus
+          meter={
+            contextUsed === undefined || contextSize === undefined ? undefined : (
+              <ContextMeter used={contextUsed} limit={contextSize} />
+            )
+          }
           onSend={async (message, attachments, sendSettings) => {
             try {
               await sendMessage(threadId, message, sendSettings, attachments);
-              pinned.current = true;
+              toEnd();
               return true;
             } catch (error_) {
               fail(error_);
@@ -402,7 +403,7 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
               } else if (answer.outcome === "cancelled") {
                 toast("The run ended before it could take it", "error");
               }
-              pinned.current = true;
+              toEnd();
               return true;
             } catch (error_) {
               fail(error_);
