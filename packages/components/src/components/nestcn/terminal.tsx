@@ -88,7 +88,10 @@ export function Terminal({
         <button
           type="button"
           onClick={() => setAll(true)}
-          className="block w-full px-3.5 pb-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:underline"
+          className={cn(
+            "block w-full px-3.5 pb-1 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:underline",
+            command === undefined && "pt-2.5",
+          )}
         >
           Show {plural(hidden, "earlier line")}
         </button>
@@ -104,7 +107,7 @@ export function Terminal({
           }}
           className={cn(
             "max-h-96 overflow-auto px-3.5 pb-2.5 text-foreground/85 outline-none focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-inset",
-            command === undefined && "pt-2.5",
+            command === undefined && hidden === 0 && "pt-2.5",
           )}
         >
           {lines.slice(hidden).map((line, index) => (
