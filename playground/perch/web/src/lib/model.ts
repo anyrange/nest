@@ -1,5 +1,5 @@
-// Reading Nest's records for the window: model names from the catalog, a thread's place in the
-// tree of threads its runs started, its status as a row shows it, times in words.
+// Reading Nest's records for the window: model names from the catalog, the thread
+// that started another, a thread's status as a row shows it, times in words.
 import type { Catalog, CatalogEntry, ThreadInfo } from "./api.ts";
 
 export interface ModelChoice {
@@ -73,22 +73,9 @@ export const startingModel = (
 
 // --- threads -----------------------------------------------------------------------------------
 
-export interface ThreadNode {
-  readonly thread: ThreadInfo;
-  readonly children: ReadonlyArray<ThreadNode>;
-}
-
 /** The parent thread of one a run started. */
 export const parentOf = (thread: ThreadInfo): string | undefined =>
   thread.origin.kind === "agent" ? thread.origin.parentThread : undefined;
-
-/** A project's threads as a tree: children under the thread whose run started them. */
-/**
- * The sidebar's rows. A thread another thread started is a thread like any other, as in T3:
- * one row each, in the order given. Its parent is shown inside it, above its first message.
- */
-export const treeOf = (threads: ReadonlyArray<ThreadInfo>): ReadonlyArray<ThreadNode> =>
-  threads.map((thread) => ({ thread, children: [] }));
 
 export type RowStatus = "running" | "waiting" | "failed" | "unread" | "idle";
 

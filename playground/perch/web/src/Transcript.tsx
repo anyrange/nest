@@ -1,7 +1,7 @@
 // A thread as a chat shows it: each of its runs with `Run`, and what only Perch has
 // around it (the thread that sent the message, the threads the run started, fork and roll back).
 import { GitForkIcon, RotateCcwIcon } from "lucide-react";
-import { memo, useMemo } from "react";
+import { memo, startTransition, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { TimelineRun } from "nest/schemas";
 
@@ -61,15 +61,11 @@ const statusOf = (thread: ThreadInfo): AgentStatus => {
 };
 
 /** Threads a run started, under its reply: Nest's child runs, by their thread. */
-const ChildThreads = ({
-  run,
-  threads,
-}: {
-  readonly run: Run;
-  readonly threads: ReadonlyArray<ThreadInfo>;
-}) => {
+const ChildThreads = ({ run }: { readonly run: string }) => {
+  // It renders again when the list does, and not the run it is in.
+  const threads = useStore((state) => state.threads);
   const children = threads
-    .filter((thread) => thread.origin.kind === "agent" && thread.origin.parentRun === run.run)
+    .filter((thread) => thread.origin.kind === "agent" && thread.origin.parentRun === run)
     .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
   return children.length === 0 ? null : (
     <SubagentGroup
@@ -91,7 +87,6 @@ const RunView = memo(function RunView({
   previous,
   root,
   modelName,
-  threads,
   thread,
   last,
   from,
@@ -102,7 +97,6 @@ const RunView = memo(function RunView({
   readonly previous: Run | undefined;
   readonly root: string | undefined;
   readonly modelName: (id: string) => string;
-  readonly threads: ReadonlyArray<ThreadInfo>;
   readonly thread: string;
   readonly last: boolean;
   /** The thread whose agent sent this run's message: shown as where it came from, not as a bubble. */
@@ -146,7 +140,7 @@ const RunView = memo(function RunView({
         modelName={modelName}
         message={message}
         status={behind && run.state === "queued" ? BEHIND : undefined}
-        under={<ChildThreads run={run} threads={threads} />}
+        under={<ChildThreads run={run.run} />}
         handlers={handlers}
         className={cn(
           "gap-4",
@@ -208,42 +202,58 @@ const OutgoingView = ({
 );
 
 const NO_OUTGOING: ReadonlyArray<Outgoing> = [];
+const NO_RUNS: ReadonlyArray<Run> = [];
+
+/** The runs drawn as a thread opens, then with each step after it: its end is seen first. */
+const FIRST = 3;
+const MORE = 6;
 
 export const Transcript = ({
-  runs,
   root,
   thread,
   parent,
 }: {
-  readonly runs: ReadonlyArray<Run>;
   readonly root: string | undefined;
   readonly thread: string;
   /** The thread that started this one, when its first run is shown. */
   readonly parent?: ThreadInfo | undefined;
 }) => {
+  const runs = useStore((state) => state.timelines[thread]?.runs ?? NO_RUNS);
   const catalog = useStore((state) => state.catalog);
-  const threads = useStore((state) => state.threads);
   const sent = useStore((state) => state.outgoing[thread] ?? NO_OUTGOING);
   const modelName = useMemo(() => (id: string) => modelLabel(catalog, id), [catalog]);
   const known = new Set(runs.map((run) => run.run));
   const pending = sent.filter((each) => each.run === undefined || !known.has(each.run));
+  // The first run drawn, by its id: older ones come before it, newer ones after it.
+  const [top, setTop] = useState(() => runs[Math.max(0, runs.length - FIRST)]?.run);
+  const undrawn = Math.max(
+    0,
+    runs.findIndex((run) => run.run === top),
+  );
+  const above = runs[Math.max(0, undrawn - MORE)]?.run;
+  useEffect(() => {
+    if (undrawn > 0) {
+      startTransition(() => setTop(above));
+    }
+  }, [undrawn, above]);
   const liveIndex = runs.findIndex((run) => runIsLive(run) && run.state !== "queued");
   return (
     <>
-      {runs.map((run, index) => (
-        <RunView
-          key={run.run}
-          run={run}
-          previous={runs[index - 1]}
-          from={index === 0 ? parent : undefined}
-          root={root}
-          modelName={modelName}
-          threads={threads}
-          thread={thread}
-          last={index === runs.length - 1}
-          behind={liveIndex !== -1 && liveIndex < index}
-        />
-      ))}
+      {runs.map((run, index) =>
+        index < undrawn ? null : (
+          <RunView
+            key={run.run}
+            run={run}
+            previous={runs[index - 1]}
+            from={index === 0 ? parent : undefined}
+            root={root}
+            modelName={modelName}
+            thread={thread}
+            last={index === runs.length - 1}
+            behind={liveIndex !== -1 && liveIndex < index}
+          />
+        ),
+      )}
       {pending.map((message, index) => (
         <OutgoingView key={message.key} message={message} behind={liveIndex !== -1 || index > 0} />
       ))}

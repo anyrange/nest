@@ -10,6 +10,7 @@
     "serve": "node server/main.ts --dev",
     "build": "vp build web",
     "start": "electron .",
+    "bench": "electron scripts/bench.ts",
     "test": "vp test",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web"
   },

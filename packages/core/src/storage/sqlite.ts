@@ -222,17 +222,6 @@ const BUSY_MILLIS = 5000;
 
 // --- rows --------------------------------------------------------------------------------------
 
-const EventRow = Schema.Struct({
-  gseq: Schema.Number,
-  stream_kind: Schema.String,
-  stream_id: Schema.String,
-  seq: Schema.Number,
-  at: Schema.String,
-  project: Schema.String,
-  thread_id: Schema.String,
-  run_id: Schema.NullOr(Schema.String),
-  payload: Schema.fromJsonString(Schema.Unknown),
-});
 const LeaseRow = Schema.Struct({
   run_id: Schema.String,
   owner: Schema.String,
@@ -250,19 +239,57 @@ const WorkerRow = Schema.Struct({
 });
 const NumberRow = Schema.Struct({ value: Schema.NullOr(Schema.Number) });
 
-const readEventRow = Store.rowDecoder(EventRow, "event");
-const readStored = Store.rowDecoder(Events.Stored, "event");
 const readLease = Store.rowDecoder(LeaseRow, "run lease");
 const readCooldown = Store.rowDecoder(CooldownRow, "cooldown");
 const readWorker = Store.rowDecoder(WorkerRow, "worker lease");
 const readNumber = Store.rowDecoder(NumberRow, "number");
 
-/** Rows of a table that keeps each row's JSON in `doc`, decoded with the row's schema. */
+/** The JSON of the rows a reader keeps decoded, in characters, in each half of its cache. */
+const KEPT = 4_000_000;
+
+/**
+ * Rows of a table that keeps each row's JSON in `doc`, decoded with the row's schema: once for
+ * each text, as most rows read are ones read before and decoding costs far more than reading. The
+ * text is the key, so a row that changed, here or in another process, is decoded anew. What is
+ * given is shared: nobody changes a row in place. The cache is in two halves, the older of which
+ * goes when the newer is full; a row found in the older moves to the newer.
+ */
 const docReader = <A>(schema: Schema.Codec<{ readonly doc: A }, unknown>, what: string) => {
   const decode = Store.rowDecoder(schema, what);
+  let recent = new Map<string, A>();
+  let older = new Map<string, A>();
+  let size = 0;
+  const keep = (text: string, value: A) => {
+    size += text.length;
+    if (size > KEPT) {
+      older = recent;
+      recent = new Map();
+      size = text.length;
+    }
+    recent.set(text, value);
+  };
+  const read = (row: Row): A => {
+    const { doc } = row;
+    if (typeof doc !== "string") {
+      return decode(row).doc;
+    }
+    const found = recent.get(doc);
+    if (found !== undefined) {
+      return found;
+    }
+    const value = older.get(doc) ?? decode(row).doc;
+    keep(doc, value);
+    return value;
+  };
   return {
-    one: (row: unknown): A | undefined => (row === undefined ? undefined : decode(row).doc),
-    all: (rows: ReadonlyArray<unknown>): Array<A> => rows.map((row) => decode(row).doc),
+    one: (row: Row | undefined): A | undefined => (row === undefined ? undefined : read(row)),
+    all: (rows: ReadonlyArray<Row>): Array<A> => rows.map(read),
+    /** The JSON of a row written now, which is likely to be read next. */
+    write: (value: A): string => {
+      const text = json(value);
+      keep(text, value);
+      return text;
+    },
   };
 };
 
@@ -506,7 +533,7 @@ const opsOf = (c: Connection): Store.Ops => ({
       thread.status,
       thread.createdAt,
       thread.updatedAt,
-      json(thread),
+      threadDocs.write(thread),
     );
   },
   run: (id) => runDocs.one(c.get("SELECT doc FROM runs WHERE id = ?", id)),
@@ -559,7 +586,7 @@ const opsOf = (c: Connection): Store.Ops => ({
       run.createdAt,
       run.updatedAt,
       run.endedAt ?? null,
-      json(run),
+      runDocs.write(run),
     );
   },
   request: (id) => requestDocs.one(c.get("SELECT doc FROM requests WHERE id = ?", id)),
@@ -591,7 +618,7 @@ const opsOf = (c: Connection): Store.Ops => ({
       request.kind,
       request.status,
       request.createdAt,
-      json(request),
+      requestDocs.write(request),
     );
   },
   steer: (id) => steerDocs.one(c.get("SELECT doc FROM steers WHERE id = ?", id)),
@@ -626,7 +653,7 @@ const opsOf = (c: Connection): Store.Ops => ({
       steer.status,
       steer.idempotencyKey ?? null,
       steer.gseq,
-      json(steer),
+      steerDocs.write(steer),
     );
   },
   clearProjections: () => {
@@ -894,18 +921,49 @@ const opsOf = (c: Connection): Store.Ops => ({
   },
 });
 
-const eventOf = (row: unknown): Events.Stored => {
-  const event = readEventRow(row);
-  return readStored({
-    gseq: event.gseq,
-    stream: { kind: event.stream_kind, id: event.stream_id },
-    seq: event.seq,
-    at: event.at,
-    project: event.project,
-    thread: event.thread_id,
-    ...(event.run_id === null ? {} : { run: event.run_id }),
-    event: event.payload,
-  });
+/**
+ * An event from its row. A thread's history is thousands of these, so its columns are looked at one
+ * by one rather than decoded with `Events.Stored`, which says the same.
+ */
+const eventOf = (row: Row): Events.Stored => {
+  const { gseq, stream_kind: kind, stream_id: id, seq, at, project, thread_id, run_id } = row;
+  if (
+    typeof gseq !== "number" ||
+    typeof seq !== "number" ||
+    (kind !== "thread" && kind !== "run") ||
+    typeof id !== "string" ||
+    typeof at !== "string" ||
+    typeof project !== "string" ||
+    typeof thread_id !== "string" ||
+    (run_id !== null && typeof run_id !== "string") ||
+    typeof row["payload"] !== "string"
+  ) {
+    throw Store.corrupt("event");
+  }
+  const event = payloadOf(row["payload"]);
+  return {
+    gseq,
+    stream: { kind, id },
+    seq,
+    at,
+    project,
+    thread: thread_id,
+    ...(run_id === null ? {} : { run: run_id }),
+    event,
+  };
+};
+
+const payloadOf = (text: string): Events.Fields => {
+  let read: unknown;
+  try {
+    read = JSON.parse(text);
+  } catch (error) {
+    throw Store.corrupt("event", error);
+  }
+  if (!Events.isFields(read)) {
+    throw Store.corrupt("event");
+  }
+  return read;
 };
 
 const leaseOf = (row: unknown): Store.RunLease => {
@@ -1017,24 +1075,27 @@ const open = (
     );
     const { writer, reader } = connections;
     yield* migrate(writer, path, busyMillis);
+    // From here a transaction asks for the write lock without waiting, and holds it from the start.
+    writer.db.exec("PRAGMA busy_timeout = 0");
+    const begin = writer.db.prepare("BEGIN IMMEDIATE");
+    const commit = writer.db.prepare("COMMIT");
     const writes = opsOf(writer);
     return {
       reader: opsOf(reader),
       begin: () => {
-        writer.db.exec("PRAGMA busy_timeout = 0");
         try {
-          writer.db.exec("BEGIN IMMEDIATE");
+          begin.run();
           return writes;
         } catch (error) {
           if (isBusy(error)) {
             return undefined;
           }
           throw error;
-        } finally {
-          writer.db.exec(`PRAGMA busy_timeout = ${busyMillis}`);
         }
       },
-      commit: () => writer.db.exec("COMMIT"),
+      commit: () => {
+        commit.run();
+      },
       rollback: () => {
         if (writer.db.isTransaction) {
           writer.db.exec("ROLLBACK");

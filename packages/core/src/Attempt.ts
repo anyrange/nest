@@ -62,6 +62,11 @@ const RESULT_REMINDER = `You ended your turn without calling the \`${Tool.SUBMIT
 const checkFailures = (failures: ReadonlyArray<string>, native: boolean) =>
   `Your result was checked, and these need fixing:\n${failures.map((failure) => `- ${failure}`).join("\n")}\n${native ? "Answer again with the whole corrected result." : `Call \`${Tool.SUBMIT_RESULT}\` again with the whole corrected result.`}`;
 
+const ReportedProblem = Schema.Struct({
+  problem: Schema.String.check(Schema.isMinLength(1)),
+  details: Schema.optional(Schema.String),
+});
+
 const REPORT_PROBLEM_DESCRIPTION =
   "Report a problem with your task or your environment to the people who run you: a file or tool you need is missing, a credential fails, a command or tool gives nothing or the wrong thing, or the task cannot be done as asked. It is recorded with the run and does not end your turn: after it, go on as far as you can.";
 
@@ -998,10 +1003,8 @@ export const make = Effect.fnUntraced(function* (
     }
     // Where the run's report counts its commits from: the worktree's commit when the run first
     // took it, kept on the run's stream so that a run picked up again counts from there too.
-    const recorded = (yield* store.stream(Events.runStream(run.id))).some(
-      ({ event }) => event.type === "run.worktree",
-    );
-    if (!recorded) {
+    const recorded = yield* store.page({ run: run.id, types: ["run.worktree"], limit: 1 });
+    if (recorded.length === 0) {
       const sha = yield* rt.worktrees.head(id, made.path).pipe(Effect.orElseSucceed(() => ""));
       if (sha !== "") {
         yield* fence((tx) =>
@@ -1057,10 +1060,7 @@ export const make = Effect.fnUntraced(function* (
     }
     const reportTool = Tool.make(Tool.REPORT_PROBLEM, {
       description: REPORT_PROBLEM_DESCRIPTION,
-      input: Schema.Struct({
-        problem: Schema.String.check(Schema.isMinLength(1)),
-        details: Schema.optional(Schema.String),
-      }),
+      input: ReportedProblem,
       run: ({ problem: reported, details }) => {
         const turn = current()?.turn;
         return turn === undefined

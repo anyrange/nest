@@ -18,7 +18,7 @@ import {
   SquareTerminal,
   Trash2,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ContextMeter } from "@/components/nestcn/context-meter";
 import { Conversation } from "@/components/nestcn/conversation";
@@ -39,7 +39,7 @@ import {
 } from "./actions.ts";
 import { Composer, useComposerSettings } from "./Composer.tsx";
 import { api } from "./lib/api.ts";
-import type { ThreadInfo } from "./lib/api.ts";
+import type { ThreadInfo, Timeline } from "./lib/api.ts";
 import {
   fail,
   go,
@@ -108,13 +108,37 @@ const Title = ({ thread }: { readonly thread: ThreadInfo }) => {
   );
 };
 
+/** What the view around the transcript shows of its timeline, which a delta does not change. */
+const useOutline = (thread: string) => {
+  const of = <T,>(select: (timeline: Timeline) => T) =>
+    // oxlint-disable-next-line react-hooks/rules-of-hooks -- always the same calls, in the same order
+    useStore((state) => {
+      const timeline = state.timelines[thread];
+      return timeline === undefined ? undefined : select(timeline);
+    });
+  return {
+    loaded: of(() => true) === true,
+    runs: of((timeline) => timeline.runs.length) ?? 0,
+    totalRuns: of((timeline) => timeline.totalRuns) ?? 0,
+    hasMore: of((timeline) => timeline.hasMore) === true,
+    contextUsed: of((timeline) => timeline.contextUsed),
+    contextSize: of((timeline) => timeline.contextSize),
+    model: of((timeline) => timeline.runs.at(-1)?.model),
+    effort: of((timeline) => timeline.runs.at(-1)?.effort),
+    liveRun: of((timeline) => timeline.runs.findLast((run) => runIsLive(run))?.run),
+    branch: of(
+      (timeline) => timeline.runs.findLast((run) => run.worktree !== undefined)?.worktree?.branch,
+    ),
+  };
+};
+
 export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
   const thread = useStore(
     (state) =>
       state.threads.find((each) => each.id === threadId) ??
       state.archived?.find((each) => each.id === threadId),
   );
-  const timeline = useStore((state) => state.timelines[threadId]);
+  const timeline = useOutline(threadId);
   const error = useStore((state) => state.timelineErrors[threadId]);
   const projects = useStore((state) => state.projects);
   const sidebar = useStore((state) => state.sidebar);
@@ -128,14 +152,13 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
       : undefined,
   );
   const { root, worktree } = workspaceOf(thread);
-  const contextUsed = timeline?.contextUsed ?? thread?.contextUsed;
-  const contextSize = timeline?.contextSize ?? thread?.contextSize;
-  const lastRun = timeline?.runs.at(-1);
-  const liveRun = timeline?.runs.findLast((run) => runIsLive(run));
+  const contextUsed = timeline.contextUsed ?? thread?.contextUsed;
+  const contextSize = timeline.contextSize ?? thread?.contextSize;
+  const { liveRun, branch } = timeline;
   const running = liveRun !== undefined;
   const [settings, update] = useComposerSettings(`thread.${threadId}`, {
-    ...(lastRun?.model === undefined ? {} : { model: lastRun.model }),
-    ...(lastRun?.effort === undefined ? {} : { effort: lastRun.effort }),
+    ...(timeline.model === undefined ? {} : { model: timeline.model }),
+    ...(timeline.effort === undefined ? {} : { effort: timeline.effort }),
   });
   const { confirm, element } = useConfirm();
   const scroller = useRef<HTMLDivElement>(null);
@@ -157,10 +180,6 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
       void refreshGit(projectOf);
     }
   }, [projectOf]);
-  const branch = useMemo(() => {
-    const report = timeline?.runs.findLast((run) => run.worktree !== undefined)?.worktree;
-    return report?.branch;
-  }, [timeline]);
 
   if (thread === undefined) {
     return (
@@ -176,10 +195,10 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
       return;
     }
     void api
-      .interrupt(liveRun.run)
+      .interrupt(liveRun)
       .then(async (answer) => {
         if (!answer.interrupted) {
-          await api.cancel(liveRun.run);
+          await api.cancel(liveRun);
         }
       })
       .catch(fail);
@@ -282,7 +301,7 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
                   key: "rollback",
                   label: "Undo last run",
                   icon: <RotateCcw size={14} />,
-                  disabled: running || (timeline?.runs.length ?? 0) === 0,
+                  disabled: running || timeline.runs === 0,
                   onSelect: () =>
                     void confirm(
                       "Undo the last run?",
@@ -328,14 +347,14 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
         className="flex-1 cursor-auto select-text"
         contentClassName="mx-auto max-w-[760px] gap-7 px-7 pt-3.5 pb-7"
       >
-        {timeline?.hasMore === true ? (
+        {timeline.hasMore ? (
           <div className="load-older">
             <button
               type="button"
               className="button ghost small"
               onClick={() => void loadOlder(threadId).catch(fail)}
             >
-              Show {timeline.totalRuns - timeline.runs.length} earlier
+              Show {timeline.totalRuns - timeline.runs} earlier
             </button>
           </div>
         ) : null}
@@ -352,15 +371,14 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
           </TimelineDivider>
         )}
         {error === undefined ? null : <Notice tone="problem" title={error} />}
-        {timeline === undefined && error === undefined ? <Working>Loading</Working> : null}
-        {timeline === undefined ? null : (
+        {!timeline.loaded && error === undefined ? <Working>Loading</Working> : null}
+        {timeline.loaded ? (
           <Transcript
-            runs={timeline.runs}
             root={root}
             thread={threadId}
             parent={timeline.hasMore ? undefined : parent}
           />
-        )}
+        ) : null}
       </Conversation>
       <div className="composer-wrap">
         <Composer
@@ -392,12 +410,7 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
               return false;
             }
             try {
-              const answer = await api.steer(
-                liveRun.run,
-                message,
-                crypto.randomUUID(),
-                attachments,
-              );
+              const answer = await api.steer(liveRun, message, crypto.randomUUID(), attachments);
               if (answer.outcome === "queued") {
                 toast("It could not take it now, so it is the next message");
               } else if (answer.outcome === "cancelled") {

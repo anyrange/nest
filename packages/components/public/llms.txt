@@ -114,6 +114,7 @@ Components take plain props and depend on no agent framework.
 - `code-block`: Highlighted code with a file name, copy button, and folding for long files.
 - `copy-button`: Icon button that copies text and confirms.
 - `patch`: Parses git patches and computes line diffs.
+- `markdown-blocks`: Splits growing Markdown into blocks that parse apart.
 - `ansi`: Parses ANSI escape sequences into styled spans.
 - `use-microphone`: Microphone stream and input level while enabled.
 - `fold`: Animated collapsible used by the other components.

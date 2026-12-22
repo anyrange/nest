@@ -1,6 +1,6 @@
 // Small parts every view uses: a menu anchored to what opened it, a dialog, a confirm, keys.
 import { Check } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 
@@ -246,10 +246,13 @@ export const useConfirm = () => {
       }
     | undefined
   >();
-  const confirm = (title: string, body: string, action: string, danger = true) =>
-    new Promise<boolean>((resolve) => {
-      setAsking({ title, body, action, danger, resolve });
-    });
+  const confirm = useCallback(
+    (title: string, body: string, action: string, danger = true) =>
+      new Promise<boolean>((resolve) => {
+        setAsking({ title, body, action, danger, resolve });
+      }),
+    [],
+  );
   const element =
     asking === undefined ? null : (
       <Dialog

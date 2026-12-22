@@ -725,6 +725,54 @@ const contract = (name: string, open: Open) =>
       }).pipe(Effect.scoped),
     );
 
+    it.live("gives a feed that fell far behind every event of its own, in order", () =>
+      Effect.gen(function* () {
+        const store = yield* open();
+        yield* seed(store, "thr_1", "run_1");
+        yield* seed(store, "thr_2", "run_2");
+        const archived = { type: "thread.archived" };
+        const unarchived = { type: "thread.unarchived" };
+        // It has the first event, and takes no more until thousands are written after it.
+        const opened = yield* Deferred.make<void>();
+        const go = yield* Deferred.make<void>();
+        let first = true;
+        const slow = yield* Effect.forkChild(
+          store.events({ thread: "thr_1", types: ["thread.archived"], after: 0 }).pipe(
+            Stream.tap(() => {
+              if (!first) {
+                return Effect.void;
+              }
+              first = false;
+              return Effect.andThen(Deferred.succeed(opened, undefined), Deferred.await(go));
+            }),
+            Stream.take(1301),
+            Stream.runCollect,
+          ),
+        );
+        yield* store.transaction((tx) => tx.append(T("thr_1"), [archived]));
+        yield* Deferred.await(opened);
+        for (let index = 0; index < 13; index++) {
+          yield* store.transaction((tx) =>
+            Effect.gen(function* () {
+              for (let each = 0; each < 100; each++) {
+                yield* tx.append(T("thr_1"), [unarchived, archived]);
+                yield* tx.append(T("thr_2"), [archived, unarchived]);
+              }
+            }),
+          );
+        }
+        yield* Deferred.succeed(go, undefined);
+        const got = yield* Fiber.join(slow).pipe(Effect.timeout("20 seconds"));
+        const expected = (yield* store.stream(T("thr_1"))).filter(
+          ({ event }) => event.type === "thread.archived",
+        );
+        assert.deepStrictEqual(
+          got.map(({ gseq }) => gseq),
+          expected.map(({ gseq }) => gseq),
+        );
+      }).pipe(Effect.scoped),
+    );
+
     it.live("ends a feed with a StoreError when the store closes under it", () =>
       Effect.gen(function* () {
         const scope = yield* Scope.make();
@@ -1178,6 +1226,58 @@ describe("the store in a SQLite file two processes share", () => {
       yield* client.transaction((tx) => tx.append(R("run_2"), [started("run_2", "thr_1")]));
       assert.strictEqual((yield* Fiber.join(queued))[0]?.run, "run_2");
       assert.strictEqual(Option.getOrThrow(yield* worker.runs.get("run_2")).state, "queued");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("feeds both processes every event in one order, while both commit", () =>
+    Effect.gen(function* () {
+      const filename = tempFile();
+      const one = yield* sqlite(filename, { pollInterval: "20 millis" })();
+      const two = yield* sqlite(filename, { pollInterval: "20 millis" })();
+      const count = 40;
+      const total = count * 4;
+      const oneReady = yield* caughtUp(2);
+      const twoReady = yield* caughtUp(2);
+      yield* seed(one, "thr_0", "run_0");
+      const feeds = yield* Effect.forEach(
+        [take(one, {}, total + 2, oneReady), take(two, {}, total + 2, twoReady)],
+        (feed) => Effect.forkChild(feed),
+      );
+      const ofTwo = yield* Effect.forkChild(take(one, { thread: "thr_two_7" }, 2));
+      yield* Deferred.await(oneReady.latch);
+      yield* Deferred.await(twoReady.latch);
+      const write = (store: Service, name: string) =>
+        Effect.forEach(Array.from({ length: count }), (_, index) =>
+          seed(store, `thr_${name}_${index}`, `run_${name}_${index}`),
+        );
+      yield* Effect.all([write(one, "one"), write(two, "two")], { concurrency: 2 });
+      for (const feed of feeds) {
+        assert.deepStrictEqual(
+          (yield* Fiber.join(feed)).map(({ gseq }) => gseq),
+          Array.from({ length: total + 2 }, (_, index) => index + 1),
+        );
+      }
+      assert.deepStrictEqual(
+        (yield* Fiber.join(ofTwo)).map(({ event }) => event.type),
+        ["thread.created", "run.started"],
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("reads a row again once another process has changed it", () =>
+    Effect.gen(function* () {
+      const filename = tempFile();
+      const one = yield* sqlite(filename)();
+      const two = yield* sqlite(filename)();
+      yield* seed(one, "thr_1", "run_1");
+      const archived = (store: Service) =>
+        Effect.map(store.threads.get("thr_1"), (row) => Option.getOrThrow(row).archived);
+      const both = Effect.all([archived(one), archived(two)]);
+      assert.deepStrictEqual(yield* both, [false, false]);
+      yield* two.transaction((tx) => tx.append(T("thr_1"), [{ type: "thread.archived" }]));
+      assert.deepStrictEqual(yield* both, [true, true]);
+      yield* one.transaction((tx) => tx.append(T("thr_1"), [{ type: "thread.unarchived" }]));
+      assert.deepStrictEqual(yield* both, [false, false]);
     }).pipe(Effect.scoped),
   );
 

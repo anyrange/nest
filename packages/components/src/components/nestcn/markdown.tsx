@@ -9,6 +9,7 @@ import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
 import { CodeBlock } from "@/components/nestcn/code-block";
+import { markdownBlocks } from "@/lib/markdown-blocks";
 import { cn } from "@/lib/utils";
 
 const textOf = (node: ReactNode): string => {
@@ -74,6 +75,20 @@ const withImages: Components = {
 
 const plugins = [remarkGfm];
 
+const Block = memo(function Block({
+  text,
+  images,
+}: {
+  readonly text: string;
+  readonly images: boolean;
+}) {
+  return (
+    <ReactMarkdown remarkPlugins={plugins} components={images ? withImages : components}>
+      {text}
+    </ReactMarkdown>
+  );
+});
+
 export const Markdown = memo(function Markdown({
   children,
   streaming = false,
@@ -105,9 +120,10 @@ export const Markdown = memo(function Markdown({
       )}
       {...props}
     >
-      <ReactMarkdown remarkPlugins={plugins} components={images ? withImages : components}>
-        {children}
-      </ReactMarkdown>
+      {/* A block keeps its place as the text grows, so its place is its key. */}
+      {markdownBlocks(children).map((text, index) => (
+        <Block key={index} text={text} images={images} />
+      ))}
     </div>
   );
 });

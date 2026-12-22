@@ -17,10 +17,11 @@ import {
   Settings,
   SquarePen,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 
 import { ThreadDetails, ThreadFact, ThreadPreview } from "@/components/nestcn/thread-preview";
+import { useNow } from "@/hooks/use-now";
 import { plural } from "@/lib/agent-format";
 
 import type { Project } from "../../shared/api.ts";
@@ -34,9 +35,8 @@ import {
   removeProject,
 } from "./actions.ts";
 import type { ThreadInfo } from "./lib/api.ts";
-import { ago, basename, rowBadge, rowStatus, statusWords, treeOf } from "./lib/model.ts";
+import { ago, basename, rowBadge, rowStatus, statusWords } from "./lib/model.ts";
 import { THREAD_DRAG } from "./lib/mention.ts";
-import type { ThreadNode } from "./lib/model.ts";
 import { go, openSettings, refreshThreads, setState, useStore } from "./lib/store.ts";
 import { Login } from "./Login.tsx";
 import { ProjectIcon } from "./Picker.tsx";
@@ -60,6 +60,8 @@ const Status = ({ thread, unread }: { readonly thread: ThreadInfo; readonly unre
     </span>
   );
 };
+
+const Ago = ({ at }: { readonly at: string }) => ago(at, useNow(true, 30_000));
 
 /**
  * The right of a row, where its buttons come on hover: "Working" while it runs, "Waiting" while
@@ -94,7 +96,7 @@ const RowMeta = ({ thread, unread }: { readonly thread: ThreadInfo; readonly unr
   }
   return (
     <span className="row-meta hide-on-hover">
-      {rowStatus(thread, false) === "idle" ? ago(thread.updatedAt) : ""}
+      {rowStatus(thread, false) === "idle" ? <Ago at={thread.updatedAt} /> : null}
     </span>
   );
 };
@@ -123,108 +125,92 @@ const Details = ({ thread }: { readonly thread: ThreadInfo }) => {
   );
 };
 
-const ThreadRow = ({
-  node,
-  depth,
-  current,
-  unread,
+type OnThreadMenu = (thread: ThreadInfo, anchor: HTMLElement) => void;
+
+/** Renders when its own thread changes, or is opened, or left: not with the list. */
+const ThreadRow = memo(function ThreadRow({
+  thread,
+  quiet = false,
   onMenu,
 }: {
-  readonly node: ThreadNode;
-  readonly depth: number;
-  readonly current: string | undefined;
-  readonly unread: Readonly<Record<string, true>>;
-  readonly onMenu: (thread: ThreadInfo, anchor: HTMLElement) => void;
-}) => {
-  const { thread } = node;
-  const isUnread = unread[thread.id] !== undefined;
+  readonly thread: ThreadInfo;
+  /** Without the marks of what the person has not seen. */
+  readonly quiet?: boolean;
+  readonly onMenu: OnThreadMenu;
+}) {
+  const current = useStore(({ route }) => route.kind === "thread" && route.thread === thread.id);
+  const isUnread = useStore((state) => !quiet && state.unread[thread.id] !== undefined);
   return (
-    <>
-      <ThreadPreview details={<Details thread={thread} />}>
-        <div
-          role="button"
-          tabIndex={0}
-          className={`row thread-row depth-${Math.min(depth, 2)}${thread.archived ? " archived" : ""}`}
-          aria-current={current === thread.id}
-          draggable
-          onDragStart={(event) => {
-            // Dropped on a composer, the thread goes with the message as context, as in T3.
-            event.dataTransfer.setData(THREAD_DRAG, thread.id);
-            event.dataTransfer.setData("text/plain", thread.title);
-            event.dataTransfer.effectAllowed = "copy";
-          }}
-          onClick={() => go({ kind: "thread", thread: thread.id })}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              go({ kind: "thread", thread: thread.id });
-            }
-          }}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            onMenu(thread, event.currentTarget);
-          }}
-        >
-          <span className="row-title">{thread.title}</span>
-          <Status thread={thread} unread={isUnread} />
-          <RowMeta thread={thread} unread={isUnread} />
-          <span className="row-actions">
-            <button
-              type="button"
-              className="icon-button"
-              title={thread.archived ? "Restore" : "Settle"}
-              onClick={(event) => {
-                event.stopPropagation();
-                void archiveThread(thread, !thread.archived);
-              }}
-            >
-              {thread.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
-            </button>
-            <button
-              type="button"
-              className="icon-button"
-              title="More"
-              onClick={(event) => {
-                event.stopPropagation();
-                onMenu(thread, event.currentTarget);
-              }}
-            >
-              <MoreHorizontal size={14} />
-            </button>
-          </span>
-        </div>
-      </ThreadPreview>
-      {node.children.map((child) => (
-        <ThreadRow
-          key={child.thread.id}
-          node={child}
-          depth={depth + 1}
-          current={current}
-          unread={unread}
-          onMenu={onMenu}
-        />
-      ))}
-    </>
+    <ThreadPreview details={<Details thread={thread} />}>
+      <div
+        role="button"
+        tabIndex={0}
+        className={`row thread-row depth-0${thread.archived ? " archived" : ""}`}
+        aria-current={current}
+        draggable
+        onDragStart={(event) => {
+          // Dropped on a composer, the thread goes with the message as context, as in T3.
+          event.dataTransfer.setData(THREAD_DRAG, thread.id);
+          event.dataTransfer.setData("text/plain", thread.title);
+          event.dataTransfer.effectAllowed = "copy";
+        }}
+        onClick={() => go({ kind: "thread", thread: thread.id })}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            go({ kind: "thread", thread: thread.id });
+          }
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          onMenu(thread, event.currentTarget);
+        }}
+      >
+        <span className="row-title">{thread.title}</span>
+        <Status thread={thread} unread={isUnread} />
+        <RowMeta thread={thread} unread={isUnread} />
+        <span className="row-actions">
+          <button
+            type="button"
+            className="icon-button"
+            title={thread.archived ? "Restore" : "Settle"}
+            onClick={(event) => {
+              event.stopPropagation();
+              void archiveThread(thread, !thread.archived);
+            }}
+          >
+            {thread.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            title="More"
+            onClick={(event) => {
+              event.stopPropagation();
+              onMenu(thread, event.currentTarget);
+            }}
+          >
+            <MoreHorizontal size={14} />
+          </button>
+        </span>
+      </div>
+    </ThreadPreview>
   );
-};
+});
 
 const ProjectGroup = ({
   project,
   threads,
-  current,
   onThreadMenu,
   onProjectMenu,
 }: {
   readonly project: Project;
   readonly threads: ReadonlyArray<ThreadInfo>;
-  readonly current: string | undefined;
-  readonly onThreadMenu: (thread: ThreadInfo, anchor: HTMLElement) => void;
+  readonly onThreadMenu: OnThreadMenu;
   readonly onProjectMenu: (project: Project, anchor: HTMLElement) => void;
 }) => {
   const collapsed = useStore((state) => state.collapsed[project.id] !== undefined);
-  const unread = useStore((state) => state.unread);
-  const tree = useMemo(() => treeOf(threads), [threads]);
   const [showAll, setShowAll] = useState(false);
-  const visible = showAll ? tree : tree.slice(0, 12);
+  const visible = showAll ? threads : threads.slice(0, 12);
   const toggle = () =>
     setState((state) => {
       const { [project.id]: was, ...rest } = state.collapsed;
@@ -291,20 +277,13 @@ const ProjectGroup = ({
       </div>
       {collapsed
         ? null
-        : visible.map((node) => (
-            <ThreadRow
-              key={node.thread.id}
-              node={node}
-              depth={0}
-              current={current}
-              unread={unread}
-              onMenu={onThreadMenu}
-            />
+        : visible.map((thread) => (
+            <ThreadRow key={thread.id} thread={thread} onMenu={onThreadMenu} />
           ))}
-      {!collapsed && tree.length > 12 ? (
+      {!collapsed && threads.length > 12 ? (
         <button type="button" className="row thread-row" onClick={() => setShowAll((was) => !was)}>
           <span className="row-title" style={{ color: "var(--ink-soft)" }}>
-            {showAll ? "Show fewer" : `Show ${tree.length - 12} more`}
+            {showAll ? "Show fewer" : `Show ${threads.length - 12} more`}
           </span>
         </button>
       ) : null}
@@ -320,7 +299,6 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
   const route = useStore((state) => state.route);
   const feed = useStore((state) => state.feed);
   const loaded = useStore((state) => state.threadsLoaded);
-  const current = route.kind === "thread" ? route.thread : undefined;
   const [menu, setMenu] = useState<
     { anchor: HTMLElement; entries: ReadonlyArray<MenuEntry> } | undefined
   >();
@@ -330,12 +308,17 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
   const shown = threads;
   const [settledAll, setSettledAll] = useState(false);
   const [login, setLogin] = useState(false);
-  const settled = treeOf(archived ?? NONE);
+  const settled = archived ?? NONE;
   // Who is at this Mac: the home folder's name, as T3 shows the signed-in login.
   const byProject = useMemo(() => {
     const groups = new Map<string, Array<ThreadInfo>>();
     for (const thread of shown) {
-      groups.set(thread.project, [...(groups.get(thread.project) ?? []), thread]);
+      const group = groups.get(thread.project);
+      if (group === undefined) {
+        groups.set(thread.project, [thread]);
+      } else {
+        group.push(thread);
+      }
     }
     return groups;
   }, [shown]);
@@ -344,31 +327,34 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
     [shown, projects],
   );
 
-  const threadMenu = (thread: ThreadInfo, anchor: HTMLElement) =>
-    setMenu({
-      anchor,
-      entries: [
-        { key: "open", label: "Open", onSelect: () => go({ kind: "thread", thread: thread.id }) },
-        { key: "fork", label: "Fork from here", onSelect: () => void forkThread(thread.id) },
-        {
-          key: "archive",
-          label: thread.archived ? "Restore" : "Settle",
-          onSelect: () => void archiveThread(thread, !thread.archived),
-        },
-        { separator: true },
-        {
-          key: "delete",
-          label: "Delete…",
-          danger: true,
-          onSelect: () =>
-            void confirm(
-              `Delete “${thread.title}”?`,
-              "Its worktree goes too, when no other thread works in it. Its events stay in Nest's store.",
-              "Delete",
-            ).then((yes) => (yes ? deleteThread(thread) : undefined)),
-        },
-      ],
-    });
+  const threadMenu = useCallback(
+    (thread: ThreadInfo, anchor: HTMLElement) =>
+      setMenu({
+        anchor,
+        entries: [
+          { key: "open", label: "Open", onSelect: () => go({ kind: "thread", thread: thread.id }) },
+          { key: "fork", label: "Fork from here", onSelect: () => void forkThread(thread.id) },
+          {
+            key: "archive",
+            label: thread.archived ? "Restore" : "Settle",
+            onSelect: () => void archiveThread(thread, !thread.archived),
+          },
+          { separator: true },
+          {
+            key: "delete",
+            label: "Delete…",
+            danger: true,
+            onSelect: () =>
+              void confirm(
+                `Delete “${thread.title}”?`,
+                "Its worktree goes too, when no other thread works in it. Its events stay in Nest's store.",
+                "Delete",
+              ).then((yes) => (yes ? deleteThread(thread) : undefined)),
+          },
+        ],
+      }),
+    [confirm],
+  );
 
   const projectMenu = (project: Project, anchor: HTMLElement) =>
     setMenu({
@@ -467,8 +453,7 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
           <ProjectGroup
             key={project.id}
             project={project}
-            threads={byProject.get(project.id) ?? []}
-            current={current}
+            threads={byProject.get(project.id) ?? NONE}
             onThreadMenu={threadMenu}
             onProjectMenu={projectMenu}
           />
@@ -478,15 +463,8 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
             <div className="section-label">
               <span>Elsewhere</span>
             </div>
-            {treeOf(orphans).map((node) => (
-              <ThreadRow
-                key={node.thread.id}
-                node={node}
-                depth={0}
-                current={current}
-                unread={{}}
-                onMenu={threadMenu}
-              />
+            {orphans.map((thread) => (
+              <ThreadRow key={thread.id} thread={thread} quiet onMenu={threadMenu} />
             ))}
           </>
         ) : null}
@@ -510,15 +488,8 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
             <ChevronDown size={13} className="settled-chevron" />
           </button>
           {showArchived
-            ? (settledAll ? settled : settled.slice(0, SETTLED)).map((node) => (
-                <ThreadRow
-                  key={node.thread.id}
-                  node={node}
-                  depth={0}
-                  current={current}
-                  unread={{}}
-                  onMenu={threadMenu}
-                />
+            ? (settledAll ? settled : settled.slice(0, SETTLED)).map((thread) => (
+                <ThreadRow key={thread.id} thread={thread} quiet onMenu={threadMenu} />
               ))
             : null}
           {showArchived && !settledAll && settled.length > SETTLED ? (

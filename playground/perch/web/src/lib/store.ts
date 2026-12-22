@@ -2,7 +2,9 @@
 // Nest's: the thread list from `GET /threads`, a thread as a chat shows it from `GET
 // /threads/:id/timeline`, and one feed (`GET /events`) that keeps both current. Each event is
 // folded into the open timelines with Nest's own `applyEvent`, and stored events that change a
-// thread's row ask for the list again.
+// thread's row ask for the list again. What did not change stays the same object, so a view that
+// selects it does not render: a delta renders the item it is in, and a list read again the rows
+// that differ.
 import { useSyncExternalStore } from "react";
 
 import { applyEvent } from "nest/schemas";
@@ -136,15 +138,26 @@ export const useStore = <T>(select: (state: State) => T): T =>
 
 // --- persistence of what the person arranged ---------------------------------------------------
 
+const KEPT = [
+  "route",
+  "unread",
+  "collapsed",
+  "sidebar",
+  "inspector",
+  "inspectorTab",
+  "hiddenModels",
+  "favoriteModels",
+] as const;
+
+let kept = state;
 subscribe(() => {
-  save("route", state.route);
-  save("unread", state.unread);
-  save("collapsed", state.collapsed);
-  save("sidebar", state.sidebar);
-  save("inspector", state.inspector);
-  save("inspectorTab", state.inspectorTab);
-  save("hiddenModels", state.hiddenModels);
-  save("favoriteModels", state.favoriteModels);
+  const before = kept;
+  kept = state;
+  for (const key of KEPT) {
+    if (before[key] !== state[key]) {
+      save(key, state[key]);
+    }
+  }
 });
 
 // --- toasts ------------------------------------------------------------------------------------
@@ -180,17 +193,49 @@ export const refreshGit = async (project: string) => {
   }
 };
 
-export const refreshThreads = async () => {
-  const [threads, archived] = await Promise.all([api.threads(), api.threads({ archived: true })]);
-  setState({
-    threads: threads.filter((thread) => !thread.archived),
-    archived: archived.filter((thread) => thread.archived),
-    threadsLoaded: true,
+/** The rows as read, each the same object as before when it says the same. */
+const keepRows = <Row extends { readonly id: string }>(
+  before: ReadonlyArray<Row>,
+  read: ReadonlyArray<Row>,
+): ReadonlyArray<Row> => {
+  const known = new Map(before.map((row) => [row.id, row]));
+  const rows = read.map((row) => {
+    const was = known.get(row.id);
+    return was !== undefined && JSON.stringify(was) === JSON.stringify(row) ? was : row;
   });
+  return rows.length === before.length && rows.every((row, index) => row === before[index])
+    ? before
+    : rows;
+};
+
+const readThreads = async () => {
+  const threads = await api.threads();
+  setState((current) => ({
+    threads: keepRows(
+      current.threads,
+      threads.filter((thread) => !thread.archived),
+    ),
+    threadsLoaded: true,
+  }));
+};
+
+const readArchived = async () => {
+  const threads = await api.threads({ archived: true });
+  setState((current) => ({
+    archived: keepRows(
+      current.archived ?? [],
+      threads.filter((thread) => thread.archived),
+    ),
+  }));
+};
+
+export const refreshThreads = async () => {
+  await Promise.all([readThreads(), readArchived()]);
 };
 
 export const refreshRequests = async () => {
-  setState({ requests: await api.requests() });
+  const requests = await api.requests();
+  setState((current) => ({ requests: keepRows(current.requests, requests) }));
 };
 
 export const refreshCatalog = async (refresh = false) => {
@@ -211,16 +256,37 @@ export const refreshCatalog = async (refresh = false) => {
   });
 };
 
-let threadsTimer: ReturnType<typeof setTimeout> | undefined;
-const scheduleThreads = () => {
-  clearTimeout(threadsTimer);
-  threadsTimer = setTimeout(() => void refreshThreads().catch(() => {}), 120);
+/**
+ * Reads again some time after it is asked to, once for all that ask meanwhile. One asked for
+ * while it reads is another read after it, so answers come in order and the last is current.
+ */
+const soon = (read: () => Promise<void>, ms: number) => {
+  let asked = false;
+  let busy = false;
+  const wait = () => {
+    busy = true;
+    setTimeout(() => {
+      asked = false;
+      void read()
+        .catch(() => {})
+        .then(() => {
+          busy = false;
+          if (asked) {
+            wait();
+          }
+        });
+    }, ms);
+  };
+  return () => {
+    asked = true;
+    if (!busy) {
+      wait();
+    }
+  };
 };
-let requestsTimer: ReturnType<typeof setTimeout> | undefined;
-const scheduleRequests = () => {
-  clearTimeout(requestsTimer);
-  requestsTimer = setTimeout(() => void refreshRequests().catch(() => {}), 80);
-};
+const scheduleThreads = soon(readThreads, 120);
+const scheduleArchived = soon(readArchived, 120);
+const scheduleRequests = soon(refreshRequests, 80);
 
 // --- the feed ----------------------------------------------------------------------------------
 
@@ -230,6 +296,7 @@ const loading = new Map<string, Array<Feed>>();
 const SETTLED = new Set(["run.succeeded", "run.failed", "run.cancelled", "run.interrupted"]);
 
 const STATUS_TYPES = /^(thread\.|run\.|turn\.(started|completed)|request\.|attempt\.)/;
+const ARCHIVE_TYPES = new Set(["thread.archived", "thread.unarchived", "thread.deleted"]);
 const FILE_TYPES = new Set([
   "tool.completed",
   "checkpoint.captured",
@@ -237,53 +304,103 @@ const FILE_TYPES = new Set([
   "thread.rolled_back",
 ]);
 
-const onEvent = (item: Feed) => {
-  const thread = item.thread;
-  const type = item.event.type;
-  const pending = loading.get(thread);
-  if (pending !== undefined) {
-    pending.push(item);
-  }
-  const timeline = state.timelines[thread];
-  if (timeline !== undefined) {
-    const next = applyEvent(timeline, item);
-    if (next !== timeline) {
-      setState((current) => ({ timelines: { ...current.timelines, [thread]: next } }));
+/** What came of the feed since the last frame: folded together, so a frame renders once. */
+let arrived: Array<Feed> = [];
+
+const takeArrived = () => {
+  const items = arrived;
+  arrived = [];
+  const timelines: Record<string, Timeline> = {};
+  const changed = new Set<string>();
+  const unread = new Set<string>();
+  for (const item of items) {
+    const { thread } = item;
+    const { type } = item.event;
+    loading.get(thread)?.push(item);
+    const timeline = timelines[thread] ?? state.timelines[thread];
+    if (timeline !== undefined) {
+      const next = applyEvent(timeline, item);
+      if (next !== timeline) {
+        timelines[thread] = next;
+      }
+    }
+    if ("live" in item) {
+      continue;
+    }
+    if (STATUS_TYPES.test(type)) {
+      scheduleThreads();
+    }
+    if (ARCHIVE_TYPES.has(type)) {
+      scheduleArchived();
+    }
+    if (
+      type.startsWith("request.") ||
+      type.startsWith("permission.") ||
+      type.startsWith("question.")
+    ) {
+      scheduleRequests();
+    }
+    if (FILE_TYPES.has(type)) {
+      changed.add(thread);
+    }
+    if (SETTLED.has(type)) {
+      const open = state.route.kind === "thread" && state.route.thread === thread;
+      if (!open || !document.hasFocus()) {
+        unread.add(thread);
+      }
+      if (type === "run.failed" && !open) {
+        const title = state.threads.find((each) => each.id === thread)?.title ?? "A thread";
+        toast(`${title} failed`, "error");
+      }
     }
   }
-  if ("live" in item) {
-    return;
+  const now: { -readonly [K in keyof State]?: State[K] } = {};
+  if (Object.keys(timelines).length > 0) {
+    now.timelines = { ...state.timelines, ...timelines };
   }
-  if (STATUS_TYPES.test(type)) {
-    scheduleThreads();
+  if (changed.size > 0) {
+    now.changes = {
+      ...state.changes,
+      ...Object.fromEntries([...changed].map((id) => [id, (state.changes[id] ?? 0) + 1])),
+    };
   }
-  if (
-    type.startsWith("request.") ||
-    type.startsWith("permission.") ||
-    type.startsWith("question.")
-  ) {
-    scheduleRequests();
+  if ([...unread].some((id) => state.unread[id] === undefined)) {
+    now.unread = {
+      ...state.unread,
+      ...Object.fromEntries([...unread].map((id) => [id, true as const])),
+    };
   }
-  if (FILE_TYPES.has(type)) {
-    setState((current) => ({
-      changes: { ...current.changes, [thread]: (current.changes[thread] ?? 0) + 1 },
-    }));
-  }
-  if (SETTLED.has(type)) {
-    const open = state.route.kind === "thread" && state.route.thread === thread;
-    if (!open || !document.hasFocus()) {
-      setState((current) => ({ unread: { ...current.unread, [thread]: true } }));
-    }
-    if (type === "run.failed" && !open) {
-      const title = state.threads.find((each) => each.id === thread)?.title ?? "A thread";
-      toast(`${title} failed`, "error");
-    }
+  if (Object.keys(now).length > 0) {
+    setState(now);
   }
 };
 
+let frame: number | undefined;
+let timer: ReturnType<typeof setTimeout> | undefined;
+const nextFrame = () => {
+  cancelAnimationFrame(frame ?? 0);
+  clearTimeout(timer);
+  frame = undefined;
+  takeArrived();
+};
+
+const onEvent = (item: Feed) => {
+  arrived.push(item);
+  if (frame === undefined) {
+    frame = requestAnimationFrame(nextFrame);
+    // A window that is not seen has no frames.
+    timer = setTimeout(nextFrame, 200);
+  }
+};
+
+/** The runs a thread opens on, and those read at a time before them. */
+const NEWEST = 6;
+const PAGE = 40;
+
 /**
  * Reads a thread's timeline (in a turn, with what it has said so far), and folds into it what the
- * feed brought meanwhile: a delta it has already, the fold places by its offset once.
+ * feed brought meanwhile: a delta it has already, the fold places by its offset once. The newest
+ * runs come first, as they are what is seen, and a page of those before them after.
  */
 export const loadTimeline = async (thread: string, force = false) => {
   if (!force && (state.timelines[thread] !== undefined || loading.has(thread))) {
@@ -291,7 +408,7 @@ export const loadTimeline = async (thread: string, force = false) => {
   }
   loading.set(thread, []);
   try {
-    let timeline = await api.timeline(thread, { limit: 40 });
+    let timeline = await api.timeline(thread, { limit: NEWEST });
     for (const item of loading.get(thread) ?? []) {
       timeline = applyEvent(timeline, item);
     }
@@ -301,6 +418,8 @@ export const loadTimeline = async (thread: string, force = false) => {
         Object.entries(current.timelineErrors).filter(([key]) => key !== thread),
       ),
     }));
+    // What is seen does not wait for it, nor fail with it: the button reads it too.
+    void loadOlder(thread).catch(() => {});
   } catch (error) {
     setState((current) => ({
       timelineErrors: {
@@ -319,7 +438,7 @@ export const loadOlder = async (thread: string) => {
   if (timeline === undefined || !timeline.hasMore || timeline.nextCursor === undefined) {
     return;
   }
-  const older = await api.timeline(thread, { limit: 40, beforeRun: timeline.nextCursor });
+  const older = await api.timeline(thread, { limit: PAGE, beforeRun: timeline.nextCursor });
   setState((current) => {
     const now = current.timelines[thread];
     if (now === undefined) {

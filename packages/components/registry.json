@@ -175,6 +175,7 @@
       ],
       "registryDependencies": [
         "anyrange/nest/code-block",
+        "anyrange/nest/markdown-blocks",
         "anyrange/nest/tokens"
       ],
       "files": [
@@ -1472,6 +1473,22 @@
           "path": "src/lib/patch.ts",
           "type": "registry:lib",
           "target": "@lib/patch.ts"
+        }
+      ]
+    },
+    {
+      "name": "markdown-blocks",
+      "title": "Markdown blocks",
+      "description": "Splits growing Markdown into blocks that parse apart.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:lib",
+      "files": [
+        {
+          "path": "src/lib/markdown-blocks.ts",
+          "type": "registry:lib",
+          "target": "@lib/markdown-blocks.ts"
         }
       ]
     },
