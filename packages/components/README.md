@@ -7,7 +7,34 @@ usage.
 npx shadcn@latest add anyrange/nest/tool-call
 ```
 
-Site: https://nestcn.anyranges.workers.dev. [Using it in a project](../../docs/integrations/components.md).
+Site: https://nestcn.anyranges.workers.dev. It is on its own: it needs no agent framework, and
+Nest does not use or export it.
+
+## Use
+
+An install copies the files into your project. They need React 19, Tailwind 4 and a project set up
+with `npx shadcn@latest init`, on Radix or Base UI.
+
+```sh
+npx shadcn@latest add anyrange/nest/tool-call anyrange/nest/composer
+npx shadcn@latest list anyrange/nest   # everything there is
+```
+
+`anyrange/nest` is the GitHub repository the registry is read from. For a coding agent, the items
+are listed in [`llms.txt`](https://raw.githubusercontent.com/anyrange/nest/main/packages/components/public/llms.txt).
+
+Files go to `components/nestcn/`, `lib/` and `hooks/`. The first install also adds CSS variables
+(`--message`, `--live`, `--success`, `--warning`, `--merged`, `--series-*`, `--syntax-*`) and
+keyframes to your stylesheet. Dark values go under `.dark`; if your dark theme uses another
+selector, move them there.
+
+`code-block`, `markdown` and `diff` highlight with
+[TanStack Highlight](https://tanstack.com/highlight). The languages are listed in
+`components/nestcn/highlight.tsx`; add or remove them there. Colors come from `--syntax-*`.
+
+[Perch](../../playground/perch/web/src) is a whole app on these components. They are the thread:
+what is said, done and asked, the composer, and the lists around it. A terminal, a file browser,
+Git pages, a virtualized timeline and settings are the app's own.
 
 ## Develop
 
@@ -17,7 +44,7 @@ pnpm --filter @nest/components run deploy # builds the site and deploys it with 
 pnpm --filter @nest/components registry   # writes registry.json, agent.css and llms.txt
 ```
 
-- `src/components/nest/`, `src/lib/`, `src/hooks/`: what an install copies, one file per item.
+- `src/components/nestcn/`, `src/lib/`, `src/hooks/`: what an install copies, one file per item.
 - `src/registry/items.ts`: each item's name, title, description and group.
 - `src/registry/tokens.ts`: the colors and keyframes beyond shadcn's own.
 - `src/demos/`: one file per component, its default export the examples by their captions.
@@ -30,13 +57,12 @@ pnpm --filter @nest/components registry   # writes registry.json, agent.css and 
 
 ## Add a component
 
-1. Write `src/components/nest/<name>.tsx`. Import other items as `@/components/nest/...`,
+1. Write `src/components/nestcn/<name>.tsx`. Import other items as `@/components/nestcn/...`,
    `@/lib/...` and `@/hooks/...`: the registry's dependencies are read from the imports.
 2. Write `src/demos/<name>.tsx`.
 3. Add it to `src/registry/items.ts`.
 4. Run `pnpm --filter @nest/components registry`. A test fails while `registry.json` is behind.
 
-A component takes plain props and knows no store and no client; only `nest-run` imports Nest. It
-is for something an agent product has and shadcn does not: no buttons, no cards. Use shadcn's
-color names and those in `tokens.ts`, avoid `asChild` so it works on Radix and Base UI, and keep
+A component takes plain props and knows no store, no client and no framework. It is for something an agent product has and shadcn does not: no buttons, no cards. Use shadcn's
+color names and those in `tokens.ts`, write `asChild` only around an element (the shadcn CLI turns it into Base UI's `render`), and keep
 `live` for what is running now.

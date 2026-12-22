@@ -1,4 +1,4 @@
-// What the registry offers. An item is a file of `components/nest/`, `lib/` or `hooks/` under its
+// What the registry offers. An item is a file of `components/nestcn/`, `lib/` or `hooks/` under its
 // name; `scripts/registry.ts` reads what it imports and writes `registry.json` from this list.
 export const groups = [
   "Conversation",
@@ -84,13 +84,6 @@ export const items: ReadonlyArray<Item> = [
     name: "suggestions",
     title: "Suggestions",
     description: "Prompt suggestions as rows or chips.",
-    group: "Conversation",
-  },
-  {
-    name: "nest-run",
-    title: "Nest run",
-    description:
-      "Renders a TimelineRun from @anyrange/nest, live or finished, using the components here.",
     group: "Conversation",
   },
   {
@@ -246,14 +239,34 @@ export const items: ReadonlyArray<Item> = [
     name: "thread-list",
     title: "Thread list",
     description:
-      "Sidebar thread rows with agent, status, unread state, and time, in collapsible groups.",
+      "Sidebar threads as rows or single lines, by project or in groups, with status marks and actions.",
+    group: "Agents",
+  },
+  {
+    name: "thread-card",
+    title: "Thread card",
+    description:
+      "Sidebar card of a thread: project, title, machine, agent, pull requests, and actions on hover.",
+    group: "Agents",
+  },
+  {
+    name: "thread-preview",
+    title: "Thread preview",
+    description:
+      "Hover card beside a thread row with its project, machine, branch, model, and pull request.",
+    group: "Agents",
+  },
+  {
+    name: "environment-map",
+    title: "Environment map",
+    description:
+      "Map of the machines an app runs agents on, with routes, link state, and zoom. Also as a list.",
     group: "Agents",
   },
   {
     name: "agent-lineage",
     title: "Agent lineage",
-    description:
-      "Panel of a thread's parents and nested subagents, with workflow phases, live status, and stop.",
+    description: "Panel of a thread's parents and nested subagents, with live status and stop.",
     group: "Agents",
   },
   {
@@ -297,6 +310,13 @@ export const items: ReadonlyArray<Item> = [
     name: "pull-request",
     title: "Pull request",
     description: "Pull request card with checks and review state, and a compact chip.",
+    group: "Review",
+  },
+  {
+    name: "pull-request-stack",
+    title: "Pull request stack",
+    description:
+      "Count of a thread's pull requests that lists them on hover, with state and checks.",
     group: "Review",
   },
   {
@@ -479,5 +499,11 @@ export const items: ReadonlyArray<Item> = [
     description: "Squarified treemap and proportional cell allocation.",
     group: "Foundations",
     kind: "lib",
+  },
+  {
+    name: "machine-icon",
+    title: "Machine icon",
+    description: "Icon for a laptop, desktop, server, cloud machine, browser, or app.",
+    group: "Foundations",
   },
 ];

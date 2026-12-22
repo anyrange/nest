@@ -1,5 +1,5 @@
-import { ChangedFiles, DiffStat, EditDiff, PatchDiff } from "@/components/nest/diff";
-import type { ChangedFile } from "@/components/nest/diff";
+import { ChangedFiles, DiffStat, EditDiff, PatchDiff } from "@/components/nestcn/diff";
+import type { ChangedFile } from "@/components/nestcn/diff";
 
 const before = `const start = Effect.fn("Workspace.start")(function* (name: string) {
   const git = yield* Git;

@@ -1,4 +1,4 @@
-import { UsageGauge } from "@/components/nest/usage-gauge";
+import { UsageGauge } from "@/components/nestcn/usage-gauge";
 
 const Plan = () => (
   <UsageGauge

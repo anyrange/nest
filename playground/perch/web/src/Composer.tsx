@@ -12,14 +12,14 @@ import {
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
-import { AccessPicker } from "@/components/nest/access-picker";
-import type { Access } from "@/components/nest/access-picker";
-import { Composer as Box, ComposerButton } from "@/components/nest/composer";
+import { AccessPicker } from "@/components/nestcn/access-picker";
+import type { Access } from "@/components/nestcn/access-picker";
+import { Composer as Box, ComposerButton } from "@/components/nestcn/composer";
 import type {
   ComposerHandle,
   ComposerSuggestion,
   ComposerTrigger,
-} from "@/components/nest/composer";
+} from "@/components/nestcn/composer";
 import { cn } from "@/lib/utils";
 
 import type { AccessMode } from "../../shared/api.ts";

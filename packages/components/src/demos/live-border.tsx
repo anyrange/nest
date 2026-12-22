@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { Composer } from "@/components/nest/composer";
-import { LiveBorder } from "@/components/nest/live-border";
+import { Composer } from "@/components/nestcn/composer";
+import { LiveBorder } from "@/components/nestcn/live-border";
 
 function Around() {
   const [text, setText] = useState("");

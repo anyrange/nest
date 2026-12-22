@@ -216,16 +216,8 @@ All commands and flags: [docs/integrations/cli.md](docs/integrations/cli.md).
   routes and a GitHub webhook.
 
 [`playground/perch`](playground/perch) is a desktop app for coding agents with Nest as its only
-engine.
-
-## Components
-
-[nestcn](https://nestcn.anyranges.workers.dev) is a shadcn registry of agent UI components:
-transcripts, tool calls, approvals, composers, usage. It works without Nest.
-
-```sh
-npx shadcn@latest add anyrange/nest/tool-call
-```
+engine. Its interface is [nestcn](packages/components), a shadcn registry of agent UI components
+that lives here and does not need Nest.
 
 ## Documentation
 

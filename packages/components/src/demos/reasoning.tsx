@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { Reasoning } from "@/components/nest/reasoning";
+import { Reasoning } from "@/components/nestcn/reasoning";
 
 const thought = `A tag and a branch can share a name. Git resolves the short name to the tag first, so the worktree would start from whatever the tag points at.
 

@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { ModelSlider } from "@/components/nest/model-slider";
-import type { ModelStop } from "@/components/nest/model-slider";
+import { ModelSlider } from "@/components/nestcn/model-slider";
+import type { ModelStop } from "@/components/nestcn/model-slider";
 
 const stops: ReadonlyArray<ModelStop> = [
   { id: "1", model: "claude/claude-haiku-5-5", name: "Haiku 5.5" },

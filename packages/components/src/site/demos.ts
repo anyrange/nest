@@ -12,7 +12,7 @@ const modules = import.meta.glob<Demos>("../demos/*.tsx", { eager: true, import:
 
 const sources = import.meta.glob<string>(
   [
-    "../components/nest/*.tsx",
+    "../components/nestcn/*.tsx",
     "../lib/*.ts",
     "../hooks/*.ts",
     "../styles/agent.css",

@@ -1,8 +1,8 @@
 // How to install from the registry, for a person and for an agent.
 import type { ReactNode } from "react";
 
-import { CopyButton } from "@/components/nest/copy-button";
-import { Highlight } from "@/components/nest/highlight";
+import { CopyButton } from "@/components/nestcn/copy-button";
+import { Highlight } from "@/components/nestcn/highlight";
 import { INSTALL_PROMPT, LLMS_URL } from "@/registry/llms";
 
 import { Install } from "./Code";
@@ -30,7 +30,7 @@ function Block({ code, lang }: { readonly code: string; readonly lang: string })
   );
 }
 
-const EXAMPLE = `import { ToolCall } from "@/components/nest/tool-call";`;
+const EXAMPLE = `import { ToolCall } from "@/components/nestcn/tool-call";`;
 
 export function Usage() {
   return (
@@ -46,9 +46,9 @@ export function Usage() {
       <Section title="Add a component">
         <Install args="add anyrange/nest/tool-call" />
         <p className="text-muted-foreground">
-          Files are copied to <Mono>components/nest</Mono>, <Mono>lib</Mono> and <Mono>hooks</Mono>,
-          with the npm packages and CSS variables they use. No <Mono>registries</Mono> entry is
-          needed.
+          Files are copied to <Mono>components/nestcn</Mono>, <Mono>lib</Mono> and{" "}
+          <Mono>hooks</Mono>, with the npm packages and CSS variables they use. No{" "}
+          <Mono>registries</Mono> entry is needed.
         </p>
         <Block code={EXAMPLE} lang="tsx" />
       </Section>

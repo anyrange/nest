@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { McpServer } from "@/components/nest/mcp-server";
-import type { McpTool } from "@/components/nest/mcp-server";
+import { McpServer } from "@/components/nestcn/mcp-server";
+import type { McpTool } from "@/components/nestcn/mcp-server";
 import { Button } from "@/components/ui/button";
 
 function Servers() {

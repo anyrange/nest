@@ -1,4 +1,4 @@
-import { Checkpoint, ContextCompacted, ModelSwitch } from "@/components/nest/timeline-divider";
+import { Checkpoint, ContextCompacted, ModelSwitch } from "@/components/nestcn/timeline-divider";
 
 const opus = { id: "claude/claude-opus-5-5", name: "Opus 5.5", effort: "High" };
 const astra = { id: "codex/gpt-6.3-astra", name: "GPT-6.3 Astra", effort: "Medium" };

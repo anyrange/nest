@@ -1,4 +1,4 @@
-import { ContextBreakdown, ContextMeter, ContextRing } from "@/components/nest/context-meter";
+import { ContextBreakdown, ContextMeter, ContextRing } from "@/components/nestcn/context-meter";
 import { Button } from "@/components/ui/button";
 
 const parts = [

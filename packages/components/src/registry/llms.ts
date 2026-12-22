@@ -21,11 +21,11 @@ export const llmsText = (all: ReadonlyArray<Item>): string =>
 
 > shadcn registry of agent UI components. React 19, Tailwind 4, Radix or Base UI.
 
-Add an item with \`${ADD}\`. It copies the source to \`components/nest\`, \`lib\` or \`hooks\` and
+Add an item with \`${ADD}\`. It copies the source to \`components/nestcn\`, \`lib\` or \`hooks\` and
 adds what it depends on. The project needs a \`components.json\` (\`npx shadcn@latest init\`).
-Components take plain props. Only \`nest-run\` depends on Nest.
+Components take plain props and depend on no agent framework.
 
-- Source of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/nest/<name>.tsx
+- Source of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/nestcn/<name>.tsx
 - Example of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/demos/<name>.tsx
 ${groups
   .map(

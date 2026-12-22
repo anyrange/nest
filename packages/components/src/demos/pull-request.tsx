@@ -1,4 +1,4 @@
-import { PullRequest, PullRequestChip } from "@/components/nest/pull-request";
+import { PullRequest, PullRequestChip } from "@/components/nestcn/pull-request";
 import { Button } from "@/components/ui/button";
 
 const href = "https://github.com/anyrange/nest/pull/18";

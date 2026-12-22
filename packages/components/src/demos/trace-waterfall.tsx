@@ -1,5 +1,5 @@
-import { TraceWaterfall } from "@/components/nest/trace-waterfall";
-import type { WaterfallSpan } from "@/components/nest/trace-waterfall";
+import { TraceWaterfall } from "@/components/nestcn/trace-waterfall";
+import type { WaterfallSpan } from "@/components/nestcn/trace-waterfall";
 
 const spans: ReadonlyArray<WaterfallSpan> = [
   { id: "run", label: "Fix resume bug", kind: "agent", of: "claude", start: 0 },

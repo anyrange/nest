@@ -11,7 +11,7 @@ New to Nest? Start with [Getting started](./guide/getting-started.md).
 ## Integrations
 
 - [Projects and CLI](./integrations/cli.md) · [HTTP routes](./integrations/http.md) · [MCP server](./integrations/mcp.md) · [Channels](./integrations/channels.md)
-- [Effect API](./integrations/effect.md) · [Testing](./integrations/testing.md) · [Components](./integrations/components.md)
+- [Effect API](./integrations/effect.md) · [Testing](./integrations/testing.md)
 
 ## Examples
 

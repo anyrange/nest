@@ -1,5 +1,5 @@
-import { Citation, Sources } from "@/components/nest/citation";
-import type { Source } from "@/components/nest/citation";
+import { Citation, Sources } from "@/components/nestcn/citation";
+import type { Source } from "@/components/nestcn/citation";
 
 const revisions: Source = {
   id: "1",
@@ -24,7 +24,7 @@ const Text = () => (
     Git looks for a tag before a branch when a name is short.
     <Citation number={1} source={revisions} /> A worktree takes any commit-ish, so the tag is what
     it checks out,
-    <Citation number={2} source={worktree} /> and Nest passes the name as it was given.
+    <Citation number={2} source={worktree} /> and the name is passed as it was given.
     <Citation number={3} source={file} />
   </p>
 );

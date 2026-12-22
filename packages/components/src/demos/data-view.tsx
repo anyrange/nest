@@ -1,4 +1,4 @@
-import { DataView } from "@/components/nest/data-view";
+import { DataView } from "@/components/nestcn/data-view";
 
 const value = {
   verdict: "request_changes",

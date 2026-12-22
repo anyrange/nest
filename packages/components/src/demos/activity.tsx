@@ -1,6 +1,6 @@
-import { Activity } from "@/components/nest/activity";
-import type { ActivityCall } from "@/components/nest/activity";
-import { ToolCall } from "@/components/nest/tool-call";
+import { Activity } from "@/components/nestcn/activity";
+import type { ActivityCall } from "@/components/nestcn/activity";
+import { ToolCall } from "@/components/nestcn/tool-call";
 
 const calls: ReadonlyArray<ActivityCall> = [
   { kind: "read", target: "packages/core/src/Workspace.ts" },

@@ -15,7 +15,7 @@ export const fileOf = (item: Item): string => {
     case "hook":
       return `src/hooks/${item.name}.ts`;
     default:
-      return `src/components/nest/${item.name}.tsx`;
+      return `src/components/nestcn/${item.name}.tsx`;
   }
 };
 
@@ -26,7 +26,7 @@ const targetOf = (item: Item) => {
     case "hook":
       return { type: "registry:hook", target: `@hooks/${item.name}.ts` };
     default:
-      return { type: "registry:component", target: `@components/nest/${item.name}.tsx` };
+      return { type: "registry:component", target: `@components/nestcn/${item.name}.tsx` };
   }
 };
 
@@ -45,7 +45,7 @@ export const dependenciesOf = (source: string) => {
   const packages = new Set<string>();
   const registry = new Set<string>();
   for (const [, from = ""] of source.matchAll(IMPORT)) {
-    const local = /^@\/(?:components\/(ui|nest)|(lib|hooks))\/(.+)$/.exec(from);
+    const local = /^@\/(?:components\/(ui|nestcn)|(lib|hooks))\/(.+)$/.exec(from);
     if (local !== null) {
       const [, folder, , name = ""] = local;
       if (folder === "ui") {

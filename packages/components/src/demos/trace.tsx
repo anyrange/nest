@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
-import { Trace } from "@/components/nest/trace";
-import type { TraceSpan } from "@/components/nest/trace";
+import { Trace } from "@/components/nestcn/trace";
+import type { TraceSpan } from "@/components/nestcn/trace";
 
 const spans: ReadonlyArray<TraceSpan> = [
   { id: "1", label: "Thinking", kind: "model", start: 0, end: 4200 },

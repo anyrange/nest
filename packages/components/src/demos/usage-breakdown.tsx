@@ -1,4 +1,4 @@
-import { UsageBreakdown } from "@/components/nest/usage-breakdown";
+import { UsageBreakdown } from "@/components/nestcn/usage-breakdown";
 
 const rows = [
   {

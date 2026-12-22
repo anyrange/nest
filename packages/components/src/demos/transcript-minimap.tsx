@@ -1,7 +1,7 @@
 import { useRef } from "react";
 
-import { UserMessage } from "@/components/nest/message";
-import { TranscriptMinimap, useCurrentEntry } from "@/components/nest/transcript-minimap";
+import { UserMessage } from "@/components/nestcn/message";
+import { TranscriptMinimap, useCurrentEntry } from "@/components/nestcn/transcript-minimap";
 
 const turns = [
   ["Why did the worktree start from the tag?", "Both are called v2, and git takes the tag.", 0.3],

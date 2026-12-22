@@ -1,4 +1,4 @@
-import { UsageTiles } from "@/components/nest/usage-tiles";
+import { UsageTiles } from "@/components/nestcn/usage-tiles";
 
 const hour = 3_600_000;
 const now = Date.now();

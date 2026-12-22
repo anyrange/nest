@@ -1,4 +1,4 @@
-import { StreamingText } from "@/components/nest/streaming-text";
+import { StreamingText } from "@/components/nestcn/streaming-text";
 
 import { useStep } from "./use-step";
 

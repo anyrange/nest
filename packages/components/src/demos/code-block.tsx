@@ -1,4 +1,4 @@
-import { CodeBlock } from "@/components/nest/code-block";
+import { CodeBlock } from "@/components/nestcn/code-block";
 
 const short = `const run = await nest.dispatch({
   model: "claude/claude-opus-5-5",
@@ -11,7 +11,7 @@ const long = Array.from(
 ).join("\n");
 
 const Named = () => <CodeBlock name="dispatch.ts" code={short} />;
-const Bare = () => <CodeBlock code="pnpm add @anyrange/nest" />;
+const Bare = () => <CodeBlock code="npx shadcn@latest add anyrange/nest/code-block" />;
 const Long = () => <CodeBlock name="steps.ts" code={long} maxLines={10} />;
 
 export default { Named, Bare, "A long one folds": Long };

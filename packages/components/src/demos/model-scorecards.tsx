@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { ModelScorecards } from "@/components/nest/model-scorecards";
-import type { ScoredModel } from "@/components/nest/model-scorecards";
+import { ModelScorecards } from "@/components/nestcn/model-scorecards";
+import type { ScoredModel } from "@/components/nestcn/model-scorecards";
 
 // Made up for the example.
 const models: ReadonlyArray<ScoredModel> = [

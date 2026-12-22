@@ -1,5 +1,5 @@
-import { AgentTimeline } from "@/components/nest/agent-timeline";
-import type { TimelineLane } from "@/components/nest/agent-timeline";
+import { AgentTimeline } from "@/components/nestcn/agent-timeline";
+import type { TimelineLane } from "@/components/nestcn/agent-timeline";
 
 const lanes: ReadonlyArray<TimelineLane> = [
   {

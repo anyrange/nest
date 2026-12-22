@@ -1,8 +1,8 @@
 // The model and its reasoning: nestcn's picker over Nest's catalog, with the models the person
 // hid left out, their starred ones, and the icon of an agent added from the ACP registry.
-import { ModelPicker as Picker } from "@/components/nest/model-picker";
-import type { ModelProvider } from "@/components/nest/model-picker";
-import { ProviderIcon } from "@/components/nest/provider-icon";
+import { ModelPicker as Picker } from "@/components/nestcn/model-picker";
+import type { ModelProvider } from "@/components/nestcn/model-picker";
+import { ProviderIcon } from "@/components/nestcn/provider-icon";
 
 import { MaskIcon } from "./AddAgent.tsx";
 import { modelsOf } from "./lib/model.ts";

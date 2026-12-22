@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { Question, QuestionOutcome } from "@/components/nest/question";
-import type { QuestionAnswers, QuestionItem } from "@/components/nest/question";
+import { Question, QuestionOutcome } from "@/components/nestcn/question";
+import type { QuestionAnswers, QuestionItem } from "@/components/nestcn/question";
 
 const one: ReadonlyArray<QuestionItem> = [
   {

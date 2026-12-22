@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { ModelPicker } from "@/components/nest/model-picker";
-import type { ModelPick } from "@/components/nest/model-picker";
+import { ModelPicker } from "@/components/nestcn/model-picker";
+import type { ModelPick } from "@/components/nestcn/model-picker";
 
 import { catalog } from "./catalog";
 

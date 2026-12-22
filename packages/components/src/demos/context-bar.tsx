@@ -1,5 +1,5 @@
-import { ContextBar } from "@/components/nest/context-bar";
-import type { ContextSource } from "@/components/nest/context-bar";
+import { ContextBar } from "@/components/nestcn/context-bar";
+import type { ContextSource } from "@/components/nestcn/context-bar";
 
 const sources: ReadonlyArray<ContextSource> = [
   { id: "system", name: "System", tokens: 10_300, pinned: true },

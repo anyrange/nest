@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { AgentAvatar } from "@/components/nest/agent-avatar";
+import { AgentAvatar } from "@/components/nestcn/agent-avatar";
 
 const names = ["reviewer", "planner", "scout", "builder", "release", "triage", "docs", "tester"];
 

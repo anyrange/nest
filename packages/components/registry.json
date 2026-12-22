@@ -18,9 +18,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/message.tsx",
+          "path": "src/components/nestcn/message.tsx",
           "type": "registry:component",
-          "target": "@components/nest/message.tsx"
+          "target": "@components/nestcn/message.tsx"
         }
       ]
     },
@@ -42,9 +42,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/markdown.tsx",
+          "path": "src/components/nestcn/markdown.tsx",
           "type": "registry:component",
-          "target": "@components/nest/markdown.tsx"
+          "target": "@components/nestcn/markdown.tsx"
         }
       ]
     },
@@ -65,9 +65,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/timeline-divider.tsx",
+          "path": "src/components/nestcn/timeline-divider.tsx",
           "type": "registry:component",
-          "target": "@components/nest/timeline-divider.tsx"
+          "target": "@components/nestcn/timeline-divider.tsx"
         }
       ]
     },
@@ -85,9 +85,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/run-footer.tsx",
+          "path": "src/components/nestcn/run-footer.tsx",
           "type": "registry:component",
-          "target": "@components/nest/run-footer.tsx"
+          "target": "@components/nestcn/run-footer.tsx"
         }
       ]
     },
@@ -109,9 +109,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/notice.tsx",
+          "path": "src/components/nestcn/notice.tsx",
           "type": "registry:component",
-          "target": "@components/nest/notice.tsx"
+          "target": "@components/nestcn/notice.tsx"
         }
       ]
     },
@@ -128,9 +128,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/conversation.tsx",
+          "path": "src/components/nestcn/conversation.tsx",
           "type": "registry:component",
-          "target": "@components/nest/conversation.tsx"
+          "target": "@components/nestcn/conversation.tsx"
         }
       ]
     },
@@ -144,9 +144,9 @@
       "type": "registry:component",
       "files": [
         {
-          "path": "src/components/nest/transcript-minimap.tsx",
+          "path": "src/components/nestcn/transcript-minimap.tsx",
           "type": "registry:component",
-          "target": "@components/nest/transcript-minimap.tsx"
+          "target": "@components/nestcn/transcript-minimap.tsx"
         }
       ]
     },
@@ -166,9 +166,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/version-switcher.tsx",
+          "path": "src/components/nestcn/version-switcher.tsx",
           "type": "registry:component",
-          "target": "@components/nest/version-switcher.tsx"
+          "target": "@components/nestcn/version-switcher.tsx"
         }
       ]
     },
@@ -185,49 +185,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/suggestions.tsx",
+          "path": "src/components/nestcn/suggestions.tsx",
           "type": "registry:component",
-          "target": "@components/nest/suggestions.tsx"
-        }
-      ]
-    },
-    {
-      "name": "nest-run",
-      "title": "Nest run",
-      "description": "Renders a TimelineRun from @anyrange/nest, live or finished, using the components here.",
-      "categories": [
-        "Conversation"
-      ],
-      "type": "registry:component",
-      "dependencies": [
-        "@anyrange/nest",
-        "effect"
-      ],
-      "registryDependencies": [
-        "anyrange/nest/activity",
-        "anyrange/nest/approval",
-        "anyrange/nest/copy-button",
-        "anyrange/nest/data-view",
-        "anyrange/nest/diff",
-        "anyrange/nest/markdown",
-        "anyrange/nest/message",
-        "anyrange/nest/notice",
-        "anyrange/nest/patch",
-        "anyrange/nest/plan",
-        "anyrange/nest/question",
-        "anyrange/nest/reasoning",
-        "anyrange/nest/run-footer",
-        "anyrange/nest/subagent",
-        "anyrange/nest/terminal",
-        "anyrange/nest/timeline-divider",
-        "anyrange/nest/tool-call",
-        "anyrange/nest/working"
-      ],
-      "files": [
-        {
-          "path": "src/components/nest/nest-run.tsx",
-          "type": "registry:component",
-          "target": "@components/nest/nest-run.tsx"
+          "target": "@components/nestcn/suggestions.tsx"
         }
       ]
     },
@@ -246,9 +206,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/activity.tsx",
+          "path": "src/components/nestcn/activity.tsx",
           "type": "registry:component",
-          "target": "@components/nest/activity.tsx"
+          "target": "@components/nestcn/activity.tsx"
         }
       ]
     },
@@ -270,9 +230,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/tool-call.tsx",
+          "path": "src/components/nestcn/tool-call.tsx",
           "type": "registry:component",
-          "target": "@components/nest/tool-call.tsx"
+          "target": "@components/nestcn/tool-call.tsx"
         }
       ]
     },
@@ -291,9 +251,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/reasoning.tsx",
+          "path": "src/components/nestcn/reasoning.tsx",
           "type": "registry:component",
-          "target": "@components/nest/reasoning.tsx"
+          "target": "@components/nestcn/reasoning.tsx"
         }
       ]
     },
@@ -314,9 +274,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/plan.tsx",
+          "path": "src/components/nestcn/plan.tsx",
           "type": "registry:component",
-          "target": "@components/nest/plan.tsx"
+          "target": "@components/nestcn/plan.tsx"
         }
       ]
     },
@@ -340,9 +300,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/subagent.tsx",
+          "path": "src/components/nestcn/subagent.tsx",
           "type": "registry:component",
-          "target": "@components/nest/subagent.tsx"
+          "target": "@components/nestcn/subagent.tsx"
         }
       ]
     },
@@ -363,9 +323,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/terminal.tsx",
+          "path": "src/components/nestcn/terminal.tsx",
           "type": "registry:component",
-          "target": "@components/nest/terminal.tsx"
+          "target": "@components/nestcn/terminal.tsx"
         }
       ]
     },
@@ -387,9 +347,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/steps.tsx",
+          "path": "src/components/nestcn/steps.tsx",
           "type": "registry:component",
-          "target": "@components/nest/steps.tsx"
+          "target": "@components/nestcn/steps.tsx"
         }
       ]
     },
@@ -407,9 +367,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/trace.tsx",
+          "path": "src/components/nestcn/trace.tsx",
           "type": "registry:component",
-          "target": "@components/nest/trace.tsx"
+          "target": "@components/nestcn/trace.tsx"
         }
       ]
     },
@@ -429,9 +389,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/data-view.tsx",
+          "path": "src/components/nestcn/data-view.tsx",
           "type": "registry:component",
-          "target": "@components/nest/data-view.tsx"
+          "target": "@components/nestcn/data-view.tsx"
         }
       ]
     },
@@ -453,9 +413,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/approval.tsx",
+          "path": "src/components/nestcn/approval.tsx",
           "type": "registry:component",
-          "target": "@components/nest/approval.tsx"
+          "target": "@components/nestcn/approval.tsx"
         }
       ]
     },
@@ -475,9 +435,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/question.tsx",
+          "path": "src/components/nestcn/question.tsx",
           "type": "registry:component",
-          "target": "@components/nest/question.tsx"
+          "target": "@components/nestcn/question.tsx"
         }
       ]
     },
@@ -497,9 +457,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/secret-request.tsx",
+          "path": "src/components/nestcn/secret-request.tsx",
           "type": "registry:component",
-          "target": "@components/nest/secret-request.tsx"
+          "target": "@components/nestcn/secret-request.tsx"
         }
       ]
     },
@@ -519,9 +479,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/composer.tsx",
+          "path": "src/components/nestcn/composer.tsx",
           "type": "registry:component",
-          "target": "@components/nest/composer.tsx"
+          "target": "@components/nestcn/composer.tsx"
         }
       ]
     },
@@ -544,9 +504,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/model-picker.tsx",
+          "path": "src/components/nestcn/model-picker.tsx",
           "type": "registry:component",
-          "target": "@components/nest/model-picker.tsx"
+          "target": "@components/nestcn/model-picker.tsx"
         }
       ]
     },
@@ -567,9 +527,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/model-presets.tsx",
+          "path": "src/components/nestcn/model-presets.tsx",
           "type": "registry:component",
-          "target": "@components/nest/model-presets.tsx"
+          "target": "@components/nestcn/model-presets.tsx"
         }
       ]
     },
@@ -592,9 +552,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/model-scorecards.tsx",
+          "path": "src/components/nestcn/model-scorecards.tsx",
           "type": "registry:component",
-          "target": "@components/nest/model-scorecards.tsx"
+          "target": "@components/nestcn/model-scorecards.tsx"
         }
       ]
     },
@@ -616,9 +576,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/model-options.tsx",
+          "path": "src/components/nestcn/model-options.tsx",
           "type": "registry:component",
-          "target": "@components/nest/model-options.tsx"
+          "target": "@components/nestcn/model-options.tsx"
         }
       ]
     },
@@ -635,9 +595,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/model-slider.tsx",
+          "path": "src/components/nestcn/model-slider.tsx",
           "type": "registry:component",
-          "target": "@components/nest/model-slider.tsx"
+          "target": "@components/nestcn/model-slider.tsx"
         }
       ]
     },
@@ -654,9 +614,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/effort.tsx",
+          "path": "src/components/nestcn/effort.tsx",
           "type": "registry:component",
-          "target": "@components/nest/effort.tsx"
+          "target": "@components/nestcn/effort.tsx"
         }
       ]
     },
@@ -677,9 +637,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/access-picker.tsx",
+          "path": "src/components/nestcn/access-picker.tsx",
           "type": "registry:component",
-          "target": "@components/nest/access-picker.tsx"
+          "target": "@components/nestcn/access-picker.tsx"
         }
       ]
     },
@@ -699,9 +659,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/attachments.tsx",
+          "path": "src/components/nestcn/attachments.tsx",
           "type": "registry:component",
-          "target": "@components/nest/attachments.tsx"
+          "target": "@components/nestcn/attachments.tsx"
         }
       ]
     },
@@ -718,9 +678,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/queue.tsx",
+          "path": "src/components/nestcn/queue.tsx",
           "type": "registry:component",
-          "target": "@components/nest/queue.tsx"
+          "target": "@components/nestcn/queue.tsx"
         }
       ]
     },
@@ -740,9 +700,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/voice-input.tsx",
+          "path": "src/components/nestcn/voice-input.tsx",
           "type": "registry:component",
-          "target": "@components/nest/voice-input.tsx"
+          "target": "@components/nestcn/voice-input.tsx"
         }
       ]
     },
@@ -762,16 +722,16 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/provider-icon.tsx",
+          "path": "src/components/nestcn/provider-icon.tsx",
           "type": "registry:component",
-          "target": "@components/nest/provider-icon.tsx"
+          "target": "@components/nestcn/provider-icon.tsx"
         }
       ]
     },
     {
       "name": "thread-list",
       "title": "Thread list",
-      "description": "Sidebar thread rows with agent, status, unread state, and time, in collapsible groups.",
+      "description": "Sidebar threads as rows or single lines, by project or in groups, with status marks and actions.",
       "categories": [
         "Agents"
       ],
@@ -789,16 +749,85 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/thread-list.tsx",
+          "path": "src/components/nestcn/thread-list.tsx",
           "type": "registry:component",
-          "target": "@components/nest/thread-list.tsx"
+          "target": "@components/nestcn/thread-list.tsx"
+        }
+      ]
+    },
+    {
+      "name": "thread-card",
+      "title": "Thread card",
+      "description": "Sidebar card of a thread: project, title, machine, agent, pull requests, and actions on hover.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/machine-icon",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/thread-list",
+        "anyrange/nest/use-now"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/thread-card.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/thread-card.tsx"
+        }
+      ]
+    },
+    {
+      "name": "thread-preview",
+      "title": "Thread preview",
+      "description": "Hover card beside a thread row with its project, machine, branch, model, and pull request.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "hover-card"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/thread-preview.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/thread-preview.tsx"
+        }
+      ]
+    },
+    {
+      "name": "environment-map",
+      "title": "Environment map",
+      "description": "Map of the machines an app runs agents on, with routes, link state, and zoom. Also as a list.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/machine-icon",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/environment-map.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/environment-map.tsx"
         }
       ]
     },
     {
       "name": "agent-lineage",
       "title": "Agent lineage",
-      "description": "Panel of a thread's parents and nested subagents, with workflow phases, live status, and stop.",
+      "description": "Panel of a thread's parents and nested subagents, with live status and stop.",
       "categories": [
         "Agents"
       ],
@@ -814,9 +843,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/agent-lineage.tsx",
+          "path": "src/components/nestcn/agent-lineage.tsx",
           "type": "registry:component",
-          "target": "@components/nest/agent-lineage.tsx"
+          "target": "@components/nestcn/agent-lineage.tsx"
         }
       ]
     },
@@ -836,9 +865,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/agent-grid.tsx",
+          "path": "src/components/nestcn/agent-grid.tsx",
           "type": "registry:component",
-          "target": "@components/nest/agent-grid.tsx"
+          "target": "@components/nestcn/agent-grid.tsx"
         }
       ]
     },
@@ -858,9 +887,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/model-lineup.tsx",
+          "path": "src/components/nestcn/model-lineup.tsx",
           "type": "registry:component",
-          "target": "@components/nest/model-lineup.tsx"
+          "target": "@components/nestcn/model-lineup.tsx"
         }
       ]
     },
@@ -883,9 +912,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/mcp-server.tsx",
+          "path": "src/components/nestcn/mcp-server.tsx",
           "type": "registry:component",
-          "target": "@components/nest/mcp-server.tsx"
+          "target": "@components/nestcn/mcp-server.tsx"
         }
       ]
     },
@@ -909,9 +938,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/diff.tsx",
+          "path": "src/components/nestcn/diff.tsx",
           "type": "registry:component",
-          "target": "@components/nest/diff.tsx"
+          "target": "@components/nestcn/diff.tsx"
         }
       ]
     },
@@ -932,9 +961,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/finding.tsx",
+          "path": "src/components/nestcn/finding.tsx",
           "type": "registry:component",
-          "target": "@components/nest/finding.tsx"
+          "target": "@components/nestcn/finding.tsx"
         }
       ]
     },
@@ -954,9 +983,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/citation.tsx",
+          "path": "src/components/nestcn/citation.tsx",
           "type": "registry:component",
-          "target": "@components/nest/citation.tsx"
+          "target": "@components/nestcn/citation.tsx"
         }
       ]
     },
@@ -978,9 +1007,33 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/pull-request.tsx",
+          "path": "src/components/nestcn/pull-request.tsx",
           "type": "registry:component",
-          "target": "@components/nest/pull-request.tsx"
+          "target": "@components/nestcn/pull-request.tsx"
+        }
+      ]
+    },
+    {
+      "name": "pull-request-stack",
+      "title": "Pull request stack",
+      "description": "Count of a thread's pull requests that lists them on hover, with state and checks.",
+      "categories": [
+        "Review"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/pull-request",
+        "hover-card"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/pull-request-stack.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/pull-request-stack.tsx"
         }
       ]
     },
@@ -999,9 +1052,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/context-meter.tsx",
+          "path": "src/components/nestcn/context-meter.tsx",
           "type": "registry:component",
-          "target": "@components/nest/context-meter.tsx"
+          "target": "@components/nestcn/context-meter.tsx"
         }
       ]
     },
@@ -1020,9 +1073,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/usage-gauge.tsx",
+          "path": "src/components/nestcn/usage-gauge.tsx",
           "type": "registry:component",
-          "target": "@components/nest/usage-gauge.tsx"
+          "target": "@components/nestcn/usage-gauge.tsx"
         }
       ]
     },
@@ -1042,9 +1095,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/usage-tiles.tsx",
+          "path": "src/components/nestcn/usage-tiles.tsx",
           "type": "registry:component",
-          "target": "@components/nest/usage-tiles.tsx"
+          "target": "@components/nestcn/usage-tiles.tsx"
         }
       ]
     },
@@ -1064,9 +1117,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/usage-limits.tsx",
+          "path": "src/components/nestcn/usage-limits.tsx",
           "type": "registry:component",
-          "target": "@components/nest/usage-limits.tsx"
+          "target": "@components/nestcn/usage-limits.tsx"
         }
       ]
     },
@@ -1085,9 +1138,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/usage-breakdown.tsx",
+          "path": "src/components/nestcn/usage-breakdown.tsx",
           "type": "registry:component",
-          "target": "@components/nest/usage-breakdown.tsx"
+          "target": "@components/nestcn/usage-breakdown.tsx"
         }
       ]
     },
@@ -1105,9 +1158,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/activity-grid.tsx",
+          "path": "src/components/nestcn/activity-grid.tsx",
           "type": "registry:component",
-          "target": "@components/nest/activity-grid.tsx"
+          "target": "@components/nestcn/activity-grid.tsx"
         }
       ]
     },
@@ -1126,9 +1179,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/working.tsx",
+          "path": "src/components/nestcn/working.tsx",
           "type": "registry:component",
-          "target": "@components/nest/working.tsx"
+          "target": "@components/nestcn/working.tsx"
         }
       ]
     },
@@ -1145,9 +1198,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/dot-matrix.tsx",
+          "path": "src/components/nestcn/dot-matrix.tsx",
           "type": "registry:component",
-          "target": "@components/nest/dot-matrix.tsx"
+          "target": "@components/nestcn/dot-matrix.tsx"
         }
       ]
     },
@@ -1164,9 +1217,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/streaming-text.tsx",
+          "path": "src/components/nestcn/streaming-text.tsx",
           "type": "registry:component",
-          "target": "@components/nest/streaming-text.tsx"
+          "target": "@components/nestcn/streaming-text.tsx"
         }
       ]
     },
@@ -1180,9 +1233,9 @@
       "type": "registry:component",
       "files": [
         {
-          "path": "src/components/nest/agent-avatar.tsx",
+          "path": "src/components/nestcn/agent-avatar.tsx",
           "type": "registry:component",
-          "target": "@components/nest/agent-avatar.tsx"
+          "target": "@components/nestcn/agent-avatar.tsx"
         }
       ]
     },
@@ -1199,9 +1252,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/live-border.tsx",
+          "path": "src/components/nestcn/live-border.tsx",
           "type": "registry:component",
-          "target": "@components/nest/live-border.tsx"
+          "target": "@components/nestcn/live-border.tsx"
         }
       ]
     },
@@ -1222,9 +1275,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/code-block.tsx",
+          "path": "src/components/nestcn/code-block.tsx",
           "type": "registry:component",
-          "target": "@components/nest/code-block.tsx"
+          "target": "@components/nestcn/code-block.tsx"
         }
       ]
     },
@@ -1244,9 +1297,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/copy-button.tsx",
+          "path": "src/components/nestcn/copy-button.tsx",
           "type": "registry:component",
-          "target": "@components/nest/copy-button.tsx"
+          "target": "@components/nestcn/copy-button.tsx"
         }
       ]
     },
@@ -1311,9 +1364,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/fold.tsx",
+          "path": "src/components/nestcn/fold.tsx",
           "type": "registry:component",
-          "target": "@components/nest/fold.tsx"
+          "target": "@components/nestcn/fold.tsx"
         }
       ]
     },
@@ -1491,9 +1544,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/highlight.tsx",
+          "path": "src/components/nestcn/highlight.tsx",
           "type": "registry:component",
-          "target": "@components/nest/highlight.tsx"
+          "target": "@components/nestcn/highlight.tsx"
         }
       ]
     },
@@ -1515,9 +1568,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/agent-tree.tsx",
+          "path": "src/components/nestcn/agent-tree.tsx",
           "type": "registry:component",
-          "target": "@components/nest/agent-tree.tsx"
+          "target": "@components/nestcn/agent-tree.tsx"
         }
       ]
     },
@@ -1540,9 +1593,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/agent-timeline.tsx",
+          "path": "src/components/nestcn/agent-timeline.tsx",
           "type": "registry:component",
-          "target": "@components/nest/agent-timeline.tsx"
+          "target": "@components/nestcn/agent-timeline.tsx"
         }
       ]
     },
@@ -1565,9 +1618,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/trace-waterfall.tsx",
+          "path": "src/components/nestcn/trace-waterfall.tsx",
           "type": "registry:component",
-          "target": "@components/nest/trace-waterfall.tsx"
+          "target": "@components/nestcn/trace-waterfall.tsx"
         }
       ]
     },
@@ -1586,9 +1639,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/context-map.tsx",
+          "path": "src/components/nestcn/context-map.tsx",
           "type": "registry:component",
-          "target": "@components/nest/context-map.tsx"
+          "target": "@components/nestcn/context-map.tsx"
         }
       ]
     },
@@ -1611,9 +1664,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nest/context-bar.tsx",
+          "path": "src/components/nestcn/context-bar.tsx",
           "type": "registry:component",
-          "target": "@components/nest/context-bar.tsx"
+          "target": "@components/nestcn/context-bar.tsx"
         }
       ]
     },
@@ -1649,6 +1702,25 @@
           "path": "src/lib/context-layout.ts",
           "type": "registry:lib",
           "target": "@lib/context-layout.ts"
+        }
+      ]
+    },
+    {
+      "name": "machine-icon",
+      "title": "Machine icon",
+      "description": "Icon for a laptop, desktop, server, cloud machine, browser, or app.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/machine-icon.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/machine-icon.tsx"
         }
       ]
     }

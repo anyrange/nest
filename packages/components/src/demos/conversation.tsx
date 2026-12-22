@@ -1,8 +1,8 @@
 import { useState } from "react";
 
-import { Conversation } from "@/components/nest/conversation";
-import { UserMessage } from "@/components/nest/message";
-import { useSmoothText } from "@/components/nest/streaming-text";
+import { Conversation } from "@/components/nestcn/conversation";
+import { UserMessage } from "@/components/nestcn/message";
+import { useSmoothText } from "@/components/nestcn/streaming-text";
 
 import { useStep } from "./use-step";
 

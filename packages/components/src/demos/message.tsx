@@ -1,6 +1,6 @@
 import { FileTextIcon } from "lucide-react";
 
-import { ThreadMessage, UserMessage } from "@/components/nest/message";
+import { ThreadMessage, UserMessage } from "@/components/nestcn/message";
 
 const Short = () => (
   <UserMessage>A worktree for v2 starts from the tag, not the branch. Can you fix it?</UserMessage>

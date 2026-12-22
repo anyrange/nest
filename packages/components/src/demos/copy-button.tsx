@@ -1,4 +1,4 @@
-import { CopyButton } from "@/components/nest/copy-button";
+import { CopyButton } from "@/components/nestcn/copy-button";
 
 const Copy = () => (
   <div className="flex items-center gap-1.5 font-mono text-[13px]">

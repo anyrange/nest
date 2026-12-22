@@ -1,7 +1,7 @@
 import { BugIcon, GitPullRequestArrowIcon, TelescopeIcon } from "lucide-react";
 import { useState } from "react";
 
-import { Suggestions } from "@/components/nest/suggestions";
+import { Suggestions } from "@/components/nestcn/suggestions";
 
 const starters = [
   {

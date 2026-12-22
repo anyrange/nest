@@ -1,5 +1,5 @@
-import { AgentIcon, statusLabel } from "@/components/nest/provider-icon";
-import type { AgentStatus } from "@/components/nest/provider-icon";
+import { AgentIcon, statusLabel } from "@/components/nestcn/provider-icon";
+import type { AgentStatus } from "@/components/nestcn/provider-icon";
 
 const statuses: ReadonlyArray<AgentStatus> = [
   "running",

@@ -1,6 +1,6 @@
-import { DotMatrix } from "@/components/nest/dot-matrix";
-import type { DotMatrixMotion } from "@/components/nest/dot-matrix";
-import { Shimmer } from "@/components/nest/working";
+import { DotMatrix } from "@/components/nestcn/dot-matrix";
+import type { DotMatrixMotion } from "@/components/nestcn/dot-matrix";
+import { Shimmer } from "@/components/nestcn/working";
 
 import { useStep } from "./use-step";
 

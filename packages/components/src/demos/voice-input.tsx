@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
-import { VoiceInput, Waveform } from "@/components/nest/voice-input";
-import type { VoiceState } from "@/components/nest/voice-input";
+import { VoiceInput, Waveform } from "@/components/nestcn/voice-input";
+import type { VoiceState } from "@/components/nestcn/voice-input";
 
 /** A voice that is not there: loud and quiet as a sentence is. */
 const useSpeech = (on: boolean) => {

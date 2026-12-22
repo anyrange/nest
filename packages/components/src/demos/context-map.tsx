@@ -1,5 +1,5 @@
-import { ContextMap } from "@/components/nest/context-map";
-import type { ContextItem } from "@/components/nest/context-map";
+import { ContextMap } from "@/components/nestcn/context-map";
+import type { ContextItem } from "@/components/nestcn/context-map";
 
 const items: ReadonlyArray<ContextItem> = [
   { id: "system", name: "System prompt", kind: "Instructions", tokens: 6200 },

@@ -1,11 +1,11 @@
 import { useState } from "react";
 
-import { ModelOptions } from "@/components/nest/model-options";
+import { ModelOptions } from "@/components/nestcn/model-options";
 import type {
   ConfigurableModel,
   ModelSetting,
   ModelSettings,
-} from "@/components/nest/model-options";
+} from "@/components/nestcn/model-options";
 
 const effort: ModelSetting = {
   kind: "choice",

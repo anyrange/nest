@@ -1,8 +1,8 @@
 // The code beside a preview, and the command that installs it.
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { CopyButton } from "@/components/nest/copy-button";
-import { Highlight, languageOf } from "@/components/nest/highlight";
+import { CopyButton } from "@/components/nestcn/copy-button";
+import { Highlight, languageOf } from "@/components/nestcn/highlight";
 import { cn } from "@/lib/utils";
 
 import { readFiles } from "./demos";

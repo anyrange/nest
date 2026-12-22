@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { AgentLineage } from "@/components/nest/agent-lineage";
-import type { LineageAgent } from "@/components/nest/agent-lineage";
+import { AgentLineage } from "@/components/nestcn/agent-lineage";
+import type { LineageAgent } from "@/components/nestcn/agent-lineage";
 
 const now = Date.now();
 
@@ -18,7 +18,6 @@ const family: ReadonlyArray<LineageAgent> = [
         id: "read",
         title: "Read Workspace.ts",
         of: "claude",
-        phase: "Find",
         status: "done",
         detail: "4 findings",
         durationMs: 62_000,
@@ -27,7 +26,6 @@ const family: ReadonlyArray<LineageAgent> = [
         id: "git",
         title: "Read Git.ts",
         of: "claude",
-        phase: "Find",
         status: "failed",
         detail: "Hit the rate limit",
         durationMs: 18_000,
@@ -36,7 +34,6 @@ const family: ReadonlyArray<LineageAgent> = [
         id: "refs",
         title: "Check the ref lookup",
         of: "codex",
-        phase: "Verify",
         status: "running",
         detail: "Running workspace.test.ts",
         startedAt: now - 71_000,
@@ -55,7 +52,6 @@ const family: ReadonlyArray<LineageAgent> = [
         id: "locks",
         title: "Check the lock file",
         of: "claude",
-        phase: "Verify",
         status: "queued",
       },
     ],

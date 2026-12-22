@@ -1,8 +1,16 @@
+import { CheckIcon, ClockIcon } from "lucide-react";
 import { useState } from "react";
 
-import { DiffStat } from "@/components/nest/diff";
-import { ThreadGroup } from "@/components/nest/thread-list";
-import type { Thread } from "@/components/nest/thread-list";
+import { DiffStat } from "@/components/nestcn/diff";
+import {
+  ThreadAction,
+  ThreadGroup,
+  ThreadLine,
+  ThreadProject,
+} from "@/components/nestcn/thread-list";
+import type { Thread } from "@/components/nestcn/thread-list";
+
+import { infra, nest, web } from "./projects.ts";
 
 const ago = (minutes: number) => Date.now() - minutes * 60_000;
 
@@ -70,4 +78,48 @@ function Sidebar() {
   );
 }
 
-export default { "A sidebar": Sidebar };
+const projects = [
+  { name: "nest", icon: nest, threads: now },
+  { name: "website", icon: web, threads: earlier.slice(0, 2) },
+];
+
+function Projects() {
+  const [active, setActive] = useState("3");
+  const [settled, setSettled] = useState<ReadonlyArray<string>>([]);
+  return (
+    <div className="flex max-w-72 flex-col gap-2">
+      {projects.map(({ name, icon, threads }) => {
+        const shown = threads.filter(({ id }) => !settled.includes(id));
+        return (
+          <ThreadProject key={name} name={name} icon={icon} count={shown.length}>
+            {shown.map(({ meta: _, ...thread }) => (
+              <ThreadLine
+                key={thread.id}
+                thread={thread}
+                active={thread.id === active}
+                onSelect={({ id }) => setActive(id)}
+                actions={
+                  <>
+                    <ThreadAction icon={<ClockIcon />} label="Snooze" />
+                    <ThreadAction
+                      icon={<CheckIcon />}
+                      label="Settle"
+                      onClick={() => setSettled([...settled, thread.id])}
+                    />
+                  </>
+                }
+              />
+            ))}
+          </ThreadProject>
+        );
+      })}
+      <ThreadProject name="infra" icon={infra} count={1} defaultOpen={false}>
+        <ThreadLine
+          thread={{ id: "7", title: "gRPC proxy", status: "done", updatedAt: ago(9000) }}
+        />
+      </ThreadProject>
+    </div>
+  );
+}
+
+export default { "A sidebar": Sidebar, "By project, a line each": Projects };

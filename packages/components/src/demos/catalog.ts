@@ -1,4 +1,4 @@
-import type { ModelProvider } from "@/components/nest/model-picker";
+import type { ModelProvider } from "@/components/nestcn/model-picker";
 
 const efforts = [
   { id: "low", label: "Low" },

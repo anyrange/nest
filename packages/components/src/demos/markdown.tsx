@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { Markdown } from "@/components/nest/markdown";
+import { Markdown } from "@/components/nestcn/markdown";
 
 const reply = `A name that a branch and a tag share now starts the worktree from the **branch**.
 

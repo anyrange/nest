@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { AccessPicker } from "@/components/nest/access-picker";
-import type { Access } from "@/components/nest/access-picker";
+import { AccessPicker } from "@/components/nestcn/access-picker";
+import type { Access } from "@/components/nestcn/access-picker";
 
 function Picker() {
   const [value, setValue] = useState<Access>("workspace");

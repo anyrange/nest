@@ -1,5 +1,5 @@
-import { AgentTree } from "@/components/nest/agent-tree";
-import type { AgentNode } from "@/components/nest/agent-tree";
+import { AgentTree } from "@/components/nestcn/agent-tree";
+import type { AgentNode } from "@/components/nestcn/agent-tree";
 
 const agent: AgentNode = {
   id: "lead",

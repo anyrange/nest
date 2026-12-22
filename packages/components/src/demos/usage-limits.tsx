@@ -1,4 +1,4 @@
-import { UsageLimits } from "@/components/nest/usage-limits";
+import { UsageLimits } from "@/components/nestcn/usage-limits";
 
 const hour = 3_600_000;
 const now = Date.now();

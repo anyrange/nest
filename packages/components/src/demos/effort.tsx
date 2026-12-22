@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { EffortSlider } from "@/components/nest/effort";
+import { EffortSlider } from "@/components/nestcn/effort";
 
 const levels = [
   { id: "low", label: "Low" },

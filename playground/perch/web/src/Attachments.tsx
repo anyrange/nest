@@ -1,7 +1,7 @@
 // A message's attachments: nestcn's strip shows them and opens the pictures; anything else opens
 // outside Perch.
-import { Attachments as Strip } from "@/components/nest/attachments";
-import type { Attachment } from "@/components/nest/attachments";
+import { Attachments as Strip } from "@/components/nestcn/attachments";
+import type { Attachment } from "@/components/nestcn/attachments";
 
 import type { OpenTarget } from "./lib/attachments.ts";
 import { fail } from "./lib/store.ts";

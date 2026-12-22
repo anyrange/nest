@@ -18,7 +18,7 @@ describe("the registry", () => {
 
   it("lists every file there is, once, each with an example", () => {
     expect(names.size).toBe(items.length);
-    const files = readdirSync(new URL("src/components/nest/", root));
+    const files = readdirSync(new URL("src/components/nestcn/", root));
     const components = items.filter(({ kind }) => kind === undefined);
     expect(components.map(({ name }) => `${name}.tsx`).toSorted()).toEqual(files.toSorted());
     for (const { name } of components) {

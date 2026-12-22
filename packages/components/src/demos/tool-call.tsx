@@ -1,4 +1,4 @@
-import { ToolCall } from "@/components/nest/tool-call";
+import { ToolCall } from "@/components/nestcn/tool-call";
 
 function Statuses() {
   return (

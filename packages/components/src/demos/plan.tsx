@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
-import { Markdown } from "@/components/nest/markdown";
-import { Plan, ProposedPlan } from "@/components/nest/plan";
+import { Markdown } from "@/components/nestcn/markdown";
+import { Plan, ProposedPlan } from "@/components/nestcn/plan";
 import { Button } from "@/components/ui/button";
 
 const texts = [

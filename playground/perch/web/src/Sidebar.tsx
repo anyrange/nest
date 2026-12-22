@@ -7,6 +7,8 @@ import {
   CircleCheck,
   CircleDashed,
   CircleDotDashed,
+  Clock,
+  GitBranch,
   LogIn,
   MoreHorizontal,
   PanelLeft,
@@ -17,6 +19,9 @@ import {
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
+
+import { ThreadDetails, ThreadFact, ThreadPreview } from "@/components/nestcn/thread-preview";
+import { plural } from "@/lib/agent-format";
 
 import type { Project } from "../../shared/api.ts";
 import {
@@ -29,12 +34,13 @@ import {
   removeProject,
 } from "./actions.ts";
 import type { ThreadInfo } from "./lib/api.ts";
-import { ago, rowBadge, rowStatus, statusWords, treeOf } from "./lib/model.ts";
+import { ago, basename, rowBadge, rowStatus, statusWords, treeOf } from "./lib/model.ts";
 import { THREAD_DRAG } from "./lib/mention.ts";
 import type { ThreadNode } from "./lib/model.ts";
 import { go, openSettings, refreshThreads, setState, useStore } from "./lib/store.ts";
 import { Login } from "./Login.tsx";
 import { ProjectIcon } from "./Picker.tsx";
+import { workspaceOf } from "./ThreadView.tsx";
 import { Menu, mod, useConfirm } from "./ui.tsx";
 import type { MenuEntry } from "./ui.tsx";
 
@@ -93,6 +99,30 @@ const RowMeta = ({ thread, unread }: { readonly thread: ThreadInfo; readonly unr
   );
 };
 
+/** What a row has no room for, beside it while it is pointed at. */
+const Details = ({ thread }: { readonly thread: ThreadInfo }) => {
+  const project = useStore((state) => state.projects.find(({ id }) => id === thread.project));
+  const { root, worktree } = workspaceOf(thread);
+  return (
+    <ThreadDetails title={thread.title}>
+      {project === undefined ? null : (
+        <ThreadFact icon={<ProjectIcon project={project} />}>{project.name}</ThreadFact>
+      )}
+      {worktree && root !== undefined ? (
+        <ThreadFact icon={<GitBranch />}>{basename(root)}</ThreadFact>
+      ) : null}
+      <ThreadFact icon={<Clock />}>
+        {thread.status === "idle" ? "" : `${statusWords[thread.status]}, `}
+        {plural(thread.runs, "run")}, last{" "}
+        {new Date(thread.updatedAt).toLocaleString(undefined, {
+          dateStyle: "medium",
+          timeStyle: "short",
+        })}
+      </ThreadFact>
+    </ThreadDetails>
+  );
+};
+
 const ThreadRow = ({
   node,
   depth,
@@ -110,58 +140,59 @@ const ThreadRow = ({
   const isUnread = unread[thread.id] !== undefined;
   return (
     <>
-      <div
-        role="button"
-        tabIndex={0}
-        className={`row thread-row depth-${Math.min(depth, 2)}${thread.archived ? " archived" : ""}`}
-        aria-current={current === thread.id}
-        title={thread.title}
-        draggable
-        onDragStart={(event) => {
-          // Dropped on a composer, the thread goes with the message as context, as in T3.
-          event.dataTransfer.setData(THREAD_DRAG, thread.id);
-          event.dataTransfer.setData("text/plain", thread.title);
-          event.dataTransfer.effectAllowed = "copy";
-        }}
-        onClick={() => go({ kind: "thread", thread: thread.id })}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            go({ kind: "thread", thread: thread.id });
-          }
-        }}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          onMenu(thread, event.currentTarget);
-        }}
-      >
-        <span className="row-title">{thread.title}</span>
-        <Status thread={thread} unread={isUnread} />
-        <RowMeta thread={thread} unread={isUnread} />
-        <span className="row-actions">
-          <button
-            type="button"
-            className="icon-button"
-            title={thread.archived ? "Restore" : "Settle"}
-            onClick={(event) => {
-              event.stopPropagation();
-              void archiveThread(thread, !thread.archived);
-            }}
-          >
-            {thread.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            title="More"
-            onClick={(event) => {
-              event.stopPropagation();
-              onMenu(thread, event.currentTarget);
-            }}
-          >
-            <MoreHorizontal size={14} />
-          </button>
-        </span>
-      </div>
+      <ThreadPreview details={<Details thread={thread} />}>
+        <div
+          role="button"
+          tabIndex={0}
+          className={`row thread-row depth-${Math.min(depth, 2)}${thread.archived ? " archived" : ""}`}
+          aria-current={current === thread.id}
+          draggable
+          onDragStart={(event) => {
+            // Dropped on a composer, the thread goes with the message as context, as in T3.
+            event.dataTransfer.setData(THREAD_DRAG, thread.id);
+            event.dataTransfer.setData("text/plain", thread.title);
+            event.dataTransfer.effectAllowed = "copy";
+          }}
+          onClick={() => go({ kind: "thread", thread: thread.id })}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              go({ kind: "thread", thread: thread.id });
+            }
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            onMenu(thread, event.currentTarget);
+          }}
+        >
+          <span className="row-title">{thread.title}</span>
+          <Status thread={thread} unread={isUnread} />
+          <RowMeta thread={thread} unread={isUnread} />
+          <span className="row-actions">
+            <button
+              type="button"
+              className="icon-button"
+              title={thread.archived ? "Restore" : "Settle"}
+              onClick={(event) => {
+                event.stopPropagation();
+                void archiveThread(thread, !thread.archived);
+              }}
+            >
+              {thread.archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+            </button>
+            <button
+              type="button"
+              className="icon-button"
+              title="More"
+              onClick={(event) => {
+                event.stopPropagation();
+                onMenu(thread, event.currentTarget);
+              }}
+            >
+              <MoreHorizontal size={14} />
+            </button>
+          </span>
+        </div>
+      </ThreadPreview>
       {node.children.map((child) => (
         <ThreadRow
           key={child.thread.id}

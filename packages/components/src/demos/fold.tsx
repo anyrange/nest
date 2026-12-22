@@ -1,4 +1,4 @@
-import { Fold, FoldChevron, FoldContent, FoldTrigger } from "@/components/nest/fold";
+import { Fold, FoldChevron, FoldContent, FoldTrigger } from "@/components/nestcn/fold";
 
 const One = () => (
   <Fold>

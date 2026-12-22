@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { SecretRequest } from "@/components/nest/secret-request";
+import { SecretRequest } from "@/components/nestcn/secret-request";
 
 function Key() {
   const [done, setDone] = useState<string>();

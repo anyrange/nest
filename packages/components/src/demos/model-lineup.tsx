@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { ModelLineup } from "@/components/nest/model-lineup";
-import type { LineupModel } from "@/components/nest/model-lineup";
+import { ModelLineup } from "@/components/nestcn/model-lineup";
+import type { LineupModel } from "@/components/nestcn/model-lineup";
 
 function Order() {
   const [models, setModels] = useState<ReadonlyArray<LineupModel>>([

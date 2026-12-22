@@ -1,18 +1,16 @@
-// A thread as a chat shows it: each of its runs with nestcn's `NestRun`, and what only Perch has
+// A thread as a chat shows it: each of its runs with `Run`, and what only Perch has
 // around it (the thread that sent the message, the threads the run started, fork and roll back).
 import { GitForkIcon, RotateCcwIcon } from "lucide-react";
 import { memo, useMemo } from "react";
 import type { ReactNode } from "react";
 import type { TimelineRun } from "nest/schemas";
 
-import { ComposerButton } from "@/components/nest/composer";
-import { Markdown } from "@/components/nest/markdown";
-import { ThreadMessage, UserMessage } from "@/components/nest/message";
-import { NestRun } from "@/components/nest/nest-run";
-import type { NestRunHandlers } from "@/components/nest/nest-run";
-import type { AgentStatus } from "@/components/nest/provider-icon";
-import { SubagentGroup } from "@/components/nest/subagent";
-import { Working } from "@/components/nest/working";
+import { ComposerButton } from "@/components/nestcn/composer";
+import { Markdown } from "@/components/nestcn/markdown";
+import { ThreadMessage, UserMessage } from "@/components/nestcn/message";
+import type { AgentStatus } from "@/components/nestcn/provider-icon";
+import { SubagentGroup } from "@/components/nestcn/subagent";
+import { Working } from "@/components/nestcn/working";
 import { cn } from "@/lib/utils";
 
 import { forkThread, rollbackThread } from "./actions.ts";
@@ -24,6 +22,8 @@ import { modelLabel, rowStatus, statusWords } from "./lib/model.ts";
 import { fail, go, useStore } from "./lib/store.ts";
 import type { Outgoing } from "./lib/store.ts";
 import { useConfirm } from "./ui.tsx";
+import { Run } from "./Run.tsx";
+import type { RunHandlers } from "./Run.tsx";
 
 type Run = typeof TimelineRun.Type;
 
@@ -35,7 +35,7 @@ export const runIsLive = (run: Run) =>
 
 const BEHIND = "Queued after the current turn";
 
-const handlers: NestRunHandlers = {
+const handlers: RunHandlers = {
   onAnswer: async (request, answer) => {
     try {
       await api.answer(request, answer);
@@ -139,7 +139,7 @@ const RunView = memo(function RunView({
     );
   return (
     <>
-      <NestRun
+      <Run
         run={run}
         previous={previous}
         root={root}
@@ -177,7 +177,7 @@ const RunView = memo(function RunView({
             <RotateCcwIcon />
           </ComposerButton>
         )}
-      </NestRun>
+      </Run>
       {element}
     </>
   );

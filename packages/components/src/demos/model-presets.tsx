@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { ModelPresets } from "@/components/nest/model-presets";
-import type { ModelPreset } from "@/components/nest/model-presets";
+import { ModelPresets } from "@/components/nestcn/model-presets";
+import type { ModelPreset } from "@/components/nestcn/model-presets";
 
 const presets: ReadonlyArray<ModelPreset> = [
   {

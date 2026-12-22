@@ -1,4 +1,4 @@
-import { Step, Steps } from "@/components/nest/steps";
+import { Step, Steps } from "@/components/nestcn/steps";
 
 const Setup = () => (
   <Steps>

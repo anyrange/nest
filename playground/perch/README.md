@@ -33,6 +33,6 @@ Everything a thread is (its runs, timeline, workspace, checkpoints, requests and
 
 - `electron/`: the window. It starts the backend as a child process and opens the page with its token.
 - `server/`: the backend. It makes the Nest (SQLite store, the harnesses, the `coder` agent) and answers `/api/*` (projects, git, files, agents) and `/nest/*` (Nest's own routes).
-- `web/`: the page, in React. The transcript, the composer, the pickers, the diffs and the context meter are [nestcn](../../packages/components)'s, run from its source; `nestcn.css` gives them Perch's colors. The sidebar, the palette and settings are Perch's own, in plain CSS. It decodes every answer with `nest/schemas` and folds the event feed into timelines with Nest's `applyEvent`.
+- `web/`: the page, in React. The transcript, the composer, the pickers, the diffs and the context meter are [nestcn](../../packages/components)'s, run from its source; `nestcn.css` gives them Perch's colors. The palette, settings and the sidebar (but for its hover card) are Perch's own, in plain CSS. It decodes every answer with `nest/schemas` and folds the event feed into timelines with Nest's `applyEvent`.
 
 `pnpm --filter perch test` runs the backend over HTTP on the demo harness.

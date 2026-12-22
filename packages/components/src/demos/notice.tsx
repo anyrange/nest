@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { LimitPause, Notice } from "@/components/nest/notice";
+import { LimitPause, Notice } from "@/components/nestcn/notice";
 import { Button } from "@/components/ui/button";
 
 const Problem = () => (

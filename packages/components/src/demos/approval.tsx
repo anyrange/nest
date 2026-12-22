@@ -1,9 +1,9 @@
 import { useState } from "react";
 
-import { Approval, ApprovalOutcome } from "@/components/nest/approval";
-import type { ApprovalDecision } from "@/components/nest/approval";
-import { EditDiff } from "@/components/nest/diff";
-import { Terminal } from "@/components/nest/terminal";
+import { Approval, ApprovalOutcome } from "@/components/nestcn/approval";
+import type { ApprovalDecision } from "@/components/nestcn/approval";
+import { EditDiff } from "@/components/nestcn/diff";
+import { Terminal } from "@/components/nestcn/terminal";
 
 function Command() {
   const [decision, setDecision] = useState<ApprovalDecision>();

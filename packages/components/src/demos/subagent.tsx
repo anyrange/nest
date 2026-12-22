@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { SubagentGroup, SubagentTree } from "@/components/nest/subagent";
-import type { Subagent } from "@/components/nest/subagent";
+import { SubagentGroup, SubagentTree } from "@/components/nestcn/subagent";
+import type { Subagent } from "@/components/nestcn/subagent";
 
 function Running() {
   const [start] = useState(() => Date.now());

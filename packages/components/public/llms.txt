@@ -2,11 +2,11 @@
 
 > shadcn registry of agent UI components. React 19, Tailwind 4, Radix or Base UI.
 
-Add an item with `npx shadcn@latest add anyrange/nest/<name>`. It copies the source to `components/nest`, `lib` or `hooks` and
+Add an item with `npx shadcn@latest add anyrange/nest/<name>`. It copies the source to `components/nestcn`, `lib` or `hooks` and
 adds what it depends on. The project needs a `components.json` (`npx shadcn@latest init`).
-Components take plain props. Only `nest-run` depends on Nest.
+Components take plain props and depend on no agent framework.
 
-- Source of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/nest/<name>.tsx
+- Source of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/nestcn/<name>.tsx
 - Example of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/demos/<name>.tsx
 
 ## Conversation
@@ -20,7 +20,6 @@ Components take plain props. Only `nest-run` depends on Nest.
 - `transcript-minimap`: Message markers for a long thread, with previews on hover and the current position.
 - `version-switcher`: Previous and next controls for multiple responses to one message.
 - `suggestions`: Prompt suggestions as rows or chips.
-- `nest-run`: Renders a TimelineRun from @anyrange/nest, live or finished, using the components here.
 
 ## Work
 
@@ -57,8 +56,11 @@ Components take plain props. Only `nest-run` depends on Nest.
 ## Agents
 
 - `provider-icon`: Provider logo for a harness or model ID, with an optional agent status dot.
-- `thread-list`: Sidebar thread rows with agent, status, unread state, and time, in collapsible groups.
-- `agent-lineage`: Panel of a thread's parents and nested subagents, with workflow phases, live status, and stop.
+- `thread-list`: Sidebar threads as rows or single lines, by project or in groups, with status marks and actions.
+- `thread-card`: Sidebar card of a thread: project, title, machine, agent, pull requests, and actions on hover.
+- `thread-preview`: Hover card beside a thread row with its project, machine, branch, model, and pull request.
+- `environment-map`: Map of the machines an app runs agents on, with routes, link state, and zoom. Also as a list.
+- `agent-lineage`: Panel of a thread's parents and nested subagents, with live status and stop.
 - `agent-grid`: Grid of agent cards with status, recent log lines, tokens, and elapsed time.
 - `model-lineup`: Reorderable model fallback list. Drag or arrow keys.
 - `mcp-server`: MCP server row with connection state and a toggle per tool.
@@ -69,6 +71,7 @@ Components take plain props. Only `nest-run` depends on Nest.
 - `finding`: Code review finding with severity, location, diff, actions, and outcome.
 - `citation`: Inline numbered citation with a source popover, and a sources list.
 - `pull-request`: Pull request card with checks and review state, and a compact chip.
+- `pull-request-stack`: Count of a thread's pull requests that lists them on hover, with state and checks.
 
 ## Usage
 
@@ -109,3 +112,4 @@ Components take plain props. Only `nest-run` depends on Nest.
 - `highlight`: Syntax-highlighted code with TanStack Highlight. Synchronous, SSR-safe, themed with CSS classes.
 - `series`: Categorical colors in a fixed, color-blind-safe order.
 - `context-layout`: Squarified treemap and proportional cell allocation.
+- `machine-icon`: Icon for a laptop, desktop, server, cloud machine, browser, or app.

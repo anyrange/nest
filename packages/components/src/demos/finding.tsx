@@ -1,8 +1,8 @@
 import { useState } from "react";
 
-import { DiffLines } from "@/components/nest/diff";
-import { Finding } from "@/components/nest/finding";
-import type { FindingState } from "@/components/nest/finding";
+import { DiffLines } from "@/components/nestcn/diff";
+import { Finding } from "@/components/nestcn/finding";
+import type { FindingState } from "@/components/nestcn/finding";
 import { Button } from "@/components/ui/button";
 import { diffTexts } from "@/lib/patch";
 

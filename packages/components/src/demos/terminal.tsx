@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { Terminal } from "@/components/nest/terminal";
+import { Terminal } from "@/components/nestcn/terminal";
 
 const G = "\u001b[32m";
 const R = "\u001b[31m";

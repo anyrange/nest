@@ -1,4 +1,4 @@
-import { ActivityGrid } from "@/components/nest/activity-grid";
+import { ActivityGrid } from "@/components/nestcn/activity-grid";
 
 const DAY = 86_400_000;
 const today = Math.floor(Date.now() / DAY) * DAY;

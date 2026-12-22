@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { VersionSwitcher } from "@/components/nest/version-switcher";
+import { VersionSwitcher } from "@/components/nestcn/version-switcher";
 
 const answers = [
   "Git resolves v2 to the tag, so the worktree starts there.",

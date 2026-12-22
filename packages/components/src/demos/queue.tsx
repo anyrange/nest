@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { Composer } from "@/components/nest/composer";
-import { Queue } from "@/components/nest/queue";
+import { Composer } from "@/components/nestcn/composer";
+import { Queue } from "@/components/nestcn/queue";
 
 const start = [
   { id: "1", text: "Then write the changeset, a patch" },

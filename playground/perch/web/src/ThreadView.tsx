@@ -20,11 +20,11 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { ContextMeter } from "@/components/nest/context-meter";
-import { Conversation } from "@/components/nest/conversation";
-import { Notice } from "@/components/nest/notice";
-import { TimelineDivider } from "@/components/nest/timeline-divider";
-import { Working } from "@/components/nest/working";
+import { ContextMeter } from "@/components/nestcn/context-meter";
+import { Conversation } from "@/components/nestcn/conversation";
+import { Notice } from "@/components/nestcn/notice";
+import { TimelineDivider } from "@/components/nestcn/timeline-divider";
+import { Working } from "@/components/nestcn/working";
 
 import { ThreadData } from "../../shared/api.ts";
 import {

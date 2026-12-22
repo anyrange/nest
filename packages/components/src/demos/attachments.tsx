@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { Attachments } from "@/components/nest/attachments";
-import type { Attachment } from "@/components/nest/attachments";
+import { Attachments } from "@/components/nestcn/attachments";
+import type { Attachment } from "@/components/nestcn/attachments";
 
 import { chart, graph } from "./pictures";
 

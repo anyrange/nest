@@ -1,7 +1,7 @@
 import { GitForkIcon, RotateCcwIcon } from "lucide-react";
 
-import { CopyButton } from "@/components/nest/copy-button";
-import { RunFooter } from "@/components/nest/run-footer";
+import { CopyButton } from "@/components/nestcn/copy-button";
+import { RunFooter } from "@/components/nestcn/run-footer";
 
 const action =
   "grid size-6 place-items-center rounded-md outline-none hover:bg-foreground/5 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";

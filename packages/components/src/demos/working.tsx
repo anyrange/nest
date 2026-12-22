@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { Working } from "@/components/nest/working";
+import { Working } from "@/components/nestcn/working";
 
 function Running() {
   const [since] = useState(() => Date.now() - 72_000);

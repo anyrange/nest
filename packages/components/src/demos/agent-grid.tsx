@@ -1,5 +1,5 @@
-import { AgentGrid } from "@/components/nest/agent-grid";
-import type { GridAgent } from "@/components/nest/agent-grid";
+import { AgentGrid } from "@/components/nestcn/agent-grid";
+import type { GridAgent } from "@/components/nestcn/agent-grid";
 
 import { useStep } from "./use-step";
 

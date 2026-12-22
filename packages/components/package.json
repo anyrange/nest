@@ -28,7 +28,6 @@
   },
   "devDependencies": {
     "@alchemy.run/cloudflare": "catalog:",
-    "@anyrange/nest": "workspace:*",
     "@fontsource-variable/jetbrains-mono": "5.2.8",
     "@fontsource-variable/onest": "5.2.8",
     "@tailwindcss/vite": "4.3.3",

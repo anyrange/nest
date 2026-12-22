@@ -7,14 +7,14 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
-import { AccessPicker } from "@/components/nest/access-picker";
-import type { Access } from "@/components/nest/access-picker";
-import { Attachments } from "@/components/nest/attachments";
-import type { Attachment } from "@/components/nest/attachments";
-import { Composer, ComposerButton } from "@/components/nest/composer";
-import type { ComposerSuggestion, ComposerTrigger } from "@/components/nest/composer";
-import { ModelPicker } from "@/components/nest/model-picker";
-import type { ModelPick } from "@/components/nest/model-picker";
+import { AccessPicker } from "@/components/nestcn/access-picker";
+import type { Access } from "@/components/nestcn/access-picker";
+import { Attachments } from "@/components/nestcn/attachments";
+import type { Attachment } from "@/components/nestcn/attachments";
+import { Composer, ComposerButton } from "@/components/nestcn/composer";
+import type { ComposerSuggestion, ComposerTrigger } from "@/components/nestcn/composer";
+import { ModelPicker } from "@/components/nestcn/model-picker";
+import type { ModelPick } from "@/components/nestcn/model-picker";
 
 import { catalog } from "./catalog";
 import { graph } from "./pictures";

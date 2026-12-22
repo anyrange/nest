@@ -13,8 +13,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { ContextBreakdown } from "@/components/nest/context-meter";
-import { DiffStat, FileDiff } from "@/components/nest/diff";
+import { ContextBreakdown } from "@/components/nestcn/context-meter";
+import { DiffStat, FileDiff } from "@/components/nestcn/diff";
 import { parsePatch } from "@/lib/patch";
 
 import { api } from "./lib/api.ts";
