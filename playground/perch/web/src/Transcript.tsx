@@ -143,14 +143,15 @@ const RunView = memo(function RunView({
         under={<ChildThreads run={run.run} />}
         handlers={handlers}
         className={cn(
-          "gap-4",
-          // Only the last run's small print stands; an earlier one's shows when it is pointed at.
+          "relative gap-4",
+          // Only the last run's small print stands. An earlier one's shows when it is pointed at,
+          // in the space between two runs, so it holds no room of its own.
           !last &&
-            "[&_[data-slot=run-footer]]:opacity-0 [&_[data-slot=run-footer]]:transition-opacity [&:is(:hover,:focus-within)_[data-slot=run-footer]]:opacity-100",
+            "[&>[data-slot=run-footer]]:absolute [&>[data-slot=run-footer]]:inset-x-0 [&>[data-slot=run-footer]]:top-full [&>[data-slot=run-footer]]:h-8 [&>[data-slot=run-footer]]:flex-nowrap [&>[data-slot=run-footer]]:pt-2 [&>[data-slot=run-footer]]:whitespace-nowrap [&>[data-slot=run-footer]]:opacity-0 [&>[data-slot=run-footer]]:transition-opacity [&:is(:hover,:focus-within)>[data-slot=run-footer]]:opacity-100",
         )}
       >
         <ComposerButton
-          className="size-7 min-w-7 px-0 [&_svg]:size-3.5"
+          className="size-6 min-w-6 rounded-md px-0 [&_svg]:size-3.5"
           title="Fork from here"
           onClick={() => void forkThread(thread, run.run)}
         >
@@ -158,7 +159,7 @@ const RunView = memo(function RunView({
         </ComposerButton>
         {last ? null : (
           <ComposerButton
-            className="size-7 min-w-7 px-0 [&_svg]:size-3.5"
+            className="size-6 min-w-6 rounded-md px-0 [&_svg]:size-3.5"
             title="Roll back to here"
             onClick={() =>
               void confirm(
@@ -185,7 +186,7 @@ const OutgoingView = ({
   readonly message: Outgoing;
   readonly behind: boolean;
 }) => (
-  <div className="flex min-w-0 flex-col gap-5">
+  <div className="flex min-w-0 flex-col gap-4">
     <UserMessage
       note={
         message.attachments === 0
@@ -249,7 +250,7 @@ export const Transcript = ({
             root={root}
             modelName={modelName}
             thread={thread}
-            last={index === runs.length - 1}
+            last={index === runs.length - 1 && pending.length === 0}
             behind={liveIndex !== -1 && liveIndex < index}
           />
         ),
