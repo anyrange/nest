@@ -226,6 +226,8 @@ export const Run = Schema.Struct({
   instructionsMode: Schema.optional(Schema.Literals(["append", "replace"])),
   /** What the host knew of the moment, as its dispatch gave it. */
   context: Schema.optional(Schema.String),
+  /** Its own data, as its dispatch gave it, for its tools and its check. */
+  runData: Schema.optional(Schema.Unknown),
   /** The mode its dispatch asked for, as the harness names its modes. */
   mode: Schema.optional(Schema.String),
   /** The model's settings its dispatch gave, by their `id`, beside the effort. */
@@ -634,6 +636,8 @@ export interface RunFilter {
   readonly states?: ReadonlyArray<Events.RunState>;
   readonly idempotencyKey?: string;
   readonly supersede?: string;
+  /** Dispatched at or after this ISO time. */
+  readonly since?: string;
   /** Dispatch order: `asc` (the default) or `desc`. */
   readonly order?: "asc" | "desc";
   readonly limit?: number;
@@ -1897,7 +1901,8 @@ const matchesRun = (run: Run, filter: RunFilter) =>
   (filter.rootRun === undefined || run.rootRun === filter.rootRun) &&
   (filter.states === undefined || filter.states.includes(run.state)) &&
   (filter.idempotencyKey === undefined || run.idempotencyKey === filter.idempotencyKey) &&
-  (filter.supersede === undefined || run.supersede === filter.supersede);
+  (filter.supersede === undefined || run.supersede === filter.supersede) &&
+  (filter.since === undefined || run.createdAt >= filter.since);
 
 const matchesEvent = (event: Events.Stored, filter: EventFilter) =>
   (filter.project === undefined || event.project === filter.project) &&

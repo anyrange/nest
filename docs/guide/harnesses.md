@@ -217,7 +217,7 @@ A run's events are the harness's `SessionEvent` items plus Nest's own. Item IDs 
 | `tool.output.delta`                        | `item`, `agent?`, `stream?` (`stdout` \| `stderr`), `text` (live only; never stored)                                                                              |
 | `tool.completed`                           | `item`, `agent?`, `title`, `kind`, `status` (`completed` \| `failed`), `output?`, `locations?`, `diffs?`, `content?`                                              |
 | `plan.updated`                             | `agent?`, `steps?` (`{ id?, text, status, priority? }`), `markdown?`: the whole plan, which a later one replaces                                                  |
-| `commands.updated`                         | `commands` (`{ name, description?, hint? }`): the session's slash commands, all of them                                                                           |
+| `commands.updated`                         | `commands` (`{ name, description?, hint? }`): the session's slash commands, all of them, told when they change                                                    |
 | `compaction.completed`                     | `beforeTokens?`, `afterTokens?`, `summary?`: asked for, or the harness's own as its context filled                                                                |
 | `question.requested`                       | `request` (`QuestionRequest`: `{ id, title?, questions }`)                                                                                                        |
 | `question.resolved`                        | `request` (ID), `answer` (`QuestionAnswer`), `by?`                                                                                                                |

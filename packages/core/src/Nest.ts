@@ -331,9 +331,9 @@ export class Nest extends Context.Service<
      * Nest's own (`default`) runs it, with the dispatch's instructions.
      */
     readonly dispatch: {
-      <A, D, I>(
-        agent: Agent.Agent<A, D, I>,
-        options: Commands.DispatchOptions<I>,
+      <A, D, I, E>(
+        agent: Agent.Agent<A, D, I, E>,
+        options: Commands.DispatchOptions<I, E>,
       ): Effect.Effect<Run<A>, DispatchError>;
       (agent: string, options: Commands.DispatchOptions): Effect.Effect<Run, DispatchError>;
       (options: Commands.DispatchOptions): Effect.Effect<Run, DispatchError>;
@@ -651,9 +651,9 @@ export const argumentsOf = (
 
 /** Dispatches with the `Nest` in context. */
 export const dispatch: {
-  <A, D, I>(
-    agent: Agent.Agent<A, D, I>,
-    options: Commands.DispatchOptions<I>,
+  <A, D, I, E>(
+    agent: Agent.Agent<A, D, I, E>,
+    options: Commands.DispatchOptions<I, E>,
   ): Effect.Effect<Run<A>, DispatchError, Nest>;
   (agent: string, options: Commands.DispatchOptions): Effect.Effect<Run, DispatchError, Nest>;
   (options: Commands.DispatchOptions): Effect.Effect<Run, DispatchError, Nest>;
@@ -672,9 +672,9 @@ export const dispatch: {
 
 /** Dispatches and waits for the answer. */
 export const run: {
-  <A, D, I>(
-    agent: Agent.Agent<A, D, I>,
-    options: Commands.DispatchOptions<I>,
+  <A, D, I, E>(
+    agent: Agent.Agent<A, D, I, E>,
+    options: Commands.DispatchOptions<I, E>,
   ): Effect.Effect<Queries.RunResult<A>, DispatchError | RunError, Nest>;
   (
     agent: string,

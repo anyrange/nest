@@ -656,6 +656,98 @@ describe("what a review agent needs, plainly", () => {
     }
   });
 
+  it("gives each run's tools and check the data of its own dispatch", async () => {
+    const seen: Array<unknown> = [];
+    const prompts: Array<string> = [];
+    const note = defineTool({
+      name: "note",
+      description: "Notes it.",
+      input: z.object({}),
+      run: async (_input, context) => {
+        seen.push(["tool", context.data, context.runData]);
+        return "Noted.";
+      },
+    });
+    const batched = defineAgent({
+      name: "batched",
+      instructions: "Report.",
+      data: z.object({ repo: z.string() }),
+      runData: z.object({ batch: z.string(), late: z.boolean().default(false) }),
+      result: z.object({ ok: z.boolean() }),
+      tools: [note],
+      check: (_value, context) => {
+        const given: { batch: string; late: boolean } | undefined = context.runData;
+        seen.push(["check", context.data.repo, given?.batch]);
+        return accept();
+      },
+    });
+    const bare = defineAgent({ name: "bare", instructions: "Work." });
+    const harness = scripted(async (turn) => {
+      prompts.push(turn.prompt);
+      await turn.callTool("note", {});
+      await turn.callTool("submit_result", { ok: true });
+      return "Done.";
+    });
+    const plain = await createNest({
+      harnesses: { s: harness.harness },
+      models: ["s"],
+      agents: [batched, bare],
+    });
+    try {
+      const key = thread();
+      const data = { repo: "acme/app" };
+      const first = await plain.dispatch(batched, {
+        key,
+        message: "one",
+        data,
+        runData: { batch: "b-41" },
+      });
+      // Queued behind it: neither reads the other's.
+      const second = await plain.dispatch(batched, {
+        key,
+        message: "two",
+        runData: { batch: "b-42" },
+      });
+      const third = await plain.dispatch(batched, { key, message: "three" });
+      for (const run of [first, second, third]) {
+        assert.strictEqual((await run.wait()).status, "succeeded");
+      }
+      assert.deepStrictEqual(seen, [
+        ["tool", data, { batch: "b-41", late: false }],
+        ["check", "acme/app", "b-41"],
+        ["tool", data, { batch: "b-42", late: false }],
+        ["check", "acme/app", "b-42"],
+        ["tool", data, undefined],
+        ["check", "acme/app", undefined],
+      ]);
+      // Recorded as it was given, and never told to the model.
+      assert.deepStrictEqual((await second.status()).runData, { batch: "b-42" });
+      assert.isFalse(prompts.some((prompt) => prompt.includes("b-42")));
+
+      const reasonOf = (dispatched: Promise<unknown>) =>
+        dispatched.then(
+          () => "none",
+          (error: unknown) => (error instanceof NestError ? error.reason : "other"),
+        );
+      assert.strictEqual(
+        await reasonOf(plain.dispatch("batched", { key, message: "x", runData: { batch: 1 } })),
+        "invalid_run_data",
+      );
+      assert.strictEqual(
+        await reasonOf(plain.dispatch("bare", { message: "x", runData: { batch: "1" } })),
+        "no_run_data_schema",
+      );
+      // A `limit` is a count, whatever number it is.
+      const count = async (limit: number) => (await plain.runs.list({ limit })).length;
+      assert.deepStrictEqual(
+        [await count(2), await count(1.5), await count(0), await count(-1), await count(Infinity)],
+        [2, 1, 0, 0, 3],
+      );
+    } finally {
+      await plain.close();
+    }
+  });
+
   it("a tool runs commands in the run's workspace, with the model's values in its env", async () => {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), "nest-workspace-")));
     const readBack = defineTool({

@@ -48,6 +48,8 @@ export interface AgentCaller {
   readonly turn: number;
   /** The thread's creation data, as the agent's schema decodes it. */
   readonly data: unknown;
+  /** The run's own data, as the agent's schema decodes it; `undefined` when it was given none. */
+  readonly runData: unknown;
   readonly workspace: Workspace.Workspace;
   /** What the run's harness may do. A child never gets more. */
   readonly access: Access.Settings;

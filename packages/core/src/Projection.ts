@@ -440,6 +440,7 @@ const started = (
     ...(event.instructions === undefined ? {} : { instructions: event.instructions }),
     ...(event.instructionsMode === undefined ? {} : { instructionsMode: event.instructionsMode }),
     ...(event.context === undefined ? {} : { context: event.context }),
+    ...(event.runData === undefined ? {} : { runData: event.runData }),
     ...(event.mode === undefined ? {} : { mode: event.mode }),
     ...(event.modelOptions === undefined ? {} : { modelOptions: event.modelOptions }),
     ...(event.mcpServers === undefined ? {} : { mcpServers: event.mcpServers }),

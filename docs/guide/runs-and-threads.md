@@ -74,6 +74,7 @@ typed, or its name.
 | `attachments`      | `Array<Attachment>`                  | Files, URLs, stored ids or bytes the message carries ([below](#attachments))                                              |
 | `title`            | `string`                             | The thread's title when this dispatch creates it. Default: the message's first line                                       |
 | `data`             | the agent's `data` input             | Creation data, recorded when this dispatch creates the thread and ignored after                                           |
+| `runData`          | the agent's `runData` input          | This run's own data, for its tools and its check ([agents.md](agents.md#a-runs-own-data-rundata))                         |
 | `workspace`        | `WorkspaceChoice`                    | Where this run works, instead of the thread's or the agent's ([workspaces.md](workspaces.md))                             |
 | `ref`              | `string`                             | The commit, branch or tag the run's worktree is put at                                                                    |
 | `cwd`              | `string`                             | Where the agent works, from the workspace                                                                                 |

@@ -1033,6 +1033,9 @@ export const make = Effect.fnUntraced(function* (
           : yield* Agents.decodeData(agent, thread.id, thread.data).pipe(
               Effect.orElseSucceed(() => undefined),
             );
+      const runData = yield* Agents.decodeRunData(agent, run).pipe(
+        Effect.orElseSucceed(() => undefined),
+      );
       const where =
         run.workspace !== undefined && typeof run.workspace === "object" && "path" in run.workspace
           ? { id: undefined, kind: "path" as const, path: run.workspace.path }
@@ -1052,6 +1055,7 @@ export const make = Effect.fnUntraced(function* (
         run: run.id,
         turn: 0,
         data,
+        runData,
         workspace,
         access: accessOf(agent, run.permissions),
         rootRun: run.rootRun,

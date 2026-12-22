@@ -15,6 +15,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -202,12 +203,17 @@ describe("a steer from another process", () => {
 
   it.live("declined, is queued once however many ask, held to all the run was", () =>
     Effect.gen(function* () {
+      const reporting = Agent.make({
+        name: "echo",
+        instructions: "Echo.",
+        runData: Schema.Struct({ batch: Schema.Int }),
+      });
       const database = fresh();
       const release = yield* Deferred.make<void>();
       const harness = scriptedEffect(holding(release), { steer: "decline" });
       const worker = yield* open(
         layer({
-          agents: [echo],
+          agents: [reporting],
           harnesses: { s: harness.harness, other: scriptedEffect(() => Effect.die("no")).harness },
           models: ["other"],
           storage: sqlite(database),
@@ -223,6 +229,7 @@ describe("a steer from another process", () => {
         cwd: ".",
         turnTimeout: "7 minutes",
         idleTimeout: "3 minutes",
+        runData: { batch: 7 },
       });
       const clients = yield* Effect.forEach([1, 2, 3], () =>
         open(layer({ harnesses: {}, storage: sqlite(database), role: "client" })),
@@ -253,6 +260,7 @@ describe("a steer from another process", () => {
         cwd,
         turnTimeout,
         idleTimeout,
+        runData,
       }: Store.Run) => ({
         models,
         access,
@@ -262,10 +270,12 @@ describe("a steer from another process", () => {
         cwd,
         turnTimeout,
         idleTimeout,
+        runData,
       });
       const first = Option.getOrThrow(yield* worker.runs.read(run.id));
       const next = Option.getOrThrow(yield* worker.runs.read(queued[0] ?? ""));
       assert.deepStrictEqual(held(next), held(first));
+      assert.deepStrictEqual(next.runData, { batch: 7 });
       assert.deepStrictEqual(next.models, ["s/small"]);
       assert.deepStrictEqual(next.input, { kind: "message", text: "later" });
       assert.deepStrictEqual(yield* statusesOf(worker, run.id), ["queued: declined"]);

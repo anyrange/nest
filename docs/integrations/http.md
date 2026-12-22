@@ -160,7 +160,7 @@ A flag in a query is `true` or `1`, `false` or `0`; a count is a whole number, 1
 ### What a dispatch takes
 
 The dispatch routes' body is what `nest.dispatch` takes, as JSON, but `tools` and `signal`:
-`message`, `thread` or `key`, `project`, `attachments`, `data`, `title`, `idempotencyKey`,
+`message`, `thread` or `key`, `project`, `attachments`, `data`, `runData`, `title`, `idempotencyKey`,
 `idempotency`, `supersede`, `actor`, `model` with `options` (`{ effort, mode, fastMode,
 serviceTier, thinking, extra }`) or `models`, `instructions`, `instructionsMode`, `context`,
 `mode`, `access`, `permissions`, `workspace`, `cwd`, `ref`, `toolkits`, `mcpServers`,

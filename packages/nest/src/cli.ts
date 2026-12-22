@@ -221,10 +221,11 @@ const report = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   );
 
 class BadData extends Schema.TaggedError<BadData>()("BadData", {
+  flag: Schema.String,
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
-    return "--data must be JSON.";
+    return `${this.flag} must be JSON.`;
   }
 }
 
@@ -234,9 +235,9 @@ class BadExport extends Schema.TaggedError<BadExport>()("BadExport", {}) {
   }
 }
 
-const parseData = (json: string) =>
+const parseData = (json: string, flag = "--data") =>
   Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(json).pipe(
-    Effect.mapError((cause) => new BadData({ cause })),
+    Effect.mapError((cause) => new BadData({ flag, cause })),
   );
 
 /** `--attach`: a URL (`https://...`) or a path, from the agent's working directory. */
@@ -395,6 +396,10 @@ const runCommand = Command.make(
       Flag.withDescription("The thread's creation data, as JSON, for a new thread."),
       Flag.optional,
     ),
+    runData: Flag.String("run-data").pipe(
+      Flag.withDescription("This run's own data, as JSON, for its tools and its check."),
+      Flag.optional,
+    ),
     attach,
     root,
     json: Flag.Boolean("json").pipe(
@@ -436,6 +441,9 @@ const runCommand = Command.make(
         ...(Option.isSome(input.ref) ? { ref: input.ref.value } : {}),
         ...(input.attach.length > 0 ? { attachments: input.attach.map(attachmentOf) } : {}),
         ...(Option.isSome(input.data) ? { data: yield* parseData(input.data.value) } : {}),
+        ...(Option.isSome(input.runData)
+          ? { runData: yield* parseData(input.runData.value, "--run-data") }
+          : {}),
         actor: { kind: "user", id: "cli" },
       });
       yield* Console.error(

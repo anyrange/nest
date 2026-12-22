@@ -411,7 +411,7 @@ export type Settled<A = unknown> =
       readonly status: "interrupted";
     };
 
-export interface DispatchOptions<I = unknown> {
+export interface DispatchOptions<I = unknown, E = unknown> {
   /**
    * The thread, by its id (`thr_...`): the run is its next message. Messages on one thread run
    * one at a time, in order. Give it, `key`, or neither for a new thread.
@@ -439,6 +439,12 @@ export interface DispatchOptions<I = unknown> {
    * recorded when this dispatch creates the thread, and ignored on every later one.
    */
   readonly data?: I;
+  /**
+   * This run's own data, for an agent with a `runData` schema, in the schema's input form:
+   * recorded with the run, and given to its tools and its check, never to the model. `data` is
+   * the thread's and never changes; each dispatch gives its own `runData`.
+   */
+  readonly runData?: E;
   /** Where the agent works, from the workspace's directory. */
   readonly cwd?: string;
   /** Where the run works, instead of the thread's or the agent's. */
@@ -640,7 +646,10 @@ export interface Nest {
    * queued run at once. Throws a `NestError` when it cannot run as asked: an unknown agent or
    * thread, a key and a thread both, invalid creation data, a model of no harness.
    */
-  dispatch<A, D, I>(agent: Agent.Agent<A, D, I>, options: DispatchOptions<I>): Promise<Run<A>>;
+  dispatch<A, D, I, E>(
+    agent: Agent.Agent<A, D, I, E>,
+    options: DispatchOptions<I, E>,
+  ): Promise<Run<A>>;
   dispatch(agent: string, options: DispatchOptions): Promise<Run>;
   /** Sends Nest's own agent (`default`) a message: it has no instructions but the dispatch's. */
   dispatch(options: DispatchOptions): Promise<Run>;

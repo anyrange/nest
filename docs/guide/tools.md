@@ -33,17 +33,18 @@ export const searchIssues = defineTool({
 
 ### `context` (`ToolContext`)
 
-| Field       | Type                 | Description                                                           |
-| ----------- | -------------------- | --------------------------------------------------------------------- |
-| `agent`     | `string`             | Agent name                                                            |
-| `project`   | `string`             | The thread's project                                                  |
-| `thread`    | `string`             | Thread ID                                                             |
-| `run`       | `string`             | The run the call is part of                                           |
-| `turn`      | `number`             | The run's turn the call is part of, from 0                            |
-| `actor`     | `Actor \| undefined` | Who dispatched the run, where the dispatch said                       |
-| `data`      | `unknown`            | Thread creation data ([agents.md](agents.md#creation-data-data))      |
-| `signal`    | `AbortSignal`        | Aborts if the turn is cancelled or times out                          |
-| `workspace` | `Workspace`          | The run's workspace: `path` and `exec` ([below](#the-runs-workspace)) |
+| Field       | Type                 | Description                                                                         |
+| ----------- | -------------------- | ----------------------------------------------------------------------------------- |
+| `agent`     | `string`             | Agent name                                                                          |
+| `project`   | `string`             | The thread's project                                                                |
+| `thread`    | `string`             | Thread ID                                                                           |
+| `run`       | `string`             | The run the call is part of                                                         |
+| `turn`      | `number`             | The run's turn the call is part of, from 0                                          |
+| `actor`     | `Actor \| undefined` | Who dispatched the run, where the dispatch said                                     |
+| `data`      | `unknown`            | Thread creation data ([agents.md](agents.md#creation-data-data))                    |
+| `runData`   | `unknown`            | The run's own data, or `undefined` ([agents.md](agents.md#a-runs-own-data-rundata)) |
+| `signal`    | `AbortSignal`        | Aborts if the turn is cancelled or times out                                        |
+| `workspace` | `Workspace`          | The run's workspace: `path` and `exec` ([below](#the-runs-workspace))               |
 
 ### Return values and errors
 
