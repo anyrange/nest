@@ -1,5 +1,17 @@
 # @anyrange/nest
 
+## 0.11.0
+
+### Minor Changes
+
+- 9dad932: An agent may take a `runData` schema, and a dispatch give this run's own `runData` (`--run-data`, and over HTTP): recorded with the run and passed to its tools and its `check` as `context.runData`, never to the model. Where `data` is the thread's and never changes, each run on a thread has its own. A host that builds a tool's or a check's context itself, as in a test, now gives `runData` too.
+
+### Patch Changes
+
+- 9dad932: An ACP agent that announces the same slash commands again no longer adds a `commands.updated` event each time: a session tells them once, and again when they change.
+- 9dad932: `runs.list` with `since` or `limit`, and a dispatch with an `idempotencyKey`, no longer read every run in the store. The SQLite schema is version 5: a store is brought to it when it is opened, and an older Nest then refuses that file.
+- 5c4060c: A worktree's `base`, or a run's `ref`, that names both a branch and a tag now starts from the branch; git alone took the tag. A full name (`refs/tags/v1`) still says which.
+
 ## 0.10.2
 
 ### Patch Changes
