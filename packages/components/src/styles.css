@@ -1,0 +1,94 @@
+@import "@fontsource-variable/onest";
+@import "@fontsource-variable/jetbrains-mono";
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "./styles/agent.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* The site's own theme: shadcn's token names, on greys that lean a breath toward the logo. */
+:root {
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #17171c;
+  --card: #f6f6f8;
+  --card-foreground: #17171c;
+  --popover: #ffffff;
+  --popover-foreground: #17171c;
+  --primary: #1d1c25;
+  --primary-foreground: #ffffff;
+  --secondary: #ededf1;
+  --secondary-foreground: #17171c;
+  --muted: #f2f2f5;
+  --muted-foreground: #696873;
+  --accent: #eeeef2;
+  --accent-foreground: #17171c;
+  --destructive: #d43834;
+  --border: #e5e5ea;
+  --input: #d8d8df;
+  --ring: #8b82c9;
+  --radius: 0.5rem;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: #1a1a1f;
+  --foreground: #e9e9ee;
+  --card: #232329;
+  --card-foreground: #e9e9ee;
+  --popover: #26262d;
+  --popover-foreground: #e9e9ee;
+  --primary: #ececf1;
+  --primary-foreground: #1a1a1f;
+  --secondary: #2d2d35;
+  --secondary-foreground: #e9e9ee;
+  --muted: #27272e;
+  --muted-foreground: #9a99a6;
+  --accent: #2c2c34;
+  --accent-foreground: #e9e9ee;
+  --destructive: #ef6a64;
+  --border: #313139;
+  --input: #3c3c46;
+  --ring: #7d74b8;
+}
+
+@theme inline {
+  --font-sans: "Onest Variable", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background font-sans text-sm text-foreground antialiased;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+}

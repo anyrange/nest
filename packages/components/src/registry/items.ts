@@ -1,0 +1,483 @@
+// What the registry offers. An item is a file of `components/nest/`, `lib/` or `hooks/` under its
+// name; `scripts/registry.ts` reads what it imports and writes `registry.json` from this list.
+export const groups = [
+  "Conversation",
+  "Work",
+  "Requests",
+  "Composer",
+  "Agents",
+  "Review",
+  "Usage",
+  "Loading",
+  "Experimental",
+  "Foundations",
+] as const;
+export type Group = (typeof groups)[number];
+
+/** Where a group is on the site's page of them all: `#/section/<this>`. */
+export const sectionOf = (group: Group): string => group.toLowerCase();
+
+export interface Item {
+  readonly name: string;
+  readonly title: string;
+  readonly description: string;
+  readonly group: Group;
+  /** Where the file is, when it is not a component. */
+  readonly kind?: "lib" | "hook" | "tokens";
+}
+
+export const items: ReadonlyArray<Item> = [
+  {
+    name: "message",
+    title: "Message",
+    description:
+      "User message bubble with attachments and clamping, and messages from other threads.",
+    group: "Conversation",
+  },
+  {
+    name: "markdown",
+    title: "Markdown",
+    description: "Markdown for streamed agent output. GFM, tables, highlighted code fences.",
+    group: "Conversation",
+  },
+  {
+    name: "timeline-divider",
+    title: "Timeline divider",
+    description: "Divider rows for model switches, context compaction, and checkpoints.",
+    group: "Conversation",
+  },
+  {
+    name: "run-footer",
+    title: "Run footer",
+    description:
+      "Model, effort, duration, tokens, and cost of a finished run, with an action slot.",
+    group: "Conversation",
+  },
+  {
+    name: "notice",
+    title: "Notice",
+    description:
+      "Inline note, warning, or error with actions, and a rate-limit pause with a countdown.",
+    group: "Conversation",
+  },
+  {
+    name: "conversation",
+    title: "Conversation",
+    description:
+      "Scroll container that sticks to the bottom and shows a jump button when scrolled up.",
+    group: "Conversation",
+  },
+  {
+    name: "transcript-minimap",
+    title: "Transcript minimap",
+    description:
+      "Message markers for a long thread, with previews on hover and the current position.",
+    group: "Conversation",
+  },
+  {
+    name: "version-switcher",
+    title: "Version switcher",
+    description: "Previous and next controls for multiple responses to one message.",
+    group: "Conversation",
+  },
+  {
+    name: "suggestions",
+    title: "Suggestions",
+    description: "Prompt suggestions as rows or chips.",
+    group: "Conversation",
+  },
+  {
+    name: "nest-run",
+    title: "Nest run",
+    description:
+      "Renders a TimelineRun from @anyrange/nest, live or finished, using the components here.",
+    group: "Conversation",
+  },
+  {
+    name: "activity",
+    title: "Activity",
+    description: "Groups consecutive tool calls into one summary line that expands to the calls.",
+    group: "Work",
+  },
+  {
+    name: "tool-call",
+    title: "Tool call",
+    description: "Single tool call: kind, target, status, duration, and an expandable body.",
+    group: "Work",
+  },
+  {
+    name: "reasoning",
+    title: "Reasoning",
+    description: "Model reasoning. Shows the last lines while streaming, collapses when done.",
+    group: "Work",
+  },
+  {
+    name: "plan",
+    title: "Plan",
+    description: "Agent to-do list with step status, and a proposed plan document with actions.",
+    group: "Work",
+  },
+  {
+    name: "subagent",
+    title: "Subagents",
+    description: "Subagent rows with status and last activity. Flat, nested, or grouped.",
+    group: "Work",
+  },
+  {
+    name: "terminal",
+    title: "Terminal",
+    description: "Command output with ANSI colors, exit code, and tail truncation.",
+    group: "Work",
+  },
+  {
+    name: "steps",
+    title: "Steps",
+    description: "Vertical step list with status and duration, for setup and pipelines.",
+    group: "Work",
+  },
+  {
+    name: "trace",
+    title: "Trace",
+    description: "Waterfall of spans with timing bars.",
+    group: "Work",
+  },
+  {
+    name: "data-view",
+    title: "Data view",
+    description: "Expandable tree for JSON values such as tool input and output.",
+    group: "Work",
+  },
+  {
+    name: "approval",
+    title: "Approval",
+    description:
+      "Permission request with allow once, always allow, and reject, and a one-line outcome.",
+    group: "Requests",
+  },
+  {
+    name: "question",
+    title: "Question",
+    description:
+      "Questions from the agent: single choice, multiple choice, or free text, with number key shortcuts.",
+    group: "Requests",
+  },
+  {
+    name: "secret-request",
+    title: "Secret request",
+    description: "Form for credentials the agent must not read.",
+    group: "Requests",
+  },
+  {
+    name: "composer",
+    title: "Composer",
+    description:
+      "Prompt input with autosize, file paste and drop, @ and / menus, and send, queue, and stop.",
+    group: "Composer",
+  },
+  {
+    name: "model-picker",
+    title: "Model picker",
+    description:
+      "Model select with providers, search, favorites, and reasoning effort. Full keyboard support.",
+    group: "Composer",
+  },
+  {
+    name: "model-presets",
+    title: "Model presets",
+    description: "One list for model and effort: Instant, Medium, High, Pro.",
+    group: "Composer",
+  },
+  {
+    name: "model-scorecards",
+    title: "Model scorecards",
+    description:
+      "Model list with a card of intelligence, speed, cost, and context for the highlighted one.",
+    group: "Composer",
+  },
+  {
+    name: "model-options",
+    title: "Model options",
+    description: "Model list with an Auto switch and per-model settings: effort, context, toggles.",
+    group: "Composer",
+  },
+  {
+    name: "model-slider",
+    title: "Model slider",
+    description: "Slider from fastest to smartest across models and efforts.",
+    group: "Composer",
+  },
+  {
+    name: "effort",
+    title: "Effort",
+    description: "Slider for reasoning effort levels.",
+    group: "Composer",
+  },
+  {
+    name: "access-picker",
+    title: "Access picker",
+    description: "Select for agent permission level: read only, ask, edit workspace, full access.",
+    group: "Composer",
+  },
+  {
+    name: "attachments",
+    title: "Attachments",
+    description: "Image thumbnails with a viewer, and file and thread chips with upload state.",
+    group: "Composer",
+  },
+  {
+    name: "queue",
+    title: "Queue",
+    description: "Queued messages above the composer. Send now, edit, or remove.",
+    group: "Composer",
+  },
+  {
+    name: "voice-input",
+    title: "Voice input",
+    description: "Dictation control with a live waveform and timer.",
+    group: "Composer",
+  },
+  {
+    name: "provider-icon",
+    title: "Provider icon",
+    description: "Provider logo for a harness or model ID, with an optional agent status dot.",
+    group: "Agents",
+  },
+  {
+    name: "thread-list",
+    title: "Thread list",
+    description:
+      "Sidebar thread rows with agent, status, unread state, and time, in collapsible groups.",
+    group: "Agents",
+  },
+  {
+    name: "agent-lineage",
+    title: "Agent lineage",
+    description:
+      "Panel of a thread's parents and nested subagents, with workflow phases, live status, and stop.",
+    group: "Agents",
+  },
+  {
+    name: "agent-grid",
+    title: "Agent grid",
+    description: "Grid of agent cards with status, recent log lines, tokens, and elapsed time.",
+    group: "Agents",
+  },
+  {
+    name: "model-lineup",
+    title: "Model lineup",
+    description: "Reorderable model fallback list. Drag or arrow keys.",
+    group: "Agents",
+  },
+  {
+    name: "mcp-server",
+    title: "MCP server",
+    description: "MCP server row with connection state and a toggle per tool.",
+    group: "Agents",
+  },
+  {
+    name: "diff",
+    title: "Diff",
+    description:
+      "Unified diffs from a patch or before/after text, with highlighting, stats, and a changed files list.",
+    group: "Review",
+  },
+  {
+    name: "finding",
+    title: "Finding",
+    description: "Code review finding with severity, location, diff, actions, and outcome.",
+    group: "Review",
+  },
+  {
+    name: "citation",
+    title: "Citation",
+    description: "Inline numbered citation with a source popover, and a sources list.",
+    group: "Review",
+  },
+  {
+    name: "pull-request",
+    title: "Pull request",
+    description: "Pull request card with checks and review state, and a compact chip.",
+    group: "Review",
+  },
+  {
+    name: "context-meter",
+    title: "Context meter",
+    description: "Context window usage as a ring, with a breakdown popover.",
+    group: "Usage",
+  },
+  {
+    name: "usage-gauge",
+    title: "Usage gauge",
+    description: "Ring with an arc per plan limit, a hover label, and a popover of all limits.",
+    group: "Usage",
+  },
+  {
+    name: "usage-tiles",
+    title: "Usage tiles",
+    description: "Collapsible provider row that opens to a tile per limit, with pace notches.",
+    group: "Usage",
+  },
+  {
+    name: "usage-limits",
+    title: "Usage limits",
+    description: "Plan limit bars with percent left, a pace marker, and reset time.",
+    group: "Usage",
+  },
+  {
+    name: "usage-breakdown",
+    title: "Usage breakdown",
+    description: "Table of tokens and cost by model, agent, or project.",
+    group: "Usage",
+  },
+  {
+    name: "activity-grid",
+    title: "Activity grid",
+    description: "Contribution-style heatmap of daily counts.",
+    group: "Usage",
+  },
+  {
+    name: "working",
+    title: "Working",
+    description: "Running indicator with shimmer text, animated dots, and an elapsed timer.",
+    group: "Loading",
+  },
+  {
+    name: "dot-matrix",
+    title: "Dot matrix",
+    description:
+      "5x5 dot loader with six animations: thinking, searching, reading, writing, running, waiting. CSS only.",
+    group: "Loading",
+  },
+  {
+    name: "streaming-text",
+    title: "Streaming text",
+    description:
+      "Smooths chunked model output into an even text stream. Includes the useSmoothText hook.",
+    group: "Loading",
+  },
+  {
+    name: "agent-avatar",
+    title: "Agent avatar",
+    description: "Deterministic pixel avatar generated from a name.",
+    group: "Loading",
+  },
+  {
+    name: "live-border",
+    title: "Live border",
+    description: "Animated gradient border for active elements.",
+    group: "Loading",
+  },
+  {
+    name: "code-block",
+    title: "Code block",
+    description: "Highlighted code with a file name, copy button, and folding for long files.",
+    group: "Foundations",
+  },
+  {
+    name: "copy-button",
+    title: "Copy button",
+    description: "Icon button that copies text and confirms.",
+    group: "Foundations",
+  },
+  {
+    name: "patch",
+    title: "Patch",
+    description: "Parses git patches and computes line diffs.",
+    group: "Foundations",
+    kind: "lib",
+  },
+  {
+    name: "ansi",
+    title: "ANSI",
+    description: "Parses ANSI escape sequences into styled spans.",
+    group: "Foundations",
+    kind: "lib",
+  },
+  {
+    name: "use-microphone",
+    title: "useMicrophone",
+    description: "Microphone stream and input level while enabled.",
+    group: "Foundations",
+    kind: "hook",
+  },
+  {
+    name: "fold",
+    title: "Fold",
+    description: "Animated collapsible used by the other components.",
+    group: "Foundations",
+  },
+  {
+    name: "agent-format",
+    title: "Agent format",
+    description: "Formatters for durations, relative time, tokens, and cost.",
+    group: "Foundations",
+    kind: "lib",
+  },
+  {
+    name: "use-now",
+    title: "useNow",
+    description: "Current time on an interval.",
+    group: "Foundations",
+    kind: "hook",
+  },
+  {
+    name: "tokens",
+    title: "Tokens",
+    description: "CSS variables, syntax colors, and keyframes used by the components.",
+    group: "Foundations",
+    kind: "tokens",
+  },
+  {
+    name: "highlight",
+    title: "Highlight",
+    description:
+      "Syntax-highlighted code with TanStack Highlight. Synchronous, SSR-safe, themed with CSS classes.",
+    group: "Foundations",
+  },
+  {
+    name: "agent-tree",
+    title: "Agent tree",
+    description:
+      "An agent and the agents it started, as cards joined by connectors. Branches collapse.",
+    group: "Experimental",
+  },
+  {
+    name: "agent-timeline",
+    title: "Agent timeline",
+    description: "Lanes of parallel agents on one clock, with handoffs, a scrubber, and playback.",
+    group: "Experimental",
+  },
+  {
+    name: "trace-waterfall",
+    title: "Trace waterfall",
+    description: "Collapsible span tree with bars by kind, durations, cost, and totals.",
+    group: "Experimental",
+  },
+  {
+    name: "context-map",
+    title: "Context map",
+    description: "Treemap of a context window by tokens, with the free space.",
+    group: "Experimental",
+  },
+  {
+    name: "context-bar",
+    title: "Context bar",
+    description:
+      "Segmented context window by source, with the compaction threshold and pinned sources.",
+    group: "Experimental",
+  },
+  {
+    name: "series",
+    title: "Series",
+    description: "Categorical colors in a fixed, color-blind-safe order.",
+    group: "Foundations",
+    kind: "lib",
+  },
+  {
+    name: "context-layout",
+    title: "Context layout",
+    description: "Squarified treemap and proportional cell allocation.",
+    group: "Foundations",
+    kind: "lib",
+  },
+];

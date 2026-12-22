@@ -218,6 +218,15 @@ All commands and flags: [docs/integrations/cli.md](docs/integrations/cli.md).
 [`playground/perch`](playground/perch) is a desktop app for coding agents with Nest as its only
 engine.
 
+## Components
+
+[nestcn](https://nestcn.anyranges.workers.dev) is a shadcn registry of agent UI components:
+transcripts, tool calls, approvals, composers, usage. It works without Nest.
+
+```sh
+npx shadcn@latest add anyrange/nest/tool-call
+```
+
 ## Documentation
 
 [Getting started](docs/guide/getting-started.md) · [Harnesses](docs/guide/harnesses.md) · [Runs and threads](docs/guide/runs-and-threads.md) · [Agents](docs/guide/agents.md) · [Tools](docs/guide/tools.md) · [Effect API](docs/integrations/effect.md)

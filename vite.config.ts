@@ -10,11 +10,19 @@ const ignored = [
   "pnpm-lock.yaml",
   "patches/**",
   "taste/**",
+  // Written by TanStack Router's plugin.
+  "**/routeTree.gen.ts",
 ];
 
 export default defineConfig({
   fmt: {
-    ignorePatterns: ignored,
+    ignorePatterns: [
+      ...ignored,
+      // Written by `packages/components/scripts/registry.ts`, and held to it by a test.
+      "packages/components/registry.json",
+      "packages/components/src/styles/agent.css",
+      "packages/components/public/llms.txt",
+    ],
   },
   lint: {
     extends: [cloudflare],
@@ -45,6 +53,7 @@ export default defineConfig({
         files: [
           "examples/**",
           "scripts/**",
+          "packages/*/scripts/**",
           "playground/*/server/**",
           "playground/*/scripts/**",
           "playground/*/electron/**",

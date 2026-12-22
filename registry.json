@@ -1,0 +1,6 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "name": "nestcn",
+  "homepage": "https://nestcn.anyranges.workers.dev",
+  "include": ["packages/components/registry.json"]
+}

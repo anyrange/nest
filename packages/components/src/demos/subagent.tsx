@@ -1,0 +1,67 @@
+import { useState } from "react";
+
+import { SubagentGroup, SubagentTree } from "@/components/nest/subagent";
+import type { Subagent } from "@/components/nest/subagent";
+
+function Running() {
+  const [start] = useState(() => Date.now());
+  const agents: ReadonlyArray<Subagent> = [
+    {
+      id: "a",
+      title: "Read the worktree code",
+      model: "claude",
+      status: "running",
+      latest: "Reading Workspace.ts",
+      startedAt: start - 38_000,
+      children: [
+        {
+          id: "a1",
+          title: "Find every caller",
+          model: "claude",
+          status: "done",
+          latest: "7 callers, all in core",
+          durationMs: 12_400,
+        },
+      ],
+    },
+    {
+      id: "b",
+      title: "Check Windows paths",
+      model: "codex",
+      status: "waiting",
+      latest: "Wants to run pwsh",
+    },
+    {
+      id: "c",
+      title: "Reproduce on git 2.30",
+      model: "pi",
+      status: "failed",
+      latest: "Docker is not running",
+      durationMs: 2100,
+    },
+  ];
+  return <SubagentGroup agents={agents} onSelect={() => {}} />;
+}
+
+const done: ReadonlyArray<Subagent> = [
+  {
+    id: "a",
+    title: "Review the diff",
+    model: "claude",
+    status: "done",
+    latest: "Nothing blocks it. One name could be clearer.",
+    durationMs: 64_000,
+  },
+  {
+    id: "b",
+    title: "Second opinion",
+    model: "codex",
+    status: "done",
+    latest: "Agrees, and asks for a test of the tag alone",
+    durationMs: 91_000,
+  },
+];
+
+const Rows = () => <SubagentTree agents={done} onSelect={() => {}} />;
+
+export default { "While they work": Running, "Without a card": Rows };

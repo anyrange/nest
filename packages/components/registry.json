@@ -1,0 +1,1656 @@
+{
+  "$schema": "https://ui.shadcn.com/schema/registry.json",
+  "items": [
+    {
+      "name": "message",
+      "title": "Message",
+      "description": "User message bubble with attachments and clamping, and messages from other threads.",
+      "categories": [
+        "Conversation"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/fold",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/message.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/message.tsx"
+        }
+      ]
+    },
+    {
+      "name": "markdown",
+      "title": "Markdown",
+      "description": "Markdown for streamed agent output. GFM, tables, highlighted code fences.",
+      "categories": [
+        "Conversation"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "react-markdown",
+        "remark-gfm"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/code-block",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/markdown.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/markdown.tsx"
+        }
+      ]
+    },
+    {
+      "name": "timeline-divider",
+      "title": "Timeline divider",
+      "description": "Divider rows for model switches, context compaction, and checkpoints.",
+      "categories": [
+        "Conversation"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/timeline-divider.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/timeline-divider.tsx"
+        }
+      ]
+    },
+    {
+      "name": "run-footer",
+      "title": "Run footer",
+      "description": "Model, effort, duration, tokens, and cost of a finished run, with an action slot.",
+      "categories": [
+        "Conversation"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/run-footer.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/run-footer.tsx"
+        }
+      ]
+    },
+    {
+      "name": "notice",
+      "title": "Notice",
+      "description": "Inline note, warning, or error with actions, and a rate-limit pause with a countdown.",
+      "categories": [
+        "Conversation"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/tokens",
+        "anyrange/nest/use-now"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/notice.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/notice.tsx"
+        }
+      ]
+    },
+    {
+      "name": "conversation",
+      "title": "Conversation",
+      "description": "Scroll container that sticks to the bottom and shows a jump button when scrolled up.",
+      "categories": [
+        "Conversation"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/conversation.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/conversation.tsx"
+        }
+      ]
+    },
+    {
+      "name": "transcript-minimap",
+      "title": "Transcript minimap",
+      "description": "Message markers for a long thread, with previews on hover and the current position.",
+      "categories": [
+        "Conversation"
+      ],
+      "type": "registry:component",
+      "files": [
+        {
+          "path": "src/components/nest/transcript-minimap.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/transcript-minimap.tsx"
+        }
+      ]
+    },
+    {
+      "name": "version-switcher",
+      "title": "Version switcher",
+      "description": "Previous and next controls for multiple responses to one message.",
+      "categories": [
+        "Conversation"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/version-switcher.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/version-switcher.tsx"
+        }
+      ]
+    },
+    {
+      "name": "suggestions",
+      "title": "Suggestions",
+      "description": "Prompt suggestions as rows or chips.",
+      "categories": [
+        "Conversation"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/suggestions.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/suggestions.tsx"
+        }
+      ]
+    },
+    {
+      "name": "nest-run",
+      "title": "Nest run",
+      "description": "Renders a TimelineRun from @anyrange/nest, live or finished, using the components here.",
+      "categories": [
+        "Conversation"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "@anyrange/nest",
+        "effect"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/activity",
+        "anyrange/nest/approval",
+        "anyrange/nest/copy-button",
+        "anyrange/nest/data-view",
+        "anyrange/nest/diff",
+        "anyrange/nest/markdown",
+        "anyrange/nest/message",
+        "anyrange/nest/notice",
+        "anyrange/nest/patch",
+        "anyrange/nest/plan",
+        "anyrange/nest/question",
+        "anyrange/nest/reasoning",
+        "anyrange/nest/run-footer",
+        "anyrange/nest/subagent",
+        "anyrange/nest/terminal",
+        "anyrange/nest/timeline-divider",
+        "anyrange/nest/tool-call",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/nest-run.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/nest-run.tsx"
+        }
+      ]
+    },
+    {
+      "name": "activity",
+      "title": "Activity",
+      "description": "Groups consecutive tool calls into one summary line that expands to the calls.",
+      "categories": [
+        "Work"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/fold",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/activity.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/activity.tsx"
+        }
+      ]
+    },
+    {
+      "name": "tool-call",
+      "title": "Tool call",
+      "description": "Single tool call: kind, target, status, duration, and an expandable body.",
+      "categories": [
+        "Work"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/fold",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/tool-call.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/tool-call.tsx"
+        }
+      ]
+    },
+    {
+      "name": "reasoning",
+      "title": "Reasoning",
+      "description": "Model reasoning. Shows the last lines while streaming, collapses when done.",
+      "categories": [
+        "Work"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/fold",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/reasoning.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/reasoning.tsx"
+        }
+      ]
+    },
+    {
+      "name": "plan",
+      "title": "Plan",
+      "description": "Agent to-do list with step status, and a proposed plan document with actions.",
+      "categories": [
+        "Work"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/fold",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/plan.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/plan.tsx"
+        }
+      ]
+    },
+    {
+      "name": "subagent",
+      "title": "Subagents",
+      "description": "Subagent rows with status and last activity. Flat, nested, or grouped.",
+      "categories": [
+        "Work"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/fold",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/tokens",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/subagent.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/subagent.tsx"
+        }
+      ]
+    },
+    {
+      "name": "terminal",
+      "title": "Terminal",
+      "description": "Command output with ANSI colors, exit code, and tail truncation.",
+      "categories": [
+        "Work"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/ansi",
+        "anyrange/nest/copy-button",
+        "anyrange/nest/tokens",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/terminal.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/terminal.tsx"
+        }
+      ]
+    },
+    {
+      "name": "steps",
+      "title": "Steps",
+      "description": "Vertical step list with status and duration, for setup and pipelines.",
+      "categories": [
+        "Work"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/tokens",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/steps.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/steps.tsx"
+        }
+      ]
+    },
+    {
+      "name": "trace",
+      "title": "Trace",
+      "description": "Waterfall of spans with timing bars.",
+      "categories": [
+        "Work"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/trace.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/trace.tsx"
+        }
+      ]
+    },
+    {
+      "name": "data-view",
+      "title": "Data view",
+      "description": "Expandable tree for JSON values such as tool input and output.",
+      "categories": [
+        "Work"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/copy-button",
+        "anyrange/nest/fold",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/data-view.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/data-view.tsx"
+        }
+      ]
+    },
+    {
+      "name": "approval",
+      "title": "Approval",
+      "description": "Permission request with allow once, always allow, and reject, and a one-line outcome.",
+      "categories": [
+        "Requests"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "@tanstack/react-hotkeys",
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/tokens",
+        "button"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/approval.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/approval.tsx"
+        }
+      ]
+    },
+    {
+      "name": "question",
+      "title": "Question",
+      "description": "Questions from the agent: single choice, multiple choice, or free text, with number key shortcuts.",
+      "categories": [
+        "Requests"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "button"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/question.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/question.tsx"
+        }
+      ]
+    },
+    {
+      "name": "secret-request",
+      "title": "Secret request",
+      "description": "Form for credentials the agent must not read.",
+      "categories": [
+        "Requests"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "button"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/secret-request.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/secret-request.tsx"
+        }
+      ]
+    },
+    {
+      "name": "composer",
+      "title": "Composer",
+      "description": "Prompt input with autosize, file paste and drop, @ and / menus, and send, queue, and stop.",
+      "categories": [
+        "Composer"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/composer.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/composer.tsx"
+        }
+      ]
+    },
+    {
+      "name": "model-picker",
+      "title": "Model picker",
+      "description": "Model select with providers, search, favorites, and reasoning effort. Full keyboard support.",
+      "categories": [
+        "Composer"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/effort",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/tokens",
+        "popover"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/model-picker.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/model-picker.tsx"
+        }
+      ]
+    },
+    {
+      "name": "model-presets",
+      "title": "Model presets",
+      "description": "One list for model and effort: Instant, Medium, High, Pro.",
+      "categories": [
+        "Composer"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/model-picker",
+        "popover"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/model-presets.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/model-presets.tsx"
+        }
+      ]
+    },
+    {
+      "name": "model-scorecards",
+      "title": "Model scorecards",
+      "description": "Model list with a card of intelligence, speed, cost, and context for the highlighted one.",
+      "categories": [
+        "Composer"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/model-picker",
+        "anyrange/nest/provider-icon",
+        "popover"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/model-scorecards.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/model-scorecards.tsx"
+        }
+      ]
+    },
+    {
+      "name": "model-options",
+      "title": "Model options",
+      "description": "Model list with an Auto switch and per-model settings: effort, context, toggles.",
+      "categories": [
+        "Composer"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/model-picker",
+        "anyrange/nest/provider-icon",
+        "popover"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/model-options.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/model-options.tsx"
+        }
+      ]
+    },
+    {
+      "name": "model-slider",
+      "title": "Model slider",
+      "description": "Slider from fastest to smartest across models and efforts.",
+      "categories": [
+        "Composer"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/provider-icon"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/model-slider.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/model-slider.tsx"
+        }
+      ]
+    },
+    {
+      "name": "effort",
+      "title": "Effort",
+      "description": "Slider for reasoning effort levels.",
+      "categories": [
+        "Composer"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/effort.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/effort.tsx"
+        }
+      ]
+    },
+    {
+      "name": "access-picker",
+      "title": "Access picker",
+      "description": "Select for agent permission level: read only, ask, edit workspace, full access.",
+      "categories": [
+        "Composer"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/tokens",
+        "popover"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/access-picker.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/access-picker.tsx"
+        }
+      ]
+    },
+    {
+      "name": "attachments",
+      "title": "Attachments",
+      "description": "Image thumbnails with a viewer, and file and thread chips with upload state.",
+      "categories": [
+        "Composer"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/attachments.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/attachments.tsx"
+        }
+      ]
+    },
+    {
+      "name": "queue",
+      "title": "Queue",
+      "description": "Queued messages above the composer. Send now, edit, or remove.",
+      "categories": [
+        "Composer"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/queue.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/queue.tsx"
+        }
+      ]
+    },
+    {
+      "name": "voice-input",
+      "title": "Voice input",
+      "description": "Dictation control with a live waveform and timer.",
+      "categories": [
+        "Composer"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/voice-input.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/voice-input.tsx"
+        }
+      ]
+    },
+    {
+      "name": "provider-icon",
+      "title": "Provider icon",
+      "description": "Provider logo for a harness or model ID, with an optional agent status dot.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/provider-icon.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/provider-icon.tsx"
+        }
+      ]
+    },
+    {
+      "name": "thread-list",
+      "title": "Thread list",
+      "description": "Sidebar thread rows with agent, status, unread state, and time, in collapsible groups.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/fold",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/tokens",
+        "anyrange/nest/use-now",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/thread-list.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/thread-list.tsx"
+        }
+      ]
+    },
+    {
+      "name": "agent-lineage",
+      "title": "Agent lineage",
+      "description": "Panel of a thread's parents and nested subagents, with workflow phases, live status, and stop.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/tokens",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/agent-lineage.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/agent-lineage.tsx"
+        }
+      ]
+    },
+    {
+      "name": "agent-grid",
+      "title": "Agent grid",
+      "description": "Grid of agent cards with status, recent log lines, tokens, and elapsed time.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/tokens",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/agent-grid.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/agent-grid.tsx"
+        }
+      ]
+    },
+    {
+      "name": "model-lineup",
+      "title": "Model lineup",
+      "description": "Reorderable model fallback list. Drag or arrow keys.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/provider-icon"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/model-lineup.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/model-lineup.tsx"
+        }
+      ]
+    },
+    {
+      "name": "mcp-server",
+      "title": "MCP server",
+      "description": "MCP server row with connection state and a toggle per tool.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/fold",
+        "anyrange/nest/tokens",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/mcp-server.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/mcp-server.tsx"
+        }
+      ]
+    },
+    {
+      "name": "diff",
+      "title": "Diff",
+      "description": "Unified diffs from a patch or before/after text, with highlighting, stats, and a changed files list.",
+      "categories": [
+        "Review"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/fold",
+        "anyrange/nest/highlight",
+        "anyrange/nest/patch",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/diff.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/diff.tsx"
+        }
+      ]
+    },
+    {
+      "name": "finding",
+      "title": "Finding",
+      "description": "Code review finding with severity, location, diff, actions, and outcome.",
+      "categories": [
+        "Review"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/fold",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/finding.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/finding.tsx"
+        }
+      ]
+    },
+    {
+      "name": "citation",
+      "title": "Citation",
+      "description": "Inline numbered citation with a source popover, and a sources list.",
+      "categories": [
+        "Review"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "popover"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/citation.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/citation.tsx"
+        }
+      ]
+    },
+    {
+      "name": "pull-request",
+      "title": "Pull request",
+      "description": "Pull request card with checks and review state, and a compact chip.",
+      "categories": [
+        "Review"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/diff",
+        "anyrange/nest/tokens",
+        "anyrange/nest/working"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/pull-request.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/pull-request.tsx"
+        }
+      ]
+    },
+    {
+      "name": "context-meter",
+      "title": "Context meter",
+      "description": "Context window usage as a ring, with a breakdown popover.",
+      "categories": [
+        "Usage"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/tokens",
+        "popover"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/context-meter.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/context-meter.tsx"
+        }
+      ]
+    },
+    {
+      "name": "usage-gauge",
+      "title": "Usage gauge",
+      "description": "Ring with an arc per plan limit, a hover label, and a popover of all limits.",
+      "categories": [
+        "Usage"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/tokens",
+        "anyrange/nest/usage-limits",
+        "popover"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/usage-gauge.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/usage-gauge.tsx"
+        }
+      ]
+    },
+    {
+      "name": "usage-tiles",
+      "title": "Usage tiles",
+      "description": "Collapsible provider row that opens to a tile per limit, with pace notches.",
+      "categories": [
+        "Usage"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/fold",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/tokens",
+        "anyrange/nest/usage-limits"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/usage-tiles.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/usage-tiles.tsx"
+        }
+      ]
+    },
+    {
+      "name": "usage-limits",
+      "title": "Usage limits",
+      "description": "Plan limit bars with percent left, a pace marker, and reset time.",
+      "categories": [
+        "Usage"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/tokens",
+        "anyrange/nest/use-now"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/usage-limits.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/usage-limits.tsx"
+        }
+      ]
+    },
+    {
+      "name": "usage-breakdown",
+      "title": "Usage breakdown",
+      "description": "Table of tokens and cost by model, agent, or project.",
+      "categories": [
+        "Usage"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/usage-breakdown.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/usage-breakdown.tsx"
+        }
+      ]
+    },
+    {
+      "name": "activity-grid",
+      "title": "Activity grid",
+      "description": "Contribution-style heatmap of daily counts.",
+      "categories": [
+        "Usage"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/activity-grid.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/activity-grid.tsx"
+        }
+      ]
+    },
+    {
+      "name": "working",
+      "title": "Working",
+      "description": "Running indicator with shimmer text, animated dots, and an elapsed timer.",
+      "categories": [
+        "Loading"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/tokens",
+        "anyrange/nest/use-now"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/working.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/working.tsx"
+        }
+      ]
+    },
+    {
+      "name": "dot-matrix",
+      "title": "Dot matrix",
+      "description": "5x5 dot loader with six animations: thinking, searching, reading, writing, running, waiting. CSS only.",
+      "categories": [
+        "Loading"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/dot-matrix.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/dot-matrix.tsx"
+        }
+      ]
+    },
+    {
+      "name": "streaming-text",
+      "title": "Streaming text",
+      "description": "Smooths chunked model output into an even text stream. Includes the useSmoothText hook.",
+      "categories": [
+        "Loading"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/streaming-text.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/streaming-text.tsx"
+        }
+      ]
+    },
+    {
+      "name": "agent-avatar",
+      "title": "Agent avatar",
+      "description": "Deterministic pixel avatar generated from a name.",
+      "categories": [
+        "Loading"
+      ],
+      "type": "registry:component",
+      "files": [
+        {
+          "path": "src/components/nest/agent-avatar.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/agent-avatar.tsx"
+        }
+      ]
+    },
+    {
+      "name": "live-border",
+      "title": "Live border",
+      "description": "Animated gradient border for active elements.",
+      "categories": [
+        "Loading"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/live-border.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/live-border.tsx"
+        }
+      ]
+    },
+    {
+      "name": "code-block",
+      "title": "Code block",
+      "description": "Highlighted code with a file name, copy button, and folding for long files.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/copy-button",
+        "anyrange/nest/highlight"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/code-block.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/code-block.tsx"
+        }
+      ]
+    },
+    {
+      "name": "copy-button",
+      "title": "Copy button",
+      "description": "Icon button that copies text and confirms.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/copy-button.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/copy-button.tsx"
+        }
+      ]
+    },
+    {
+      "name": "patch",
+      "title": "Patch",
+      "description": "Parses git patches and computes line diffs.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:lib",
+      "files": [
+        {
+          "path": "src/lib/patch.ts",
+          "type": "registry:lib",
+          "target": "@lib/patch.ts"
+        }
+      ]
+    },
+    {
+      "name": "ansi",
+      "title": "ANSI",
+      "description": "Parses ANSI escape sequences into styled spans.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:lib",
+      "files": [
+        {
+          "path": "src/lib/ansi.ts",
+          "type": "registry:lib",
+          "target": "@lib/ansi.ts"
+        }
+      ]
+    },
+    {
+      "name": "use-microphone",
+      "title": "useMicrophone",
+      "description": "Microphone stream and input level while enabled.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:hook",
+      "files": [
+        {
+          "path": "src/hooks/use-microphone.ts",
+          "type": "registry:hook",
+          "target": "@hooks/use-microphone.ts"
+        }
+      ]
+    },
+    {
+      "name": "fold",
+      "title": "Fold",
+      "description": "Animated collapsible used by the other components.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/fold.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/fold.tsx"
+        }
+      ]
+    },
+    {
+      "name": "agent-format",
+      "title": "Agent format",
+      "description": "Formatters for durations, relative time, tokens, and cost.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:lib",
+      "files": [
+        {
+          "path": "src/lib/agent-format.ts",
+          "type": "registry:lib",
+          "target": "@lib/agent-format.ts"
+        }
+      ]
+    },
+    {
+      "name": "use-now",
+      "title": "useNow",
+      "description": "Current time on an interval.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:hook",
+      "files": [
+        {
+          "path": "src/hooks/use-now.ts",
+          "type": "registry:hook",
+          "target": "@hooks/use-now.ts"
+        }
+      ]
+    },
+    {
+      "name": "tokens",
+      "title": "Tokens",
+      "description": "CSS variables, syntax colors, and keyframes used by the components.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:style",
+      "cssVars": {
+        "light": {
+          "message": "#f0effa",
+          "message-foreground": "#17171c",
+          "live": "#6a55f5",
+          "live-foreground": "#5640e0",
+          "success": "#3f9a68",
+          "success-foreground": "#2a7a4f",
+          "warning": "#d9860f",
+          "warning-foreground": "#9a5600",
+          "merged": "#8250df",
+          "syntax-keyword": "#b3256b",
+          "syntax-string": "#0a7a5c",
+          "syntax-number": "#9a5600",
+          "syntax-function": "#4b3fd1",
+          "syntax-type": "#1d6fa8",
+          "syntax-comment": "#7a7985",
+          "series-1": "#257de0",
+          "series-2": "#f47230",
+          "series-3": "#00b894",
+          "series-4": "#f2a600",
+          "series-5": "#ee7fac",
+          "series-6": "#008a17"
+        },
+        "dark": {
+          "message": "#2a2934",
+          "message-foreground": "#ececf1",
+          "live": "#9384ff",
+          "live-foreground": "#aca0ff",
+          "success": "#4fae7b",
+          "success-foreground": "#6fca97",
+          "warning": "#e8a03f",
+          "warning-foreground": "#efb563",
+          "merged": "#b9a6f5",
+          "syntax-keyword": "#f08bb4",
+          "syntax-string": "#7fd1a8",
+          "syntax-number": "#efb563",
+          "syntax-function": "#aca0ff",
+          "syntax-type": "#7cc0ee",
+          "syntax-comment": "#85848f",
+          "series-1": "#338ced",
+          "series-2": "#e76624",
+          "series-3": "#00a888",
+          "series-4": "#d28e05",
+          "series-5": "#e24d8b",
+          "series-6": "#0aac23"
+        }
+      },
+      "css": {
+        "@keyframes agent-shimmer": {
+          "from": {
+            "background-position": "120% 0"
+          },
+          "to": {
+            "background-position": "-20% 0"
+          }
+        },
+        "@keyframes agent-pulse": {
+          "0%, 100%": {
+            "opacity": "0.25"
+          },
+          "50%": {
+            "opacity": "1"
+          }
+        },
+        "@keyframes agent-reveal": {
+          "from": {
+            "opacity": "0",
+            "filter": "blur(3px)"
+          }
+        },
+        "@keyframes agent-rise": {
+          "from": {
+            "opacity": "0",
+            "transform": "translateY(4px)"
+          }
+        },
+        "@keyframes agent-orbit": {
+          "to": {
+            "--agent-angle": "360deg"
+          }
+        },
+        "@property --agent-angle": {
+          "syntax": "\"<angle>\"",
+          "inherits": "false",
+          "initial-value": "0deg"
+        },
+        ".th-keyword, .th-operator, .th-deleted": {
+          "color": "var(--syntax-keyword)"
+        },
+        ".th-string, .th-inserted, .th-code-inline": {
+          "color": "var(--syntax-string)"
+        },
+        ".th-number, .th-literal, .th-variable": {
+          "color": "var(--syntax-number)"
+        },
+        ".th-function, .th-command, .th-heading, .th-link": {
+          "color": "var(--syntax-function)"
+        },
+        ".th-type, .th-tag, .th-selector, .th-attr, .th-property": {
+          "color": "var(--syntax-type)"
+        },
+        ".th-comment, .th-meta": {
+          "color": "var(--syntax-comment)"
+        },
+        "@utility agent-shimmer": {
+          "color": "transparent",
+          "background-clip": "text",
+          "background-image": "linear-gradient(100deg, var(--muted-foreground) 38%, var(--foreground) 50%, var(--muted-foreground) 62%)",
+          "background-size": "250% 100%",
+          "animation": "agent-shimmer 2.2s linear infinite",
+          "@media (prefers-reduced-motion: reduce)": {
+            "animation": "none",
+            "background-position": "50% 0"
+          }
+        }
+      }
+    },
+    {
+      "name": "highlight",
+      "title": "Highlight",
+      "description": "Syntax-highlighted code with TanStack Highlight. Synchronous, SSR-safe, themed with CSS classes.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "@tanstack/highlight"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/highlight.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/highlight.tsx"
+        }
+      ]
+    },
+    {
+      "name": "agent-tree",
+      "title": "Agent tree",
+      "description": "An agent and the agents it started, as cards joined by connectors. Branches collapse.",
+      "categories": [
+        "Experimental"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/agent-tree.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/agent-tree.tsx"
+        }
+      ]
+    },
+    {
+      "name": "agent-timeline",
+      "title": "Agent timeline",
+      "description": "Lanes of parallel agents on one clock, with handoffs, a scrubber, and playback.",
+      "categories": [
+        "Experimental"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/series",
+        "button"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/agent-timeline.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/agent-timeline.tsx"
+        }
+      ]
+    },
+    {
+      "name": "trace-waterfall",
+      "title": "Trace waterfall",
+      "description": "Collapsible span tree with bars by kind, durations, cost, and totals.",
+      "categories": [
+        "Experimental"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/series",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/trace-waterfall.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/trace-waterfall.tsx"
+        }
+      ]
+    },
+    {
+      "name": "context-map",
+      "title": "Context map",
+      "description": "Treemap of a context window by tokens, with the free space.",
+      "categories": [
+        "Experimental"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/context-layout",
+        "anyrange/nest/series"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/context-map.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/context-map.tsx"
+        }
+      ]
+    },
+    {
+      "name": "context-bar",
+      "title": "Context bar",
+      "description": "Segmented context window by source, with the compaction threshold and pinned sources.",
+      "categories": [
+        "Experimental"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/context-layout",
+        "anyrange/nest/series",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nest/context-bar.tsx",
+          "type": "registry:component",
+          "target": "@components/nest/context-bar.tsx"
+        }
+      ]
+    },
+    {
+      "name": "series",
+      "title": "Series",
+      "description": "Categorical colors in a fixed, color-blind-safe order.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:lib",
+      "registryDependencies": [
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/lib/series.ts",
+          "type": "registry:lib",
+          "target": "@lib/series.ts"
+        }
+      ]
+    },
+    {
+      "name": "context-layout",
+      "title": "Context layout",
+      "description": "Squarified treemap and proportional cell allocation.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:lib",
+      "files": [
+        {
+          "path": "src/lib/context-layout.ts",
+          "type": "registry:lib",
+          "target": "@lib/context-layout.ts"
+        }
+      ]
+    }
+  ]
+}

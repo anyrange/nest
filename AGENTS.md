@@ -36,6 +36,11 @@ A Vite+ workspace (pnpm). Run commands from the root.
   transcript, approvals and questions, child threads, worktrees, every harness behind one
   composer. It is the stress test of Nest as a product's engine; its `FINDINGS.md` records
   where Nest was awkward. `pnpm --filter perch dev` opens it.
+- `packages/components` is nestcn, a shadcn registry of agent UI components, with its site
+  (`pnpm --filter @nest/components dev`). `registry.json` at the root includes its own, so
+  `npx shadcn add anyrange/nest/<name>` installs from `main`: a merge is a release. Nothing
+  imports it. Its `README.md` says how to add a component; run its `registry` script after.
+  The site, https://nestcn.anyranges.workers.dev, is deployed by hand (`run deploy`).
 - The root holds the workspace config, the `vite.config.ts` for lint, format and tests, `docs/`
   and `scripts/`. `packages/nest/vite.config.ts` has only how the package is bundled.
 - A package is a boundary the tooling holds, not a unit of publishing. Make one for a piece that

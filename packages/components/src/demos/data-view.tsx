@@ -1,0 +1,16 @@
+import { DataView } from "@/components/nest/data-view";
+
+const value = {
+  verdict: "request_changes",
+  confidence: 0.92,
+  findings: [
+    { severity: 1, path: "packages/core/src/Workspace.ts", line: 214, fixed: false },
+    { severity: 3, path: "docs/guides/workspaces.md", line: 40, fixed: true },
+  ],
+  labels: ["workspace", "git"],
+  assignee: null,
+};
+
+const Result = () => <DataView label="Result" value={value} openTo={2} />;
+
+export default { "A typed result": Result };

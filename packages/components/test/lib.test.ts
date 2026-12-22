@@ -1,0 +1,119 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  formatAgo,
+  formatCost,
+  formatDuration,
+  formatElapsed,
+  formatTokens,
+} from "../src/lib/agent-format.ts";
+import { parseAnsi } from "../src/lib/ansi.ts";
+import { allocate, squarify } from "../src/lib/context-layout.ts";
+import { countFile, diffTexts, parsePatch } from "../src/lib/patch.ts";
+
+describe("agent-format", () => {
+  it("writes durations", () => {
+    expect([840, 4200, 59_700, 78_000, 7_500_000, 90_000_000].map(formatDuration)).toEqual([
+      "840ms",
+      "4.2s",
+      "1m",
+      "1m 18s",
+      "2h 5m",
+      "1d 1h",
+    ]);
+    expect(formatElapsed(4900)).toBe("4s");
+  });
+
+  it("writes tokens, cost and age", () => {
+    expect([840, 12_400, 999_950, 1_200_000].map(formatTokens)).toEqual([
+      "840",
+      "12.4k",
+      "1M",
+      "1.2M",
+    ]);
+    expect([0, 0.0004, 0.004, 12.4].map(formatCost)).toEqual([
+      "$0.00",
+      "<$0.001",
+      "$0.004",
+      "$12.40",
+    ]);
+    expect(formatAgo(0, 10_000)).toBe("now");
+    expect(formatAgo(0, 3 * 3_600_000)).toBe("3h");
+  });
+});
+
+describe("patch", () => {
+  it("reads files, renames and numbers", () => {
+    const [file] = parsePatch(
+      [
+        "diff --git a/old.ts b/new.ts",
+        "rename from old.ts",
+        "rename to new.ts",
+        "--- a/old.ts",
+        "+++ b/new.ts",
+        "@@ -3,3 +3,3 @@",
+        " same",
+        "--- a comment in SQL",
+        "+after",
+        " same",
+      ].join("\n"),
+    );
+    expect(file).toMatchObject({ path: "new.ts", oldPath: "old.ts", binary: false });
+    // A removed line that starts with two dashes is no header.
+    expect(file?.hunks[0]?.lines.map(({ kind, old, new: now }) => [kind, old, now])).toEqual([
+      ["context", 3, 3],
+      ["remove", 4, undefined],
+      ["add", undefined, 4],
+      ["context", 5, 5],
+    ]);
+    expect(file === undefined ? undefined : countFile(file)).toEqual({
+      additions: 1,
+      deletions: 1,
+    });
+  });
+
+  it("puts what was removed before what took its place", () => {
+    const { lines } = diffTexts("a\nb\nc", "a\nB\nc");
+    expect(lines.map(({ kind, text }) => `${kind} ${text}`)).toEqual([
+      "context a",
+      "remove b",
+      "add B",
+      "context c",
+    ]);
+  });
+});
+
+describe("ansi", () => {
+  it("keeps the text and the colors, and drops every other escape", () => {
+    const spans = parseAnsi("\u001B[2K\u001B[32mok\u001B[0m done");
+    const flat = spans.flat();
+    expect(JSON.stringify(flat)).not.toContain("\u001B");
+    expect(JSON.stringify(flat)).toContain("green");
+  });
+});
+
+describe("context-layout", () => {
+  it("gives each weight its share of the area, inside the frame and apart", () => {
+    const frame = { x: 10, y: 0, width: 160, height: 90 };
+    const weights = [50, 30, 0, 12, 8];
+    const rects = squarify(weights, frame);
+    for (const [index, { x, y, width, height }] of rects.entries()) {
+      expect(width * height).toBeCloseTo((160 * 90 * (weights[index] ?? 0)) / 100);
+      expect(x).toBeGreaterThanOrEqual(10);
+      expect(x + width).toBeLessThanOrEqual(170.0001);
+      expect(y + height).toBeLessThanOrEqual(90.0001);
+      for (const other of rects.slice(index + 1)) {
+        const across = Math.min(x + width, other.x + other.width) - Math.max(x, other.x);
+        const down = Math.min(y + height, other.y + other.height) - Math.max(y, other.y);
+        expect(Math.min(across, down)).toBeLessThan(0.0001);
+      }
+    }
+  });
+
+  it("shares out every cell, and one at least to whatever has any", () => {
+    expect(allocate([1, 999, 0], 10)).toEqual([1, 9, 0]);
+    expect(allocate([1, 1, 1], 10).reduce((total, cells) => total + cells, 0)).toBe(10);
+    expect(allocate([1, 1, 1], 2).reduce((total, cells) => total + cells, 0)).toBe(2);
+    expect(allocate([0, 0], 10)).toEqual([0, 0]);
+  });
+});

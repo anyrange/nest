@@ -1,0 +1,111 @@
+# nestcn
+
+> shadcn registry of agent UI components. React 19, Tailwind 4, Radix or Base UI.
+
+Add an item with `npx shadcn@latest add anyrange/nest/<name>`. It copies the source to `components/nest`, `lib` or `hooks` and
+adds what it depends on. The project needs a `components.json` (`npx shadcn@latest init`).
+Components take plain props. Only `nest-run` depends on Nest.
+
+- Source of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/nest/<name>.tsx
+- Example of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/demos/<name>.tsx
+
+## Conversation
+
+- `message`: User message bubble with attachments and clamping, and messages from other threads.
+- `markdown`: Markdown for streamed agent output. GFM, tables, highlighted code fences.
+- `timeline-divider`: Divider rows for model switches, context compaction, and checkpoints.
+- `run-footer`: Model, effort, duration, tokens, and cost of a finished run, with an action slot.
+- `notice`: Inline note, warning, or error with actions, and a rate-limit pause with a countdown.
+- `conversation`: Scroll container that sticks to the bottom and shows a jump button when scrolled up.
+- `transcript-minimap`: Message markers for a long thread, with previews on hover and the current position.
+- `version-switcher`: Previous and next controls for multiple responses to one message.
+- `suggestions`: Prompt suggestions as rows or chips.
+- `nest-run`: Renders a TimelineRun from @anyrange/nest, live or finished, using the components here.
+
+## Work
+
+- `activity`: Groups consecutive tool calls into one summary line that expands to the calls.
+- `tool-call`: Single tool call: kind, target, status, duration, and an expandable body.
+- `reasoning`: Model reasoning. Shows the last lines while streaming, collapses when done.
+- `plan`: Agent to-do list with step status, and a proposed plan document with actions.
+- `subagent`: Subagent rows with status and last activity. Flat, nested, or grouped.
+- `terminal`: Command output with ANSI colors, exit code, and tail truncation.
+- `steps`: Vertical step list with status and duration, for setup and pipelines.
+- `trace`: Waterfall of spans with timing bars.
+- `data-view`: Expandable tree for JSON values such as tool input and output.
+
+## Requests
+
+- `approval`: Permission request with allow once, always allow, and reject, and a one-line outcome.
+- `question`: Questions from the agent: single choice, multiple choice, or free text, with number key shortcuts.
+- `secret-request`: Form for credentials the agent must not read.
+
+## Composer
+
+- `composer`: Prompt input with autosize, file paste and drop, @ and / menus, and send, queue, and stop.
+- `model-picker`: Model select with providers, search, favorites, and reasoning effort. Full keyboard support.
+- `model-presets`: One list for model and effort: Instant, Medium, High, Pro.
+- `model-scorecards`: Model list with a card of intelligence, speed, cost, and context for the highlighted one.
+- `model-options`: Model list with an Auto switch and per-model settings: effort, context, toggles.
+- `model-slider`: Slider from fastest to smartest across models and efforts.
+- `effort`: Slider for reasoning effort levels.
+- `access-picker`: Select for agent permission level: read only, ask, edit workspace, full access.
+- `attachments`: Image thumbnails with a viewer, and file and thread chips with upload state.
+- `queue`: Queued messages above the composer. Send now, edit, or remove.
+- `voice-input`: Dictation control with a live waveform and timer.
+
+## Agents
+
+- `provider-icon`: Provider logo for a harness or model ID, with an optional agent status dot.
+- `thread-list`: Sidebar thread rows with agent, status, unread state, and time, in collapsible groups.
+- `agent-lineage`: Panel of a thread's parents and nested subagents, with workflow phases, live status, and stop.
+- `agent-grid`: Grid of agent cards with status, recent log lines, tokens, and elapsed time.
+- `model-lineup`: Reorderable model fallback list. Drag or arrow keys.
+- `mcp-server`: MCP server row with connection state and a toggle per tool.
+
+## Review
+
+- `diff`: Unified diffs from a patch or before/after text, with highlighting, stats, and a changed files list.
+- `finding`: Code review finding with severity, location, diff, actions, and outcome.
+- `citation`: Inline numbered citation with a source popover, and a sources list.
+- `pull-request`: Pull request card with checks and review state, and a compact chip.
+
+## Usage
+
+- `context-meter`: Context window usage as a ring, with a breakdown popover.
+- `usage-gauge`: Ring with an arc per plan limit, a hover label, and a popover of all limits.
+- `usage-tiles`: Collapsible provider row that opens to a tile per limit, with pace notches.
+- `usage-limits`: Plan limit bars with percent left, a pace marker, and reset time.
+- `usage-breakdown`: Table of tokens and cost by model, agent, or project.
+- `activity-grid`: Contribution-style heatmap of daily counts.
+
+## Loading
+
+- `working`: Running indicator with shimmer text, animated dots, and an elapsed timer.
+- `dot-matrix`: 5x5 dot loader with six animations: thinking, searching, reading, writing, running, waiting. CSS only.
+- `streaming-text`: Smooths chunked model output into an even text stream. Includes the useSmoothText hook.
+- `agent-avatar`: Deterministic pixel avatar generated from a name.
+- `live-border`: Animated gradient border for active elements.
+
+## Experimental
+
+- `agent-tree`: An agent and the agents it started, as cards joined by connectors. Branches collapse.
+- `agent-timeline`: Lanes of parallel agents on one clock, with handoffs, a scrubber, and playback.
+- `trace-waterfall`: Collapsible span tree with bars by kind, durations, cost, and totals.
+- `context-map`: Treemap of a context window by tokens, with the free space.
+- `context-bar`: Segmented context window by source, with the compaction threshold and pinned sources.
+
+## Foundations
+
+- `code-block`: Highlighted code with a file name, copy button, and folding for long files.
+- `copy-button`: Icon button that copies text and confirms.
+- `patch`: Parses git patches and computes line diffs.
+- `ansi`: Parses ANSI escape sequences into styled spans.
+- `use-microphone`: Microphone stream and input level while enabled.
+- `fold`: Animated collapsible used by the other components.
+- `agent-format`: Formatters for durations, relative time, tokens, and cost.
+- `use-now`: Current time on an interval.
+- `tokens`: CSS variables, syntax colors, and keyframes used by the components.
+- `highlight`: Syntax-highlighted code with TanStack Highlight. Synchronous, SSR-safe, themed with CSS classes.
+- `series`: Categorical colors in a fixed, color-blind-safe order.
+- `context-layout`: Squarified treemap and proportional cell allocation.

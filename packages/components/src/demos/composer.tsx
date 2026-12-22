@@ -1,0 +1,145 @@
+import {
+  FileTextIcon,
+  ListChecksIcon,
+  MessagesSquareIcon,
+  PlusIcon,
+  SlashIcon,
+} from "lucide-react";
+import { useState } from "react";
+
+import { AccessPicker } from "@/components/nest/access-picker";
+import type { Access } from "@/components/nest/access-picker";
+import { Attachments } from "@/components/nest/attachments";
+import type { Attachment } from "@/components/nest/attachments";
+import { Composer, ComposerButton } from "@/components/nest/composer";
+import type { ComposerSuggestion, ComposerTrigger } from "@/components/nest/composer";
+import { ModelPicker } from "@/components/nest/model-picker";
+import type { ModelPick } from "@/components/nest/model-picker";
+
+import { catalog } from "./catalog";
+import { graph } from "./pictures";
+
+const mentions: ReadonlyArray<ComposerSuggestion> = [
+  ...["Workspace.ts", "Worktree.ts", "Git.ts", "Store.ts", "Timeline.ts"].map((name) => ({
+    id: name,
+    label: name,
+    detail: "packages/core/src",
+    insert: `@packages/core/src/${name}`,
+    icon: <FileTextIcon />,
+    group: "Files",
+  })),
+  {
+    id: "t1",
+    label: "Check Windows paths",
+    detail: "2h",
+    insert: "@“Check Windows paths”",
+    icon: <MessagesSquareIcon />,
+    group: "Threads",
+  },
+];
+
+const commands: ReadonlyArray<ComposerSuggestion> = [
+  {
+    id: "review",
+    label: "/review",
+    detail: "Read the diff and report what is wrong",
+    insert: "/review",
+  },
+  {
+    id: "compact",
+    label: "/compact",
+    detail: "Sum up the context to make room",
+    insert: "/compact",
+  },
+  { id: "plan", label: "/plan", detail: "Write a plan first and change nothing", insert: "/plan" },
+].map((command) => ({ ...command, icon: <SlashIcon /> }));
+
+const matching = (list: ReadonlyArray<ComposerSuggestion>) => (query: string) =>
+  list.filter((each) => each.label.toLowerCase().includes(query.toLowerCase()));
+
+const triggers: ReadonlyArray<ComposerTrigger> = [
+  { character: "@", search: matching(mentions) },
+  { character: "/", atStart: true, search: matching(commands) },
+];
+
+function Full() {
+  const [text, setText] = useState("");
+  const [plan, setPlan] = useState(false);
+  const [access, setAccess] = useState<Access>("workspace");
+  const [model, setModel] = useState<ModelPick>({
+    model: "claude/claude-opus-5-5",
+    effort: "high",
+  });
+  const [attachments, setAttachments] = useState<ReadonlyArray<Attachment>>([
+    { id: "1", kind: "image", name: "branches.png", url: graph },
+    { id: "2", kind: "file", name: "trace.log", detail: "84 KB" },
+  ]);
+  return (
+    <Composer
+      value={text}
+      onValueChange={setText}
+      onSend={() => {
+        setText("");
+        setAttachments([]);
+      }}
+      onFiles={(files) =>
+        setAttachments((was) => [
+          ...was,
+          ...files.map((file, index) => ({
+            id: `${file.name}-${was.length + index}`,
+            kind: file.type.startsWith("image/") ? ("image" as const) : ("file" as const),
+            name: file.name,
+            url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+          })),
+        ])
+      }
+      sendable={text.trim() !== "" || attachments.length > 0}
+      triggers={triggers}
+      placeholder="Ask for something, @ a file, or / a command"
+      attachments={
+        attachments.length === 0 ? null : (
+          <Attachments
+            attachments={attachments}
+            onRemove={({ id }) => setAttachments((was) => was.filter((each) => each.id !== id))}
+          />
+        )
+      }
+      start={
+        <>
+          <ComposerButton aria-label="Add files" title="Add files">
+            <PlusIcon />
+          </ComposerButton>
+          <AccessPicker value={access} onValueChange={setAccess} />
+        </>
+      }
+      end={
+        <>
+          <ComposerButton
+            aria-pressed={plan}
+            aria-label="Plan first"
+            title="Plan first"
+            onClick={() => setPlan((was) => !was)}
+          >
+            <ListChecksIcon />
+          </ComposerButton>
+          <ModelPicker providers={catalog} value={model} onValueChange={setModel} />
+        </>
+      }
+    />
+  );
+}
+
+function Running() {
+  const [text, setText] = useState("");
+  return (
+    <Composer
+      running
+      value={text}
+      onValueChange={setText}
+      onSend={() => setText("")}
+      onStop={() => {}}
+    />
+  );
+}
+
+export default { "With everything on it": Full, "While a run works": Running };

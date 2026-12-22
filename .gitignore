@@ -10,3 +10,5 @@ dist
 /packages/nest/LICENSE
 # design canvases extracted from other products: local references, not published
 /taste/
+# local state of a deployment (packages/components)
+.alchemy/
