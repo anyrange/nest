@@ -94,6 +94,7 @@ message; otherwise the message goes to Nest's own agent. `--agent <name>` says i
 | `--ref <ref>`         | The commit, branch or tag the run's worktree is put at                            |
 | `--cwd <dir>`         | Where the agent works, from its workspace                                         |
 | `--data <json>`       | The creation data of a new thread, as JSON                                        |
+| `--run-data <json>`   | This run's own data, as JSON                                                      |
 | `--attach <path       | url>`                                                                             | A file or URL the message refers to; repeat for more |
 | `--supersede <key>`   | Cancel the thread's unfinished runs sent with this key                            |
 | `--json`              | Print the whole run as JSON                                                       |

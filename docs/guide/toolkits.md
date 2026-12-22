@@ -46,6 +46,7 @@ type CallerScope =
       run: string;
       turn: number;
       data: unknown; // the thread's creation data
+      runData: unknown; // the run's own data, or undefined
       workspace: Workspace; // its `path`, and `exec`
       access: { level: "none" | "read" | "workspace" | "full"; network: boolean };
       rootRun: string;

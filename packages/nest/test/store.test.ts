@@ -155,6 +155,30 @@ const caughtUp = (stored: number) =>
 
 const contract = (name: string, open: Open) =>
   describe(name, () => {
+    it.live("lists the runs dispatched since a time, newest first, as many as asked for", () =>
+      Effect.gen(function* () {
+        const store = yield* open();
+        yield* seed(store, "thr_1", "run_1");
+        yield* Effect.sleep("5 millis");
+        yield* seed(store, "thr_2", "run_2");
+        yield* Effect.sleep("5 millis");
+        yield* store.transaction((tx) =>
+          tx.append(R("run_3"), [started("run_3", "thr_1", { project: "p" })]),
+        );
+        const second = Option.getOrThrow(yield* store.runs.get("run_2"));
+        const list = (filter: Store.RunFilter) =>
+          Effect.map(store.runs.list(filter), (runs) => runs.map(({ id }) => id));
+        // At the time itself is since it.
+        const since = second.createdAt;
+        assert.deepStrictEqual(yield* list({ since, order: "desc" }), ["run_3", "run_2"]);
+        assert.deepStrictEqual(yield* list({ since, order: "desc", limit: 1 }), ["run_3"]);
+        assert.deepStrictEqual(yield* list({ since, thread: "thr_1" }), ["run_3"]);
+        assert.deepStrictEqual(yield* list({ since: "9999" }), []);
+        assert.deepStrictEqual(yield* list({ limit: 0 }), []);
+        assert.strictEqual(yield* store.runs.count({ since }), 2);
+      }).pipe(Effect.scoped),
+    );
+
     it.live("numbers events per stream and in one order, folds them, and keeps unknown types", () =>
       Effect.gen(function* () {
         const store = yield* open();
@@ -1166,13 +1190,43 @@ describe("the store in a SQLite file two processes share", () => {
       // As version 1 left it: no steers, executions of schedules, nor default model.
       const db = new DatabaseSync(filename);
       db.exec(
-        "DROP TABLE steers; DROP TABLE schedule_executions; DROP TABLE default_model; PRAGMA user_version = 1",
+        "DROP TABLE steers; DROP TABLE schedule_executions; DROP TABLE default_model; DROP INDEX runs_gseq; DROP INDEX runs_created; DROP INDEX runs_key; PRAGMA user_version = 1",
       );
       db.close();
       const store = yield* sqlite(filename)();
       yield* store.transaction((tx) => tx.append(T("thr_1"), [asked("str_1", "run_1")]));
       assert.strictEqual(Option.getOrThrow(yield* store.runs.get("run_1")).state, "queued");
       assert.strictEqual(Option.getOrThrow(yield* store.steers.get("str_1")).status, "pending");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("finds runs by order, time, key and state without reading them all", () =>
+    Effect.gen(function* () {
+      const filename = tempFile();
+      yield* Effect.scoped(sqlite(filename)());
+      const db = new DatabaseSync(filename);
+      const planOf = (clauses: string) =>
+        db
+          .prepare(`EXPLAIN QUERY PLAN SELECT doc FROM runs ${clauses} LIMIT -1`)
+          .all()
+          .map(({ detail }) => String(detail))
+          .join("; ");
+      assert.match(planOf("ORDER BY gseq DESC"), /USING INDEX runs_gseq/);
+      const since = planOf(
+        "WHERE gseq >= (SELECT MIN(+gseq) FROM runs WHERE created_at >= '2026') AND created_at >= '2026' ORDER BY gseq DESC",
+      );
+      assert.match(since, /SEARCH runs USING INDEX runs_gseq/);
+      assert.match(since, /SEARCH runs USING COVERING INDEX runs_created/);
+      assert.match(
+        planOf("WHERE project = 'p' AND agent = 'a' AND idempotency_key = 'k' ORDER BY gseq DESC"),
+        /runs_key/,
+      );
+      assert.match(
+        planOf("WHERE state IN ('queued', 'running') ORDER BY gseq ASC"),
+        /SEARCH runs USING INDEX runs_state/,
+      );
+      assert.match(planOf("WHERE thread_id = 't' ORDER BY gseq DESC"), /runs_thread/);
+      db.close();
     }).pipe(Effect.scoped),
   );
 

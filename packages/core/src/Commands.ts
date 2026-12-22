@@ -36,7 +36,7 @@ import * as Store from "./Store.ts";
 import * as Tool from "./Tool.ts";
 import * as Workspace from "./Workspace.ts";
 
-export interface DispatchOptions<D = unknown> {
+export interface DispatchOptions<D = unknown, E = unknown> {
   /**
    * The thread, by its id (`thr_...`): the next message of it. Messages on one thread run one
    * at a time, in order. Give it, or `key`, or neither for a new thread.
@@ -63,6 +63,12 @@ export interface DispatchOptions<D = unknown> {
    * creates the thread, and ignored on every later one.
    */
   readonly data?: D;
+  /**
+   * This run's own data, for an agent with a `runData` schema: recorded with the run, and given
+   * to its tools and its check, never to the model. Where `data` is the thread's and never
+   * changes, each dispatch gives its own.
+   */
+  readonly runData?: E;
   /** Where the agent works, from the workspace's directory. */
   readonly cwd?: string;
   /**
@@ -533,6 +539,8 @@ export interface Plan {
   readonly mode: string | undefined;
   readonly permissions: Harness.Permissions;
   readonly attachments: ReadonlyArray<Harness.Attachment>;
+  /** The run's own data, as JSON. */
+  readonly runData: unknown;
   readonly actor: Events.Actor;
   readonly project: string;
   readonly turnTimeout: number | undefined;
@@ -663,6 +671,7 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     }
   }
   const attachments = yield* attachmentsOf(rt, agent.name, options.attachments);
+  const runData = yield* Agents.runDataFor(agent, options.runData);
   const workspace = options.workspace;
   if (workspace !== undefined && !Workspace.isChoice(workspace)) {
     return yield* new InvalidDispatch({ reason: "invalid_workspace", agent: agent.name });
@@ -728,6 +737,7 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     mode,
     permissions,
     attachments,
+    runData,
     actor: options.actor ?? rt.config.actor,
     project: options.project ?? rt.config.project,
     turnTimeout:
@@ -891,6 +901,7 @@ export const write = Effect.fnUntraced(function* (
       ...(options.context === undefined || options.context.trim() === ""
         ? {}
         : { context: options.context.trim() }),
+      ...(plan.runData === undefined ? {} : { runData: plan.runData }),
       ...(plan.mode === undefined ? {} : { mode: plan.mode }),
       ...(plan.modelOptions === undefined ? {} : { modelOptions: plan.modelOptions }),
       ...(options.mcpServers === undefined || options.mcpServers.length === 0

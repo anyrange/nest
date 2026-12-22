@@ -96,6 +96,8 @@ export const DispatchBody = Schema.Struct({
   attachments: Schema.optional(Schema.Array(Harness.Attachment)),
   /** The creation data, for a thread this dispatch creates. */
   data: Schema.optional(Schema.Unknown),
+  /** The run's own data, for its tools and its check. */
+  runData: Schema.optional(Schema.Unknown),
   /** The thread's title, for a thread this dispatch creates. */
   title: Schema.optional(Schema.String),
   /** Where the run works: a worktree of Nest's repository, unless the server lets it raise. */

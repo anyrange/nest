@@ -483,6 +483,8 @@ export const RunStarted = Schema.Struct({
   instructionsMode: Schema.optional(Schema.Literals(["append", "replace"])),
   /** What the host knew of the moment, for the agent to read beside its instructions. */
   context: Schema.optional(Schema.String),
+  /** The run's own data, for its tools and its check: the model is not told it. */
+  runData: Schema.optional(Schema.Unknown),
   /** The mode the dispatch asked for, as the harness names its modes. */
   mode: Schema.optional(Schema.String),
   /** The model's settings the dispatch gave, by their `id`, beside the effort `models` has. */

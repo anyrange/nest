@@ -202,24 +202,23 @@ export const follow = (
     }),
   );
 
+/** How many a `limit` asks for, as a store takes it: whole, and none below 1. */
+const countOf = (limit: number) =>
+  Number.isNaN(limit) ? 0 : Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(limit)));
+
 /** Runs, newest first. */
 export const listRuns = (rt: Runtime, options: RunsListOptions = {}) =>
-  Effect.map(
-    rt.store.runs.list({
-      ...(options.project === undefined ? {} : { project: options.project }),
-      ...(options.agent === undefined ? {} : { agent: options.agent }),
-      ...(options.thread === undefined ? {} : { thread: options.thread }),
-      ...(options.parentRun === undefined ? {} : { parentRun: options.parentRun }),
-      ...(options.rootRun === undefined ? {} : { rootRun: options.rootRun }),
-      ...(options.states === undefined ? {} : { states: options.states }),
-      order: "desc",
-    }),
-    (runs) => {
-      const since = options.since;
-      const kept = since === undefined ? runs : runs.filter((run) => run.createdAt >= since);
-      return options.limit === undefined ? kept : kept.slice(0, Math.max(0, options.limit));
-    },
-  );
+  rt.store.runs.list({
+    ...(options.project === undefined ? {} : { project: options.project }),
+    ...(options.agent === undefined ? {} : { agent: options.agent }),
+    ...(options.thread === undefined ? {} : { thread: options.thread }),
+    ...(options.parentRun === undefined ? {} : { parentRun: options.parentRun }),
+    ...(options.rootRun === undefined ? {} : { rootRun: options.rootRun }),
+    ...(options.states === undefined ? {} : { states: options.states }),
+    ...(options.since === undefined ? {} : { since: options.since }),
+    ...(options.limit === undefined ? {} : { limit: countOf(options.limit) }),
+    order: "desc",
+  });
 
 /** Threads not deleted, most recently changed first. */
 export const listThreads = (rt: Runtime, options: ThreadsListOptions = {}) =>

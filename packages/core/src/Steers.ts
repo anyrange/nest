@@ -128,8 +128,8 @@ const isRollingBack = (tx: Store.Tx, thread: string) =>
 
 /**
  * Writes a run that says `steer` as its thread's next message, held to all that `run` was: its
- * models with their settings, mode, access, approvals, toolkits, instructions, context, MCP
- * servers, workspace, time limits, ceiling and (for a caused run) its tree and limits. It is made
+ * models with their settings, mode, access, approvals, toolkits, instructions, context, data,
+ * MCP servers, workspace, time limits, ceiling and (for a caused run) its tree and limits. It is made
  * from the run as the store has it, so any process can write it, whatever agents and harnesses it
  * has.
  */
@@ -168,6 +168,7 @@ const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, stee
       ...(run.instructions === undefined ? {} : { instructions: run.instructions }),
       ...(run.instructionsMode === undefined ? {} : { instructionsMode: run.instructionsMode }),
       ...(run.context === undefined ? {} : { context: run.context }),
+      ...(run.runData === undefined ? {} : { runData: run.runData }),
       ...(run.mode === undefined ? {} : { mode: run.mode }),
       ...(run.modelOptions === undefined ? {} : { modelOptions: run.modelOptions }),
       ...(run.mcpServers === undefined ? {} : { mcpServers: run.mcpServers }),

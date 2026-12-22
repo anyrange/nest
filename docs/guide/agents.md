@@ -71,6 +71,7 @@ an agent: `nest.dispatch({ message })`, `POST /dispatch` and `POST /runs`, the M
 | `check`          | `(value, ctx) => CheckOutcome \| Promise<...>`    | —                                                      | Post-schema validator that can accept, transform, or reject results                                              |
 | `resultRetries`  | `number`                                          | `1`                                                    | Extra turns allowed for missing, invalid, or rejected results                                                    |
 | `data`           | Standard Schema / Effect Schema                   | —                                                      | Thread creation data schema                                                                                      |
+| `runData`        | Standard Schema / Effect Schema                   | —                                                      | Schema of a run's own data, which each dispatch may give ([below](#a-runs-own-data-rundata))                     |
 | `tools`          | `Tool[] \| ((data) => Tool[])`                    | `[]`                                                   | Tools available to the agent ([tools.md](tools.md))                                                              |
 | `skills`         | `Array<string \| { name, description, path }>`    | `[]`                                                   | Skill folders or directories of skill folders                                                                    |
 | `reportProblems` | `boolean`                                         | `true`                                                 | Attaches the built-in `report_problem` tool                                                                      |
@@ -155,6 +156,7 @@ const review = defineAgent({
 | `thread`    | Thread ID                                                                                                          |
 | `run`       | Run ID                                                                                                             |
 | `data`      | Thread creation data                                                                                               |
+| `runData`   | The run's own data; `undefined` when its dispatch gave none                                                        |
 | `attempt`   | Answer count, starting at `1`                                                                                      |
 | `final`     | `true` on the last allowed attempt                                                                                 |
 | `cwd`       | Working directory of the agent                                                                                     |
@@ -172,6 +174,32 @@ In `@anyrange/nest/effect`, `check` returns an `Effect` of `Agent.accept(...)` o
 - Passed to dynamic `tools(data)`, dynamic `workspace(data)`, dynamic `context(data)`, `check(value, { data })`, and every tool call's `context.data`.
 
 Use this so the model cannot pick trusted targets: bind the destination in `tools: (issue) => [commentOn(issue)]` and let the model supply only the comment body.
+
+## A run's own data (`runData`)
+
+`data` is the thread's and never changes. `runData` is one run's: what this message is about, for your code to read when the run calls a tool or answers.
+
+```ts
+const review = defineAgent({
+  name: "review",
+  data: z.object({ repository: z.string() }),
+  runData: z.object({ batch: z.string() }),
+  result: Findings,
+  check: async (findings, { runData }) =>
+    runData !== undefined && (await isStale(runData.batch))
+      ? reject("The batch has moved on.")
+      : accept(findings),
+});
+
+await nest.dispatch(review, { key, message, data, runData: { batch: "b_42" } });
+```
+
+- Validated on each dispatch (`invalid_run_data`; `no_run_data_schema` for an agent without the schema) and recorded with the run, so it is there after a restart, and in `runs.read`.
+- Passed to `check(value, { runData })` and every tool call's `context.runData`. The model is not told it and cannot choose it. It is kept as given: no secrets.
+- `undefined` for a run that was given none: a schedule's, a child's, a delivered `notify`. A steer that becomes a run of its own keeps the data of the run it was for.
+- A dispatch that gets an earlier run by its `idempotencyKey` gets that run's data too.
+
+Read it from the call's context rather than looking up which run is on a thread: several may be queued there.
 
 ## Skills
 

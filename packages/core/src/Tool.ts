@@ -36,6 +36,11 @@ export class ToolContext extends Context.Service<
      */
     readonly data: unknown;
     /**
+     * The run's own data, as the agent's `runData` schema decodes it: what the dispatch of this
+     * run gave, `undefined` when it gave none. The model never chose it.
+     */
+    readonly runData: unknown;
+    /**
      * The run's workspace: its `path`, and `exec` to run a command there from the application's
      * process (not the agent's). Give `exec` what the model chose through its `env`, never in the
      * command.
@@ -310,6 +315,8 @@ export interface CallContext {
   readonly actor: Events.Actor | undefined;
   /** The thread's creation data, as the agent's `data` schema decodes it. */
   readonly data: unknown;
+  /** The run's own data, as the agent's `runData` schema decodes it; `undefined` without any. */
+  readonly runData: unknown;
   /** Aborted when the call is: its turn was cancelled or timed out. */
   readonly signal: AbortSignal;
   /** The run's workspace: its `path`, and `exec`. */
@@ -358,6 +365,7 @@ export const define = <S extends InputSchema, O extends InputSchema | undefined 
             turn: context.turn,
             actor: context.actor,
             data: context.data,
+            runData: context.runData,
             signal,
             workspace: plainWorkspace(context.workspace, signal),
           }),

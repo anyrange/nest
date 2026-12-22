@@ -31,7 +31,7 @@ export interface Options extends Store.Options {
 }
 
 /** The schema version this Nest writes; a store at a later one is refused. */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 const MIGRATIONS: ReadonlyArray<string> = [
   `
@@ -208,6 +208,13 @@ const MIGRATIONS: ReadonlyArray<string> = [
     id INTEGER PRIMARY KEY CHECK (id = 1),
     doc TEXT NOT NULL
   );
+  `,
+  // 5: runs in dispatch order, since a time and by idempotency key, each found without reading
+  // every run.
+  `
+  CREATE INDEX runs_gseq ON runs (gseq);
+  CREATE INDEX runs_created ON runs (created_at, gseq);
+  CREATE INDEX runs_key ON runs (idempotency_key, gseq) WHERE idempotency_key IS NOT NULL;
   `,
 ];
 
@@ -388,6 +395,15 @@ const runWhere = (filter: Store.RunFilter) =>
     eq("root_run", filter.rootRun),
     eq("idempotency_key", filter.idempotencyKey),
     eq("supersede_key", filter.supersede),
+    // The first such run bounds the walk in dispatch order: SQLite, left to choose, reads every
+    // run in that order and looks at its time (the `+` keeps it from doing so for the
+    // minimum too). A clock set back leaves earlier ones past it.
+    filter.since === undefined
+      ? undefined
+      : [
+          "gseq >= (SELECT MIN(+gseq) FROM runs WHERE created_at >= ?) AND created_at >= ?",
+          [filter.since, filter.since],
+        ],
     filter.states === undefined
       ? undefined
       : [`state IN (${placeholders(filter.states)})`, filter.states],

@@ -171,13 +171,15 @@ type Data<S> = [S] extends [undefined] ? undefined : Output<S>;
 type Result<S> = [S] extends [undefined] ? string : Output<S>;
 
 /** What a result check knows besides the result. */
-export interface CheckContext<D = unknown> {
+export interface CheckContext<D = unknown, E = unknown> {
   readonly agent: string;
   readonly project: string;
   readonly thread: string;
   readonly run: string;
   /** The thread's creation data. */
   readonly data: D;
+  /** The run's own data, as its dispatch gave it; `undefined` for a run that was given none. */
+  readonly runData: E | undefined;
   /** Which answer this is, from 1. */
   readonly attempt: number;
   /** Whether this is the last answer the run takes: a rejection now fails the run. */
@@ -199,6 +201,7 @@ export const reject: (failures: string | ReadonlyArray<string>) => Agent.CheckOu
 export interface AgentOptions<
   R extends StandardSchemaV1 | undefined,
   D extends StandardSchemaV1 | undefined,
+  E extends StandardSchemaV1 | undefined = undefined,
 > {
   /**
    * Its name: lowercase letters, digits, `-` and `_`. What dispatches and routes call it by. An
@@ -239,7 +242,7 @@ export interface AgentOptions<
    */
   readonly check?: (
     value: Result<R>,
-    context: CheckContext<Data<D>>,
+    context: CheckContext<Data<D>, Data<E>>,
   ) => Agent.CheckOutcome<Result<R>> | Promise<Agent.CheckOutcome<Result<R>>>;
   /** How many more answers a rejected result gets, by its schema or its check. Default 1. */
   readonly resultRetries?: number;
@@ -255,6 +258,12 @@ export interface AgentOptions<
    * by the model, and given to `tools` and to each tool call's context.
    */
   readonly data?: D;
+  /**
+   * A run's own data: each dispatch may give one, recorded with the run and given to its tools
+   * and its check, never to the model. For what is one message's alone, where `data` is the
+   * thread's.
+   */
+  readonly runData?: E;
   /** Its tools, or a function of the thread's creation data that gives them. */
   readonly tools?: ReadonlyArray<Tool.Tool> | ((data: Data<D>) => ReadonlyArray<Tool.Tool>);
   /**
@@ -348,9 +357,10 @@ const effectCheck =
 export const defineAgent = <
   R extends StandardSchemaV1 | undefined = undefined,
   D extends StandardSchemaV1 | undefined = undefined,
+  E extends StandardSchemaV1 | undefined = undefined,
 >(
-  options: AgentOptions<R, D>,
-): Agent.Agent<Result<R>, Data<D>, Input<D>> =>
+  options: AgentOptions<R, D, E>,
+): Agent.Agent<Result<R>, Data<D>, Input<D>, Input<E>> =>
   Agent.make({
     ...options,
     check: options.check === undefined ? undefined : effectCheck(options.check as never),

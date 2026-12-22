@@ -245,6 +245,10 @@ describe("HTTP", () => {
       const accepted = yield* send(post("/runs", { message: "own", model: "s" }));
       assert.strictEqual(accepted.status, 202);
       // A model on a harness Nest lacks.
+      // A run's own data reaches the dispatch, which this agent has no schema for.
+      const own = yield* send(post("/agents/echo/runs", { message: "x", runData: { batch: 1 } }));
+      assert.strictEqual(own.status, 400);
+      assert.include(yield* Effect.promise(() => own.text()), "runData");
       const unknown = yield* send(post("/dispatch", { message: "x", model: "nope/m" }));
       assert.strictEqual(unknown.status, 400);
       assert.match((yield* readJson(unknown)).error, /nope/);

@@ -1248,6 +1248,17 @@ describe("acp harness, beyond a turn", () => {
         }).pipe(Effect.scoped),
       );
 
+      it.effect("tells a command list once, however often the agent announces the same one", () =>
+        Effect.gen(function* () {
+          const session = yield* (yield* fake({ commands: true })).open(sessionOptions());
+          const lists = (events: ReadonlyArray<{ readonly type: string }>) =>
+            events.filter((event) => event.type === "commands.updated").length;
+          // Announced as the session opened, and again in the turn.
+          assert.strictEqual(lists((yield* turnOf(session, "rich")).events), 1);
+          assert.strictEqual(lists((yield* turnOf(session, "rich")).events), 0);
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("compacts by its /compact command, and tells the commands it has", () =>
         Effect.gen(function* () {
           const session = yield* (yield* fake({ commands: true })).open(sessionOptions());

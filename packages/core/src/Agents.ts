@@ -684,6 +684,43 @@ export const decodeData = (
         ),
       );
 
+/** A dispatch's run data as JSON, checked against the agent's schema; none when it gave none. */
+export const runDataFor = Effect.fnUntraced(function* (agent: Named, given: unknown) {
+  if (given === undefined) {
+    return undefined;
+  }
+  if (agent.runData === undefined) {
+    return yield* new InvalidDispatch({ reason: "no_run_data_schema", agent: agent.name });
+  }
+  return yield* agent.runData
+    .toJson(given)
+    .pipe(
+      Effect.mapError(
+        (issues) => new InvalidDispatch({ reason: "invalid_run_data", agent: agent.name, issues }),
+      ),
+    );
+});
+
+/** The run's own data, decoded with the agent's schema; none for a run that was given none. */
+export const decodeRunData = (
+  agent: Named,
+  run: Pick<Store.Run, "thread" | "runData">,
+): Effect.Effect<unknown, InvalidDispatch> =>
+  agent.runData === undefined || run.runData === undefined
+    ? Effect.succeed(undefined)
+    : agent.runData.decode(run.runData).pipe(
+        Effect.map((decoded) => decoded.value),
+        Effect.mapError(
+          (issues) =>
+            new InvalidDispatch({
+              reason: "invalid_stored_run_data",
+              agent: agent.name,
+              thread: run.thread,
+              cause: new Error(issues),
+            }),
+        ),
+      );
+
 /** The agent's workspace for a thread with this creation data. */
 export const workspaceOf = (
   agent: Named,

@@ -2165,11 +2165,14 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         current.emit(event);
       }
     };
-    let toldCommands: ReadonlyArray<SlashCommand> | undefined;
+    // The list as it was last told, as JSON: agents announce the same one again and again, and it
+    // can be tens of kilobytes.
+    let toldCommands: string | undefined;
     const tellCommands = () => {
       const commands = announced.get(id);
-      if (commands !== undefined && commands !== toldCommands) {
-        toldCommands = commands;
+      const list = commands === undefined ? undefined : JSON.stringify(commands);
+      if (commands !== undefined && list !== toldCommands) {
+        toldCommands = list;
         tell({ type: "commands.updated", commands });
       }
     };

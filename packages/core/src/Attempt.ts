@@ -195,6 +195,8 @@ export type Outcome =
 /** The turn a session is in, for the run it is part of. */
 interface LiveTurn {
   readonly run: Store.Run;
+  /** The run's own data, decoded. */
+  readonly runData: unknown;
   /** The harness's id of the turn in progress, from its `turn.started`: what a steer names. */
   id: string | undefined;
   /** The run's turn, from 0. */
@@ -1019,6 +1021,8 @@ export const make = Effect.fnUntraced(function* (
     readonly agent: Agents.Named;
     readonly run: Store.Run;
     readonly data: unknown;
+    /** The run's own data, decoded. */
+    readonly runData: unknown;
     readonly cwd: string;
     readonly workspace: Workspace.Workspace;
     readonly access: Harness.Access;
@@ -1035,7 +1039,7 @@ export const make = Effect.fnUntraced(function* (
    * answer and report for the run. `current` is the session, once it is open.
    */
   const toolsFor = Effect.fnUntraced(function* (
-    { agent, run, data, workspace, kits }: Setup,
+    { agent, run, data, runData, workspace, kits }: Setup,
     native: boolean,
     activity: Activity,
     current: () => LiveSession | undefined,
@@ -1090,6 +1094,8 @@ export const make = Effect.fnUntraced(function* (
         turn: turn?.index ?? 0,
         actor: origin.kind === "caller" ? origin.actor : undefined,
         data,
+        // A session outlives the run it was opened for: the data is the turn's run's.
+        runData: turn === undefined ? runData : turn.runData,
         workspace,
       });
     });
@@ -1387,7 +1393,7 @@ export const make = Effect.fnUntraced(function* (
    * turn, and refuses once the run it is part of is no longer running.
    */
   const kitsFor = (
-    { agent, run, data, workspace, access, settings }: Omit<Setup, "cwd" | "kits">,
+    { agent, run, data, runData, workspace, access, settings }: Omit<Setup, "cwd" | "kits">,
     turnIndex: number,
     /** What the worker does when a call finds the run's lease another worker's. */
     lost: Effect.Effect<void>,
@@ -1398,7 +1404,11 @@ export const make = Effect.fnUntraced(function* (
       const kit = toolkits.get(name);
       return kit === undefined ? [] : [{ kit, options: kitOptions }];
     });
-    const scopeFor = (current: Store.Run, index: number): Toolkit.AgentCaller => ({
+    const scopeFor = (
+      current: Store.Run,
+      index: number,
+      currentData: unknown,
+    ): Toolkit.AgentCaller => ({
       kind: "agent",
       project: current.project,
       agent: agent.name,
@@ -1406,6 +1416,7 @@ export const make = Effect.fnUntraced(function* (
       run: current.id,
       turn: index,
       data,
+      runData: currentData,
       workspace,
       access,
       rootRun: current.rootRun,
@@ -1431,9 +1442,9 @@ export const make = Effect.fnUntraced(function* (
         yield* lost;
         return yield* Effect.fail(`Refused: run ${turn.run.id} is no longer held by this worker.`);
       }
-      return scopeFor(now.value, turn.index);
+      return scopeFor(now.value, turn.index, turn.runData);
     });
-    const firstScope = scopeFor(run, turnIndex);
+    const firstScope = scopeFor(run, turnIndex, runData);
     const set =
       mounted.length === 0
         ? undefined
@@ -1569,6 +1580,7 @@ export const make = Effect.fnUntraced(function* (
     }
     const thread = found.value;
     const data = yield* Agents.decodeData(agent, thread.id, thread.data);
+    const runData = yield* Agents.decodeRunData(agent, run);
     const workspace = yield* workspaceFor(agent, run, thread, data, options.retained, fence);
     const cwd = path.resolve(workspace.path, run.cwd ?? ".");
     const ownEvents = yield* store.stream(Events.runStream(run.id));
@@ -1650,11 +1662,11 @@ export const make = Effect.fnUntraced(function* (
     const actorOf = run.origin.kind === "caller" ? run.origin.actor : undefined;
 
     const kits = kitsFor(
-      { agent, run, data, workspace, access, settings },
+      { agent, run, data, runData, workspace, access, settings },
       turnIndex,
       options.lost,
     );
-    const setup: Setup = { agent, run, data, cwd, workspace, access, settings, kits };
+    const setup: Setup = { agent, run, data, runData, cwd, workspace, access, settings, kits };
     const isStopping = () => Deferred.isDoneUnsafe(stopping);
     const runCheck = (value: unknown, attempt: number, final: boolean) =>
       Effect.suspend(() =>
@@ -1666,6 +1678,7 @@ export const make = Effect.fnUntraced(function* (
               thread: run.thread,
               run: run.id,
               data,
+              runData,
               attempt,
               final,
               cwd,
@@ -1682,6 +1695,7 @@ export const make = Effect.fnUntraced(function* (
             turn: Math.max(0, turnIndex - 1),
             actor: actorOf,
             data,
+            runData,
             workspace,
           }),
         ),
@@ -1721,6 +1735,7 @@ export const make = Effect.fnUntraced(function* (
         );
         const turn: LiveTurn = {
           run,
+          runData,
           id: undefined,
           index: turnIndex,
           submitted: Option.none(),
@@ -2372,6 +2387,7 @@ export const make = Effect.fnUntraced(function* (
     }
     const agent = Agents.effective(given, run);
     const data = yield* Agents.decodeData(agent, thread.id, thread.data);
+    const runData = yield* Agents.decodeRunData(agent, run);
     const place = yield* Agents.placeOf(agent, { root: config.root, path }, thread, run);
     if (place === undefined) {
       return undefined;
@@ -2384,11 +2400,12 @@ export const make = Effect.fnUntraced(function* (
         agent,
         run,
         data,
+        runData,
         cwd: path.resolve(place.path, run.cwd ?? "."),
         workspace,
         access,
         settings,
-        kits: kitsFor({ agent, run, data, workspace, access, settings }, 0, Effect.void),
+        kits: kitsFor({ agent, run, data, runData, workspace, access, settings }, 0, Effect.void),
       },
       { ...model, on },
       held.session,

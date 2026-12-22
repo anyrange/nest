@@ -20,14 +20,20 @@ interface Identity {
   readonly result: unknown;
   readonly data: unknown;
   readonly input: unknown;
+  readonly runInput: unknown;
 }
 
 /**
  * An agent. `A` is its result, `D` its threads' creation data as its tools see it, `I` that data
- * as a dispatch gives it.
+ * as a dispatch gives it, `E` a run's own data as a dispatch gives it.
  */
-export interface Agent<A = string, D = undefined, I = D> {
-  readonly [TypeId]: { readonly result: A; readonly data: D; readonly input: I };
+export interface Agent<A = string, D = undefined, I = D, E = undefined> {
+  readonly [TypeId]: {
+    readonly result: A;
+    readonly data: D;
+    readonly input: I;
+    readonly runInput: E;
+  };
   /** Its name: what dispatches, routes and the CLI call it by. */
   readonly name: string | undefined;
   /** Shown where agents are listed. */
@@ -35,7 +41,7 @@ export interface Agent<A = string, D = undefined, I = D> {
 }
 
 // oxlint-disable-next-line typescript/no-explicit-any -- an agent of any type: the phantom types `make` gives are assignable both ways only with `any`.
-export type Any = Agent<any, any, any>;
+export type Any = Agent<any, any, any, any>;
 
 /**
  * What happens to a run whose worker died while it ran, when the next worker finds it: `resume`
@@ -63,13 +69,15 @@ export const reject = (failures: string | ReadonlyArray<string>): CheckOutcome<n
 });
 
 /** What a check knows besides the result. */
-export interface CheckContext<D = unknown> {
+export interface CheckContext<D = unknown, E = unknown> {
   readonly agent: string;
   readonly project: string;
   readonly thread: string;
   readonly run: string;
   /** The thread's creation data. */
   readonly data: D;
+  /** The run's own data, as its dispatch gave it; `undefined` for a run that was given none. */
+  readonly runData: E | undefined;
   /** Which answer this is, from 1. */
   readonly attempt: number;
   /** Whether this is the last answer the run takes: a rejection now fails the run. */
@@ -84,9 +92,9 @@ export interface CheckContext<D = unknown> {
  * Checks a result that its schema accepted, in Nest's process, with no model. It runs with the
  * services tools have.
  */
-export type Check<A, D> = (
+export type Check<A, D, E = unknown> = (
   value: A,
-  context: CheckContext<D>,
+  context: CheckContext<D, E>,
 ) => Effect.Effect<CheckOutcome<A>, unknown, Tools.Services>;
 
 /** A skill: a folder with a `SKILL.md`, which the agent reads when it needs it. */
@@ -123,6 +131,8 @@ export interface Spec extends Any {
    * ignored on every later one. Tools read it; the model does not choose it.
    */
   readonly data: Schemas.Codec | undefined;
+  /** A run's own data: recorded with each run whose dispatch gives it. */
+  readonly runData: Schemas.Codec | undefined;
   /** What its harness's own tools may do: `none`, `read`, `workspace` or `full`. */
   readonly access: Level;
   /** Whether its harness may reach the network. Default: open for `full`, closed below. */
@@ -184,7 +194,7 @@ export const isAgent = (value: unknown): value is Any =>
   typeof value === "object" && value !== null && TypeId in value;
 
 /** The options of `Agent.make` and `defineAgent`. */
-export interface Options<R, D> {
+export interface Options<R, D, E = undefined> {
   /** Its name: lowercase letters, digits, `-` and `_`. `nest/project` names it by its directory. */
   readonly name?: string;
   readonly description?: string;
@@ -202,7 +212,7 @@ export interface Options<R, D> {
    * value), or `Agent.reject(failures)`, which sends the failures to the agent to fix. On the
    * `final` answer a rejection fails the run.
    */
-  readonly check?: Check<ResultOf<R>, DataOf<D>>;
+  readonly check?: Check<ResultOf<R>, DataOf<D>, DataOf<E>>;
   /**
    * How many more answers a result that its schema or its check rejected gets, each sent the
    * failures in the same session. Default 1.
@@ -218,6 +228,12 @@ export interface Options<R, D> {
   readonly reportProblems?: boolean;
   /** The threads' creation data, which tools read and the model never chooses. */
   readonly data?: D;
+  /**
+   * A run's own data, which each dispatch may give: its tools and its check read it, and the
+   * model never sees nor chooses it. For what is one message's alone (the batch it reports to),
+   * where `data` is the thread's.
+   */
+  readonly runData?: E;
   /** Its tools, or a function of the thread's creation data that gives them. */
   readonly tools?: ReadonlyArray<Tool> | ((data: DataOf<D>) => ReadonlyArray<Tool>);
   /**
@@ -380,12 +396,19 @@ type ResultOf<R> = [R] extends [undefined] ? string : Schemas.TypeOf<R>;
 type DataOf<D> = [D] extends [undefined] ? undefined : Schemas.TypeOf<D>;
 type InputOf<D> = [D] extends [undefined] ? undefined : Schemas.InputOf<D>;
 
-const build = (options: Options<Schemas.Any | undefined, Schemas.Any | undefined>): Spec => {
+const build = (
+  options: Options<Schemas.Any | undefined, Schemas.Any | undefined, Schemas.Any | undefined>,
+): Spec => {
   const what = options.name === undefined ? "The agent" : `Agent ${options.name}`;
   const tools = options.tools ?? [];
   const context = options.context;
   const access = options.access ?? "read";
-  const identity: Identity = { result: undefined, data: undefined, input: undefined };
+  const identity: Identity = {
+    result: undefined,
+    data: undefined,
+    input: undefined,
+    runInput: undefined,
+  };
   return {
     [TypeId]: identity,
     name: options.name,
@@ -402,6 +425,10 @@ const build = (options: Options<Schemas.Any | undefined, Schemas.Any | undefined
     skills: options.skills ?? [],
     reportProblems: options.reportProblems ?? true,
     data: options.data === undefined ? undefined : Schemas.codecOf(options.data, `${what}'s data`),
+    runData:
+      options.runData === undefined
+        ? undefined
+        : Schemas.codecOf(options.runData, `${what}'s run data`),
     access,
     network: options.network,
     shell: options.shell,
@@ -437,9 +464,10 @@ const build = (options: Options<Schemas.Any | undefined, Schemas.Any | undefined
 export const make = <
   R extends Schemas.Any | undefined = undefined,
   D extends Schemas.Any | undefined = undefined,
+  E extends Schemas.Any | undefined = undefined,
 >(
-  options: Options<R, D> = {},
-): Agent<ResultOf<R>, DataOf<D>, InputOf<D>> => build(options);
+  options: Options<R, D, E> = {},
+): Agent<ResultOf<R>, DataOf<D>, InputOf<D>, InputOf<E>> => build(options);
 
 /**
  * The agent with a name and instructions, for `nest/project`, which reads them from the agent's

@@ -264,6 +264,9 @@ export class WorkerUnavailable extends Schema.TaggedError<WorkerUnavailable>()(
  * - `no_data_schema`, `invalid_data`: creation data for an agent without a data schema, or data
  *   that does not match it (`issues`).
  * - `invalid_stored_data`: the thread's recorded creation data no longer matches.
+ * - `no_run_data_schema`, `invalid_run_data`: run data for an agent without a run data schema, or
+ *   run data that does not match it (`issues`).
+ * - `invalid_stored_run_data`: the run's recorded data no longer matches.
  * - `invalid_tools`: the agent's tools for this thread (`issues`).
  * - `invalid_workspace`: a workspace that is not one, or a worktree id Nest does not know.
  * - `invalid_ref`: a ref that starts with `-`, or one given for a run with no worktree.
@@ -285,6 +288,9 @@ export const DispatchProblem = Schema.Literals([
   "no_data_schema",
   "invalid_data",
   "invalid_stored_data",
+  "no_run_data_schema",
+  "invalid_run_data",
+  "invalid_stored_run_data",
   "invalid_tools",
   "invalid_workspace",
   "invalid_ref",
@@ -348,6 +354,12 @@ export class InvalidDispatch extends Schema.TaggedError<InvalidDispatch>()("Inva
         return `The creation data does not match ${agent}'s data schema:\n${this.issues ?? ""}`;
       case "invalid_stored_data":
         return `Thread ${this.thread ?? ""} has creation data that ${agent}'s data schema no longer accepts.`;
+      case "no_run_data_schema":
+        return `${agent} takes no run data: give it a runData schema.`;
+      case "invalid_run_data":
+        return `The run data does not match ${agent}'s runData schema:\n${this.issues ?? ""}`;
+      case "invalid_stored_run_data":
+        return `A run of thread ${this.thread ?? ""} has run data that ${agent}'s runData schema no longer accepts.`;
       case "invalid_workspace":
         return `${agent}: ${this.issues ?? "the workspace is not one."}`;
       case "invalid_ref":
