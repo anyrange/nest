@@ -131,7 +131,7 @@ The `Store` service is the record of everything: there is no other state on disk
 `memory()` keeps it in the process. `sqlite(file)` keeps it in a SQLite file on `node:sqlite`: WAL,
 `BEGIN IMMEDIATE` for every write (retried on the event loop while another process holds the
 lock), a schema version with migrations. A reader in another process sees a commit through
-`PRAGMA data_version`, polled every 200 ms while it waits. `nest export` writes a thread's or a
+`PRAGMA data_version`, polled every 200 ms while any feed waits. `nest export` writes a thread's or a
 run's events as JSON lines, to read and grep.
 
 ## Process model
@@ -293,7 +293,15 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 - **SQLite without blocking.** `node:sqlite` is synchronous, so `BEGIN IMMEDIATE` is asked with
   `busy_timeout = 0` and retried on the event loop (1 ms doubling to 50 ms, up to 5 s) rather
   than letting SQLite's own wait block the loop. Another process's commit is seen through
-  `PRAGMA data_version`, polled every 200 ms while a reader waits.
+  `PRAGMA data_version`, polled every 200 ms, once for all the feeds that wait.
+- **A commit costs what it changes, not what is watched.** The store keeps the events of its last
+  commits in memory and gives them to the feeds from there. A feed is woken only for an event its
+  filter takes; one that fell behind what is kept reads the database. A hundred runs at once each
+  have a feed or two open, so a query per feed per commit was most of what Nest cost.
+- **What does not change is read once.** A row's JSON is decoded once for the same text, so
+  another process's write is never missed, and `threads.timeline` keeps the runs that ended
+  folded (the last 400): it reads their events again only when the thread's own stream says
+  something more of them, such as a checkpoint or a compaction. `pnpm bench` measures all of it.
 - **Only the worker holds sessions.** A steer from any process is written for it to deliver; a
   cancel of a run no worker holds settles in its own transaction, which removes the
   dead worker's lease row too; recovery is only the worker's. `nest.close()` gives the lease up so

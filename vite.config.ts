@@ -54,6 +54,7 @@ export default defineConfig({
           "examples/**",
           "scripts/**",
           "packages/*/scripts/**",
+          "packages/*/bench/**",
           "playground/*/server/**",
           "playground/*/scripts/**",
           "playground/*/electron/**",

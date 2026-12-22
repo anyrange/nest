@@ -217,6 +217,36 @@ describe("threads.compact", () => {
     }).pipe(withNest(harness));
   });
 
+  it.live("shows on an ended run what the thread says of it after a timeline was read", () => {
+    const harness = scriptedEffect(remembering, {
+      compaction: () => ({ beforeTokens: 9000, afterTokens: 1000 }),
+    });
+    return Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const { thread, run } = yield* answered(nest, "echo", { message: "one" });
+      const shown = Effect.map(nest.threads.timeline(thread), (timeline) =>
+        timeline.runs.map((each) => [
+          each.run === run ? "first" : "later",
+          ...each.items.map(({ kind }) => kind),
+        ]),
+      );
+      assert.deepStrictEqual(yield* shown, [["first", "message"]]);
+      yield* nest.threads.compact(thread);
+      assert.deepStrictEqual(yield* shown, [["first", "message", "compaction"]]);
+      yield* answered(nest, "echo", { thread, message: "two" });
+      const both = [
+        ["first", "message", "compaction"],
+        ["later", "message"],
+      ];
+      assert.deepStrictEqual(yield* shown, both);
+      // The same objects' worth of work, and the same answer, for one page and for all of them.
+      const [last] = (yield* nest.threads.timeline(thread, { limit: 1 })).runs;
+      assert.deepStrictEqual(last, (yield* nest.threads.timeline(thread)).runs[1]);
+      yield* nest.threads.rollback(thread);
+      assert.deepStrictEqual(yield* shown, both.slice(0, 1));
+    }).pipe(withNest(harness));
+  });
+
   it.live("a harness that cannot compact says so", () => {
     const harness = scriptedEffect(remembering);
     return Effect.gen(function* () {

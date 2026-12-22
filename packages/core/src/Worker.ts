@@ -354,6 +354,10 @@ export const make = Effect.fnUntraced(function* (
       ),
     );
 
+  /** A run's events of one type, without reading the rest of what it did. */
+  const ofType = (run: string, type: string) =>
+    store.page({ run, types: [type], limit: Number.MAX_SAFE_INTEGER });
+
   /** Whether this worker still holds a live lease on `run`. */
   const stillHolds = (run: string) =>
     Store.retryTransient(
@@ -421,7 +425,7 @@ export const make = Effect.fnUntraced(function* (
    */
   const worktreeReport = (run: string) =>
     Effect.gen(function* () {
-      const stored = yield* Store.retryTransient(store.stream(Events.runStream(run)));
+      const stored = yield* Store.retryTransient(ofType(run, "run.worktree"));
       const first = stored.map(({ event }) => decodeRunWorktree(event)).find(Option.isSome);
       if (first === undefined) {
         return undefined;
@@ -504,9 +508,7 @@ export const make = Effect.fnUntraced(function* (
               }),
           );
         }
-        const usage = Attempt.usageOf(
-          yield* Store.retryTransient(store.stream(Events.runStream(run.id))),
-        );
+        const usage = Attempt.usageOf(yield* Store.retryTransient(ofType(run.id, "usage")));
         return yield* settle(run.id, [
           Events.encode({
             type: "run.succeeded",

@@ -3,6 +3,7 @@
 // events (turns, messages, tools, usage ticks) are stored beside these as they come and fold into
 // nothing here. Schemas only, and nothing of Node's: they load wherever the events are read.
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as Access from "./Access.ts";
@@ -270,6 +271,10 @@ export const Fields = Schema.StructWithRest(Schema.Struct({ type: Schema.String 
   Schema.Record(Schema.String, Schema.Unknown),
 ]);
 export type Fields = typeof Fields.Type;
+
+/** Whether a value read as JSON is an event's fields: `Fields`, asked of every event read. */
+export const isFields = (value: unknown): value is Fields =>
+  Predicate.isObject(value) && "type" in value && typeof value.type === "string";
 
 /**
  * An event as the store keeps it: `gseq` orders every event of the store, `(stream, seq)` names it

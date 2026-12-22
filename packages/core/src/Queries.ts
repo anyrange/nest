@@ -255,6 +255,9 @@ export const readThread = Effect.fnUntraced(function* (rt: Runtime, id: string) 
   });
 });
 
+/** How many ended runs are kept folded for the next timeline that has them. */
+const MAX_FOLDED = 400;
+
 /** Which page of a thread's timeline `threads.timeline` gives. */
 export interface TimelineOptions {
   /** How many runs it has at most: the newest. Default: all. */
@@ -276,7 +279,7 @@ export const timeline = Effect.fn("Nest.timeline")(function* (
   id: string,
   options: TimelineOptions = {},
 ) {
-  const { limit, beforeRun } = options;
+  const folded = new Map<string, Timeline.FoldedRun>();
   // One snapshot, read in one transaction: the rows, the thread's events and its runs', all as
   // of the same head. A feed from the timeline's `after` then misses no event committed meanwhile.
   const read = yield* rt.store.transaction((tx) =>
@@ -289,24 +292,45 @@ export const timeline = Effect.fn("Nest.timeline")(function* (
           reason: thread === undefined ? "not_found" : "deleted",
         });
       }
-      const runs = (yield* tx.runs.list({ thread: id })).filter((run) => run.gseq <= head);
+      const runs = yield* tx.runs.list({ thread: id });
       const own = yield* tx.stream(Events.threadStream(id));
-      const before = runs.findIndex((run) => run.id === beforeRun);
-      const active = (beforeRun === undefined ? runs : runs.slice(0, Math.max(0, before))).filter(
-        (run) => !Store.isRolledBack(thread, run.id),
+      const { page } = Timeline.pageOf({ ...options, thread, runs }, (run) =>
+        Store.isRolledBack(thread, run),
       );
-      const page = limit === undefined ? active : active.slice(-Math.max(1, Math.floor(limit)));
+      const owned = Timeline.ownersOf(runs, own);
       const events: Array<Events.Stored> = [...own];
       for (const run of page) {
-        events.push(...(yield* tx.stream(Events.runStream(run.id))));
+        if (!Events.isSettled(run.state)) {
+          events.push(...(yield* tx.stream(Events.runStream(run.id))));
+          continue;
+        }
+        // Nothing of an ended run changes but what the thread says of it: it is folded once.
+        const extra = owned.get(run.id) ?? [];
+        const key = [
+          options.includeSubagentItems !== false,
+          ...extra.map((event) => (Events.isLive(event) ? 0 : event.gseq)),
+        ].join();
+        const known = rt.folded.get(run.id);
+        const fold =
+          known?.key === key
+            ? known.fold
+            : Timeline.foldRun(
+                run,
+                [...(yield* tx.stream(Events.runStream(run.id))), ...extra],
+                options,
+              );
+        // The ones read last are the ones kept.
+        rt.folded.delete(run.id);
+        rt.folded.set(run.id, { key, fold });
+        folded.set(run.id, fold);
       }
-      return {
-        thread,
-        runs,
-        page,
-        head,
-        events: events.filter((event) => event.gseq <= head),
-      };
+      for (const oldest of rt.folded.keys()) {
+        if (rt.folded.size <= MAX_FOLDED) {
+          break;
+        }
+        rt.folded.delete(oldest);
+      }
+      return { thread, runs, page, head, events };
     }),
   );
   const { thread, runs } = read;
@@ -316,12 +340,10 @@ export const timeline = Effect.fn("Nest.timeline")(function* (
   const unfinished = read.page.flatMap((run) =>
     (rt.unfinished.get(run.id) ?? []).filter((live) => live.after <= read.head),
   );
-  const built = Timeline.buildTimeline({
-    ...options,
-    thread,
-    runs,
-    events: [...read.events, ...unfinished],
-  });
+  const built = Timeline.buildTimeline(
+    { ...options, thread, runs, events: [...read.events, ...unfinished] },
+    (run) => folded.get(run.id),
+  );
   // An older page's runs do not say how the context is now.
   const contextUsed = built.hasNewer ? thread.contextUsed : built.contextUsed;
   const contextSize = built.contextSize ?? thread.contextSize;

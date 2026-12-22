@@ -119,7 +119,20 @@ export const jsonSchemaOf = (schema: Schema.Top): JsonSchema.JsonSchema => {
     : { ...document.schema, $defs: definitions };
 };
 
+/** The codecs of Effect Schemas: Nest's own tools are made for each session, from the same ones. */
+const effectCodecs = new WeakMap<EffectSchema, Codec>();
+
 const effectCodec = (schema: EffectSchema): Codec => {
+  const known = effectCodecs.get(schema);
+  if (known !== undefined) {
+    return known;
+  }
+  const codec = makeEffectCodec(schema);
+  effectCodecs.set(schema, codec);
+  return codec;
+};
+
+const makeEffectCodec = (schema: EffectSchema): Codec => {
   const codec = Schema.toCodecJson(schema);
   const decodeJson = Schema.decodeUnknownEffect(codec);
   const encodeJson = Schema.encodeUnknownEffect(codec);

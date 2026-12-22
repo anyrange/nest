@@ -1143,13 +1143,110 @@ const withRow = (run: TimelineRun, row: Store.Run, told: boolean): TimelineRun =
   };
 };
 
-/** A page of a thread's timeline, from its runs and their events, in whatever order they come. */
-export const buildTimeline = (input: BuildInput): ThreadTimeline => {
+/** A run folded from the events that are its own, whichever page it is then on. */
+export interface FoldedRun {
+  readonly run: TimelineRun;
+  /** Whether its events have its start: without it, its row says where it is. */
+  readonly told: boolean;
+  /** The context window as it left it, and where in the feed it last said so. */
+  readonly context: ReturnType<typeof windowOf>;
+  readonly contextAt: number;
+  /** The `gseq` of its last stored event; 0 for none. */
+  readonly after: number;
+}
+
+/** The types `contextOf` reads. */
+const CONTEXT_TYPES: ReadonlySet<string> = new Set([
+  "usage",
+  "run.succeeded",
+  "compaction.completed",
+]);
+
+const inOrder = (events: ReadonlyArray<Events.FeedEvent>): ReadonlyArray<Events.FeedEvent> =>
+  events.toSorted((a, b) => positionOf(a) - positionOf(b));
+
+/**
+ * A run of a thread, from its row and the events that are its own: those of its stream, its live
+ * ones, and those of the thread's stream that go with it (`ownersOf`), in whatever order.
+ */
+export const foldRun = (
+  row: Store.Run,
+  events: ReadonlyArray<Events.FeedEvent>,
+  options: ApplyOptions = {},
+): FoldedRun => {
+  let timeline: ThreadTimeline = {
+    thread: row.thread,
+    title: "",
+    status: "idle",
+    totalRuns: 1,
+    hasMore: false,
+    hasNewer: false,
+    runs: [newRun(row.id, row, row.createdAt)],
+  };
+  let told = false;
+  let contextAt = 0;
+  for (const event of inOrder(events)) {
+    told ||= event.event.type === "run.started";
+    if (CONTEXT_TYPES.has(event.event.type)) {
+      contextAt = positionOf(event);
+    }
+    timeline = applyEvent(timeline, event, options);
+  }
+  const [run] = timeline.runs;
+  return {
+    run: withRow(run ?? newRun(row.id, row, row.createdAt), row, told),
+    told,
+    context: windowOf(timeline),
+    contextAt,
+    after: timeline.after ?? 0,
+  };
+};
+
+/**
+ * The events of a thread's own stream that go with a run, by run: its checkpoints, which name it,
+ * and a compaction between runs, which goes with the run before it, whichever page that is on.
+ */
+export const ownersOf = (
+  rows: ReadonlyArray<Store.Run>,
+  events: ReadonlyArray<Events.FeedEvent>,
+): ReadonlyMap<string, ReadonlyArray<Events.FeedEvent>> => {
+  const ofThread = rows.toSorted((a, b) => a.gseq - b.gseq);
+  const owned = new Map<string, Array<Events.FeedEvent>>();
+  const give = (run: string, event: Events.FeedEvent) => {
+    const known = owned.get(run);
+    if (known === undefined) {
+      owned.set(run, [event]);
+    } else {
+      known.push(event);
+    }
+  };
+  for (const event of events) {
+    if (Events.isLive(event) || event.run !== undefined) {
+      continue;
+    }
+    if (event.event.type === "checkpoint.captured") {
+      const { run } = event.event;
+      if (typeof run === "string") {
+        give(run, event);
+      }
+    } else if (event.event.type === "compaction.completed") {
+      const owner = ofThread.findLast(({ gseq }) => gseq < event.gseq);
+      if (owner !== undefined) {
+        give(owner.id, { ...event, run: owner.id });
+      }
+    }
+  }
+  return owned;
+};
+
+/** Which of a thread's runs a page has, and what there is around it. */
+export const pageOf = (
+  input: Pick<BuildInput, "thread" | "runs" | "limit" | "beforeRun">,
+  gone: (run: string) => boolean,
+) => {
   const { thread, beforeRun, limit } = input;
-  const gone = rolledBack(input.events);
-  const known = new Set(input.runs.map(({ id }) => id));
   const rows = input.runs
-    .filter((run) => run.thread === thread.id && !gone.has(run.id))
+    .filter((run) => run.thread === thread.id && !gone(run.id))
     .toSorted((a, b) => a.gseq - b.gseq);
   // A run since rolled back is a cursor still.
   const before =
@@ -1159,65 +1256,114 @@ export const buildTimeline = (input: BuildInput): ThreadTimeline => {
   const older = rows.filter(({ gseq }) => gseq < before);
   const start =
     limit === undefined ? 0 : Math.max(0, older.length - Math.max(1, Math.floor(limit)));
-  const page = older.slice(start);
-  const onPage = new Map(page.map((row) => [row.id, row]));
-  const told = new Set<string>();
+  return {
+    rows,
+    page: older.slice(start),
+    hasMore: start > 0,
+    hasNewer: older.length < rows.length,
+  };
+};
 
+/**
+ * A page of a thread's timeline, from its runs and their events, in whatever order they come.
+ * `folded` gives a run folded already, whose events are then not needed.
+ */
+export const buildTimeline = (
+  input: BuildInput,
+  folded: (run: Store.Run) => FoldedRun | undefined = () => undefined,
+): ThreadTimeline => {
+  const { thread } = input;
+  const events = input.events.filter((event) => event.thread === thread.id);
+  const gone = rolledBack(events);
+  const { rows, page, hasMore, hasNewer } = pageOf(input, (run) => gone.has(run));
+  const known = new Set(input.runs.map(({ id }) => id));
+  const onPage = new Set(page.map(({ id }) => id));
+  const owned = ownersOf(
+    input.runs.filter((row) => row.thread === thread.id),
+    events,
+  );
+
+  const byRun = new Map<string, Array<Events.FeedEvent>>();
+  /** Those of runs that are not on the page, or that no row has yet, and the thread's own. */
+  const others: Array<Events.FeedEvent> = [];
+  let after = 0;
+  for (const event of events) {
+    if (!Events.isLive(event)) {
+      after = Math.max(after, event.gseq);
+    }
+    const { run } = event;
+    if (run === undefined || !onPage.has(run)) {
+      others.push(event);
+      continue;
+    }
+    const own = byRun.get(run);
+    if (own === undefined) {
+      byRun.set(run, [event]);
+    } else {
+      own.push(event);
+    }
+  }
+
+  const folds = page.map(
+    (row) =>
+      folded(row) ??
+      foldRun(row, [...(byRun.get(row.id) ?? []), ...(owned.get(row.id) ?? [])], input),
+  );
+  const told = new Set(folds.filter((fold) => fold.told).map(({ run }) => run.run));
+  // Each run told the context window after the one before it.
+  const context: ReturnType<typeof windowOf> = {};
+  for (const fold of folds.toSorted((a, b) => a.contextAt - b.contextAt)) {
+    Object.assign(context, fold.context);
+  }
+  const contextAt = Math.max(0, ...folds.map((fold) => fold.contextAt));
+  const first = page[0];
+  // What went with a run taken back went with it.
+  const back = new Set([...gone].flatMap((run) => owned.get(run)?.map(positionOf) ?? []));
   let timeline: ThreadTimeline = {
     thread: thread.id,
     title: thread.title,
     status: thread.status,
     totalRuns: rows.length,
-    hasMore: start > 0,
-    hasNewer: older.length < rows.length,
-    ...(start > 0 && page[0] !== undefined ? { nextCursor: page[0].id } : {}),
-    runs: page.map((row) => newRun(row.id, row, row.createdAt)),
+    hasMore,
+    hasNewer,
+    ...(hasMore && first !== undefined ? { nextCursor: first.id } : {}),
+    ...context,
+    runs: folds.map(({ run }) => run),
   };
-  // A compaction on the thread's own stream goes with the run before it, on this page or not.
-  const ofThread = input.runs
-    .filter((row) => row.thread === thread.id)
-    .toSorted((a, b) => a.gseq - b.gseq);
-  const withOwner = (event: Events.FeedEvent): Events.FeedEvent => {
-    if (
-      Events.isLive(event) ||
-      event.run !== undefined ||
-      event.event.type !== "compaction.completed"
-    ) {
-      return event;
-    }
-    const owner = ofThread.findLast(({ gseq }) => gseq < event.gseq);
-    return owner === undefined ? event : { ...event, run: owner.id };
-  };
-  for (const given of input.events.toSorted((a, b) => positionOf(a) - positionOf(b))) {
-    const event = withOwner(given);
+  for (const event of inOrder(others)) {
     const { run } = event;
-    const isStart = event.event.type === "run.started";
-    if (run !== undefined && isStart) {
-      told.add(run);
-    }
-    // Left out already: the runs rolled back, and the start of a run that is on another page.
-    const isLeftOut =
-      event.event.type === "thread.rolled_back" ||
-      (run !== undefined && (gone.has(run) || (isStart && known.has(run) && !onPage.has(run))));
-    if (!isLeftOut) {
+    const { type } = event.event;
+    if (type === "thread.titled" || (run !== undefined && !gone.has(run) && !known.has(run))) {
+      // One of a run dispatched since the rows were read begins it here.
+      if (run !== undefined && type === "run.started") {
+        told.add(run);
+      }
       timeline = applyEvent(timeline, event, input);
-    } else if (!Events.isLive(event) && event.thread === thread.id) {
-      timeline = { ...timeline, after: Math.max(timeline.after ?? 0, event.gseq) };
+    } else if (
+      CONTEXT_TYPES.has(type) &&
+      (run === undefined ? !back.has(positionOf(event)) : !gone.has(run)) &&
+      positionOf(event) > contextAt
+    ) {
+      const read = Option.getOrUndefined(readEvent(event.event));
+      timeline = { ...timeline, ...(read === undefined ? {} : contextOf(read)) };
     }
   }
+  after = Math.max(after, ...folds.map((fold) => fold.after));
 
-  const runs = timeline.runs.map((run) => {
-    const row = onPage.get(run.run);
-    return row === undefined ? run : withRow(run, row, told.has(run.run));
-  });
   // The thread's status is its row's, unless the run that makes it was folded here: its events
   // may have gone on past the row.
-  const folded = new Map(runs.map((run) => [run.run, run]));
+  const { runs } = timeline;
+  const here = new Map(runs.map((run) => [run.run, run]));
   const every = [
-    ...rows.map((row) => folded.get(row.id) ?? { run: row.id, state: row.state, items: [] }),
+    ...rows.map((row) => here.get(row.id) ?? { run: row.id, state: row.state, items: [] }),
     ...runs.filter(({ run }) => !known.has(run)),
   ];
   const holder = every.find(({ state }) => !Events.isSettled(state)) ?? every.at(-1);
-  const isFolded = holder !== undefined && folded.has(holder.run) && told.has(holder.run);
-  return { ...timeline, runs, status: isFolded ? statusOf(every) : thread.status };
+  const isFolded = holder !== undefined && here.has(holder.run) && told.has(holder.run);
+  const { after: _after, ...rest } = timeline;
+  return {
+    ...rest,
+    ...(after === 0 ? {} : { after }),
+    status: isFolded ? statusOf(every) : thread.status,
+  };
 };

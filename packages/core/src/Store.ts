@@ -9,7 +9,6 @@
 // `node:sqlite`.
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -1186,11 +1185,13 @@ export const rowDecoder = <A>(schema: Schema.Codec<A, unknown>, what: string) =>
     if (Exit.isSuccess(exit)) {
       return exit.value;
     }
-    throw new Failure("corrupt", `a stored ${what} does not decode`, { cause: exit.cause });
+    throw corrupt(what, exit.cause);
   };
 };
 
-const readFields = rowDecoder(Events.Fields, "event");
+/** What a driver throws for a row that is not what a store writes. */
+export const corrupt = (what: string, cause?: unknown): Error =>
+  new Failure("corrupt", `a stored ${what} does not decode`, { cause });
 
 const millisOf = (ttl: Duration.Input) => Duration.toMillis(Duration.fromInputUnsafe(ttl));
 const isoOf = (millis: number) => new Date(millis).toISOString();
@@ -1217,7 +1218,11 @@ const jsonFields = (fields: Events.Fields): Events.Fields => {
   if (text === undefined) {
     throw new Failure("invalid", "an event is not JSON");
   }
-  return readFields(JSON.parse(text));
+  const read: unknown = JSON.parse(text);
+  if (!Events.isFields(read)) {
+    throw corrupt("event");
+  }
+  return read;
 };
 
 /** After these, no subagent of the run's harness works: its turn, or the run, has ended. */
@@ -1242,11 +1247,15 @@ const subagentEnds = (
     return [];
   }
   const running = new Map<unknown, boolean>();
-  for (const { event: earlier } of ops.streamEvents(stream, -1, undefined)) {
-    if (earlier.type === "subagent.updated") {
-      const { agent, state } = earlier;
-      running.set(agent, state === undefined ? (running.get(agent) ?? true) : state !== "idle");
-    }
+  const told = ops.events({
+    run: stream.id,
+    types: ["subagent.updated"],
+    after: 0,
+    limit: Number.MAX_SAFE_INTEGER,
+  });
+  for (const { event: earlier } of told) {
+    const { agent, state } = earlier;
+    running.set(agent, state === undefined ? (running.get(agent) ?? true) : state !== "idle");
   }
   return [...running].flatMap(([agent, still]) =>
     still ? [{ type: "subagent.updated", agent, state: "idle", stopReason: "cancelled" }] : [],
@@ -1402,6 +1411,8 @@ const txOver = (
   sync: <A>(operation: string, body: () => A) => Read<A>,
   ops: Ops,
   now: number,
+  /** Where the events it appends go, for the feeds once it commits. */
+  appended: Array<Events.Stored>,
 ): Tx => {
   const reads = readsOver(sync, () => ops, Effect.succeed(now));
   const runExists = (run: string) => {
@@ -1423,7 +1434,11 @@ const txOver = (
     now,
     append: (stream, events) =>
       Effect.try({
-        try: () => appendWith(ops, now, stream, events),
+        try: () => {
+          const stored = appendWith(ops, now, stream, events);
+          appended.push(...stored);
+          return stored;
+        },
         catch: (cause) =>
           isFailure(cause) && cause.taken !== undefined
             ? cause.taken
@@ -1615,6 +1630,17 @@ const txOver = (
   };
 };
 
+/** Where a feed is, and what it gives: moved on past the events that are not its own. */
+interface Feed {
+  after: number;
+  readonly filter: Omit<EventFilter, "after">;
+}
+
+/** A feed that has every event there is of its own, and waits for the next. */
+interface Waiting extends Feed {
+  readonly resume: (how: Effect.Effect<void, StoreError>) => void;
+}
+
 /** The store over a driver, open until the scope closes. */
 export const make = Effect.fnUntraced(function* (
   driver: Driver,
@@ -1632,7 +1658,7 @@ export const make = Effect.fnUntraced(function* (
       Effect.sync(() => {
         open = false;
         driver.close();
-        bump();
+        wakeAll(Effect.void);
       }),
     ),
   );
@@ -1645,43 +1671,120 @@ export const make = Effect.fnUntraced(function* (
         : Effect.fail(new StoreError({ operation, reason: "closed" })),
     );
 
-  // What a feed waits on: a version that a commit here, or a change another process made, moves.
-  let version = 0;
-  let changed = Deferred.makeUnsafe<void>();
+  // The feeds. Every commit is told to them once, from memory: the events of the last commits, one
+  // after another with none missing, which a feed that keeps up reads without asking the driver.
+  // Only a feed that has something to give is woken, so that a run that writes costs nothing for
+  // the hundred others someone waits on.
+  let tail: Array<Events.Stored> = [];
+  /** The last event this process knows of: the tail ends there. None until a feed asks. */
+  let known: number | undefined;
+  const waiting = new Set<Waiting>();
   let seen = driver.changes?.();
-  const bump = () => {
-    version += 1;
-    const done = changed;
-    changed = Deferred.makeUnsafe<void>();
-    Deferred.doneUnsafe(done, Exit.void);
-  };
-  /** Whether another process committed since this process last looked. */
-  const pollChanges = () => {
-    const current = driver.changes?.();
-    if (current !== undefined && current !== seen) {
-      seen = current;
-      bump();
+
+  /** Tells the feeds of the events that follow the last one known. */
+  const announce = (events: ReadonlyArray<Events.Stored>) => {
+    const last = events.at(-1);
+    if (last === undefined) {
+      return;
+    }
+    known = last.gseq;
+    tail.push(...events);
+    if (tail.length > 2 * PAGE) {
+      tail = tail.slice(-PAGE);
+    }
+    for (const feed of waiting) {
+      if (events.some((event) => event.gseq > feed.after && matchesEvent(event, feed.filter))) {
+        waiting.delete(feed);
+        feed.resume(Effect.void);
+      } else {
+        feed.after = Math.max(feed.after, last.gseq);
+      }
     }
   };
-  const waitForChange = (since: number): Effect.Effect<void, StoreError> =>
-    Effect.suspend(() => {
-      if (!open) {
-        return Effect.fail(new StoreError({ operation: "events", reason: "closed" }));
+  /** Ends every feed's wait: to look again, or to fail. */
+  const wakeAll = (how: Effect.Effect<void, StoreError>) => {
+    const feeds = [...waiting];
+    waiting.clear();
+    for (const feed of feeds) {
+      feed.resume(how);
+    }
+  };
+  /** Reads what is after the last event known: what other processes committed. */
+  const catchUp = () => {
+    while (known !== undefined) {
+      const found = driver.reader.events({ after: known, limit: PAGE });
+      announce(found);
+      if (found.length < PAGE) {
+        return;
       }
-      try {
-        pollChanges();
-      } catch (error) {
-        return Effect.fail(storeErrorOf("events", error));
+    }
+  };
+  /** Tells the feeds of a commit of this process, after what others committed before it. */
+  const told = (appended: ReadonlyArray<Events.Stored>) => {
+    const first = appended[0];
+    if (known === undefined || first === undefined) {
+      return;
+    }
+    if (first.gseq === known + 1) {
+      announce(appended);
+      return;
+    }
+    try {
+      catchUp();
+    } catch {
+      // Its transaction is committed, whatever this read says: the feeds read it themselves.
+      wakeAll(Effect.void);
+    }
+  };
+  /** Looks whether another process committed since this one last looked: once for every feed. */
+  const pollChanges = Effect.sync(() => {
+    if (!open || waiting.size === 0) {
+      return;
+    }
+    try {
+      const current = driver.changes?.();
+      if (current !== seen) {
+        catchUp();
+        seen = current;
       }
-      if (version !== since) {
-        return Effect.void;
+    } catch (error) {
+      wakeAll(Effect.fail(storeErrorOf("events", error)));
+    }
+  });
+  if (driver.changes !== undefined) {
+    yield* Effect.forkScoped(
+      Effect.forever(Effect.andThen(Effect.sleep(Duration.millis(pollMillis)), pollChanges)),
+    );
+  }
+  /** The next events of a feed, none when it has them all: from the tail, where it reaches back. */
+  const nextOf = (feed: Feed): ReadonlyArray<Events.Stored> => {
+    known ??= driver.reader.head();
+    const start = tail[0] === undefined ? known : tail[0].gseq - 1;
+    if (feed.after >= start) {
+      const found = tail
+        .slice(firstAfter(tail, feed.after))
+        .filter((event) => matchesEvent(event, feed.filter));
+      feed.after = Math.max(feed.after, known);
+      return found;
+    }
+    const found = driver.reader.events({ ...feed.filter, after: feed.after, limit: PAGE });
+    const last = found.at(-1)?.gseq ?? feed.after;
+    // A page that is not full has every one there is: the feed is past all those known.
+    feed.after = found.length < PAGE ? Math.max(last, known) : last;
+    return found;
+  };
+  const waitFor = (feed: Feed): Effect.Effect<void, StoreError> =>
+    Effect.callback((resume) => {
+      // One committed since the feed looked, or the store closed: it looks again.
+      if (!open || (known !== undefined && known > feed.after)) {
+        resume(Effect.void);
+        return undefined;
       }
-      const wake = Deferred.await(changed);
-      return driver.changes === undefined
-        ? wake
-        : Effect.raceFirst(wake, Effect.sleep(Duration.millis(pollMillis))).pipe(
-            Effect.andThen(waitForChange(since)),
-          );
+      const entry: Waiting = Object.assign(feed, { resume });
+      waiting.add(entry);
+      return Effect.sync(() => {
+        waiting.delete(entry);
+      });
     });
 
   /** Takes the write lock, waiting for another process's in turns rather than blocking. */
@@ -1713,6 +1816,7 @@ export const make = Effect.fnUntraced(function* (
       ops: Ops,
       now: number,
       inTx: <B>(operation: string, body: () => B) => Read<B>,
+      appended: Array<Events.Stored>,
     ) => Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E | StoreError, R> =>
     Effect.flatMap(Within, (within) =>
@@ -1736,8 +1840,9 @@ export const make = Effect.fnUntraced(function* (
                       : Effect.fail(new StoreError({ operation, reason: "closed" })),
                   );
                 const now = yield* Clock.currentTimeMillis;
+                const appended: Array<Events.Stored> = [];
                 const exit = yield* Effect.exit(
-                  restore(f(ops, now, inTx)).pipe(
+                  restore(f(ops, now, inTx, appended)).pipe(
                     Effect.provideService(Within, new Set([...within, token])),
                   ),
                 );
@@ -1759,7 +1864,7 @@ export const make = Effect.fnUntraced(function* (
                   );
                   return yield* committed.failure;
                 }
-                bump();
+                told(appended);
                 return exit.value;
               }),
             ),
@@ -1768,24 +1873,18 @@ export const make = Effect.fnUntraced(function* (
 
   const transaction = <A, E, R>(
     f: (tx: Tx) => Effect.Effect<A, E, R>,
-  ): Effect.Effect<A, E | StoreError, R> => transact((ops, now, inTx) => f(txOver(inTx, ops, now)));
+  ): Effect.Effect<A, E | StoreError, R> =>
+    transact((ops, now, inTx, appended) => f(txOver(inTx, ops, now, appended)));
 
   const events = (filter: EventFilter = {}): Stream.Stream<Events.Stored, StoreError> =>
     Stream.suspend(() => {
-      let after = filter.after ?? 0;
-      const page = Effect.suspend(() => {
-        const since = version;
-        return sync("events", () => driver.reader.events({ ...filter, after, limit: PAGE })).pipe(
-          Effect.flatMap((found) => {
-            const last = found.at(-1);
-            if (last === undefined) {
-              return Effect.as(waitForChange(since), found);
-            }
-            after = last.gseq;
-            return Effect.succeed(found);
-          }),
-        );
-      });
+      const { after = 0, ...rest } = filter;
+      const feed: Feed = { after, filter: rest };
+      const page = sync("events", () => nextOf(feed)).pipe(
+        Effect.flatMap((found) =>
+          found.length > 0 ? Effect.succeed(found) : Effect.as(waitFor(feed), found),
+        ),
+      );
       return Stream.paginate(undefined, () =>
         Effect.map(page, (found) => [found, Option.some(undefined)] as const),
       );

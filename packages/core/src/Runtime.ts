@@ -16,6 +16,7 @@ import type * as Harness from "./Harness.ts";
 import type * as Harnesses from "./Harnesses.ts";
 import type * as Models from "./Models.ts";
 import type * as Store from "./Store.ts";
+import type * as Timeline from "./Timeline.ts";
 import type * as Tool from "./Tool.ts";
 import type * as Toolkit from "./Toolkit.ts";
 import type * as Workspace from "./Workspace.ts";
@@ -153,6 +154,11 @@ export interface Runtime {
    * timeline read meanwhile folds in (`Queries.timeline`). A run's go when its turn ends.
    */
   readonly unfinished: Map<string, Array<Events.Live>>;
+  /**
+   * Ended runs as timelines had them, by run, the ones read longest ago first: what a timeline
+   * takes instead of reading and folding their events again. `key` is what else they depend on.
+   */
+  readonly folded: Map<string, { readonly key: string; readonly fold: Timeline.FoldedRun }>;
   readonly worktrees: Workspace.Worktrees;
   readonly local: Local;
   readonly services: Context.Context<Services>;
