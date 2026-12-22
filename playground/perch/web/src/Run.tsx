@@ -1,5 +1,6 @@
 // A run of Nest's as a chat shows it: what maps the engine's record (`TimelineRun`, kept current
-// with `applyEvent`) to nestcn's components, which know nothing of Nest.
+// with `applyEvent`) to nestcn's components, which know nothing of Nest. An item an event did not
+// touch is the same object as before, so what draws one is memoized by it: a delta renders one.
 import { Decision, PermissionRequest, QuestionAnswer, QuestionRequest } from "nest/schemas";
 import type {
   RequestAnswer,
@@ -11,7 +12,7 @@ import type {
 } from "nest/schemas";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
-import { createContext, useContext, useMemo } from "react";
+import { createContext, memo, useContext, useMemo } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
 import { Activity } from "@/components/nestcn/activity";
@@ -179,7 +180,7 @@ function ToolBody({ tool }: { readonly tool: TimelineToolCall }): ReactNode {
   );
 }
 
-function Tool({ tool }: { readonly tool: TimelineToolCall }) {
+const Tool = memo(function Tool({ tool }: { readonly tool: TimelineToolCall }) {
   const { root } = useContext(RunContext);
   const target = targetOf(tool, root);
   // A call with nothing to name keeps the title its harness gave it.
@@ -210,7 +211,7 @@ function Tool({ tool }: { readonly tool: TimelineToolCall }) {
       {empty ? null : <ToolBody tool={tool} />}
     </ToolCall>
   );
-}
+});
 
 function Request({ request }: { readonly request: TimelineRequest }) {
   const {
@@ -290,14 +291,16 @@ const isWork = (item: TimelineItem): item is Work =>
 /** The items with each stretch of thought and tool calls as one. */
 const blocksOf = (items: ReadonlyArray<TimelineItem>): ReadonlyArray<Block> => {
   const blocks: Array<Block> = [];
+  let work: Array<Work> | undefined;
   for (const item of items) {
-    const last = blocks.at(-1);
     if (!isWork(item)) {
       blocks.push({ kind: "item", item });
-    } else if (last?.kind === "work") {
-      blocks[blocks.length - 1] = { kind: "work", items: [...last.items, item] };
+      work = undefined;
+    } else if (work === undefined) {
+      work = [item];
+      blocks.push({ kind: "work", items: work });
     } else {
-      blocks.push({ kind: "work", items: [item] });
+      work.push(item);
     }
   }
   return blocks;
@@ -309,21 +312,32 @@ const callOf = (tool: TimelineToolCall): ActivityCall => ({
   status: tool.status,
 });
 
-function WorkItem({ item, live }: { readonly item: Work; readonly live: boolean }) {
+const WorkItem = memo(function WorkItem({
+  item,
+  live,
+}: {
+  readonly item: Work;
+  readonly live: boolean;
+}) {
   return item.kind === "tool" ? (
     <Tool tool={item.tool} />
   ) : (
     <Reasoning text={item.reasoning.text} live={live && !item.reasoning.completed} />
   );
-}
+});
 
-function WorkBlock({
-  items,
-  live,
-}: {
+interface WorkBlockProps {
   readonly items: ReadonlyArray<Work>;
   readonly live: boolean;
-}) {
+}
+
+/** The items are cut into blocks anew with each event: a block is the same one by what is in it. */
+const sameWork = (before: WorkBlockProps, after: WorkBlockProps) =>
+  before.live === after.live &&
+  before.items.length === after.items.length &&
+  before.items.every((item, index) => item === after.items[index]);
+
+const WorkBlock = memo(function WorkBlock({ items, live }: WorkBlockProps) {
   const calls = items.flatMap((item) => (item.kind === "tool" ? [item.tool] : []));
   const rows = items.map((item, index) => <WorkItem key={index} item={item} live={live} />);
   // One thing is shorter than a line that says there was one thing.
@@ -342,9 +356,13 @@ function WorkBlock({
       {rows}
     </Activity>
   );
-}
+}, sameWork);
 
-function Item({ item }: { readonly item: Exclude<TimelineItem, Work> }): ReactNode {
+const Item = memo(function Item({
+  item,
+}: {
+  readonly item: Exclude<TimelineItem, Work>;
+}): ReactNode {
   const { live, modelName, handlers } = useContext(RunContext);
   switch (item.kind) {
     case "message":
@@ -431,7 +449,7 @@ function Item({ item }: { readonly item: Exclude<TimelineItem, Work> }): ReactNo
     default:
       return null;
   }
-}
+});
 
 const LIVE: Readonly<Record<string, string>> = {
   queued: "Queued",

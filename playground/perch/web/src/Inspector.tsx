@@ -203,10 +203,11 @@ const Runs = ({ thread }: { readonly thread: ThreadInfo }) => {
 };
 
 const About = ({ thread }: { readonly thread: ThreadInfo }) => {
-  const timeline = useStore((state) => state.timelines[thread.id]);
+  const contextUsed = useStore((state) => state.timelines[thread.id]?.contextUsed);
+  const contextSize = useStore((state) => state.timelines[thread.id]?.contextSize);
   const { root, worktree } = workspaceOf(thread);
-  const used = timeline?.contextUsed ?? thread.contextUsed;
-  const size = timeline?.contextSize ?? thread.contextSize;
+  const used = contextUsed ?? thread.contextUsed;
+  const size = contextSize ?? thread.contextSize;
   return (
     <>
       <dl className="kv">

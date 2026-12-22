@@ -3,14 +3,14 @@
 // for a browser. One process: the Nest that is the store's worker, the app's routes, and the
 // window's page (Vite's dev server with `--dev`, else the built `web/dist`). Once it listens it
 // prints one line, `PERCH_READY {"url","token"}`, which Electron reads.
-import { createReadStream } from "node:fs";
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as NodePath from "node:path";
 import { parseArgs } from "node:util";
 
 import { openPerch } from "./app.ts";
+import { serveStatic } from "./static.ts";
 
 const { values } = parseArgs({
   options: {
@@ -33,36 +33,6 @@ const perch = await openPerch({
   ...(values.token === undefined ? {} : { token: values.token }),
   demo: !values["no-demo"],
 });
-
-const TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript",
-  ".css": "text/css",
-  ".woff2": "font/woff2",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-};
-
-/** The built page, with `index.html` for any path that is not a file. */
-const serveStatic = async (request: IncomingMessage, response: ServerResponse) => {
-  const root = NodePath.join(web, "dist");
-  const pathname = decodeURIComponent(new URL(request.url ?? "/", "http://x").pathname);
-  const wanted = NodePath.join(root, NodePath.normalize(pathname));
-  const inside = wanted.startsWith(root + NodePath.sep);
-  const file =
-    inside && (await stat(wanted).catch(() => undefined))?.isFile() === true
-      ? wanted
-      : NodePath.join(root, "index.html");
-  if (!(await stat(file).catch(() => undefined))?.isFile()) {
-    response.writeHead(503, { "content-type": "text/plain" });
-    response.end("The window is not built: run `pnpm --filter perch build`, or start with --dev.");
-    return;
-  }
-  response.writeHead(200, {
-    "content-type": TYPES[NodePath.extname(file)] ?? "application/octet-stream",
-  });
-  createReadStream(file).pipe(response);
-};
 
 let viteMiddlewares:
   | ((request: IncomingMessage, response: ServerResponse, next: () => void) => void)
