@@ -1,7 +1,7 @@
 # nestcn
 
 A shadcn registry of agent UI components: transcripts, tool calls, approvals, composers, diffs,
-usage. Extracted from what Perch and other products on Nest kept writing twice.
+usage.
 
 ```sh
 npx shadcn@latest add anyrange/nest/tool-call
