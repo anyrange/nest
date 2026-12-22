@@ -223,6 +223,27 @@ export const SessionSettings = Schema.Struct({
 });
 export type SessionSettings = typeof SessionSettings.Type;
 
+/**
+ * What a session runs on after a `session.updated`: one with a model is the whole setting, one
+ * with only an effort changes the effort, and one with neither (a notice, a mode) changes nothing.
+ */
+export const settingsAfter = (
+  settings: SessionSettings | undefined,
+  said: SessionSettings,
+): SessionSettings | undefined => {
+  if (said.model === undefined && said.effort === undefined) {
+    return settings;
+  }
+  const { model, modelName } = said.model === undefined ? (settings ?? {}) : said;
+  const { effort, effortName } = said;
+  return {
+    ...(model === undefined ? {} : { model }),
+    ...(modelName === undefined ? {} : { modelName }),
+    ...(effort === undefined ? {} : { effort }),
+    ...(effortName === undefined ? {} : { effortName }),
+  };
+};
+
 /** A worktree's options, as a dispatch may give them: all of them JSON. */
 export const WorktreeOptions = Schema.Struct({
   kind: Schema.Literal("worktree"),

@@ -504,7 +504,10 @@ export function RunItems({
   );
 }
 
-/** The model or the effort changed since the run before, unless a handoff already says so. */
+/**
+ * The model or the effort changed since the run before, unless a handoff already says so. An
+ * effort only one of them has is not a change: its harness may not have said it.
+ */
 function Switched({
   run,
   previous,
@@ -518,7 +521,8 @@ function Switched({
     previous?.model === undefined ||
     run.model === undefined ||
     run.items.some((item) => item.kind === "handoff") ||
-    (previous.model === run.model && (previous.effort ?? run.effort) === run.effort)
+    (previous.model === run.model &&
+      (previous.effort ?? run.effort) === (run.effort ?? previous.effort))
   ) {
     return null;
   }

@@ -580,6 +580,41 @@ describe("workspaces.diff", () => {
   );
 });
 
+describe("what a run ran on", () => {
+  it.live("is known of each run of an open session, whose harness says it once", () => {
+    const said = { model: "opus", modelName: "Opus 5.6", effort: "medium", effortName: "Medium" };
+    const harness = scriptedEffect((turn) =>
+      Effect.sync(() => {
+        const message = lastLine(turn.prompt);
+        if (message === "one") {
+          turn.emit({ type: "session.updated", ...said });
+        }
+        if (message === "three") {
+          turn.emit({ type: "session.updated", effort: "high", effortName: "High" });
+        }
+        return message;
+      }),
+    );
+    return Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const { thread } = yield* answered(nest, "echo", { message: "one" });
+      const settings: Array<unknown> = [];
+      for (const message of ["two", "three", "four"]) {
+        const run = yield* nest.dispatch("echo", { thread, message });
+        yield* run.await;
+        settings.push((yield* run.status).settings);
+      }
+      const high = { ...said, effort: "high", effortName: "High" };
+      assert.deepStrictEqual(settings, [said, high, high]);
+      const { runs } = yield* nest.threads.timeline(thread);
+      assert.deepStrictEqual(
+        runs.map(({ effort }) => effort),
+        ["medium", "medium", "high", "high"],
+      );
+    }).pipe(withNest(harness));
+  });
+});
+
 describe("threads.timeline mid-turn", () => {
   it.live("has what the turn has said so far, and nothing of it once the turn ends", () =>
     Effect.gen(function* () {
