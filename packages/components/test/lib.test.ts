@@ -1,3 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -10,6 +14,7 @@ import {
 } from "../src/lib/agent-format.ts";
 import { parseAnsi } from "../src/lib/ansi.ts";
 import { allocate, squarify } from "../src/lib/context-layout.ts";
+import { markdownBlocks } from "../src/lib/markdown-blocks.ts";
 import { countFile, diffTexts, parsePatch } from "../src/lib/patch.ts";
 
 describe("agent-format", () => {
@@ -130,5 +135,42 @@ describe("summarizeActivity", () => {
     expect(summarizeActivity([read("src/a.ts"), read(), { kind: "edit" }])).toBe(
       "Read 2 files and edited a file",
     );
+  });
+});
+
+describe("markdown-blocks", () => {
+  const html = (text: string) =>
+    renderToStaticMarkup(createElement(ReactMarkdown, { remarkPlugins: [remarkGfm] }, text));
+  const texts = [
+    "One.\n\nTwo\nlines.\n\n# Three\n\n**Four** and `five`.\n",
+    "- a\n\n- b\n\n  still b\n\nAfter.\n\n1. x\n\n2. y\n\n   ```ts\n   const a = 1;\n\nEnd.",
+    "```ts\nconst a = 1;\n\nconst b = 2;\n```\n\nText\n\n~~~\nplain\n\n```\nin it\n~~~\n\nMore",
+    "| a | b |\n| --- | --- |\n| 1 | 2 |\n\nAfter | it\n\n> quote\n\n> another\n\nText\n===\n\n---\n\nEnd",
+    "See [this] and a note[^1].\n\nMore.\n\n[this]: https://example.com\n\n[^1]: Said here.\n",
+    "Text\n\n<!-- a\n\ncomment -->\n\n    indented\n\n    code\n\nEnd\n\n\n\nof it",
+  ];
+
+  it("reads as the whole text does, at every length of it", () => {
+    for (const text of texts) {
+      for (let length = 1; length <= text.length; length++) {
+        const part = text.slice(0, length);
+        const blocks = markdownBlocks(part);
+        expect(blocks.join("")).toBe(part);
+        expect(blocks.map(html).join("").replaceAll(/\s+/g, "")).toBe(
+          html(part).replaceAll(/\s+/g, ""),
+        );
+      }
+    }
+  });
+
+  it("leaves the blocks before the last as they were while text is added", () => {
+    const text = "One.\n\nTwo.\n\n```\na\n\nb\n```\n\nThree.";
+    let before: ReadonlyArray<string> = [];
+    for (let length = 1; length <= text.length; length++) {
+      const blocks = markdownBlocks(text.slice(0, length));
+      expect(blocks.slice(0, before.length - 1)).toEqual(before.slice(0, -1));
+      before = blocks;
+    }
+    expect(before).toHaveLength(4);
   });
 });

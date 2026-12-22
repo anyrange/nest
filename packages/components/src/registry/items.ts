@@ -452,6 +452,13 @@ export const items: ReadonlyArray<Item> = [
     kind: "lib",
   },
   {
+    name: "markdown-blocks",
+    title: "Markdown blocks",
+    description: "Splits growing Markdown into blocks that parse apart.",
+    group: "Foundations",
+    kind: "lib",
+  },
+  {
     name: "ansi",
     title: "ANSI",
     description: "Parses ANSI escape sequences into styled spans.",
