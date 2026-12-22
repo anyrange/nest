@@ -51,7 +51,10 @@ export function WorkingDots({ className, ...props }: ComponentProps<"span">) {
   );
 }
 
-/** The last row of a run in progress: that it works, on what, and for how long. */
+/**
+ * The last row of a run in progress: that it works, on what, and for how long. It is as tall as
+ * the `RunFooter` that takes its place, so nothing above it moves when the run ends.
+ */
 export function Working({
   since,
   children = "Working",
@@ -69,7 +72,7 @@ export function Working({
     <div
       role="status"
       data-slot="working"
-      className={cn("flex min-w-0 items-baseline gap-2 text-sm", className)}
+      className={cn("flex min-w-0 items-baseline gap-2 text-sm leading-6", className)}
       {...props}
     >
       <WorkingDots className="self-center" />

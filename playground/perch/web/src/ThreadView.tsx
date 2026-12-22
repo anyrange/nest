@@ -345,7 +345,7 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
       <Conversation
         viewportRef={scroller}
         className="flex-1 cursor-auto select-text"
-        contentClassName="mx-auto max-w-[760px] gap-7 px-7 pt-3.5 pb-7"
+        contentClassName="mx-auto max-w-[760px] gap-10 px-7 pt-3.5 pb-7"
       >
         {timeline.hasMore ? (
           <div className="load-older">

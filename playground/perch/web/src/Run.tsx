@@ -342,8 +342,9 @@ const WorkBlock = memo(function WorkBlock({ items, live }: WorkBlockProps) {
   const rows = items.map((item, index) => <WorkItem key={index} item={item} live={live} />);
   // One thing is shorter than a line that says there was one thing.
   if (items.length === 1 || calls.length === 0) {
-    // A call has room at its sides for its hover: without a group it lines up with the text.
-    return <div className="-mx-1.5 flex min-w-0 flex-col">{rows}</div>;
+    // A call has room at its sides for its hover: without a group it lines up with the text. A
+    // thought has none, and lines up as it is.
+    return <div className={cn("flex min-w-0 flex-col", calls.length > 0 && "-mx-1.5")}>{rows}</div>;
   }
   const first = calls[0];
   const ends = calls.map((call) => call.completedAt ?? call.startedAt);
@@ -488,7 +489,8 @@ export function RunItems({
     <RunContext value={context}>
       <div
         data-slot="run-items"
-        className={cn("flex min-w-0 flex-col gap-3.5", className)}
+        // Some items draw nothing (a checkpoint, what was allowed): alone, they take no gap.
+        className={cn("flex min-w-0 flex-col gap-3.5 empty:hidden", className)}
         {...props}
       >
         {/* Items keep their place in a run, so a block's place is its key. */}

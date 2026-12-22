@@ -139,7 +139,8 @@ export function Conversation({
           role="log"
           aria-label="Conversation"
           className={cn(
-            "size-full overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+            // The scrollbar's room is kept at both sides, so the column stays centered when it comes.
+            "size-full overflow-y-auto [scrollbar-gutter:stable_both-edges] overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
             // Away from the end the browser holds the place, so what loads above does not move it.
             atEnd && "[overflow-anchor:none]",
           )}

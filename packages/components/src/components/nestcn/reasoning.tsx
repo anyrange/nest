@@ -29,11 +29,13 @@ export function Reasoning({
   preview?: boolean | undefined;
   defaultOpen?: boolean | undefined;
 }) {
+  // A model often ends a thought with a line break, which would stand as an empty line.
+  const thought = text.trim();
   if (live && peek) {
     return (
       <div data-slot="reasoning" className={cn("min-w-0 text-sm", className)} {...props}>
         <Shimmer>Thinking</Shimmer>
-        <Peek text={text} />
+        <Peek text={thought} />
       </div>
     );
   }
@@ -45,7 +47,7 @@ export function Reasoning({
       {...props}
     >
       <FoldTrigger
-        disabled={text === ""}
+        disabled={thought === ""}
         className="max-w-full items-baseline py-0.5 text-muted-foreground hover:text-foreground"
       >
         {live ? (
@@ -55,15 +57,15 @@ export function Reasoning({
             {durationMs === undefined ? "Thought" : `Thought for ${formatDuration(durationMs)}`}
           </span>
         )}
-        {preview && text !== "" ? (
+        {preview && thought !== "" ? (
           <span className="min-w-0 truncate pl-1 text-[13px] opacity-75 group-aria-expanded/fold:hidden">
-            {text.trim().split("\n", 1)[0]}
+            {thought.split("\n", 1)[0]}
           </span>
         ) : null}
         <FoldChevron />
       </FoldTrigger>
       <FoldContent className="mt-1 ml-1.5 border-l border-border py-0.5 pl-3.5 leading-relaxed whitespace-pre-wrap text-muted-foreground">
-        {text}
+        {thought}
       </FoldContent>
     </Fold>
   );
