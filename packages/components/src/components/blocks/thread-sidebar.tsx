@@ -5,7 +5,7 @@ import { CheckIcon, FolderIcon, GitBranchIcon, SearchIcon, SquarePenIcon } from 
 import { useState } from "react";
 import type { ComponentProps } from "react";
 
-import { MachineIcon } from "@/components/nestcn/machine-icon";
+import { EnvironmentIcon } from "@/components/nestcn/environment-icon";
 import { ProviderIcon } from "@/components/nestcn/provider-icon";
 import { PullRequestLine, PullRequestStackChip } from "@/components/nestcn/pull-request-stack";
 import type { StackedPullRequest } from "@/components/nestcn/pull-request-stack";
@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
 
 export interface SidebarThread extends Thread {
   readonly project: string;
-  readonly machine: string;
+  readonly environment: string;
   readonly branch: string;
   readonly model: string;
   readonly pulls?: ReadonlyArray<StackedPullRequest> | undefined;
@@ -30,7 +30,7 @@ const sample = (): ReadonlyArray<SidebarThread> => [
     id: "coupon",
     title: "Fix the coupon total",
     project: "storefront",
-    machine: "studio",
+    environment: "studio",
     branch: "fix/coupon-total",
     agent: "claude",
     model: "Opus 5.5",
@@ -46,7 +46,7 @@ const sample = (): ReadonlyArray<SidebarThread> => [
     id: "search",
     title: "Speed up product search",
     project: "storefront",
-    machine: "build-box",
+    environment: "build-box",
     branch: "perf/search-index",
     agent: "codex",
     model: "GPT-6.3 Astra",
@@ -57,7 +57,7 @@ const sample = (): ReadonlyArray<SidebarThread> => [
     id: "images",
     title: "Resize images on upload",
     project: "storefront",
-    machine: "studio",
+    environment: "studio",
     branch: "feat/resize",
     agent: "claude",
     model: "Sonnet 5.5",
@@ -70,7 +70,7 @@ const sample = (): ReadonlyArray<SidebarThread> => [
     id: "limits",
     title: "Rate limits per key",
     project: "api",
-    machine: "build-box",
+    environment: "build-box",
     branch: "feat/rate-limits",
     agent: "claude",
     model: "Opus 5.5",
@@ -81,7 +81,7 @@ const sample = (): ReadonlyArray<SidebarThread> => [
     id: "docs",
     title: "Document the webhooks",
     project: "api",
-    machine: "studio",
+    environment: "studio",
     branch: "docs/webhooks",
     agent: "pi",
     model: "Pi",
@@ -98,7 +98,7 @@ const Details = ({ thread }: { readonly thread: SidebarThread }) => (
     ))}
   >
     <ThreadFact icon={<FolderIcon />}>{thread.project}</ThreadFact>
-    <ThreadFact icon={<MachineIcon />}>{thread.machine}</ThreadFact>
+    <ThreadFact icon={<EnvironmentIcon />}>{thread.environment}</ThreadFact>
     <ThreadFact icon={<GitBranchIcon />}>{thread.branch}</ThreadFact>
     <ThreadFact icon={<ProviderIcon of={thread.agent} />}>{thread.model}</ThreadFact>
   </ThreadDetails>
@@ -159,7 +159,7 @@ export function ThreadSidebar({
             }}
             project={thread.project}
             icon={<FolderIcon className="size-3.5" />}
-            place={{ name: thread.machine }}
+            environment={{ name: thread.environment }}
             active={thread.id === activeId}
             actions={settle(thread)}
             onSelect={() => onSelect?.(thread)}

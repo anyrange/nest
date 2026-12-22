@@ -17,13 +17,13 @@ const KIND = {
   app: AppWindowIcon,
 } as const;
 
-export type MachineKind = keyof typeof KIND;
+export type EnvironmentKind = keyof typeof KIND;
 
 /** What a thread runs on, or what looks at it. */
-export function MachineIcon({
+export function EnvironmentIcon({
   kind = "laptop",
   ...props
-}: ComponentProps<"svg"> & { kind?: MachineKind | undefined }) {
+}: ComponentProps<"svg"> & { kind?: EnvironmentKind | undefined }) {
   const Icon = KIND[kind];
-  return <Icon aria-hidden data-slot="machine-icon" {...props} />;
+  return <Icon aria-hidden data-slot="environment-icon" {...props} />;
 }

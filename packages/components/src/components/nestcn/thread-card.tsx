@@ -4,8 +4,8 @@
 import { PinIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
-import { MachineIcon } from "@/components/nestcn/machine-icon";
-import type { MachineKind } from "@/components/nestcn/machine-icon";
+import { EnvironmentIcon } from "@/components/nestcn/environment-icon";
+import type { EnvironmentKind } from "@/components/nestcn/environment-icon";
 import { ProviderIcon } from "@/components/nestcn/provider-icon";
 import { ThreadMark } from "@/components/nestcn/thread-list";
 import type { Thread } from "@/components/nestcn/thread-list";
@@ -13,9 +13,9 @@ import { useNow } from "@/hooks/use-now";
 import { formatAgo } from "@/lib/agent-format";
 import { cn } from "@/lib/utils";
 
-export interface ThreadPlace {
+export interface ThreadEnvironment {
   readonly name: string;
-  readonly kind?: MachineKind | undefined;
+  readonly kind?: EnvironmentKind | undefined;
 }
 
 /** `meta` stands beside the agent on the last line: a pull request, a stack, a diff's size. */
@@ -23,7 +23,7 @@ export function ThreadCard({
   thread,
   project,
   icon,
-  place,
+  environment,
   active = false,
   actions,
   onSelect,
@@ -34,8 +34,8 @@ export function ThreadCard({
   project: string;
   /** The project's picture. */
   icon?: ReactNode;
-  /** The machine it runs on. */
-  place?: ThreadPlace | undefined;
+  /** Where it runs. */
+  environment?: ThreadEnvironment | undefined;
   active?: boolean | undefined;
   /** Buttons that take the time's place while the card is pointed at: snooze, settle. */
   actions?: ReactNode;
@@ -102,12 +102,12 @@ export function ThreadCard({
       <div className="flex h-5 min-w-0 items-center gap-2 text-xs text-muted-foreground">
         {live && activity !== undefined ? (
           <span className="min-w-0 flex-1 truncate">{activity}</span>
-        ) : place === undefined ? (
+        ) : environment === undefined ? (
           <span className="flex-1" />
         ) : (
           <span className="flex min-w-0 flex-1 items-center gap-2">
-            <MachineIcon kind={place.kind} className="size-3.5 shrink-0" />
-            <span className="truncate">{place.name}</span>
+            <EnvironmentIcon kind={environment.kind} className="size-3.5 shrink-0" />
+            <span className="truncate">{environment.name}</span>
           </span>
         )}
         {meta === undefined ? null : (

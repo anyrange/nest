@@ -1,13 +1,13 @@
 "use client";
 
-// The machines an app can work on, the routes it reaches each by, and what they are linked to.
+// The environments an app can work in, the routes it reaches each by, and what they are linked to.
 // Everything is placed by arithmetic on fixed sizes, so nothing is measured but the room there is.
 import { LinkIcon, MaximizeIcon, MinusIcon, PlusIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
-import { MachineIcon } from "@/components/nestcn/machine-icon";
-import type { MachineKind } from "@/components/nestcn/machine-icon";
+import { EnvironmentIcon } from "@/components/nestcn/environment-icon";
+import type { EnvironmentKind } from "@/components/nestcn/environment-icon";
 import { plural } from "@/lib/agent-format";
 import { cn } from "@/lib/utils";
 
@@ -22,7 +22,7 @@ export interface EnvironmentRoute {
 }
 
 export interface EnvironmentLink {
-  /** The id of another environment, or of a machine in `machines`. */
+  /** The id of another environment, or of one in `linked`. */
   readonly to: string;
   /** What its agents may do there: "Full access". */
   readonly access?: string | undefined;
@@ -33,7 +33,7 @@ export interface EnvironmentLink {
 export interface Environment {
   readonly id: string;
   readonly name: string;
-  readonly kind?: MachineKind | undefined;
+  readonly kind?: EnvironmentKind | undefined;
   readonly state: EnvironmentState;
   /** Said under its name, in place of its state. */
   readonly detail?: string | undefined;
@@ -41,11 +41,11 @@ export interface Environment {
   readonly links?: ReadonlyArray<EnvironmentLink> | undefined;
 }
 
-/** A machine reached through an environment, not by the app itself. */
-export interface LinkedMachine {
+/** An environment reached through another, not by the app itself. */
+export interface LinkedEnvironment {
   readonly id: string;
   readonly name: string;
-  readonly kind?: MachineKind | undefined;
+  readonly kind?: EnvironmentKind | undefined;
   readonly detail?: string | undefined;
   readonly offline?: boolean | undefined;
 }
@@ -116,28 +116,28 @@ const spread = (middle: number, index: number, count: number, step: number) =>
 
 const place = (
   environments: ReadonlyArray<Environment>,
-  machines: ReadonlyArray<LinkedMachine>,
+  linked: ReadonlyArray<LinkedEnvironment>,
 ) => {
   const hosts = new Map<string, number>();
   let top = PAD + HEAD;
   for (const { id, routes = [], links = [] } of environments) {
-    const far = links.filter(({ to }) => machines.some((machine) => machine.id === to)).length;
+    const far = links.filter(({ to }) => linked.some((other) => other.id === to)).length;
     const height = Math.max(HOST.height, routes.length * PILL.step, far * FAR.step);
     hosts.set(id, top + height / 2);
     top += height + HOST.gap;
   }
-  // A machine stands beside what links to it, as far down as the one above lets it.
+  // A linked one stands beside what links to it, as far down as the one above lets it.
   const far = new Map<string, number>();
-  const wanted = machines
-    .map((machine) => {
+  const wanted = linked
+    .map((target) => {
       const from = environments.flatMap(({ id, links = [] }) => {
-        const near = links.filter(({ to }) => machines.some((other) => other.id === to));
-        const index = near.findIndex(({ to }) => to === machine.id);
+        const near = links.filter(({ to }) => linked.some((other) => other.id === to));
+        const index = near.findIndex(({ to }) => to === target.id);
         return index === -1 ? [] : [spread(hosts.get(id) ?? 0, index, near.length, FAR.step)];
       });
       const middle =
         from.length === 0 ? Infinity : from.reduce((sum, y) => sum + y, 0) / from.length;
-      return { id: machine.id, middle };
+      return { id: target.id, middle };
     })
     .toSorted((left, right) => (left.middle === right.middle ? 0 : left.middle - right.middle));
   let next = PAD + HEAD + FAR.height / 2;
@@ -152,7 +152,7 @@ const place = (
     hosts,
     far,
     app: ((middles[0] ?? bottom / 2) + (middles.at(-1) ?? bottom / 2)) / 2,
-    width: (machines.length === 0 ? HOST.x + HOST.width : FAR.x + FAR.width) + PAD,
+    width: (linked.length === 0 ? HOST.x + HOST.width : FAR.x + FAR.width) + PAD,
     height: bottom + PAD,
   };
 };
@@ -172,7 +172,7 @@ const Name = ({ name, detail }: { readonly name: string; readonly detail: ReactN
 export function EnvironmentMap({
   app = { name: "This browser", kind: "browser" },
   environments,
-  machines = [],
+  linked = [],
   selectedId,
   onSelect,
   onLink,
@@ -180,14 +180,14 @@ export function EnvironmentMap({
   ...props
 }: Omit<ComponentProps<"div">, "children" | "onSelect"> & {
   /** What the map is seen from. */
-  app?: { readonly name: string; readonly kind?: MachineKind | undefined } | undefined;
+  app?: { readonly name: string; readonly kind?: EnvironmentKind | undefined } | undefined;
   environments: ReadonlyArray<Environment>;
-  /** Machines the environments are linked to. */
-  machines?: ReadonlyArray<LinkedMachine> | undefined;
+  /** Those the environments are linked to, which the app does not reach itself. */
+  linked?: ReadonlyArray<LinkedEnvironment> | undefined;
   selectedId?: string | undefined;
-  /** An environment or a machine was chosen. */
+  /** An environment, or a linked one, was chosen. */
   onSelect?: ((id: string) => void) | undefined;
-  /** Adds a handle to each environment, to link it to a machine. */
+  /** Adds a handle to each environment, to link it to another. */
   onLink?: ((environment: Environment) => void) | undefined;
 }) {
   const [hovered, setHovered] = useState<string>();
@@ -204,7 +204,7 @@ export function EnvironmentMap({
     return () => observer.disconnect();
   }, []);
 
-  const map = place(environments, machines);
+  const map = place(environments, linked);
   const fit = room === undefined ? 1 : Math.min(1, Math.max(0.7, room / map.width));
   const scale = zoom ?? fit;
   const step = (by: number) => setZoom(Math.min(1.6, Math.max(0.5, scale + by)));
@@ -231,7 +231,7 @@ export function EnvironmentMap({
   const states = (["in-use", "standby", "connecting", "offline"] as const).filter((state) =>
     environments.some(({ routes = [] }) => routes.some((route) => route.state === state)),
   );
-  const linked = environments.some(({ links = [] }) => links.length > 0);
+  const hasLinks = environments.some(({ links = [] }) => links.length > 0);
 
   return (
     <div
@@ -257,7 +257,7 @@ export function EnvironmentMap({
             {[
               { x: APP.x, title: "This app" },
               { x: HOST.x, title: "Environments" },
-              ...(machines.length === 0 ? [] : [{ x: FAR.x, title: "Linked machines" }]),
+              ...(linked.length === 0 ? [] : [{ x: FAR.x, title: "Linked environments" }]),
             ].map(({ x, title }) => (
               <span
                 key={title}
@@ -357,7 +357,7 @@ export function EnvironmentMap({
                 height: APP.height,
               }}
             >
-              <MachineIcon kind={app.kind ?? "browser"} className="size-4 shrink-0" />
+              <EnvironmentIcon kind={app.kind ?? "browser"} className="size-4 shrink-0" />
               <span className="truncate font-medium">{app.name}</span>
             </div>
 
@@ -405,7 +405,7 @@ export function EnvironmentMap({
                     {...point(id)}
                   >
                     <span className="relative shrink-0">
-                      <MachineIcon kind={kind} className="size-4 text-muted-foreground" />
+                      <EnvironmentIcon kind={kind} className="size-4 text-muted-foreground" />
                       <span
                         aria-hidden
                         className={cn(
@@ -427,8 +427,8 @@ export function EnvironmentMap({
                   {onLink === undefined || state !== "connected" ? null : (
                     <button
                       type="button"
-                      aria-label={`Link ${name} to a machine`}
-                      title="Link to a machine"
+                      aria-label={`Link ${name} to another environment`}
+                      title="Link to another environment"
                       onClick={() => onLink(environment)}
                       className={cn(
                         "absolute grid size-5 place-items-center rounded-full border border-border bg-secondary text-secondary-foreground hover:brightness-110",
@@ -445,7 +445,7 @@ export function EnvironmentMap({
               );
             })}
 
-            {machines.map(({ id, name, kind, detail, offline = false }) => (
+            {linked.map(({ id, name, kind, detail, offline = false }) => (
               <button
                 key={id}
                 type="button"
@@ -467,7 +467,7 @@ export function EnvironmentMap({
                 }}
                 {...point(id)}
               >
-                <MachineIcon kind={kind} className="size-4 shrink-0 text-muted-foreground" />
+                <EnvironmentIcon kind={kind} className="size-4 shrink-0 text-muted-foreground" />
                 <Name name={name} detail={detail ?? (offline ? "Not answering" : "Linked")} />
               </button>
             ))}
@@ -488,7 +488,7 @@ export function EnvironmentMap({
             {ROUTE[state].label}
           </span>
         ))}
-        {linked ? (
+        {hasLinks ? (
           <span className="flex items-center gap-1.5">
             <svg aria-hidden viewBox="0 0 18 8" className="h-2 w-4.5 text-foreground/60">
               <path d="M0 4H11" stroke="currentColor" strokeWidth="2.5" />
@@ -523,22 +523,22 @@ export function EnvironmentMap({
   );
 }
 
-/** The same machines as a list: each with the route it is reached by and what it links to. */
+/** The same environments as a list: each with the route it is reached by and what it links to. */
 export function EnvironmentList({
   environments,
-  machines = [],
+  linked = [],
   selectedId,
   onSelect,
   className,
   ...props
 }: Omit<ComponentProps<"ul">, "children" | "onSelect"> & {
   environments: ReadonlyArray<Environment>;
-  machines?: ReadonlyArray<LinkedMachine> | undefined;
+  linked?: ReadonlyArray<LinkedEnvironment> | undefined;
   selectedId?: string | undefined;
   onSelect?: ((id: string) => void) | undefined;
 }) {
   const nameOf = (id: string) =>
-    [...environments, ...machines].find((machine) => machine.id === id)?.name ?? id;
+    [...environments, ...linked].find((other) => other.id === id)?.name ?? id;
   return (
     <ul
       data-slot="environment-list"
@@ -562,7 +562,7 @@ export function EnvironmentList({
                 focusRing,
               )}
             >
-              <MachineIcon kind={kind} className="size-4 shrink-0 text-muted-foreground" />
+              <EnvironmentIcon kind={kind} className="size-4 shrink-0 text-muted-foreground" />
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span className="truncate font-medium">{name}</span>
                 {links.length === 0 ? null : (

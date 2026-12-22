@@ -16,7 +16,7 @@ Components take plain props and depend on no agent framework.
 - `agent-workspace`: A coding agent's window: thread sidebar, open thread, and a panel of changes and subagents.
 - `agent-chat`: A thread with tool calls, a diff, an approval, a queue, and a composer with model and access.
 - `thread-sidebar`: Threads that wait as cards and the rest by project, with search and hover details.
-- `environments`: Machines as a map or a list, with search and a summary.
+- `environments`: Environments as a map or a list, with search and a summary.
 - `usage-page`: Plan limits, tokens and cost by model, and runs a day.
 
 ## Conversation
@@ -67,9 +67,9 @@ Components take plain props and depend on no agent framework.
 
 - `provider-icon`: Provider logo for a harness or model ID, with an optional agent status dot.
 - `thread-list`: Sidebar threads as rows or single lines, by project or in groups, with status marks and actions.
-- `thread-card`: Sidebar card of a thread: project, title, machine, agent, pull requests, and actions on hover.
-- `thread-preview`: Hover card beside a thread row with its project, machine, branch, model, and pull request.
-- `environment-map`: Map of the machines an app runs agents on, with routes, link state, and zoom. Also as a list.
+- `thread-card`: Sidebar card of a thread: project, title, environment, agent, pull requests, and actions on hover.
+- `thread-preview`: Hover card beside a thread row with its project, environment, branch, model, and pull request.
+- `environment-map`: Map of the environments an app runs agents in, with routes, link state, and zoom. Also as a list.
 - `agent-lineage`: Panel of a thread's parents and nested subagents, with live status and stop.
 - `agent-grid`: Grid of agent cards with status, recent log lines, tokens, and elapsed time.
 - `model-lineup`: Reorderable model fallback list. Drag or arrow keys.
@@ -124,4 +124,4 @@ Components take plain props and depend on no agent framework.
 - `highlight`: Syntax-highlighted code with TanStack Highlight. Synchronous, SSR-safe, themed with CSS classes.
 - `series`: Categorical colors in a fixed, color-blind-safe order.
 - `context-layout`: Squarified treemap and proportional cell allocation.
-- `machine-icon`: Icon for a laptop, desktop, server, cloud machine, browser, or app.
+- `environment-icon`: Icon for a laptop, desktop, server, cloud environment, browser, or app.

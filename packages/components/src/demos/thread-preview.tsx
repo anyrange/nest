@@ -1,6 +1,6 @@
 import { GitBranchIcon } from "lucide-react";
 
-import { MachineIcon } from "@/components/nestcn/machine-icon";
+import { EnvironmentIcon } from "@/components/nestcn/environment-icon";
 import { ProviderIcon } from "@/components/nestcn/provider-icon";
 import { PullRequestLine } from "@/components/nestcn/pull-request-stack";
 import { ThreadLine } from "@/components/nestcn/thread-list";
@@ -19,7 +19,7 @@ const Details = () => (
     ))}
   >
     <ThreadFact icon={nest}>nest</ThreadFact>
-    <ThreadFact icon={<MachineIcon kind="laptop" />}>studio</ThreadFact>
+    <ThreadFact icon={<EnvironmentIcon kind="laptop" />}>studio</ThreadFact>
     <ThreadFact icon={<GitBranchIcon />}>feat/run-pages</ThreadFact>
     <ThreadFact icon={<ProviderIcon of="claude" />}>Opus 5.5</ThreadFact>
   </ThreadDetails>

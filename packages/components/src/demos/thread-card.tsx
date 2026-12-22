@@ -4,27 +4,27 @@ import { useState } from "react";
 import { PullRequestChip } from "@/components/nestcn/pull-request";
 import { PullRequestStackChip } from "@/components/nestcn/pull-request-stack";
 import { ThreadCard } from "@/components/nestcn/thread-card";
-import type { ThreadPlace } from "@/components/nestcn/thread-card";
+import type { ThreadEnvironment } from "@/components/nestcn/thread-card";
 import { ThreadAction } from "@/components/nestcn/thread-list";
 import type { Thread } from "@/components/nestcn/thread-list";
 
 import { infra, nest, web } from "./projects.ts";
 import { stack } from "./pull-request-stack.tsx";
 
-const laptop: ThreadPlace = { name: "studio", kind: "laptop" };
-const box: ThreadPlace = { name: "build-box", kind: "server" };
+const laptop: ThreadEnvironment = { name: "studio", kind: "laptop" };
+const box: ThreadEnvironment = { name: "build-box", kind: "server" };
 const ago = (minutes: number) => Date.now() - minutes * 60_000;
 
 const cards: ReadonlyArray<{
   readonly project: string;
   readonly icon: typeof nest;
-  readonly place: ThreadPlace;
+  readonly environment: ThreadEnvironment;
   readonly thread: Thread;
 }> = [
   {
     project: "nest",
     icon: nest,
-    place: laptop,
+    environment: laptop,
     thread: {
       id: "1",
       title: "Page through runs by their cursor",
@@ -38,7 +38,7 @@ const cards: ReadonlyArray<{
   {
     project: "website",
     icon: web,
-    place: laptop,
+    environment: laptop,
     thread: {
       id: "2",
       title: "Release 0.12",
@@ -51,7 +51,7 @@ const cards: ReadonlyArray<{
   {
     project: "infra",
     icon: infra,
-    place: box,
+    environment: box,
     thread: {
       id: "3",
       title: "gRPC proxy",

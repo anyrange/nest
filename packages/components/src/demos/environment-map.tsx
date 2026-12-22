@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { EnvironmentList, EnvironmentMap } from "@/components/nestcn/environment-map";
-import type { Environment, LinkedMachine } from "@/components/nestcn/environment-map";
+import type { Environment, LinkedEnvironment } from "@/components/nestcn/environment-map";
 
 const environments: ReadonlyArray<Environment> = [
   {
@@ -36,7 +36,7 @@ const environments: ReadonlyArray<Environment> = [
   },
 ];
 
-const machines: ReadonlyArray<LinkedMachine> = [
+const linked: ReadonlyArray<LinkedEnvironment> = [
   { id: "mini", name: "mac-mini", kind: "desktop", detail: "Full access" },
   { id: "old", name: "old-laptop", kind: "laptop", offline: true },
 ];
@@ -46,7 +46,7 @@ function Map() {
   return (
     <EnvironmentMap
       environments={environments}
-      machines={machines}
+      linked={linked}
       selectedId={selected}
       onSelect={(id) => setSelected(id === selected ? undefined : id)}
       onLink={() => {}}
@@ -54,6 +54,6 @@ function Map() {
   );
 }
 
-const List = () => <EnvironmentList environments={environments} machines={machines} />;
+const List = () => <EnvironmentList environments={environments} linked={linked} />;
 
 export default { "A map": Map, "The same as a list": List };

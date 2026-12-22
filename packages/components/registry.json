@@ -78,7 +78,7 @@
         "lucide-react"
       ],
       "registryDependencies": [
-        "anyrange/nest/machine-icon",
+        "anyrange/nest/environment-icon",
         "anyrange/nest/provider-icon",
         "anyrange/nest/pull-request-stack",
         "anyrange/nest/thread-card",
@@ -96,7 +96,7 @@
     {
       "name": "environments",
       "title": "Environments",
-      "description": "Machines as a map or a list, with search and a summary.",
+      "description": "Environments as a map or a list, with search and a summary.",
       "categories": [
         "Blocks"
       ],
@@ -894,7 +894,7 @@
     {
       "name": "thread-card",
       "title": "Thread card",
-      "description": "Sidebar card of a thread: project, title, machine, agent, pull requests, and actions on hover.",
+      "description": "Sidebar card of a thread: project, title, environment, agent, pull requests, and actions on hover.",
       "categories": [
         "Agents"
       ],
@@ -904,7 +904,7 @@
       ],
       "registryDependencies": [
         "anyrange/nest/agent-format",
-        "anyrange/nest/machine-icon",
+        "anyrange/nest/environment-icon",
         "anyrange/nest/provider-icon",
         "anyrange/nest/thread-list",
         "anyrange/nest/use-now"
@@ -920,7 +920,7 @@
     {
       "name": "thread-preview",
       "title": "Thread preview",
-      "description": "Hover card beside a thread row with its project, machine, branch, model, and pull request.",
+      "description": "Hover card beside a thread row with its project, environment, branch, model, and pull request.",
       "categories": [
         "Agents"
       ],
@@ -939,7 +939,7 @@
     {
       "name": "environment-map",
       "title": "Environment map",
-      "description": "Map of the machines an app runs agents on, with routes, link state, and zoom. Also as a list.",
+      "description": "Map of the environments an app runs agents in, with routes, link state, and zoom. Also as a list.",
       "categories": [
         "Agents"
       ],
@@ -949,7 +949,7 @@
       ],
       "registryDependencies": [
         "anyrange/nest/agent-format",
-        "anyrange/nest/machine-icon",
+        "anyrange/nest/environment-icon",
         "anyrange/nest/tokens"
       ],
       "files": [
@@ -1874,9 +1874,9 @@
       ]
     },
     {
-      "name": "machine-icon",
-      "title": "Machine icon",
-      "description": "Icon for a laptop, desktop, server, cloud machine, browser, or app.",
+      "name": "environment-icon",
+      "title": "Environment icon",
+      "description": "Icon for a laptop, desktop, server, cloud environment, browser, or app.",
       "categories": [
         "Foundations"
       ],
@@ -1886,9 +1886,9 @@
       ],
       "files": [
         {
-          "path": "src/components/nestcn/machine-icon.tsx",
+          "path": "src/components/nestcn/environment-icon.tsx",
           "type": "registry:component",
-          "target": "@components/nestcn/machine-icon.tsx"
+          "target": "@components/nestcn/environment-icon.tsx"
         }
       ]
     }

@@ -1,12 +1,12 @@
 "use client";
 
-// The settings page for the machines an app can work on: as a map or a list, with a search.
+// The settings page for the environments an app can work in: as a map or a list, with a search.
 import { PlusIcon, SearchIcon } from "lucide-react";
 import { useState } from "react";
 import type { ComponentProps } from "react";
 
 import { EnvironmentList, EnvironmentMap } from "@/components/nestcn/environment-map";
-import type { Environment, LinkedMachine } from "@/components/nestcn/environment-map";
+import type { Environment, LinkedEnvironment } from "@/components/nestcn/environment-map";
 import { Button } from "@/components/ui/button";
 import { plural } from "@/lib/agent-format";
 import { cn } from "@/lib/utils";
@@ -41,7 +41,7 @@ const sampleEnvironments: ReadonlyArray<Environment> = [
   },
 ];
 
-const sampleMachines: ReadonlyArray<LinkedMachine> = [
+const sampleLinked: ReadonlyArray<LinkedEnvironment> = [
   { id: "mini", name: "mac-mini", kind: "desktop" },
 ];
 
@@ -49,14 +49,14 @@ const views = ["Map", "List"] as const;
 
 export function Environments({
   environments = sampleEnvironments,
-  machines = sampleMachines,
+  linked = sampleLinked,
   onAdd,
   onLink,
   className,
   ...props
 }: Omit<ComponentProps<"section">, "children"> & {
   environments?: ReadonlyArray<Environment> | undefined;
-  machines?: ReadonlyArray<LinkedMachine> | undefined;
+  linked?: ReadonlyArray<LinkedEnvironment> | undefined;
   onAdd?: (() => void) | undefined;
   onLink?: ((environment: Environment) => void) | undefined;
 }) {
@@ -66,7 +66,7 @@ export function Environments({
   const found =
     query.trim() === ""
       ? undefined
-      : [...environments, ...machines].find(({ name }) =>
+      : [...environments, ...linked].find(({ name }) =>
           name.toLowerCase().includes(query.trim().toLowerCase()),
         )?.id;
   const selectedId = found ?? chosen;
@@ -98,11 +98,11 @@ export function Environments({
           <SearchIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
           <input
             type="search"
-            aria-label="Find a machine"
-            placeholder="Find a machine"
+            aria-label="Find an environment"
+            placeholder="Find an environment"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            className="w-32 min-w-0 bg-transparent outline-none placeholder:text-muted-foreground"
+            className="w-36 min-w-0 bg-transparent outline-none placeholder:text-muted-foreground"
           />
         </label>
         <Button size="sm" variant="outline" onClick={onAdd}>
@@ -113,7 +113,7 @@ export function Environments({
       {view === "Map" ? (
         <EnvironmentMap
           environments={environments}
-          machines={machines}
+          linked={linked}
           selectedId={selectedId}
           onSelect={select}
           onLink={onLink}
@@ -121,13 +121,13 @@ export function Environments({
       ) : (
         <EnvironmentList
           environments={environments}
-          machines={machines}
+          linked={linked}
           selectedId={selectedId}
           onSelect={select}
         />
       )}
       <p className="flex gap-3 text-[13px]">
-        {plural(environments.length + machines.length, "machine")}, {plural(links, "link")}
+        {plural(environments.length + linked.length, "environment")}, {plural(links, "link")}
         {troubled === 0 ? null : (
           <span className="text-muted-foreground">
             {troubled} {troubled === 1 ? "needs" : "need"} attention

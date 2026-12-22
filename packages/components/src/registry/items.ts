@@ -55,7 +55,7 @@ export const items: ReadonlyArray<Item> = [
   {
     name: "environments",
     title: "Environments",
-    description: "Machines as a map or a list, with search and a summary.",
+    description: "Environments as a map or a list, with search and a summary.",
     group: "Blocks",
     kind: "block",
   },
@@ -285,21 +285,21 @@ export const items: ReadonlyArray<Item> = [
     name: "thread-card",
     title: "Thread card",
     description:
-      "Sidebar card of a thread: project, title, machine, agent, pull requests, and actions on hover.",
+      "Sidebar card of a thread: project, title, environment, agent, pull requests, and actions on hover.",
     group: "Agents",
   },
   {
     name: "thread-preview",
     title: "Thread preview",
     description:
-      "Hover card beside a thread row with its project, machine, branch, model, and pull request.",
+      "Hover card beside a thread row with its project, environment, branch, model, and pull request.",
     group: "Agents",
   },
   {
     name: "environment-map",
     title: "Environment map",
     description:
-      "Map of the machines an app runs agents on, with routes, link state, and zoom. Also as a list.",
+      "Map of the environments an app runs agents in, with routes, link state, and zoom. Also as a list.",
     group: "Agents",
   },
   {
@@ -554,9 +554,9 @@ export const items: ReadonlyArray<Item> = [
     kind: "lib",
   },
   {
-    name: "machine-icon",
-    title: "Machine icon",
-    description: "Icon for a laptop, desktop, server, cloud machine, browser, or app.",
+    name: "environment-icon",
+    title: "Environment icon",
+    description: "Icon for a laptop, desktop, server, cloud environment, browser, or app.",
     group: "Foundations",
   },
 ];
