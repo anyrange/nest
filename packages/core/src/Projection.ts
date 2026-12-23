@@ -44,7 +44,7 @@ export interface Owner {
 }
 
 const RUN_TYPES =
-  /^(?:(?:run|attempt|request|session|problem|turn|message|reasoning|tool|subagent|context|permission|question|plan|commands|compaction|result)\.|usage$)/;
+  /^(?:(?:run|job|step|attempt|request|session|problem|turn|message|reasoning|tool|subagent|context|permission|question|plan|commands|compaction|result)\.|usage$)/;
 
 /** Those that may be on either stream: a session is compacted between its runs too. */
 const EITHER_TYPES: ReadonlySet<string> = new Set(["compaction.completed", "compaction.failed"]);
@@ -122,7 +122,11 @@ const statusOf = (view: View, thread: Thread): ThreadStatus => {
         if (open.some(({ kind }) => kind === "question")) {
           return "waiting_question";
         }
-        return open.length > 0 ? "waiting_approval" : "running";
+        return open.length > 0
+          ? "waiting_approval"
+          : active.state === "waiting"
+            ? "waiting"
+            : "running";
       }
     }
   }
@@ -498,6 +502,15 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
       delete next.settings;
       break;
     }
+    case "job.started": {
+      const problem = lifecycle(["queued", "running"]);
+      if (problem !== undefined) {
+        return problem;
+      }
+      next.state = "running";
+      next.startedAt = run.startedAt ?? at;
+      break;
+    }
     case "session.updated": {
       const settings = Events.settingsAfter(run.settings, event);
       if (settings !== undefined) {
@@ -510,8 +523,14 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
       if (problem !== undefined) {
         return problem;
       }
-      next.state = "waiting_children";
-      next.waiting = { wait: event.wait, mode: event.mode, targets: event.targets };
+      next.state = Events.waitingState(event);
+      next.waiting = {
+        wait: event.wait,
+        mode: event.mode,
+        targets: event.targets,
+        ...(event.requests === undefined ? {} : { requests: event.requests }),
+        ...(event.until === undefined ? {} : { until: event.until }),
+      };
       break;
     }
     case "run.paused": {
@@ -559,7 +578,9 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
       delete next.waiting;
       if (event.type === "run.succeeded") {
         next.text = event.text;
-        next.model = event.model;
+        if (event.model !== undefined) {
+          next.model = event.model;
+        }
         if (event.output !== undefined) {
           next.output = event.output;
         }

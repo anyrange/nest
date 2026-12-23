@@ -36,6 +36,7 @@ export default defineConfig({
   own agent beside any in `agents/`, and the saved default model (`nest model set`), or else that of
   the first available harness.
 - Each folder under `agents/` is an agent named after the folder (`[a-z0-9_-]+`).
+- A [job](../guide/jobs.md) (`export default defineJob({ ... })`) needs no `instructions.md`.
 - `instructions.md` replaces any `instructions` in `agent.ts`. A folder with only
   `instructions.md` is an agent with no tools and a string result.
 - `storage` defaults to `sqlite("<root>/.nest/nest.db")`, so every command on the project shares

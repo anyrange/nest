@@ -184,17 +184,38 @@ export type Fence = <A, E>(
   f: (tx: Store.Tx) => Effect.Effect<A, E>,
 ) => Effect.Effect<A, E | Store.StoreError>;
 
+/** The fence of a run its worker `owner` took; `lost` is done when it finds the lease another's. */
+export const fenceOf =
+  (store: Store.Store["Service"], owner: string, run: string, lost: Effect.Effect<void>): Fence =>
+  (f) =>
+    Store.retryTransient(
+      store.transaction((tx) =>
+        Effect.flatMap(tx.runs.lease(run), (lease) =>
+          Option.isSome(lease) && lease.value.owner === owner
+            ? Effect.map(f(tx), Option.some)
+            : Effect.succeed(Option.none()),
+        ),
+      ),
+    ).pipe(
+      Effect.flatMap((written) =>
+        Option.isSome(written)
+          ? Effect.succeed(written.value)
+          : Effect.andThen(lost, Effect.interrupt),
+      ),
+    );
+
 /** What a run came to in the worker: an answer, or a pause until a limit resets. */
 export type Outcome =
   | {
       readonly kind: "answered";
       readonly text: string;
-      readonly model: string;
-      /** The typed result's JSON, for an agent with one. */
+      /** None for a job. */
+      readonly model?: string | undefined;
+      /** The typed result's JSON, for an agent with one, or a job. */
       readonly output: unknown;
     }
   | { readonly kind: "paused"; readonly until: number }
-  /** It gave up its session to wait for runs it started: `run.waiting` is written. */
+  /** It gave up its session, or the job its code, to wait: `run.waiting` is written. */
   | { readonly kind: "waiting" };
 
 /** The turn a session is in, for the run it is part of. */
@@ -1543,22 +1564,7 @@ export const make = Effect.fnUntraced(function* (
       readonly ending: { after: Effect.Effect<void> };
     },
   ): Effect.fn.Return<Outcome, RunError, Scope.Scope> {
-    const fence: Fence = (f) =>
-      Store.retryTransient(
-        store.transaction((tx) =>
-          Effect.flatMap(tx.runs.lease(run.id), (lease) =>
-            Option.isSome(lease) && lease.value.owner === owner
-              ? Effect.map(f(tx), Option.some)
-              : Effect.succeed(Option.none()),
-          ),
-        ),
-      ).pipe(
-        Effect.flatMap((written) =>
-          Option.isSome(written)
-            ? Effect.succeed(written.value)
-            : Effect.andThen(options.lost, Effect.interrupt),
-        ),
-      );
+    const fence = fenceOf(store, owner, run.id, options.lost);
     const given = rt.agents.get(run.agent);
     if (given === undefined) {
       return yield* new UnknownAgent({ agent: run.agent, known: [...rt.agents.keys()] });

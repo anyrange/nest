@@ -148,8 +148,8 @@ export interface Options {
   /**
    * The most runs that work at the same time, in the store's worker: a whole number, 1 or more.
    * One over it stays `queued` and starts, in dispatch order, as places free up. A run that is
-   * `paused` or `waiting_children` holds no place, and gets the next one before any queued run
-   * once it goes on. Default: no limit.
+   * `paused`, `waiting_children` or `waiting` holds no place, and gets the next one before any
+   * queued run once it goes on. Default: no limit.
    */
   readonly maxConcurrentRuns?: number;
   /**
@@ -240,7 +240,7 @@ export interface Run<A = unknown> {
    * what its agent had said so far (`succeeded`; an agent with a typed result it has not given
    * fails with `NoResult`). The runs it started go on, and the thread's next message goes on in
    * the same session. `false` when there was no turn to end: a run that is queued, paused,
-   * waiting for its children or ended is left as it is.
+   * waiting for its children or ended, or a job's, is left as it is.
    */
   readonly interrupt: (options?: {
     readonly actor?: Events.Actor;

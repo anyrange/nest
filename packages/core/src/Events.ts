@@ -121,6 +121,8 @@ export type Attachment = typeof Attachment.Type;
  * - `queued`: dispatched, not yet taken by the worker.
  * - `running`: the worker runs a turn of it.
  * - `waiting_children`: it waits for runs it started; it holds no session.
+ * - `waiting`: a job that waits for a person's answer or for a time (and for runs it started, when
+ *   it waits for those too); nothing of it runs.
  * - `paused`: it waits for a model's limit to reset; it holds no session.
  * - `succeeded`, `failed`, `cancelled`, `interrupted`: it ended.
  */
@@ -128,6 +130,7 @@ export const RunState = Schema.Literals([
   "queued",
   "running",
   "waiting_children",
+  "waiting",
   "paused",
   "succeeded",
   "failed",
@@ -557,18 +560,33 @@ export const SessionUpdated = Schema.Struct({
   ...SessionSettings.fields,
 });
 
-/** The run gave up its session to wait for runs it started (`targets`). */
+/**
+ * The run gave up its session to wait for runs it started (`targets`). A job may wait for answers
+ * (`requests`) and for a time (`until`) too, and goes on at the first of them.
+ */
 export const RunWaiting = Schema.Struct({
   type: Schema.Literal("run.waiting"),
   wait: Schema.String,
   mode: Schema.Literals(["all", "any"]),
   targets: Schema.Array(Schema.String),
+  /** The requests a job waits to have answered. */
+  requests: Schema.optional(Schema.Array(Schema.String)),
+  /** When a job goes on at the latest (ISO). */
+  until: Schema.optional(Schema.String),
 });
+
+/** The state a wait leaves its run in: only one for its own children is `waiting_children`. */
+export const waitingState = (
+  event: Pick<typeof RunWaiting.Type, "requests" | "until">,
+): "waiting" | "waiting_children" =>
+  event.requests === undefined && event.until === undefined ? "waiting_children" : "waiting";
 
 /** A wait accepted by the tool, before the parent ends its turn and can suspend. */
 export const WaitArmed = Schema.Struct({
-  ...RunWaiting.fields,
   type: Schema.Literal("run.wait_armed"),
+  wait: Schema.String,
+  mode: Schema.Literals(["all", "any"]),
+  targets: Schema.Array(Schema.String),
   failFast: Schema.Boolean,
   timeoutAt: Schema.optional(Schema.Number),
 });
@@ -583,7 +601,7 @@ export const RunPaused = Schema.Struct({
 /** The run goes on: after a wait, a pause, or a worker that died. */
 export const RunResumed = Schema.Struct({
   type: Schema.Literal("run.resumed"),
-  /** `children`, `timeout`, `limit_reset`, `recovery`, ... */
+  /** `children`, `answer`, `timeout`, `limit_reset`, `recovery`, ... */
   reason: Schema.String,
   /** What its next turn takes, when not what it took last (the children it waited for). */
   input: Schema.optional(TurnInput),
@@ -620,7 +638,8 @@ export const RunSucceeded = Schema.Struct({
   text: Schema.String,
   /** The typed result as JSON, for an agent with one. */
   output: Schema.optional(Schema.Unknown),
-  model: Schema.String,
+  /** None for a job, which no model answers. */
+  model: Schema.optional(Schema.String),
   usage: Schema.optional(UsageTotals),
   worktree: Schema.optional(WorktreeReport),
 });
@@ -680,6 +699,62 @@ export const TurnInterrupted = Schema.Struct({
   turn: Schema.String,
   by: Schema.optional(Actor),
   reason: Schema.optional(Schema.String),
+});
+
+// --- jobs ----------------------------------------------------------------------------------------
+//
+// A job is a run whose work is the host's code. Its steps are events of its run: what each came to
+// is there, so that the code, started again from its top, is given it instead of doing it again.
+
+/** The job's code began, from its top: the first time, and each time it is taken up again. */
+export const JobStarted = Schema.Struct({ type: Schema.Literal("job.started") });
+
+/**
+ * What a step is: the host's own work (`step`), a run the job started (`agent`), a question to a
+ * person (`ask`), or a wait for a time (`sleep`).
+ */
+export const StepKind = Schema.Literals(["step", "agent", "ask", "sleep"]);
+export type StepKind = typeof StepKind.Type;
+
+/**
+ * A step began, by its name, which is its own in the job. The host's work (`step`) that was cut
+ * off and is done again begins again; the others begin once.
+ */
+export const StepStarted = Schema.Struct({
+  type: Schema.Literal("step.started"),
+  step: Schema.String,
+  kind: StepKind,
+  /** For `agent`: the run it started. */
+  run: Schema.optional(Schema.String),
+  /** For `ask`: the request a person answers. */
+  request: Schema.optional(Schema.String),
+  /** For `sleep`, and an `ask` with a timeout: until when (ISO). */
+  until: Schema.optional(Schema.String),
+});
+
+/** What a step came to, as JSON; none for one that gives nothing. It is not done again. */
+export const StepCompleted = Schema.Struct({
+  type: Schema.Literal("step.completed"),
+  step: Schema.String,
+  value: Schema.optional(Schema.Unknown),
+});
+
+/** A step failed, and fails the same way when the job's code comes to it again. */
+export const StepFailed = Schema.Struct({
+  type: Schema.Literal("step.failed"),
+  step: Schema.String,
+  error: Schema.Struct({
+    /** `interrupted`: its process stopped in the middle of it, so it may have been done. */
+    reason: Schema.Literals(["failed", "interrupted"]),
+    message: Schema.String,
+  }),
+});
+
+/** How far a step is, in its own words. No store keeps it: it is live only. */
+export const StepProgress = Schema.Struct({
+  type: Schema.Literal("step.progress"),
+  step: Schema.String,
+  message: Schema.String,
 });
 
 // --- Nest's events that fold into nothing ------------------------------------------------------
@@ -910,6 +985,7 @@ export const Event = Schema.Union([
   SteerSettled,
   RunStarted,
   AttemptStarted,
+  JobStarted,
   SessionUpdated,
   RunWaiting,
   RunPaused,
@@ -923,6 +999,9 @@ export const Event = Schema.Union([
   RequestResolved,
   RequestCancelled,
   TurnInterrupted,
+  StepStarted,
+  StepCompleted,
+  StepFailed,
 ]);
 export type Event = typeof Event.Type;
 

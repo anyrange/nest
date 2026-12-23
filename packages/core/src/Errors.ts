@@ -277,6 +277,7 @@ export class WorkerUnavailable extends Schema.TaggedError<WorkerUnavailable>()(
  * - `access_not_held`: under `enforce: "strict"`, no harness of the models can hold the agent's
  *   access (`issues` says why for each).
  * - `invalid_toolkits`: a toolkit the dispatch names that Nest does not have, or its options.
+ * - `not_an_agent`: something only an agent takes (a model, tools, a steer), for a job (`issues`).
  */
 export const DispatchProblem = Schema.Literals([
   "thread_and_key",
@@ -306,6 +307,7 @@ export const DispatchProblem = Schema.Literals([
   "access_raised",
   "invalid_mcp_servers",
   "invalid_mode",
+  "not_an_agent",
 ]);
 export type DispatchProblem = typeof DispatchProblem.Type;
 
@@ -370,6 +372,8 @@ export class InvalidDispatch extends Schema.TaggedError<InvalidDispatch>()("Inva
         return `${agent}: ${this.issues ?? "the toolkits are not valid."}`;
       case "invalid_mcp_servers":
         return `The MCP servers are not valid: ${this.issues ?? "each needs a name of its own, and a command or a url."}`;
+      case "not_an_agent":
+        return `${agent} is a job, whose work is the host's code: ${this.issues ?? "it takes no such thing"}.`;
       case "invalid_mode":
         return `${agent}: ${this.issues ?? "the mode is not one its harness has."}`;
       case "access_not_held":
@@ -448,6 +452,38 @@ export class RunInterrupted extends Schema.TaggedError<RunInterrupted>()("RunInt
   }
 }
 
+/**
+ * Why a job, or a step of one, failed:
+ *
+ * - `failed`: its code threw, or the run of a `job.agent` did not succeed (`detail` says how).
+ * - `interrupted`: the process stopped in the middle of the step, which is not to be done again (or
+ *   was cut off too often): it may have been done.
+ * - `not_json`: what a step or the job gave cannot be kept, as it is not JSON.
+ * - `duplicate_step`: two steps of the job have one name.
+ * - `changed_step`: the job's code uses the name for another kind of step than it did before.
+ *
+ * `step` is the step's name; none for the job's own code. `cause` is what was thrown, in the
+ * process that saw it: a step that failed is not done again, and later has only its message.
+ */
+export class JobError extends Schema.TaggedError<JobError>()("JobError", {
+  reason: Schema.Literals(["failed", "interrupted", "not_json", "duplicate_step", "changed_step"]),
+  step: Schema.optional(Schema.String),
+  detail: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {
+  override get message(): string {
+    const what = this.step === undefined ? "The job" : `Step "${this.step}"`;
+    switch (this.reason) {
+      case "failed":
+        return `${what} failed: ${this.detail}`;
+      case "interrupted":
+        return `${what} was cut off, and may have been done: ${this.detail}`;
+      default:
+        return `${what}: ${this.detail}`;
+    }
+  }
+}
+
 export type DispatchError =
   | UnknownAgent
   | InvalidDispatch
@@ -462,6 +498,7 @@ export type RunError =
   | Harness.HarnessError
   | Models.ModelsExhausted
   | NoResult
+  | JobError
   | InvalidDispatch
   | ThreadError
   | Workspace.WorkspaceError
@@ -482,6 +519,7 @@ const StoredError = Schema.Union([
   Harness.HarnessError,
   Models.ModelsExhausted,
   NoResult,
+  JobError,
   InvalidDispatch,
   ThreadError,
   Workspace.WorkspaceError,

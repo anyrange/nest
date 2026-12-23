@@ -5,6 +5,7 @@
 //   node main.ts ask "Does Lantern sync?"        a tool, a typed result, the reply as it streams
 //   node main.ts ask --key k1 "And how often?"   the same thread again, by a key of yours
 //   node main.ts research "What is Lantern?"     a lead that starts researchers and waits for them
+//   node main.ts brief "Does Lantern sync?"      a job: research, ask you, then write a file
 //   node main.ts edit "Add a CHANGELOG entry"    a worktree of its own, each edit asked of you
 //   node main.ts threads                         the threads in the store, from any process
 //   node main.ts serve 4317                      Nest's HTTP API, on Node's own server
@@ -22,16 +23,19 @@ import { buffer } from "node:stream/consumers";
 import { createNest } from "nest";
 import type { Nest, NestOptions, RequestAnswer, RequestInfo, Run, Settled } from "nest";
 import { sqlite } from "nest/storage/sqlite";
+import { z } from "zod";
 
-import { editor, lead, researcher } from "./agents.ts";
+import { briefIn, editor, lead, researcher } from "./agents.ts";
 
 const STORE = new URL(".nest/", import.meta.url).pathname;
 
-/** The Nest: three agents, a SQLite store, and an order to try the harnesses in. */
+const brief = briefIn(`${STORE}briefs`);
+
+/** The Nest: three agents and a job, a SQLite store, and an order to try the harnesses in. */
 export const start = (options: NestOptions = {}) => {
   mkdirSync(STORE, { recursive: true });
   return createNest({
-    agents: [researcher, lead, editor],
+    agents: [researcher, lead, editor, brief],
     storage: sqlite(`${STORE}nest.db`),
     // When Claude Code is out of quota, signed out or missing, the run goes on in Codex, then Pi.
     models: ["claude", "codex", "pi"],
@@ -120,6 +124,16 @@ export const research = async (nest: Nest, io: Io, question: string) => {
   return settled;
 };
 
+/** `brief`: the job, whose one question is yours to answer. */
+export const writeBrief = async (nest: Nest, io: Io, question: string) => {
+  const run = await nest.dispatch(brief, { message: question });
+  const settled = await follow(run, io);
+  if (settled.status === "succeeded") {
+    io.out(`${settled.output.file ?? "Not kept."}\n`);
+  }
+  return settled;
+};
+
 /** `edit`: the editor in its worktree; what it changed is a diff of the run. */
 export const edit = async (
   nest: Nest,
@@ -187,22 +201,35 @@ export const serve = (nest: Nest, port: number) =>
     });
   }).listen(port, "127.0.0.1");
 
-/** Asks in the terminal: y allows once, a always, anything else rejects. Questions are declined. */
+/** What a question's request holds, of what is shown here. */
+const asked = z.object({ questions: z.array(z.object({ id: z.string(), prompt: z.string() })) });
+
+/** Asks in the terminal. */
+const prompted = async (question: string): Promise<string> => {
+  const prompt = createInterface({ input: process.stdin, output: process.stderr });
+  const reply = await prompt.question(question);
+  prompt.close();
+  return reply;
+};
+
+/** A leave to do something: y allows once, a always, anything else rejects. A question: y is yes. */
 const terminal = (): Io => ({
   out: (text) => process.stdout.write(text),
   note: (text) => console.error(text),
   answer: async (request) => {
     if (request.kind === "question") {
-      return { answers: {}, cancelled: true };
+      const answers: Record<string, string> = {};
+      for (const { id, prompt } of asked.parse(request.payload).questions) {
+        answers[id] = (await prompted(`${prompt} [y/N] `)) === "y" ? "yes" : "no";
+      }
+      return { answers };
     }
     const payload = request.payload;
     const title =
       typeof payload === "object" && payload !== null && "title" in payload
         ? String(payload.title)
         : "do something";
-    const prompt = createInterface({ input: process.stdin, output: process.stderr });
-    const reply = await prompt.question(`The editor wants to ${title}. Allow? [y/a/N] `);
-    prompt.close();
+    const reply = await prompted(`The editor wants to ${title}. Allow? [y/a/N] `);
     const outcome = reply === "y" ? "allow_once" : reply === "a" ? "allow_always" : "reject";
     return { outcome };
   },
@@ -227,11 +254,13 @@ if (import.meta.filename === process.argv[1]) {
           ? await ask(nest, io, text, key)
           : command === "research"
             ? await research(nest, io, text)
-            : command === "edit"
-              ? await edit(nest, io, text, key === undefined ? {} : { key })
-              : command === "threads"
-                ? await threads(nest, io)
-                : await models(nest, io);
+            : command === "brief"
+              ? await writeBrief(nest, io, text)
+              : command === "edit"
+                ? await edit(nest, io, text, key === undefined ? {} : { key })
+                : command === "threads"
+                  ? await threads(nest, io)
+                  : await models(nest, io);
       if (settled !== undefined && settled.status !== "succeeded") {
         console.error(
           settled.status === "failed" ? settled.message : `The run was ${settled.status}.`,

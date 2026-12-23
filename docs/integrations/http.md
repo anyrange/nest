@@ -178,7 +178,8 @@ the `cwd` inside the workspace with links resolved ([above](#who-may-call-them))
 - Bodies are at most 1 MiB, but `POST /attachments`'s, which is held to the attachment store's
   limit (25 MiB by default).
 - A run that waits for runs it started ([orchestration.md](../guide/orchestration.md)) answers `GET
-  /runs/:id` with `202` and `state: "waiting_children"` until it has ended; the feed carries its
+  /runs/:id` with `202` and `state: "waiting_children"` until it has ended (`"waiting"` for a
+  [job](../guide/jobs.md) that waits for an answer or a time); the feed carries its
   `run.waiting` and `run.resumed`, and its children's events with their `parentRun`.
 - There are no routes for toolkits: a toolkit's client tools are served over MCP. A schedule
   with no `agent` is Nest's own agent's; `every`, `timeout` and `retry.delay`

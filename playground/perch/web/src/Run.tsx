@@ -28,6 +28,7 @@ import { Plan, ProposedPlan } from "@/components/nestcn/plan";
 import { Question, QuestionOutcome } from "@/components/nestcn/question";
 import { Reasoning } from "@/components/nestcn/reasoning";
 import { RunFooter } from "@/components/nestcn/run-footer";
+import { Step, Steps } from "@/components/nestcn/steps";
 import { SubagentRow } from "@/components/nestcn/subagent";
 import { Terminal } from "@/components/nestcn/terminal";
 import {
@@ -406,6 +407,20 @@ const Item = memo(function Item({
         />
       );
     }
+    case "step": {
+      const { name, status, progress, error, startedAt, completedAt } = item.step;
+      return (
+        <Steps>
+          <Step
+            status={status === "completed" ? "done" : status}
+            title={name}
+            durationMs={lasted(startedAt, completedAt)}
+          >
+            {error ?? progress}
+          </Step>
+        </Steps>
+      );
+    }
     case "steer":
       return <UserMessage steered>{item.steer.text}</UserMessage>;
     case "compaction":
@@ -456,6 +471,7 @@ const LIVE: Readonly<Record<string, string>> = {
   queued: "Queued",
   running: "Working",
   waiting_children: "Waiting for its agents",
+  waiting: "Waiting",
   paused: "Waiting for the limit to reset",
 };
 

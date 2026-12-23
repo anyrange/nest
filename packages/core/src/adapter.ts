@@ -28,6 +28,7 @@ import type * as Events from "./Events.ts";
 import type * as Harness from "./Harness.ts";
 import type { Definition as HarnessDefinition } from "./Harness.ts";
 import * as Http from "./Http.ts";
+import type * as Job from "./Job.ts";
 import type * as Models from "./Models.ts";
 import * as NestCore from "./Nest.ts";
 import * as Schedules from "./Schedules.ts";
@@ -357,6 +358,8 @@ export type FailureReason =
   | "invalid_dispatch"
   /** The thread was deleted, or is being. */
   | "thread"
+  /** For a job: its code threw, or a step of it failed. */
+  | "job"
   /** The run's workspace could not be made or reached. */
   | "workspace"
   /** The store could not be read or written. */
@@ -382,7 +385,7 @@ export type Settled<A = unknown> =
       readonly output: A;
       /** The agent's final message. */
       readonly text: string;
-      /** The model that answered. */
+      /** The model that answered; empty for a job, which none does. */
       readonly model: string;
       /** What it used over its turns: tokens and cost, as far as its harnesses report them. */
       readonly usage?: UsageTotals | undefined;
@@ -596,7 +599,7 @@ export interface Run<A = unknown> {
    * what its agent had said so far (`succeeded`; an agent that owes a typed result fails with
    * `no_result`). The runs it started go on, and the thread's next message goes on in the same
    * session. `false` when there was no turn to end: a run that is queued, paused, waiting for
-   * its children or ended is left as it is.
+   * its children or ended, or a job's, is left as it is.
    */
   interrupt(options?: { readonly actor?: Actor; readonly reason?: string }): Promise<boolean>;
   /** The run as the store has it now. */
@@ -1096,6 +1099,153 @@ export const runOn = <A, E>(
   options: { readonly signal?: AbortSignal } = {},
 ): Promise<A> => internalsOf(nest).runtime.runPromiseExit(effect, options).then(settle);
 
+// --- jobs --------------------------------------------------------------------------------------
+
+/** What a step's work is given. */
+export interface StepContext {
+  /** Aborted when the run is cancelled, or its process stops. */
+  readonly signal: AbortSignal;
+  /** Which time the step is begun, from 1: a later one follows a process that stopped in it. */
+  readonly attempt: number;
+  /** Says how far it is, in its own words, to who watches the run now. It is not kept. */
+  readonly progress: (message: string) => void;
+}
+
+/** What a job starts an agent with: a dispatch's options, but for those that are the job's. */
+export type JobAgentOptions<I = unknown, E = unknown> = Omit<
+  DispatchOptions<I, E>,
+  "actor" | "idempotency" | "idempotencyKey" | "signal" | "supersede" | "tools"
+>;
+
+/** What an agent a job started came to: its `output`, `text`, `run`, `thread` and `worktree`. */
+export type JobAgentResult<A = unknown> = Job.AgentResult<A>;
+
+/** What a job asks a person: one request, with its questions answered together. */
+export interface JobAsk {
+  readonly title?: string;
+  /** Each with an `id` of its own, by which its answer is given. */
+  readonly questions: ReadonlyArray<QuestionItem>;
+  /** How long to wait for an answer, in milliseconds. Default: as long as it takes. */
+  readonly timeout?: number;
+}
+
+/** What came of a job's question: `answered`, `declined` or `timed_out`. */
+export type JobAnswer = Job.Answer;
+
+export type StepOptions = Job.StepOptions;
+
+/**
+ * What a job's code is given. Each step has a name, its own in the job, by which what it came to
+ * is found when the code is started again from its top: a step in a loop has its index in it. One
+ * that fails rejects with a `NestError` (`tag` `JobError`; `reason` `interrupted` for one that was
+ * cut off).
+ */
+export interface JobContext<D = unknown, E = unknown> {
+  /** The job's name. */
+  readonly name: string;
+  readonly project: string;
+  readonly thread: string;
+  readonly run: string;
+  /** The thread's creation data. */
+  readonly data: D;
+  /** The run's own data. */
+  readonly runData: E;
+  /** The dispatch's message. */
+  readonly message: string;
+  /** Who dispatched it, where the dispatch said. */
+  readonly actor: Actor | undefined;
+  /**
+   * Does something once, and keeps what it gave, which is JSON. Everything with an effect outside
+   * the job belongs in one. `onInterrupted: "report"` is for work that must not be done twice:
+   * where its process stopped in the middle of it, it fails instead of being done again.
+   */
+  readonly step: <A>(
+    name: string,
+    work: (step: StepContext) => A | Promise<A>,
+    options?: StepOptions,
+  ) => Promise<A>;
+  /**
+   * Starts an agent, or another job, as a child of this run, and waits for what it comes to. One
+   * that does not succeed fails the step.
+   */
+  readonly agent: {
+    <A, D2, I, E2>(
+      name: string,
+      agent: Agent.Agent<A, D2, I, E2>,
+      options: JobAgentOptions<I, E2>,
+    ): Promise<JobAgentResult<A>>;
+    (name: string, agent: string, options: JobAgentOptions): Promise<JobAgentResult>;
+  };
+  /**
+   * Asks a person, and waits for the answer: a request of kind `question`, answered as any is
+   * (`nest.requests`). Its payload has the step's name as its `id`.
+   */
+  readonly ask: (name: string, ask: JobAsk) => Promise<JobAnswer>;
+  /** Waits so many milliseconds from now, or until a time. */
+  readonly sleep: (name: string, until: number | Date) => Promise<void>;
+}
+
+const isJobError = Schema.is(Errors.JobError);
+
+/** A plain job's code as the code Nest runs. */
+export const jobBody =
+  // oxlint-disable-next-line quality/no-unknown-returns -- the host's own code: what it gives is found to be JSON, or not, once it ended.
+  (run: (job: JobContext) => unknown): Job.Body =>
+    (job) =>
+      Effect.flatMap(Effect.context<never>(), (context) =>
+        Effect.tryPromise({
+          try: async (letGo) => {
+            // Once the run waits, or is stopped, the code is let go of where it is: what it awaits
+            // never comes, so nothing after it, a `catch` neither, is run.
+            const promised = <A>(effect: Effect.Effect<A, unknown>): Promise<A> =>
+              new Promise((resolve, reject) => {
+                void Effect.runPromiseExitWith(context)(effect, { signal: letGo }).then((exit) => {
+                  if (letGo.aborted) {
+                    return;
+                  }
+                  if (Exit.isSuccess(exit)) {
+                    resolve(exit.value);
+                  } else {
+                    reject(errorOf(exit.cause));
+                  }
+                });
+              });
+            const { step, agent, ask, sleep, ...rest } = job;
+            return run({
+              ...rest,
+              step: (name, work, options) =>
+                promised(
+                  step(
+                    name,
+                    ({ attempt, progress }) =>
+                      Effect.tryPromise({
+                        try: async (signal) =>
+                          work({
+                            signal,
+                            attempt,
+                            progress: (message) => void promised(progress(message)),
+                          }),
+                        catch: (error) => error,
+                      }),
+                    options,
+                  ),
+                ),
+              agent: (name: string, given: Agent.Any | string, options: JobAgentOptions) =>
+                promised(
+                  typeof given === "string"
+                    ? agent(name, given, options)
+                    : agent(name, given, options),
+                ),
+              ask: (name, asked) => promised(ask(name, asked)),
+              sleep: (name, until) => promised(sleep(name, until)),
+            });
+          },
+          // A step's failure the code did not catch is the run's.
+          catch: (error) =>
+            error instanceof NestError && isJobError(error.cause) ? error.cause : error,
+        }),
+      );
+
 // --- runs --------------------------------------------------------------------------------------
 
 const isRunCancelled = Schema.is(Errors.RunCancelled);
@@ -1104,6 +1254,7 @@ const isRunInterrupted = Schema.is(Errors.RunInterrupted);
 const REASONS: Readonly<Record<string, FailureReason>> = {
   ModelsExhausted: "models_exhausted",
   NoResult: "no_result",
+  JobError: "job",
   HarnessError: "harness",
   InvalidDispatch: "invalid_dispatch",
   UnknownAgent: "invalid_dispatch",

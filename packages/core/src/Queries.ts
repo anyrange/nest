@@ -28,7 +28,7 @@ export interface RunResult<A = unknown> {
   readonly output: A;
   /** The agent's final message. */
   readonly text: string;
-  /** The model that answered. */
+  /** The model that answered; empty for a job, which none does. */
   readonly model: string;
   /** What the run used over its turns, as far as its harnesses report it. */
   readonly usage?: Events.UsageTotals | undefined;
@@ -96,6 +96,7 @@ const LIVE_TYPES = new Set([
   "reasoning.delta",
   "tool.updated",
   "tool.output.delta",
+  "step.progress",
   "usage",
 ]);
 

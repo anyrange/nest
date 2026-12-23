@@ -16,7 +16,7 @@ A Vite+ workspace (pnpm). Run commands from the root.
   The tests are in its `test/`.
 - The rest of the implementation is in private packages, `@nest/<directory>`, each with its own
   `src/`:
-  - `core`: the contracts and the runtime (`Harness`, `Agent`, `Tool`, `Models`, `Store`,
+  - `core`: the contracts and the runtime (`Harness`, `Agent`, `Job`, `Tool`, `Models`, `Store`,
     `Events`, `Workspace`, `ToolHost`, `Nest` with the modules it is split into, `Http`), both
     stores (`storage/memory.ts`, `storage/sqlite.ts`), the JSON-lines child process harnesses
     share (`JsonLines`), and both entries (`index.ts` with `adapter.ts`, and `effect.ts`). It

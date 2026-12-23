@@ -11,6 +11,7 @@ export * as Checkpoints from "./Checkpoints.ts";
 export * as Events from "./Events.ts";
 export * as Harness from "./Harness.ts";
 export * as Http from "./Http.ts";
+export * as Job from "./Job.ts";
 export * as Models from "./Models.ts";
 export * as Schemas from "./Schemas.ts";
 export * as Storage from "./Storage.ts";
@@ -24,6 +25,7 @@ export {
   InvalidAnswer,
   InvalidDispatch,
   InvalidOptions,
+  JobError,
   NoResult,
   RunCancelled,
   RunInterrupted,

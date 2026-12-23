@@ -126,6 +126,17 @@ export const activity = (console: Console.Console) => {
           line(`[tool] ${text(event, "title") ?? text(event, "tool") ?? ""} (failed)`);
         }
         return;
+      case "step.started":
+        return line(`[step] ${text(event, "step") ?? ""}`);
+      case "step.progress":
+        return line(`[step] ${text(event, "step") ?? ""}: ${text(event, "message") ?? ""}`);
+      case "step.failed": {
+        const error = event["error"];
+        const message = Schema.is(Schema.Struct({ message: Schema.String }))(error)
+          ? error.message
+          : "";
+        return line(`[step] ${text(event, "step") ?? ""} failed: ${message.split("\n")[0]}`);
+      }
       case "request.opened": {
         const payload = event["payload"];
         const title = Schema.is(Schema.Struct({ title: Schema.String }))(payload)

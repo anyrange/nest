@@ -153,6 +153,18 @@ describe("loading a project", () => {
     }),
   );
 
+  it.effect("takes a job, which has no instructions, by its directory's name", () =>
+    Effect.gen(function* () {
+      const dir = mkdtempSync(join(tmpdir(), "nest-"));
+      mkdirSync(join(dir, "agents", "nightly"), { recursive: true });
+      writeFileSync(
+        join(dir, "agents", "nightly", "agent.ts"),
+        `import { defineJob } from ${JSON.stringify(new URL("../src/index.ts", import.meta.url).pathname)};\nexport default defineJob({ run: async () => 42 });\n`,
+      );
+      assert.isDefined((yield* load(dir)).get("nightly")?.job);
+    }),
+  );
+
   it.live("gives an agent its own skills and the shared ones it names", () =>
     Effect.gen(function* () {
       const dir = mkdtempSync(join(tmpdir(), "nest-"));

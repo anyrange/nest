@@ -115,7 +115,7 @@ for a schedule's, `child` for a delivered `notify`), its `previousRun` on the th
 
 ## Run states
 
-`queued`, `running`, `paused`, `waiting_children`, `succeeded`, `failed`, `cancelled`,
+`queued`, `running`, `paused`, `waiting_children`, `waiting`, `succeeded`, `failed`, `cancelled`,
 `interrupted`.
 
 - `queued`: stored, not yet taken by the worker, behind the thread's run before it, or waiting for
@@ -125,9 +125,11 @@ for a schedule's, `child` for a delivered `notify`), its `previousRun` on the th
   resumes it at the reset, in whichever process is the worker then.
 - `waiting_children`: the run waits for runs it started, with no session and no lease, holding
   its thread's slot ([orchestration.md](orchestration.md)). It resumes when they end.
+- `waiting`: a [job](jobs.md) waits for a person's answer or a time, holding as little. It resumes with
+  the first of what it waits for.
 
 A thread's status follows its earliest run that has not ended (the one holding its slot):
-`queued`, `running`, `waiting_approval`, `paused`; else how its last run ended: `idle`, `failed`,
+`queued`, `running`, `waiting_approval`, `waiting_question`, `waiting_children`, `waiting`, `paused`; else how its last run ended: `idle`, `failed`,
 `interrupted`.
 
 ## What a session is given
@@ -178,10 +180,11 @@ const nest = await createNest({ maxConcurrentRuns: 4 });
 
 - A run over the limit stays `queued`, and starts as a place frees up, in dispatch order.
 - A run holds a place while it works: through its failovers and its result's retries, and while it
-  waits for an approval or inside a tool. A `paused` run and one in `waiting_children` hold none,
+  waits for an approval or inside a tool. A `paused` run and one that waits (`waiting_children`,
+  `waiting`) hold none,
   so a parent and its children end at a limit of 1.
-- A run that goes on (a limit's reset, its children's end or their timeout) needs a place again. It
-  stays `paused` or `waiting_children` until it has one, and gets the next that frees up, before any
+- A run that goes on (a limit's reset, its children's end or their timeout, an answer to a job) needs
+  a place again. It stays `paused`, `waiting_children` or `waiting` until it has one, and gets the next that frees up, before any
   queued run.
 - A worker that takes over recovers the runs the last one left as places free up: until then they
   stay `running`, with nothing running them. The ones it only reports (`interrupted`) need no place.
@@ -463,7 +466,7 @@ has said so far of a message, reasoning or a tool's output the store does not ha
 oldest first, each with its prompt and attachments,
 its state, model, effort and mode, its usage, and its `items` in order: `message`, `reasoning`,
 `tool` (with its output, locations, diffs and content), `subagent`, `plan`, `request`,
-`compaction`, `checkpoint`, `steer`, `handoff` and `problem`. Runs taken back by a rollback are
+`compaction`, `checkpoint`, `steer`, `handoff`, `problem` and, for a [job](jobs.md), `step`. Runs taken back by a rollback are
 left out.
 
 - With `limit`, the newest runs; `hasMore` says there are older ones, which `beforeRun: nextCursor`
@@ -663,6 +666,9 @@ suspends as `waiting_children`), reads and cancels them: [orchestration.md](orch
 `nest.runs.children(id)` lists a run's children, and `nest.runs.list({ parentRun })` or
 `{ rootRun }` a run's children or its whole tree.
 
+Where your code decides the order instead of a model, a [job](jobs.md) starts agents, does work of its
+own and waits for people, and goes on where it was after its process stopped.
+
 - A child of an agent with no `models` of its own runs on its parent's: the parent's list, the
   model the parent runs on now first, with each one's effort and the parent's model settings
   (`mode`, `fastMode`, ...), not on Nest's default model. An agent with models of its own keeps
@@ -801,6 +807,9 @@ in the worker for the runs, in a client for what it shows and takes, and for whe
 A steer the dead worker had given a harness, with no answer yet, is `uncertain` and not sent again;
 one it had not goes to the run's turn if it is in one again by then, and is otherwise queued as the
 thread's next message ([Steering](#steering)).
+
+A [job](jobs.md) is always taken up again: its finished steps are kept, and each step says what
+happens to it when it was cut off.
 
 A paused run is resumed at its reset whatever its `onInterrupted`, and a queued run simply runs.
 So is a run whose worker stopped after taking it up again (a reset, its children's outcomes, a

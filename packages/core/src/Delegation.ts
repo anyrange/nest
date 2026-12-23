@@ -528,7 +528,8 @@ export const startChild = (
     const cause = causeOf(rt, parent);
     // An agent with no models of its own runs on its parent's, as the parent runs: not on Nest's
     // default, which may be another model altogether.
-    const inherited = (named.models ?? []).length === 0 ? modelsOf(parent) : undefined;
+    const inherited =
+      named.job === undefined && (named.models ?? []).length === 0 ? modelsOf(parent) : undefined;
     const prepared = yield* Commands.prepare(
       rt,
       agent,

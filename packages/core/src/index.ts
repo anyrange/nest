@@ -16,13 +16,15 @@
 import * as Effect from "effect/Effect";
 
 import * as Agent from "./Agent.ts";
+import * as Job from "./Job.ts";
 import type * as Harness from "./Harness.ts";
 import type * as Models from "./Models.ts";
 import type { StandardSchemaV1 } from "./Schemas.ts";
 import type * as Storages from "./Storage.ts";
 import * as Tool from "./Tool.ts";
 import * as Toolkit from "./Toolkit.ts";
-import type { WorkspaceChoice, WorktreeOptions } from "./adapter.ts";
+import { jobBody } from "./adapter.ts";
+import type { JobContext, WorkspaceChoice, WorktreeOptions } from "./adapter.ts";
 
 export { createNest, NestError } from "./adapter.ts";
 export type {
@@ -54,6 +56,11 @@ export type {
   ForkOptions,
   GitCredential,
   InstructionsMode,
+  JobAgentOptions,
+  JobAgentResult,
+  JobAnswer,
+  JobAsk,
+  JobContext,
   LiveEvent,
   McpServerConfig,
   ModelEntry,
@@ -84,6 +91,8 @@ export type {
   SteerInfo,
   SteerOptions,
   SteerOutcome,
+  StepContext,
+  StepOptions,
   StoredEvent,
   ThreadDetail,
   ThreadInfo,
@@ -352,6 +361,53 @@ const effectCheck =
 /* oxlint-disable typescript/no-unsafe-type-assertion -- `defineAgent` and `defineTool` are `Agent.make` and
    `Tool.define`, typed by the Standard Schemas they are given, which TypeScript cannot relate to
    the types of the functions they call. */
+
+export interface JobOptions<
+  D extends StandardSchemaV1 | undefined,
+  E extends StandardSchemaV1 | undefined,
+  A,
+> {
+  /** Its name, among the agents': lowercase letters, digits, `-` and `_`. */
+  readonly name: string;
+  /** Shown where agents are listed, and to an agent that may start it. */
+  readonly description?: string;
+  /** The threads' creation data, as an agent's. */
+  readonly data?: D;
+  /** A run's own data, as an agent's. A dispatch gives it, unless the schema takes nothing. */
+  readonly runData?: E;
+  /**
+   * The work, in this process. What it gives, which is JSON, is the run's `output`. It is started
+   * again from its top after each wait and each stop of the process, with what its finished steps
+   * came to, so what it does outside a step is done again.
+   */
+  readonly run: (job: JobContext<Data<D>, Data<E>>) => A | Promise<A>;
+}
+
+/**
+ * Defines a job: an agent whose work is this code instead of a model's. It goes with the agents
+ * Nest is given, and is dispatched, scheduled, read and cancelled as one:
+ *
+ * ```ts
+ * const produce = defineJob({
+ *   name: "produce",
+ *   runData: z.object({ piece: z.string() }),
+ *   run: async (job) => {
+ *     const script = await job.agent("write", writer, { message: job.runData.piece });
+ *     const video = await job.step("render", () => render(script.output));
+ *     const review = await job.ask("review", { questions: [approve(video)] });
+ *     return { video, review: review.status };
+ *   },
+ * });
+ * ```
+ */
+export const defineJob = <
+  A,
+  D extends StandardSchemaV1 | undefined = undefined,
+  E extends StandardSchemaV1 | undefined = undefined,
+>(
+  options: JobOptions<D, E, A>,
+): Agent.Agent<A, Data<D>, Input<D>, Input<E>> =>
+  Job.make({ ...options, run: jobBody(options.run as never) } as never) as never;
 
 /** Defines an agent. */
 export const defineAgent = <

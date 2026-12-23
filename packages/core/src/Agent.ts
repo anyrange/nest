@@ -7,6 +7,7 @@ import type * as Effect from "effect/Effect";
 
 import type { Enforce, Level, Permissions } from "./Access.ts";
 import type { McpServerConfig } from "./Harness.ts";
+import type { Body } from "./Job.ts";
 import type * as Models from "./Models.ts";
 import * as Schemas from "./Schemas.ts";
 import type { Tool } from "./Tool.ts";
@@ -172,6 +173,8 @@ export interface Spec extends Any {
   readonly context: (data: unknown) => string | undefined;
   /** Whether its workspace's files are kept before and after each run. Default: Nest's. */
   readonly checkpoints: boolean | undefined;
+  /** For a job (`Job.make`): the code that does its work, where no model does. */
+  readonly job: Body | undefined;
 }
 
 /**
@@ -447,6 +450,7 @@ const build = (
     instructionsMode: options.instructionsMode,
     context: typeof context === "function" ? context : () => context,
     checkpoints: options.checkpoints,
+    job: undefined,
   };
 };
 
@@ -488,6 +492,16 @@ export const named = <A extends Any>(
     instructions: fields.instructions,
     ...(fields.skills === undefined ? {} : { skills: fields.skills }),
   }) as never;
+
+/** An agent whose work is the host's code, for `Job.make`, which gives it its type. */
+export const withJob = <A extends Any>(
+  agent: Any,
+  // oxlint-disable-next-line typescript/no-explicit-any -- a body of any data: a run's is decoded with the schemas the body was typed by.
+  body: Body<any, any>,
+  result: Schemas.Codec,
+): A =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the caller's type is of the same options, which TypeScript cannot follow through the spread.
+  ({ ...specOf(agent), job: body, result }) as never;
 
 /** The tools' problem, when they do not depend on creation data; `undefined` otherwise. */
 export const toolProblemOf = (agent: Any): string | undefined => {

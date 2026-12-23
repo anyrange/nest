@@ -684,9 +684,12 @@ export const decodeData = (
         ),
       );
 
-/** A dispatch's run data as JSON, checked against the agent's schema; none when it gave none. */
+/**
+ * A dispatch's run data as JSON, checked against the agent's schema; none when it gave none. A
+ * job's code is written for its run data, so one that needs it is refused without.
+ */
 export const runDataFor = Effect.fnUntraced(function* (agent: Named, given: unknown) {
-  if (given === undefined) {
+  if (given === undefined && (agent.job === undefined || agent.runData === undefined)) {
     return undefined;
   }
   if (agent.runData === undefined) {

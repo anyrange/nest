@@ -128,6 +128,30 @@ export const TimelineProblem = Schema.Struct({
 });
 export type TimelineProblem = typeof TimelineProblem.Type;
 
+/**
+ * A step of a job: its own work (`step`), an agent it started (`agent`, whose `run` it is), or a
+ * wait for a time (`sleep`). What it asks a person is a request, whose payload has the step's name
+ * as its `id`.
+ */
+export const TimelineStep = Schema.Struct({
+  name: Schema.String,
+  kind: Events.StepKind,
+  /** `failed`: how it ended, or its job did before it. */
+  status: Schema.Literals(["running", "completed", "failed"]),
+  /** For `agent`: the run it started. */
+  run: Schema.optional(Schema.String),
+  /** For `sleep`: until when (ISO). */
+  until: Schema.optional(Schema.String),
+  /** How far it is, as it last said, while it runs. */
+  progress: Schema.optional(Schema.String),
+  /** What it came to, as JSON. */
+  value: Schema.optional(Schema.Unknown),
+  error: Schema.optional(Schema.String),
+  startedAt: Schema.String,
+  completedAt: Schema.optional(Schema.String),
+});
+export type TimelineStep = typeof TimelineStep.Type;
+
 /** A subagent the harness ran, with its own work as `items`. */
 export type TimelineSubagent = {
   readonly id: string;
@@ -157,7 +181,8 @@ export type TimelineItem =
   | { readonly kind: "checkpoint"; readonly checkpoint: TimelineCheckpoint }
   | { readonly kind: "steer"; readonly steer: TimelineSteer }
   | { readonly kind: "handoff"; readonly handoff: TimelineHandoff }
-  | { readonly kind: "problem"; readonly problem: TimelineProblem };
+  | { readonly kind: "problem"; readonly problem: TimelineProblem }
+  | { readonly kind: "step"; readonly step: TimelineStep };
 
 export const TimelineSubagent = Schema.Struct({
   id: Schema.String,
@@ -183,6 +208,7 @@ export const TimelineItem: Schema.Codec<TimelineItem> = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("steer"), steer: TimelineSteer }),
   Schema.Struct({ kind: Schema.Literal("handoff"), handoff: TimelineHandoff }),
   Schema.Struct({ kind: Schema.Literal("problem"), problem: TimelineProblem }),
+  Schema.Struct({ kind: Schema.Literal("step"), step: TimelineStep }),
 ]);
 
 /** A run: what was asked, what its agent did about it, and how it ended. */
@@ -264,6 +290,11 @@ const TimelineEvent = Schema.Union([
   Events.ContextHandoff,
   Events.TurnSteered,
   Events.ProblemReported,
+  Events.JobStarted,
+  Events.StepStarted,
+  Events.StepCompleted,
+  Events.StepFailed,
+  Events.StepProgress,
   Harness.TurnStarted,
   Harness.TurnCompleted,
   Harness.SessionUpdated,
@@ -537,6 +568,42 @@ const writePlan = (items: Items, event: Of<"plan.updated">, at: string): Items =
 
 // --- requests ----------------------------------------------------------------------------------
 
+/** A job's step begins, for the first time or again after its process stopped in it. */
+const beginStep = (items: Items, event: Of<"step.started">, at: string): Items => {
+  const step: TimelineStep = {
+    name: event.step,
+    kind: event.kind,
+    status: "running",
+    ...(event.run === undefined ? {} : { run: event.run }),
+    ...(event.until === undefined ? {} : { until: event.until }),
+    startedAt: at,
+  };
+  return changeStep(items, event.step, () => step) ?? [...items, { kind: "step", step }];
+};
+
+const changeStep = (
+  items: Items,
+  name: string,
+  change: (step: TimelineStep) => TimelineStep,
+): Items | undefined =>
+  replaceLast(items, (item) =>
+    item.kind === "step" && item.step.name === name
+      ? { kind: "step", step: change(item.step) }
+      : undefined,
+  );
+
+const endStep = (
+  items: Items,
+  name: string,
+  end: Pick<TimelineStep, "status" | "value" | "error">,
+  at: string,
+): Items =>
+  changeStep(items, name, ({ progress: _progress, ...step }) => ({
+    ...step,
+    ...end,
+    completedAt: at,
+  })) ?? items;
+
 /** The harness's own id of what it asked, which its `permission.*` and `question.*` events name. */
 const askedId = (payload: unknown): string | undefined =>
   Predicate.hasProperty(payload, "id") && Predicate.isString(payload.id) ? payload.id : undefined;
@@ -627,6 +694,10 @@ const endItem = (item: TimelineItem, ended: "turn" | "run", at: string): Timelin
     case "request":
       return item.request.status === "open" && (ended === "run" || !isStored(item.request))
         ? { kind: "request", request: { ...item.request, status: "cancelled", resolvedAt: at } }
+        : item;
+    case "step":
+      return item.step.status === "running" && ended === "run"
+        ? { kind: "step", step: { ...item.step, status: "failed", completedAt: at } }
         : item;
     default:
       return item;
@@ -732,7 +803,7 @@ const settleWith = (
       return {
         ...settled,
         text: event.text,
-        model: event.model,
+        ...(event.model === undefined ? {} : { model: event.model }),
         ...(event.output === undefined ? {} : { output: event.output }),
         ...(event.usage === undefined ? {} : { usage: event.usage }),
       };
@@ -827,6 +898,21 @@ const writeItems = (items: Items, event: TimelineEvent, at: string): Items => {
       const { type: _type, ...problem } = event;
       return [...items, { kind: "problem", problem: { ...problem, at } }];
     }
+    // What a job asks is its request's item.
+    case "step.started":
+      return event.kind === "ask" ? items : beginStep(items, event, at);
+    case "step.progress":
+      return (
+        changeStep(items, event.step, (step) =>
+          step.status === "running" ? { ...step, progress: event.message } : step,
+        ) ?? items
+      );
+    case "step.completed": {
+      const value = event.value === undefined ? {} : { value: event.value };
+      return endStep(items, event.step, { status: "completed", ...value }, at);
+    }
+    case "step.failed":
+      return endStep(items, event.step, { status: "failed", error: event.error.message }, at);
     case "turn.steered": {
       const attachments = History.attachmentsOf(event.input);
       const steer = {
@@ -881,8 +967,10 @@ const applyToRun = (before: TimelineRun, event: TimelineEvent, at: string): Time
       return writeSession(run, event);
     case "usage":
       return writeUsage(run, event);
+    case "job.started":
+      return { ...run, state: "running" };
     case "run.waiting":
-      return { ...run, state: "waiting_children" };
+      return { ...run, state: Events.waitingState(event) };
     case "run.paused":
       return { ...run, state: "paused" };
     case "run.resumed":
@@ -903,7 +991,7 @@ const statusOf = (
     const last = runs.at(-1)?.state;
     return last === "failed" || last === "interrupted" ? last : "idle";
   }
-  if (active.state === "running") {
+  if (active.state === "running" || active.state === "waiting") {
     const waited = active.items.flatMap((item) =>
       item.kind === "request" && isWaitedFor(item.request) ? [item.request.kind] : [],
     );
@@ -911,7 +999,7 @@ const statusOf = (
       ? "waiting_question"
       : waited.length > 0
         ? "waiting_approval"
-        : "running";
+        : active.state;
   }
   return active.state === "waiting_children" || active.state === "paused" ? active.state : "queued";
 };
