@@ -102,7 +102,8 @@ export const keyNotTaken = <A, E, R>(
 
 /**
  * - `idle`: no run, or the last one answered or was cancelled.
- * - `queued`, `running`, `waiting_children`, `paused`: the state of the run holding its slot.
+ * - `queued`, `running`, `waiting_children`, `waiting`, `paused`: the state of the run holding its
+ *   slot. A job that waits for a person is `waiting_question`; `waiting` is one that waits for a time.
  * - `waiting_approval`, `waiting_question`: that run waits for a request to be answered.
  * - `failed`, `interrupted`: how its last run ended.
  */
@@ -113,6 +114,7 @@ export const ThreadStatus = Schema.Literals([
   "waiting_approval",
   "waiting_question",
   "waiting_children",
+  "waiting",
   "paused",
   "failed",
   "interrupted",
@@ -256,12 +258,14 @@ export const Run = Schema.Struct({
   supersededBy: Schema.optional(Schema.String),
   /** While it is paused: until when (ISO). */
   pausedUntil: Schema.optional(Schema.String),
-  /** While it waits for children: what `run.waiting` said. */
+  /** While it waits (for children, answers, a time): what `run.waiting` said. */
   waiting: Schema.optional(
     Schema.Struct({
       wait: Schema.String,
       mode: Schema.Literals(["all", "any"]),
       targets: Schema.Array(Schema.String),
+      requests: Schema.optional(Schema.Array(Schema.String)),
+      until: Schema.optional(Schema.String),
     }),
   ),
   problems: Schema.Array(

@@ -30,6 +30,7 @@ import { storeCompactError, storeError, WorkerUnavailable } from "./Errors.ts";
 import type { RunError } from "./Errors.ts";
 import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
+import * as Jobs from "./Jobs.ts";
 import * as Firing from "./Firing.ts";
 import type { Cancel, Local, Runtime } from "./Runtime.ts";
 import { accessOf } from "./Policy.ts";
@@ -74,7 +75,7 @@ const WATCH: ReadonlyArray<string> = [
   "thread.deleted",
 ];
 
-const OPEN: ReadonlyArray<Events.RunState> = ["queued", "running", "paused", "waiting_children"];
+const OPEN = Commands.OPEN_STATES;
 
 interface Running {
   readonly fiber: Fiber.Fiber<unknown, unknown>;
@@ -270,6 +271,7 @@ export const make = Effect.fnUntraced(function* (
   const sessions = yield* Scope.fork(scope);
   const executor = yield* Attempt.make(rt, full, owner).pipe(Scope.provide(sessions));
   const runs = yield* Scope.fork(scope);
+  const jobs = Jobs.make(rt, full, owner);
 
   // Asked for by any process; delivered apart from the loop, which a slow harness must not hold up.
   const steers = yield* Steers.makeDelivery({
@@ -513,7 +515,7 @@ export const make = Effect.fnUntraced(function* (
           Events.encode({
             type: "run.succeeded",
             text: outcome.text,
-            model: outcome.model,
+            ...(outcome.model === undefined ? {} : { model: outcome.model }),
             ...(outcome.output === undefined ? {} : { output: outcome.output }),
             ...(usage === undefined ? {} : { usage }),
             ...reported,
@@ -538,7 +540,13 @@ export const make = Effect.fnUntraced(function* (
         lost: false,
       };
       const retained: { id: string | undefined } = { id: undefined };
-      const body = executor.execute(run, { cutOff, retained, lost: lostRun(run.id) }).pipe(
+      const job = Jobs.asJob(rt.agents.get(run.agent));
+      const lost = lostRun(run.id);
+      const work =
+        job === undefined
+          ? executor.execute(run, { cutOff, retained, lost })
+          : jobs.execute(run, job, { lost });
+      const body = work.pipe(
         Effect.onExit((exit) => finish(run, exit, entry, retained)),
         Effect.ensuring(
           Effect.sync(() => {
@@ -634,8 +642,12 @@ export const make = Effect.fnUntraced(function* (
           if (!(yield* tx.runs.acquireLease({ run: run.id, owner, ttl }))) {
             return Option.none<{ run: Store.Run; cutOff: boolean }>();
           }
-          // Its requests were asked by a turn that is gone.
-          for (const request of yield* tx.requests.list({ run: run.id, status: "open" })) {
+          // Its requests were asked by a turn that is gone; a job's go on waiting for its code.
+          const asked =
+            agent?.job === undefined
+              ? yield* tx.requests.list({ run: run.id, status: "open" })
+              : [];
+          for (const request of asked) {
             yield* tx.append(Events.runStream(run.id), [
               Events.encode({
                 type: "request.cancelled",
@@ -671,8 +683,9 @@ export const make = Effect.fnUntraced(function* (
     });
 
   /**
-   * Takes a run that waits for its children again: their outcomes as its next turn's input, in
-   * the transaction that writes `run.resumed`. `retry` while its last turn is still ending here.
+   * Takes a run that waits again: for an agent, its children's outcomes as its next turn's input,
+   * in the transaction that writes `run.resumed`; a job looks at what it waited for itself.
+   * `retry` while its last turn is still ending here.
    */
   const resumeWaiting = (id: string, wait: string | undefined, reason: string) =>
     Effect.gen(function* () {
@@ -685,7 +698,6 @@ export const make = Effect.fnUntraced(function* (
           const waiting = current?.waiting;
           if (
             current === undefined ||
-            current.state !== "waiting_children" ||
             waiting === undefined ||
             (wait !== undefined && waiting.wait !== wait)
           ) {
@@ -697,8 +709,14 @@ export const make = Effect.fnUntraced(function* (
           if (!(yield* tx.runs.acquireLease({ run: id, owner, ttl }))) {
             return Option.none<Store.Run>();
           }
-          const targets = yield* Commands.runsIn(tx, waiting.targets);
-          const input = Commands.childrenInput(waiting.wait, waiting.mode, targets);
+          const isJob = rt.agents.get(current.agent)?.job !== undefined;
+          const input = isJob
+            ? undefined
+            : Commands.childrenInput(
+                waiting.wait,
+                waiting.mode,
+                yield* Commands.runsIn(tx, waiting.targets),
+              );
           yield* tx.waits.clear(id);
           for (const key of [`wake:${id}`, `children:${id}`]) {
             const row = yield* tx.outbox.byKey(key);
@@ -707,7 +725,11 @@ export const make = Effect.fnUntraced(function* (
             }
           }
           yield* tx.append(Events.runStream(id), [
-            Events.encode({ type: "run.resumed", reason, input }),
+            Events.encode({
+              type: "run.resumed",
+              reason,
+              ...(input === undefined ? {} : { input }),
+            }),
           ]);
           return yield* tx.runs.get(id);
         }),
@@ -859,18 +881,15 @@ export const make = Effect.fnUntraced(function* (
           return "done";
         }
         const run = yield* store.runs.get(payload.value.run);
-        if (
-          Option.isSome(run) &&
-          (run.value.state === "paused" || run.value.state === "waiting_children") &&
-          !hasPlace()
-        ) {
+        const waits = Option.isSome(run) && run.value.waiting !== undefined;
+        if (Option.isSome(run) && (run.value.state === "paused" || waits) && !hasPlace()) {
           return "no_place";
         }
         if (Option.isSome(run) && run.value.state === "paused") {
           if ((yield* start(run.value, true)) === "held") {
             return "retry";
           }
-        } else if (Option.isSome(run) && run.value.state === "waiting_children") {
+        } else if (Option.isSome(run) && waits) {
           return yield* resumeWaiting(
             run.value.id,
             payload.value.wait,
@@ -1238,11 +1257,13 @@ export const make = Effect.fnUntraced(function* (
           Stream.runForEach((event) =>
             Effect.andThen(
               event.event.type === "request.resolved"
-                ? executor.resolved(event)
-                : event.event.type === "steer.requested"
-                  ? // At once, whatever the loop is at; the next pass tries again what fails.
-                    logged(Effect.suspend(() => (worker ? steers.sweep : Effect.void)))
-                  : Effect.void,
+                ? Effect.andThen(executor.resolved(event), jobs.noticed(event))
+                : Events.SETTLE_TYPES.includes(event.event.type)
+                  ? jobs.noticed(event)
+                  : event.event.type === "steer.requested"
+                    ? // At once, whatever the loop is at; the next pass tries again what fails.
+                      logged(Effect.suspend(() => (worker ? steers.sweep : Effect.void)))
+                    : Effect.void,
               Effect.sync(() => {
                 after = event.gseq;
                 pause = FIRST_BACKOFF;

@@ -26,6 +26,9 @@ const lead = defineAgent({
 Every agent it names must exist, and none may have more access than the agent that starts it:
 Nest refuses to start otherwise (`InvalidOptions`, `bad_toolkit`).
 
+This is for work a model divides. For steps your code knows beforehand, write a [job](jobs.md); an
+agent may start one, named here as any agent is.
+
 ## The tools an agent gets
 
 | Tool            | Input                                                                  | What it does                                                             |

@@ -42,6 +42,7 @@ export {
   TimelineReasoning,
   TimelineRequest,
   TimelineRun,
+  TimelineStep,
   TimelineSteer,
   TimelineSubagent,
   TimelineToolCall,

@@ -84,6 +84,7 @@ export const rowStatus = (thread: ThreadInfo, unread: boolean): RowStatus => {
     case "running":
     case "queued":
     case "waiting_children":
+    case "waiting":
     case "paused":
       return "running";
     case "waiting_approval":
@@ -128,6 +129,7 @@ export const statusWords: Record<ThreadInfo["status"], string> = {
   waiting_approval: "Waiting for approval",
   waiting_question: "Waiting for an answer",
   waiting_children: "Waiting for child threads",
+  waiting: "Waiting for its time",
   paused: "Paused for a usage limit",
   failed: "Failed",
   interrupted: "Interrupted",

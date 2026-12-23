@@ -269,6 +269,7 @@ export const OPEN_STATES: ReadonlyArray<Events.RunState> = [
   "queued",
   "running",
   "waiting_children",
+  "waiting",
   "paused",
 ];
 
@@ -290,8 +291,8 @@ const cancelFields = (cancel: Cancel) => ({
 export const SYSTEM: Events.Actor = { kind: "system", id: "nest" };
 
 /**
- * Cancels a run in a transaction: at once when no worker holds it (queued, paused, waiting for
- * its children, or its worker's lease ran out), and otherwise by asking the worker, through the
+ * Cancels a run in a transaction: at once when no worker holds it (queued, paused, waiting, or its
+ * worker's lease ran out), and otherwise by asking the worker, through the
  * outbox. Its unfinished descendants are cancelled with it. Whether it settled here.
  */
 export const cancelIn = Effect.fnUntraced(function* (
@@ -303,7 +304,7 @@ export const cancelIn = Effect.fnUntraced(function* (
     return true;
   }
   const lease = yield* liveLease(tx, run.id);
-  if (Option.isNone(lease) || run.state === "waiting_children") {
+  if (Option.isNone(lease) || run.state === "waiting_children" || run.state === "waiting") {
     yield* tx.append(Events.runStream(run.id), [
       Events.encode({ type: "run.cancelled", ...cancelFields(cancel) }),
     ]);
@@ -610,6 +611,30 @@ export const setDefaultModel = Effect.fn("Nest.setDefaultModel")(function* (
   return checked;
 });
 
+/**
+ * What of a dispatch only an agent takes, for one of a job: the first it has. A job runs on no
+ * harness, so access given to it would hold nothing; one another run caused is held by its ceiling,
+ * which its own agents are under.
+ */
+const agentOnly = (options: DispatchOptions, called: boolean): string | undefined =>
+  (called && options.access !== undefined ? "access" : undefined) ??
+  (called && options.permissions !== undefined ? "permissions" : undefined) ??
+  (
+    [
+      "model",
+      "models",
+      "options",
+      "tools",
+      "instructions",
+      "context",
+      "mode",
+      "mcpServers",
+      "workspace",
+      "ref",
+      "cwd",
+    ] as const
+  ).find((name) => options[name] !== undefined);
+
 /** Checks a dispatch: the agent, its models and access, attachments, workspace, ref, toolkits. */
 export const prepare = Effect.fn("Nest.prepare")(function* (
   rt: Runtime,
@@ -627,14 +652,25 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     access: runAccess,
     ceiling,
   });
-  const { models, options: modelOptions } = yield* Agents.modelsFor(
-    rt.harnesses,
-    rt.catalog,
-    agent,
-    { model: options.model, options: options.options, models: options.models },
-    rt.config.models,
-    rt.store.defaultModel.get,
-  );
+  const job = agent.job !== undefined;
+  const refused = job ? agentOnly(options, ceiling === undefined) : undefined;
+  if (refused !== undefined) {
+    return yield* new InvalidDispatch({
+      reason: "not_an_agent",
+      agent: agent.name,
+      issues: `it takes no ${refused}`,
+    });
+  }
+  const { models, options: modelOptions } = job
+    ? { models: [], options: undefined }
+    : yield* Agents.modelsFor(
+        rt.harnesses,
+        rt.catalog,
+        agent,
+        { model: options.model, options: options.options, models: options.models },
+        rt.config.models,
+        rt.store.defaultModel.get,
+      );
   const mode = yield* modeOf(agent.name, options.mode, modelOptions, options.options);
   const servers = Agents.mcpServersProblem(options.mcpServers ?? []);
   if (servers !== undefined) {
@@ -646,7 +682,9 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
   }
   const permissions =
     ceiling?.permissions === "ask" ? "ask" : (options.permissions ?? agent.permissions);
-  yield* Agents.checkAccess(rt.harnesses, agent, models, permissions);
+  if (!job) {
+    yield* Agents.checkAccess(rt.harnesses, agent, models, permissions);
+  }
   const tools = options.tools ?? [];
   if (tools.length > 0) {
     const problem = Tool.problemOf(tools);
@@ -1095,6 +1133,11 @@ export const interrupt = Effect.fn("Nest.interrupt")(function* (
   options: { readonly actor?: Events.Actor; readonly reason?: string } = {},
 ) {
   const by = options.actor ?? rt.config.actor;
+  const known = yield* rt.store.runs.get(id);
+  if (Option.isSome(known) && rt.agents.get(known.value.agent)?.job !== undefined) {
+    // A job has no turn.
+    return false;
+  }
   // Where this process runs its turn, the turn records the request itself, fenced on its lease.
   if (!(yield* rt.local.interrupt(id, { by, reason: options.reason }))) {
     const asked = yield* Store.keyNotTaken(
@@ -1169,6 +1212,14 @@ export const steer = Effect.fnUntraced(function* (
   text: string,
   options: SteerOptions = {},
 ): Effect.fn.Return<Steered, DispatchError> {
+  if (rt.agents.get(run.agent)?.job !== undefined) {
+    return yield* new InvalidDispatch({
+      reason: "not_an_agent",
+      agent: run.agent,
+      thread: run.thread,
+      issues: "it has no turn to steer",
+    });
+  }
   const attachments = yield* attachmentsOf(rt, run.agent, options.attachments);
   const steer = yield* Steers.ask(rt.store, run, {
     input: { kind: "steer", text, ...(attachments.length === 0 ? {} : { attachments }) },
@@ -1278,6 +1329,15 @@ export const answer = Effect.fn("Nest.answer")(function* (
             by: options.actor ?? rt.config.actor,
           }),
         ]);
+        // A job that waits for it holds nothing: the worker takes it up again.
+        const run = Option.getOrUndefined(yield* tx.runs.get(found.value.run));
+        if (run?.waiting?.requests?.includes(request) === true) {
+          yield* tx.outbox.add({
+            kind: "run.resume",
+            payload: { run: run.id, wait: run.waiting.wait, reason: "answer" },
+            dedupeKey: `children:${run.id}`,
+          });
+        }
       }),
     ),
   );

@@ -1,6 +1,9 @@
 // The agents. Each shows a different side of an agent: a tool and a typed result, child runs, a
-// worktree with approvals.
-import { defineAgent, defineTool, worktree } from "nest";
+// worktree with approvals, a job in code.
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+import { defineAgent, defineJob, defineTool, worktree } from "nest";
 import { z } from "zod";
 
 /** The team's notes on Lantern, a made-up product: what the researcher searches. */
@@ -69,3 +72,39 @@ export const editor = defineAgent({
   permissions: "ask",
   workspace: worktree(),
 });
+
+/**
+ * A job: the order of the work is code, not a model's. It asks the researcher, asks you whether to
+ * keep the answer, and writes it to a file in `folder`. What each step came to is kept: stop the
+ * process while it waits for you, and the answer you give later takes it up where it was.
+ */
+export const briefIn = (folder: string) =>
+  defineJob({
+    name: "brief",
+    description: "Researches a question, and keeps the answer in a file if you say so",
+    run: async (job) => {
+      const { output } = await job.agent("research", researcher, { message: job.message });
+      const review = await job.ask("review", {
+        questions: [
+          {
+            id: "keep",
+            prompt: `${output.answer} Keep it?`,
+            options: [
+              { id: "yes", label: "Keep it" },
+              { id: "no", label: "Drop it" },
+            ],
+          },
+        ],
+      });
+      if (review.status !== "answered" || review.answers["keep"] !== "yes") {
+        return { answer: output.answer };
+      }
+      const file = await job.step("write", async () => {
+        const path = join(folder, `${job.run}.md`);
+        await mkdir(folder, { recursive: true });
+        await writeFile(path, `# ${job.message}\n\n${output.answer}\n`);
+        return path;
+      });
+      return { answer: output.answer, file };
+    },
+  });

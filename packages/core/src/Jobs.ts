@@ -1,0 +1,850 @@
+// Runs jobs in the worker (`Job.ts` has what one is). A job's code runs from its top each time its
+// run is taken: at first, after a wait, after its worker stopped. Its steps are events of the run,
+// read as it starts: a step that ended is given what it came to, and an agent, a question or a
+// sleep that began is waited for, not begun again. While a step works, the run holds its place as
+// any run does. Once all that is left is to wait, the run is suspended in one transaction
+// (`run.waiting`, its lease given up), its code is let go of where it is, and nothing of it is left
+// in memory: a child's end, an answer or the time takes it up again.
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
+
+import type * as Agent from "./Agent.ts";
+import * as Agents from "./Agents.ts";
+import * as Attempt from "./Attempt.ts";
+import * as Commands from "./Commands.ts";
+import { withCauses } from "./errorText.ts";
+import { InvalidDispatch, JobError, storedErrorMessage, ThreadError } from "./Errors.ts";
+import type { RunError } from "./Errors.ts";
+import * as Events from "./Events.ts";
+import * as Harness from "./Harness.ts";
+import * as History from "./History.ts";
+import * as Job from "./Job.ts";
+import type { Runtime } from "./Runtime.ts";
+import * as Store from "./Store.ts";
+
+/**
+ * How often a step's work is begun at most, its process stopping in it each time, before it fails:
+ * a step that takes its process down with it is not done again for ever.
+ */
+export const MAX_ATTEMPTS = 5;
+
+/** How long the code has, once nothing of it works, to begin another step before it is let go of. */
+const SETTLE = Duration.millis(5);
+
+/** The longest one timer sleeps: a longer wait is the store's, once the run is suspended. */
+const MAX_TIMER = 2 ** 31 - 1;
+
+// --- the journal ---------------------------------------------------------------------------------
+
+type StepError = (typeof Events.StepFailed.Type)["error"];
+
+/** What a step came to: its value as JSON, or its error. */
+type End =
+  | { readonly ok: true; readonly value: unknown }
+  | { readonly ok: false; readonly error: StepError };
+
+/** A step as its events tell it. */
+interface Entry {
+  readonly kind: Events.StepKind;
+  /** How many times it began. */
+  readonly starts: number;
+  readonly run?: string | undefined;
+  readonly request?: string | undefined;
+  readonly until?: number | undefined;
+  readonly end?: End | undefined;
+}
+
+const decodeStarted = Schema.decodeUnknownOption(Events.StepStarted);
+const decodeCompleted = Schema.decodeUnknownOption(Events.StepCompleted);
+const decodeFailed = Schema.decodeUnknownOption(Events.StepFailed);
+
+/** The steps of a run so far, by name. */
+const journalOf = (events: ReadonlyArray<Events.Stored>): Map<string, Entry> => {
+  const journal = new Map<string, Entry>();
+  const ended = (step: string, end: End) => {
+    const entry = journal.get(step);
+    if (entry !== undefined) {
+      journal.set(step, { ...entry, end });
+    }
+  };
+  for (const { event } of events) {
+    switch (event.type) {
+      case "step.started": {
+        const started = Option.getOrUndefined(decodeStarted(event));
+        if (started !== undefined) {
+          const { step, kind, run, request, until } = started;
+          journal.set(step, {
+            kind,
+            starts: (journal.get(step)?.starts ?? 0) + 1,
+            run,
+            request,
+            until: until === undefined ? undefined : Date.parse(until),
+          });
+        }
+        break;
+      }
+      case "step.completed": {
+        const completed = Option.getOrUndefined(decodeCompleted(event));
+        if (completed !== undefined) {
+          ended(completed.step, { ok: true, value: completed.value });
+        }
+        break;
+      }
+      case "step.failed": {
+        const failed = Option.getOrUndefined(decodeFailed(event));
+        if (failed !== undefined) {
+          ended(failed.step, { ok: false, error: failed.error });
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+  return journal;
+};
+
+const endEvent = (step: string, end: End): Events.Fields =>
+  end.ok
+    ? Events.encode({
+        type: "step.completed",
+        step,
+        ...(end.value === undefined ? {} : { value: end.value }),
+      })
+    : Events.encode({ type: "step.failed", step, error: end.error });
+
+/** A step's end as the code is given it; `cause` is what was thrown, where this process saw it. */
+const endOf = (step: string, end: End, cause?: unknown): Effect.Effect<unknown, JobError> =>
+  end.ok
+    ? Effect.succeed(end.value)
+    : Effect.fail(
+        new JobError({
+          reason: end.error.reason,
+          step,
+          detail: end.error.message,
+          ...(cause === undefined ? {} : { cause }),
+        }),
+      );
+
+const failed = (message: string): End => ({ ok: false, error: { reason: "failed", message } });
+
+// --- waits ---------------------------------------------------------------------------------------
+
+/** A step that waits, for the first of what it names, and the code that waits for it. */
+interface Wait {
+  readonly step: string;
+  readonly run?: string | undefined;
+  readonly request?: string | undefined;
+  /** Epoch milliseconds. */
+  readonly until?: number | undefined;
+  readonly ended: Deferred.Deferred<unknown, JobError>;
+}
+
+const decodeAnswer = Schema.decodeUnknownOption(Harness.QuestionAnswer);
+
+/** What a job's agent came to, as its step keeps it. */
+const ChildValue = Schema.Struct({
+  run: Schema.String,
+  thread: Schema.String,
+  text: Schema.String,
+  output: Schema.optional(Schema.Unknown),
+  worktree: Schema.optional(Events.WorktreeReport),
+});
+const decodeChild = Schema.decodeUnknownOption(ChildValue);
+
+const childEnd = (child: Store.Run): End => {
+  if (child.state !== "succeeded") {
+    const why =
+      child.state === "failed"
+        ? storedErrorMessage(child.error)
+        : `it was ${child.state}${child.cancelReason === undefined ? "" : ` (${child.cancelReason})`}.`;
+    return failed(`run ${child.id} of ${child.agent}: ${why}`);
+  }
+  return {
+    ok: true,
+    value: {
+      run: child.id,
+      thread: child.thread,
+      text: child.text ?? "",
+      ...(child.output === undefined ? {} : { output: child.output }),
+      ...(child.worktree === undefined ? {} : { worktree: child.worktree }),
+    } satisfies typeof ChildValue.Type,
+  };
+};
+
+const answerEnd = (request: Store.Request): End => {
+  const given = Option.getOrUndefined(decodeAnswer(request.response));
+  const answer: Job.Answer = {
+    status: given === undefined || given.cancelled === true ? "declined" : "answered",
+    answers: given?.answers ?? {},
+    ...(request.resolvedBy === undefined ? {} : { by: request.resolvedBy }),
+  };
+  return { ok: true, value: answer };
+};
+
+/** What a wait came to, as the transaction has it, with what is written of it; none while it waits. */
+const lookAt = Effect.fnUntraced(function* (tx: Store.Tx, wait: Wait) {
+  const done = (end: End, ...before: ReadonlyArray<Events.Fields>) => ({
+    wait,
+    end,
+    events: [...before, endEvent(wait.step, end)],
+  });
+  if (wait.run !== undefined) {
+    const child = Option.getOrUndefined(yield* tx.runs.get(wait.run));
+    if (child === undefined) {
+      return done(failed(`there is no run ${wait.run}.`));
+    }
+    return Events.isSettled(child.state) ? done(childEnd(child)) : undefined;
+  }
+  const due = wait.until !== undefined && wait.until <= tx.now;
+  if (wait.request !== undefined) {
+    const request = Option.getOrUndefined(yield* tx.requests.get(wait.request));
+    if (request === undefined || request.status !== "open") {
+      return done(
+        request === undefined ? failed(`there is no request ${wait.request}.`) : answerEnd(request),
+      );
+    }
+    return due
+      ? done(
+          { ok: true, value: { status: "timed_out" } satisfies Job.Answer },
+          Events.encode({ type: "request.cancelled", request: request.id, reason: "timeout" }),
+        )
+      : undefined;
+  }
+  return due ? done({ ok: true, value: undefined }) : undefined;
+});
+
+/**
+ * Suspends a run until the first of what its steps wait for: `run.waiting`, its children's wait and
+ * a row for the time, and its lease given up. An answer finds the run by its request
+ * (`Commands.answer`).
+ */
+const suspend = Effect.fnUntraced(function* (
+  tx: Store.Tx,
+  run: string,
+  owner: string,
+  waits: ReadonlyArray<Wait>,
+) {
+  const wait = Events.makeId("wait");
+  const targets = waits.flatMap((each) => (each.run === undefined ? [] : [each.run]));
+  const requests = waits.flatMap((each) => (each.request === undefined ? [] : [each.request]));
+  const times = waits.flatMap((each) => (each.until === undefined ? [] : [each.until]));
+  const until = times.length === 0 ? undefined : Math.min(...times);
+  yield* tx.append(Events.runStream(run), [
+    Events.encode({
+      type: "run.waiting",
+      wait,
+      mode: "any",
+      targets,
+      ...(requests.length === 0 ? {} : { requests }),
+      ...(until === undefined ? {} : { until: isoOf(until) }),
+    }),
+  ]);
+  if (targets.length > 0) {
+    yield* tx.waits.arm({ run, wait, mode: "any", failFast: false, targets });
+  }
+  if (until !== undefined) {
+    yield* tx.outbox.add({
+      kind: "run.wake",
+      payload: { run, wait },
+      runAt: until,
+      dedupeKey: `wake:${run}`,
+    });
+  }
+  yield* tx.runs.releaseLease({ run, owner });
+});
+
+const isoOf = (millis: number) => new Date(millis).toISOString();
+
+const untilOf = (now: number, until: Duration.Input | Date): number =>
+  Predicate.isDate(until)
+    ? until.getTime()
+    : now + Duration.toMillis(Duration.fromInputUnsafe(until));
+
+const decodeRequest = Schema.decodeUnknownEffect(Harness.QuestionRequest);
+
+/** What is asked, as its request has it: its `id` is the step's name. */
+const requestOf = (step: string, ask: Job.Ask) =>
+  decodeRequest({
+    id: step,
+    ...(ask.title === undefined ? {} : { title: ask.title }),
+    questions: ask.questions,
+  }).pipe(
+    Effect.mapError((error) => error.message),
+    Effect.filterOrFail(
+      ({ questions }) =>
+        questions.length > 0 && new Set(questions.map(({ id }) => id)).size === questions.length,
+      () => "it asks one question or more, each with an id of its own.",
+    ),
+  );
+
+// --- the executor --------------------------------------------------------------------------------
+
+/** What runs jobs in the worker. */
+export interface Jobs {
+  /** Runs a job's code to its end, or until all that is left of it is to wait. */
+  readonly execute: (
+    run: Store.Run,
+    agent: Agents.Named & { readonly job: Job.Body },
+    options: Pick<Attempt.ExecuteOptions, "lost">,
+  ) => Effect.Effect<Attempt.Outcome, RunError, Scope.Scope>;
+  /** Has the jobs at work here that wait for what an event says look again. */
+  readonly noticed: (event: Events.Stored) => Effect.Effect<void>;
+}
+
+/** An agent Nest was given, when it is a job. */
+export const asJob = (
+  agent: Agents.Named | undefined,
+): (Agents.Named & { readonly job: Job.Body }) | undefined => {
+  const job = agent?.job;
+  return agent === undefined || job === undefined ? undefined : { ...agent, job };
+};
+
+export const make = (
+  rt: Omit<Runtime, "local">,
+  /** Nest's runtime once it is made: what a job's agents are dispatched on. */
+  full: () => Runtime,
+  owner: string,
+): Jobs => {
+  const { store } = rt;
+  /** The jobs at work here: the runs and requests each waits for, and how it looks again. */
+  const live = new Map<
+    string,
+    { readonly waitsFor: (id: string) => boolean; readonly look: Effect.Effect<void> }
+  >();
+
+  const noticed = (stored: Events.Stored) =>
+    Effect.suspend(() => {
+      const request = stored.event["request"];
+      const id = typeof request === "string" ? request : stored.run;
+      return id === undefined
+        ? Effect.void
+        : Effect.forEach(
+            [...live.values()].filter((job) => job.waitsFor(id)),
+            (job) => job.look,
+            { discard: true },
+          );
+    });
+
+  const execute: Jobs["execute"] = Effect.fnUntraced(function* (run, agent, { lost }) {
+    const scope = yield* Effect.scope;
+    const fence = Attempt.fenceOf(store, owner, run.id, lost);
+    const stream = Events.runStream(run.id);
+    const thread = Option.getOrUndefined(yield* store.threads.get(run.thread));
+    if (thread === undefined) {
+      return yield* new ThreadError({ thread: run.thread, reason: "not_found" });
+    }
+    const data = yield* Agents.decodeData(agent, thread.id, thread.data);
+    const runData = yield* Agents.decodeRunData(agent, run);
+    const journal = journalOf(yield* store.stream(stream));
+
+    /** The run's last stored event, which a live one comes after. */
+    let after = run.gseq;
+    const append = (tx: Store.Tx, events: ReadonlyArray<Events.Fields>) =>
+      Effect.map(Store.keyNotTaken(tx.append(stream, events)), (stored) => {
+        after = Math.max(after, ...stored.map(({ gseq }) => gseq));
+      });
+    const write = (events: ReadonlyArray<Events.Fields>) => fence((tx) => append(tx, events));
+
+    yield* write([Events.encode({ type: "job.started" })]);
+
+    /** The steps of the code since it began: a name is used once. */
+    const named = new Set<string>();
+    const waits = new Map<string, Wait>();
+    /** How many steps are at work: the code is let go of only when none is. */
+    let active = 0;
+    /** Set once the code was let go of: whatever is left of it does nothing more. */
+    let closed = false;
+    /** The run was suspended, or Nest itself failed, which is not the code's to catch. */
+    const over = Deferred.makeUnsafe<void, Store.StoreError>();
+    // A step begins, and the waits are looked at, one at a time: no step begins while the run is
+    // being suspended.
+    const lock = yield* Semaphore.make(1);
+
+    /** The steps that wait and need not any longer go on; with none, and nothing at work, the run waits. */
+    const look: Effect.Effect<void> = Semaphore.withPermit(
+      lock,
+      Effect.gen(function* () {
+        if (closed || waits.size === 0) {
+          return;
+        }
+        const waiting = [...waits.values()];
+        const quiet = active === 0;
+        const met = yield* fence((tx) =>
+          Effect.gen(function* () {
+            const found = [];
+            for (const wait of waiting) {
+              const end = yield* lookAt(tx, wait);
+              if (end !== undefined) {
+                found.push(end);
+                yield* append(tx, end.events);
+              }
+            }
+            if (found.length === 0 && quiet) {
+              yield* Store.keyNotTaken(suspend(tx, run.id, owner, waiting));
+            }
+            return found;
+          }),
+        );
+        if (met.length === 0 && quiet) {
+          closed = true;
+          yield* Deferred.succeed(over, undefined);
+        }
+        for (const { wait, end } of met) {
+          waits.delete(wait.step);
+          yield* Deferred.completeWith(wait.ended, endOf(wait.step, end));
+        }
+        // The code may have nothing to go on with until the rest is met too.
+        if (met.length > 0) {
+          yield* lookSoon;
+        }
+      }),
+    ).pipe(
+      Effect.catch((error) => Deferred.fail(over, error)),
+      Effect.asVoid,
+    );
+    const lookIn = (pause: Duration.Duration) =>
+      Effect.asVoid(Effect.forkIn(Effect.andThen(Effect.sleep(pause), look), scope));
+    /** Whether a look is on its way already: one is enough for all that began meanwhile. */
+    let coming = false;
+    const lookSoon: Effect.Effect<void> = Effect.suspend(() => {
+      if (coming) {
+        return Effect.void;
+      }
+      coming = true;
+      const first = Effect.sync(() => {
+        coming = false;
+      });
+      return Effect.asVoid(
+        Effect.forkIn(
+          Effect.sleep(SETTLE).pipe(Effect.andThen(first), Effect.andThen(look)),
+          scope,
+        ),
+      );
+    });
+
+    /**
+     * A step of the code: `work` with what is known of it, while it counts as at work; what `work`
+     * gives is then waited for, while it does not.
+     */
+    const stepOf = <A>(
+      step: string,
+      kind: Events.StepKind,
+      work: (
+        entry: Entry | undefined,
+      ) => Effect.Effect<Effect.Effect<A, JobError>, JobError | Store.StoreError>,
+    ): Effect.Effect<A, JobError> =>
+      Effect.acquireUseRelease(
+        Semaphore.withPermit(
+          lock,
+          Effect.sync(() => {
+            active += closed ? 0 : 1;
+            return !closed;
+          }),
+        ),
+        (began) =>
+          Effect.suspend(() => {
+            if (!began) {
+              return Effect.never;
+            }
+            const entry = journal.get(step);
+            const problem =
+              step === ""
+                ? "a step has a name."
+                : named.has(step)
+                  ? "another step of the job has this name: each has its own, with its index in a loop."
+                  : undefined;
+            if (problem !== undefined) {
+              return Effect.fail(new JobError({ reason: "duplicate_step", step, detail: problem }));
+            }
+            named.add(step);
+            return entry !== undefined && entry.kind !== kind
+              ? Effect.fail(
+                  new JobError({
+                    reason: "changed_step",
+                    step,
+                    detail: `it was ${describe(entry.kind)} when the run came to it before, and is ${describe(kind)} now: give a step that changed another name.`,
+                  }),
+                )
+              : work(entry);
+          }),
+        (began) =>
+          Effect.suspend(() => {
+            active -= began ? 1 : 0;
+            return active === 0 && waits.size > 0 ? lookSoon : Effect.void;
+          }),
+      ).pipe(
+        Effect.flatten,
+        Effect.catch((error) =>
+          error._tag === "JobError"
+            ? Effect.fail(error)
+            : // Not the step's failure: the run ends with it, whatever the code catches.
+              Effect.andThen(Deferred.fail(over, error), Effect.never),
+        ),
+      );
+
+    /** Waits for a step that began: no longer at work, unless something else of the job is. */
+    const waitFor = (step: string, entry: Pick<Entry, "run" | "request" | "until">) =>
+      Effect.gen(function* () {
+        const { run: child, request, until } = entry;
+        const ended = Deferred.makeUnsafe<unknown, JobError>();
+        waits.set(step, { step, run: child, request, until, ended });
+        // It may have ended before anything here waited for it.
+        yield* lookSoon;
+        if (until !== undefined) {
+          // For while something else of the job is at work, which keeps it from being suspended.
+          const left = until - (yield* Clock.currentTimeMillis);
+          yield* lookIn(Duration.millis(Math.min(MAX_TIMER, Math.max(0, left))));
+        }
+        return Deferred.await(ended).pipe(
+          Effect.onInterrupt(() => Effect.sync(() => waits.delete(step))),
+        );
+      });
+
+    /** Fails a step for good. */
+    const failStep = (step: string, error: StepError, started: ReadonlyArray<Events.Fields>) =>
+      Effect.andThen(
+        write([...started, endEvent(step, { ok: false, error })]),
+        Effect.fail(new JobError({ reason: error.reason, step, detail: error.message })),
+      );
+
+    const progress = (step: string, message: string) =>
+      Effect.flatMap(Clock.currentTimeMillis, (now) => {
+        const event: Events.Live = {
+          live: true,
+          at: isoOf(now),
+          project: run.project,
+          thread: run.thread,
+          run: run.id,
+          after,
+          event: { type: "step.progress", step, message },
+        };
+        // What a timeline read meanwhile has: the last of each step.
+        rt.unfinished.set(run.id, [...unfinishedBut(step), event]);
+        return Effect.asVoid(PubSub.publish(rt.live, event));
+      });
+    const unfinishedBut = (step: string) =>
+      (rt.unfinished.get(run.id) ?? []).filter(({ event }) => event["step"] !== step);
+
+    const step: Job.JobContext["step"] = <A, X>(
+      name: string,
+      work:
+        | Effect.Effect<A, X, Job.Services>
+        | ((context: Job.StepContext) => Effect.Effect<A, X, Job.Services>),
+      options: Job.StepOptions = {},
+    ) =>
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the step's own value, which `jsonProblem` found to be the JSON that is kept of it.
+      stepOf<unknown>(name, "step", (entry) =>
+        Effect.gen(function* () {
+          if (entry?.end !== undefined) {
+            return endOf(name, entry.end);
+          }
+          const starts = entry?.starts ?? 0;
+          if (starts > 0 && (options.onInterrupted === "report" || starts >= MAX_ATTEMPTS)) {
+            const message =
+              options.onInterrupted === "report"
+                ? "its process stopped in the middle of it, and it is not to be done again."
+                : `its process stopped in the middle of it ${starts} times.`;
+            return yield* failStep(name, { reason: "interrupted", message }, []);
+          }
+          yield* write([Events.encode({ type: "step.started", step: name, kind: "step" })]);
+          const context: Job.StepContext = {
+            attempt: starts + 1,
+            progress: (message) => progress(name, message),
+          };
+          // Whatever it throws, or stops itself with, is its failure. The run's own stop goes past.
+          const exit = yield* Effect.exit(
+            Effect.provideContext(
+              Effect.suspend(() => (typeof work === "function" ? work(context) : work)),
+              rt.services,
+            ),
+          );
+          rt.unfinished.set(run.id, unfinishedBut(name));
+          if (Exit.isFailure(exit)) {
+            const cause = Cause.squash(exit.cause);
+            const end = failed(withCauses(cause));
+            yield* write([endEvent(name, end)]);
+            return endOf(name, end, cause);
+          }
+          const problem = Job.jsonProblem(exit.value);
+          if (problem !== undefined) {
+            yield* write([endEvent(name, failed(problem))]);
+            return Effect.fail(new JobError({ reason: "not_json", step: name, detail: problem }));
+          }
+          const end: End = { ok: true, value: toJson(exit.value) };
+          yield* write([endEvent(name, end)]);
+          return endOf(name, end);
+        }),
+      ) as Effect.Effect<A, JobError>;
+
+    const agentStep = (
+      name: string,
+      given: Agent.Any | string,
+      options: Job.AgentOptions,
+    ): Effect.Effect<Job.AgentResult, JobError> =>
+      stepOf<Job.AgentResult>(name, "agent", (entry) =>
+        Effect.gen(function* () {
+          const wanted = yield* Effect.result(Agents.resolve(rt.agents, given));
+          if (wanted._tag === "Failure") {
+            return yield* failStep(name, { reason: "failed", message: wanted.failure.message }, [
+              Events.encode({ type: "step.started", step: name, kind: "agent" }),
+            ]);
+          }
+          const child = wanted.success;
+          const read = (value: unknown) => readChild(name, child, value);
+          if (entry?.end !== undefined) {
+            return Effect.flatMap(endOf(name, entry.end), read);
+          }
+          if (entry !== undefined) {
+            return Effect.flatMap(yield* waitFor(name, entry), read);
+          }
+          const started = yield* startChild(name, child, options).pipe(
+            Effect.catchIf(isRefusal, (error) =>
+              failStep(name, { reason: "failed", message: withCauses(error) }, [
+                Events.encode({ type: "step.started", step: name, kind: "agent" }),
+              ]),
+            ),
+          );
+          return Effect.flatMap(yield* waitFor(name, { run: started }), read);
+        }),
+      );
+
+    /** Starts a step's agent, in the transaction that writes the step: once, whatever stops. */
+    const startChild = Effect.fnUntraced(function* (
+      name: string,
+      child: Agents.Named,
+      options: Job.AgentOptions,
+    ) {
+      // Whoever started the job with less than its agents have holds them to it too.
+      const plan = yield* Commands.prepare(
+        full(),
+        child.name,
+        {
+          ...options,
+          project: options.project ?? run.project,
+          actor: { kind: "agent", id: run.id, label: agent.name },
+        },
+        run.ceiling,
+      );
+      return yield* fence((tx) =>
+        Effect.gen(function* () {
+          const { limits } = run;
+          if (limits !== undefined) {
+            const tree = yield* tx.runs.count({ rootRun: run.rootRun });
+            const over_ =
+              run.depth >= limits.maxDepth
+                ? `the tree of runs the job is in goes ${limits.maxDepth} deep at most (maxDepth).`
+                : tree >= limits.maxRuns
+                  ? `the tree of runs the job is in has ${tree} runs, its limit (maxRuns ${limits.maxRuns}).`
+                  : undefined;
+            if (over_ !== undefined) {
+              return yield* new InvalidDispatch({
+                reason: "invalid_toolkits",
+                agent: child.name,
+                issues: over_,
+              });
+            }
+          }
+          const { run: dispatched } = yield* Commands.write(tx, plan, {
+            origin: {
+              kind: "agent",
+              parentRun: run.id,
+              parentThread: run.thread,
+              rootRun: run.rootRun,
+              depth: run.depth + 1,
+            },
+            ...(limits === undefined ? {} : { limits }),
+          });
+          if (dispatched.thread === run.thread) {
+            // Behind the run that waits for it, it would never start.
+            return yield* new ThreadError({ thread: run.thread, reason: "busy" });
+          }
+          yield* append(tx, [
+            Events.encode({
+              type: "step.started",
+              step: name,
+              kind: "agent",
+              run: dispatched.id,
+            }),
+          ]);
+          return dispatched.id;
+        }),
+      );
+    });
+
+    const ask = (name: string, asked: Job.Ask): Effect.Effect<Job.Answer, JobError> =>
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- what `lookAt` wrote of an answer, or of none.
+      stepOf<unknown>(name, "ask", (entry) =>
+        Effect.gen(function* () {
+          if (entry?.end !== undefined) {
+            return endOf(name, entry.end);
+          }
+          if (entry !== undefined) {
+            return yield* waitFor(name, entry);
+          }
+          const payload = yield* Effect.result(requestOf(name, asked));
+          if (payload._tag === "Failure") {
+            return yield* failStep(name, { reason: "failed", message: payload.failure }, [
+              Events.encode({ type: "step.started", step: name, kind: "ask" }),
+            ]);
+          }
+          const request = Events.makeId("req");
+          const now = yield* Clock.currentTimeMillis;
+          const until = asked.timeout === undefined ? undefined : untilOf(now, asked.timeout);
+          yield* write([
+            Events.encode({
+              type: "step.started",
+              step: name,
+              kind: "ask",
+              request,
+              ...(until === undefined ? {} : { until: isoOf(until) }),
+            }),
+            Events.encode({
+              type: "request.opened",
+              request,
+              kind: "question",
+              payload: payload.success,
+            }),
+          ]);
+          return yield* waitFor(name, { request, until });
+        }),
+      ) as Effect.Effect<Job.Answer, JobError>;
+
+    const sleep = (name: string, until: Duration.Input | Date): Effect.Effect<void, JobError> =>
+      Effect.asVoid(
+        stepOf<unknown>(name, "sleep", (entry) =>
+          Effect.gen(function* () {
+            if (entry?.end !== undefined) {
+              return endOf(name, entry.end);
+            }
+            if (entry !== undefined) {
+              return yield* waitFor(name, entry);
+            }
+            const at = untilOf(yield* Clock.currentTimeMillis, until);
+            const started = { type: "step.started", step: name, kind: "sleep" } as const;
+            if (!Number.isFinite(at)) {
+              const message = "it is no time to wait for.";
+              return yield* failStep(name, { reason: "failed", message }, [Events.encode(started)]);
+            }
+            yield* write([Events.encode({ ...started, until: isoOf(at) })]);
+            return yield* waitFor(name, { until: at });
+          }),
+        ),
+      );
+
+    const context: Job.JobContext = {
+      name: agent.name,
+      project: run.project,
+      thread: run.thread,
+      run: run.id,
+      data,
+      runData,
+      message: History.textOf(run.input),
+      actor: run.origin.kind === "caller" ? run.origin.actor : undefined,
+      step,
+      // The result is decoded with the schema of the agent given, whose type it is.
+      agent: agentStep as Job.JobContext["agent"],
+      ask,
+      sleep,
+    };
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        live.set(run.id, {
+          waitsFor: (id) => waits.values().some((wait) => wait.run === id || wait.request === id),
+          look,
+        }),
+      ),
+      () =>
+        Effect.sync(() => {
+          closed = true;
+          live.delete(run.id);
+          rt.unfinished.delete(run.id);
+        }),
+    );
+
+    const code = Effect.exit(
+      Effect.provideContext(
+        Effect.suspend(() => agent.job(context)),
+        rt.services,
+      ),
+    );
+    const came = yield* Effect.raceFirst(code, Deferred.await(over));
+    if (came === undefined) {
+      return { kind: "waiting" } satisfies Attempt.Outcome;
+    }
+    if (Exit.isFailure(came)) {
+      const cause = Cause.squash(came.cause);
+      return yield* isJobError(cause)
+        ? cause
+        : new JobError({ reason: "failed", detail: withCauses(cause), cause });
+    }
+    const problem = Job.jsonProblem(came.value);
+    if (problem !== undefined) {
+      return yield* new JobError({ reason: "not_json", detail: `what it gave: ${problem}` });
+    }
+    const output = toJson(came.value);
+    return {
+      kind: "answered",
+      text: typeof output === "string" ? output : (JSON.stringify(output) ?? ""),
+      output,
+    } satisfies Attempt.Outcome;
+  });
+
+  return { execute, noticed };
+};
+
+const isJobError = Schema.is(JobError);
+
+/** Whether a dispatch was refused for what it asks, which its step then failed with. */
+const isRefusal = <E extends { readonly _tag: string }>(
+  error: E,
+): error is Exclude<E, Store.StoreError> => error._tag !== "StoreError";
+
+const describe = (kind: Events.StepKind): string =>
+  ({
+    step: "work of its own (`step`)",
+    agent: "an agent (`agent`)",
+    ask: "a question (`ask`)",
+    sleep: "a wait (`sleep`)",
+  })[kind];
+
+/** A value `Job.jsonProblem` found nothing wrong with, as the JSON that is kept of it. */
+// oxlint-disable-next-line quality/no-unknown-returns -- JSON of any shape, which is the host's own.
+const toJson = (value: unknown): unknown =>
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- what a store gives back of it, with no `undefined` in it.
+  value === undefined ? undefined : (JSON.parse(JSON.stringify(value)) as unknown);
+
+/** What a step's agent came to, its result read with the agent's schema. */
+const readChild = (
+  step: string,
+  child: Agents.Named,
+  value: unknown,
+): Effect.Effect<Job.AgentResult, JobError> => {
+  const kept = Option.getOrUndefined(decodeChild(value));
+  const unread = (detail: string) => new JobError({ reason: "failed", step, detail });
+  if (kept === undefined) {
+    return Effect.fail(unread("what was kept of its agent cannot be read."));
+  }
+  const { run, thread, text, output, worktree } = kept;
+  const rest = { run, thread, text, ...(worktree === undefined ? {} : { worktree }) };
+  return child.result === undefined
+    ? Effect.succeed({ ...rest, output: text })
+    : child.result.decode(output).pipe(
+        Effect.mapBoth({
+          onSuccess: (decoded) => ({ ...rest, output: decoded.value }),
+          onFailure: (issues) =>
+            unread(`the result of ${child.name} does not match its schema: ${issues}`),
+        }),
+      );
+};

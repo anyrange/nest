@@ -31,6 +31,7 @@ export const runIsLive = (run: Run) =>
   run.state === "running" ||
   run.state === "queued" ||
   run.state === "waiting_children" ||
+  run.state === "waiting" ||
   run.state === "paused";
 
 const BEHIND = "Queued after the current turn";

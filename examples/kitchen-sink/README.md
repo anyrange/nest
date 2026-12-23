@@ -8,6 +8,7 @@ Most of the plain API (`nest`, no Effect), behind one small CLI. Each command is
 | `models`                   | The catalog: each harness here, its models and their efforts, as a model picker lists them        |
 | `ask [--key k] <question>` | A tool with a Zod input, a typed result, the reply streamed, and a thread you go on with by a key |
 | `research <question>`      | The orchestration toolkit: a lead starts researcher threads, waits for them, and merges           |
+| `brief <question>`         | A job: code that asks the researcher, asks you, then writes a file, each step kept                |
 | `edit [--key k] <task>`    | A git worktree of the thread's own, each edit asked of you first, and the run's diff              |
 | `threads`                  | The store's threads, from any process on the same file                                            |
 | `serve [port]`             | Nest's HTTP API (`nest.fetch`) on Node's own server, behind a bearer token                        |
@@ -20,6 +21,7 @@ node main.ts models
 node main.ts ask --key k1 "Does Lantern sync?"
 node main.ts ask --key k1 "How big can a workspace get?"
 node main.ts research "What is Lantern, and what does it run on?"
+node main.ts brief "Does Lantern sync?"
 node main.ts edit "Add a line to the README saying the examples need Node 22"
 node main.ts threads
 NEST_TOKEN=dev node main.ts serve 4317

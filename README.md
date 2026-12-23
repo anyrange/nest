@@ -125,6 +125,24 @@ Ends the turn in progress where it is, as a chat's Stop button does: the run suc
 
 Lists, reads and changes threads: `timeline` (a thread as a chat shows it), `fork`, `compact`, `rollback` (with its files, where `checkpoints` are on), `diff`, `rename`, `archive` and `remove`. ([docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md#thread-operations))
 
+### `defineJob(options)`
+
+Defines work in code instead of a prompt: start agents, do steps of your own, ask a person and wait. Finished steps are kept in the store, so a job whose process stopped goes on where it was, and one that waits for an answer holds no process. Dispatched, scheduled and cancelled as an agent is. ([docs/guide/jobs.md](docs/guide/jobs.md))
+
+```ts
+const produce = defineJob({
+  name: "produce",
+  run: async (job) => {
+    const script = await job.agent("write", writer, { message: job.message });
+    const file = await job.step("render", () => render(script.text));
+    const review = await job.ask("review", {
+      questions: [{ id: "ok", prompt: `Publish ${file}?` }],
+    });
+    return { file, review: review.status };
+  },
+});
+```
+
 ### `defineAgent(options)` and `defineTool(options)`
 
 `defineAgent` bundles `instructions`, `tools`, `models`, and an optional Standard Schema `result` (validated and retried) into a reusable agent. `defineTool` defines an async function with a schema-checked input that runs in your Node process. All options: [docs/guide/agents.md](docs/guide/agents.md) and [docs/guide/tools.md](docs/guide/tools.md).

@@ -17,6 +17,7 @@ import * as Schema from "effect/Schema";
 
 import { runStandalone } from "@nest/core/adapter";
 import * as Agent from "@nest/core/Agent";
+import * as Job from "@nest/core/Job";
 import type { NestOptions } from "@nest/core";
 import { sqlite } from "@nest/core/storage/sqlite";
 
@@ -136,7 +137,8 @@ export const loadAgents = Effect.fn("Project.loadAgents")(function* (root: strin
     const instructions = (yield* fs.exists(file).pipe(Effect.mapError(failed)))
       ? yield* fs.readFileString(file).pipe(Effect.mapError(failed))
       : Agent.specOf(definition).instructions;
-    if (instructions === undefined || instructions.trim() === "") {
+    // A job has code where an agent has instructions.
+    if (!Job.isJob(definition) && (instructions === undefined || instructions.trim() === "")) {
       return yield* new ProjectError({ reason: "no_instructions", agent: name });
     }
     // Tools that do not depend on creation data are checked now, not on the first run.
@@ -157,7 +159,7 @@ export const loadAgents = Effect.fn("Project.loadAgents")(function* (root: strin
       ),
       ...(hasOwn ? [ownSkills] : []),
     ];
-    agents.push(Agent.named(definition, { name, instructions: instructions.trim(), skills }));
+    agents.push(Agent.named(definition, { name, instructions: instructions?.trim(), skills }));
   }
   return agents;
 });

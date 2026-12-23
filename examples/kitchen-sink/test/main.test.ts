@@ -1,6 +1,6 @@
 // The kitchen sink on a scripted harness: each command, with no login, no network and no Effect.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -11,7 +11,7 @@ import { memory } from "nest/storage/memory";
 import { scripted } from "nest/testing";
 import type { Turn } from "nest/testing";
 
-import { ask, edit, research, start, threads } from "../main.ts";
+import { ask, edit, research, start, threads, writeBrief } from "../main.ts";
 import type { Io } from "../main.ts";
 
 /** One script for every agent, by what its instructions say. */
@@ -96,6 +96,28 @@ describe("kitchen sink", () => {
         io.notes.filter((note) => note.includes("(researcher): succeeded")).length,
         2,
       );
+    } finally {
+      await nest.close();
+    }
+  });
+
+  it("does the job's steps in order, and writes the file only when told to keep it", async () => {
+    const nest = await nestOf();
+    try {
+      const dropped = recorder(async () => ({ answers: { keep: "no" } }));
+      const settled = await writeBrief(nest, dropped.sink, "Does Lantern sync?");
+      assert.deepInclude(settled, {
+        status: "succeeded",
+        output: { answer: "Every five minutes." },
+      });
+      const kept = recorder(async () => ({ answers: { keep: "yes" } }));
+      await writeBrief(nest, kept.sink, "Does Lantern sync?");
+      const file = kept.io.out.trim();
+      assert.strictEqual(
+        readFileSync(file, "utf8"),
+        "# Does Lantern sync?\n\nEvery five minutes.\n",
+      );
+      rmSync(file);
     } finally {
       await nest.close();
     }

@@ -98,6 +98,8 @@ the package manager.
 | `Agent.ts`, `Tool.ts`, `ToolHost.ts`, `Skills.ts`     | Agents, tools, serving tools to a session, skills                                                                          |
 | `Toolkit.ts`, `Toolkits.ts`                           | The toolkit contract and the caller's scope; the built-in `orchestration` and `schedules` toolkits                         |
 | `Delegation.ts`                                       | What an agent inside a run may reach and start, its tree's limits, suspending a run that waits, notify                     |
+| `Job.ts`                                              | What a job is: an agent whose work is the host's code, its context and its steps                                           |
+| `Jobs.ts`                                             | Runs jobs in the worker: replays the finished steps, writes each new one, suspends a run whose steps all wait              |
 | `Schedules.ts`                                        | Schedules: making, changing, pausing, resuming, triggering and reading them                                                |
 | `Recurrence.ts`                                       | When one fires: intervals, cron on a zone's clock, and what missed times come to. Pure                                     |
 | `Firing.ts`                                           | The worker's part: firing a due one, starting what waited, telling its `notify` thread                                     |
@@ -199,6 +201,19 @@ with a `timeout` has a row due at its end, added as the run starts. Every run's 
 `run.release` row, so its toolkits' `release` runs in whichever process is the worker, however
 the run ended. The outbox kinds are `run.cancel`, `run.resume`, `run.wake`, `child.notify`,
 `run.release`, `schedule.timeout` and `schedule.notify`.
+
+A job (`Jobs.ts`) is an agent whose spec has code (`Spec.job`), so a dispatch, a schedule, a cancel and
+a parent's wait know nothing of it; the worker gives its run to `Jobs` where it gives another's to
+`Attempt`. Its steps are events on the run's own stream, and there is no other record of where it is:
+each time the run is taken, the code runs from its top over the steps the stream has. A step is written
+as it begins and as it ends, under the run's lease, and what a step starts (a child's dispatch, a
+request) is written in the transaction that begins it, so it is started once wherever the process stops.
+When no step is at work and some wait, one transaction looks at each wait again and either ends those
+that are met or writes `run.waiting` (`mode: "any"`, the children, the requests and the first time),
+with the wait's rows, and gives the lease up. A child's end and the time take the run up by the rows a
+parent's wait has (`run.resume`, `run.wake`); an answer adds a `run.resume` row in its own transaction.
+Replaying was chosen over a graph of steps declared beforehand, which has to grow its own words for
+branches, loops and failures, and over keeping the code's state, which JavaScript cannot give.
 
 The worker runs at most `maxConcurrentRuns` at once (no limit by default), counted as the fibers it
 runs: a paused or waiting run has none. Each pass first works the outbox, whose `run.resume` and
@@ -470,5 +485,5 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 ## Left out on purpose
 
 Machines linked to each other and thread handoff; a Postgres store and several workers;
-workflow graphs and agents messaging peers; a sandbox of Nest's own (when there is one, it will
+workflows declared as a graph (a job is code) and agents messaging peers; a sandbox of Nest's own (when there is one, it will
 be a toolkit paired with `access: "none"`, so nothing above changes).
