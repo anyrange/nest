@@ -327,6 +327,7 @@ const run = async (message: string) => {
 };
 
 let buffer = "";
+let answeredState = false;
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (chunk: string) => {
   buffer += chunk;
@@ -342,15 +343,25 @@ process.stdin.on("data", (chunk: string) => {
     const respond = (data?: unknown) =>
       send({ type: "response", id: record["id"], command: record["type"], success: true, data });
     switch (record["type"]) {
-      case "get_state":
-        respond({
-          sessionFile,
-          sessionId: `id-${process.pid}`,
-          model: { provider: model.split("/")[0], id: model.split("/").slice(1).join("/") },
-          // The level it was started at, else its default.
-          thinkingLevel: str(values.thinking) ?? "medium",
-        });
+      case "get_state": {
+        const answer = () =>
+          respond({
+            sessionFile,
+            sessionId: `id-${process.pid}`,
+            model: { provider: model.split("/")[0], id: model.split("/").slice(1).join("/") },
+            // The level it was started at, else its default.
+            thinkingLevel: str(values.thinking) ?? "medium",
+          });
+        // FAKE_PI_STARTUP_DELAY: milliseconds the first answer waits, as Pi loading its extensions.
+        const delay = answeredState ? 0 : Number(process.env["FAKE_PI_STARTUP_DELAY"] ?? 0);
+        answeredState = true;
+        if (delay > 0) {
+          setTimeout(answer, delay);
+        } else {
+          answer();
+        }
         break;
+      }
       case "get_available_models":
         respond({
           models: [

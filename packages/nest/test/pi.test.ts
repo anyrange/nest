@@ -679,6 +679,23 @@ describe("pi harness, beyond a turn", () => {
         }).pipe(Effect.scoped),
       );
 
+      it.effect(
+        "Pi's first answer, after its extensions load, may take longer than a command's",
+        () =>
+          Effect.gen(function* () {
+            yield* withEnv("NEST_PI_REQUEST_TIMEOUT", "300 millis");
+            const harness = yield* build(
+              pi({
+                command: process.execPath,
+                args: [FAKE_PI],
+                env: { FAKE_PI_DIR: directory, FAKE_PI_STARTUP_DELAY: "900" },
+              }),
+            );
+            const session = yield* harness.open(sessionOptions());
+            assert.isString(json((yield* reply(session, "hello")).text)["model"]);
+          }).pipe(Effect.scoped),
+      );
+
       it.effect("the time a dialog waits on the user before Pi accepts a prompt is not Pi's", () =>
         Effect.gen(function* () {
           yield* withEnv("NEST_PI_REQUEST_TIMEOUT", "300 millis");
