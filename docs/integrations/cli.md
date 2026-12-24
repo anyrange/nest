@@ -196,13 +196,14 @@ Act on a run whichever process runs it, through the store:
 ```sh
 nest cancel [--reason <text>] <run>
 nest answer [--reason <text>] <request> allow|allow-always|reject
-nest steer [--attach <path|url>] [--idempotency-key <key>] <run> <message...>
+nest steer [--attach <path|url>] [--idempotency-key <key>] [--now-only] <run> <message...>
 ```
 
 `nest thread show` prints the request ids. Each records the actor `{ kind: "user", id: "cli" }`.
 `nest steer` waits for what came of the message: `steered`, or `queued as run <id>`
 ([runs-and-threads.md](../guide/runs-and-threads.md#steering)). It fails, exit code 1, when the run was
-cancelled first, or when it is not known whether the turn took it. With an `--idempotency-key`, the
+cancelled first, or when it is not known whether the turn took it. With `--now-only` a message no turn
+takes is dropped, and the command fails, instead of being queued. With an `--idempotency-key`, the
 same command again sends nothing twice.
 
 ### `nest export`

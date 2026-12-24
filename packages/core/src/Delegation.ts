@@ -1,10 +1,12 @@
 // What an agent inside a run may do to other runs, through the orchestration toolkit: start a
-// child thread of an agent it may start, message a thread it started, wait for its children
+// child thread of an agent it may start, message a thread it started, steer what works, wait for its children
 // (suspending its run until they end), read and cancel what it started. The rules are here, each
 // checked against the store in the transaction that writes: an agent reaches only the threads
 // its own thread started and theirs; a child never has more access than its parent, nor a
 // project, data, models or workspace the model chose; the tree's depth and size are bounded.
 // Refusals are strings: the tool tells them to the agent as errors, with the limit they hit.
+import { createHash } from "node:crypto";
+
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -21,6 +23,7 @@ import type * as Harness from "./Harness.ts";
 import type * as Models from "./Models.ts";
 import { accessOf } from "./Policy.ts";
 import type { ArmedWait, Runtime } from "./Runtime.ts";
+import * as Steers from "./Steers.ts";
 import * as Store from "./Store.ts";
 import type * as Toolkit from "./Toolkit.ts";
 
@@ -461,6 +464,20 @@ export interface ChildRequest {
   readonly notify?: boolean | undefined;
 }
 
+/** Fenced on the calling run's lease: a worker that lost the run does nothing more for it. */
+const isLive = Effect.fnUntraced(function* (tx: Store.Tx, rt: Runtime, run: string) {
+  const live = yield* tx.runs.get(run);
+  const lease = yield* tx.runs.lease(run);
+  if (
+    Option.isNone(live) ||
+    live.value.state !== "running" ||
+    Option.isNone(lease) ||
+    lease.value.owner !== rt.local.owner
+  ) {
+    return yield* Effect.fail(`Run ${run} is not running.`);
+  }
+});
+
 /**
  * Starts a child of the calling run: a run on a new thread of an agent it may start, or on a
  * thread its own thread started. Its data, project, models, workspace and access are never the
@@ -554,17 +571,7 @@ export const startChild = (
         : prepared;
     return yield* rt.store.transaction((tx) =>
       Effect.gen(function* () {
-        const live = yield* tx.runs.get(scope.run);
-        const lease = yield* tx.runs.lease(scope.run);
-        // Fenced on the run's lease: a worker that lost the run starts nothing for it.
-        if (
-          Option.isNone(live) ||
-          live.value.state !== "running" ||
-          Option.isNone(lease) ||
-          lease.value.owner !== rt.local.owner
-        ) {
-          return yield* Effect.fail(`Run ${scope.run} is not running.`);
-        }
+        yield* isLive(tx, rt, scope.run);
         const children = yield* tx.runs.count({ parentRun: scope.run });
         if (children >= orchestration.maxChildren) {
           return yield* Effect.fail(
@@ -591,6 +598,92 @@ export const startChild = (
         return dispatched.run;
       }),
     );
+  }).pipe(
+    Effect.catch((error) => (typeof error === "string" ? Effect.fail(error) : failWith(error))),
+  );
+
+// --- steering ------------------------------------------------------------------------------------
+
+/**
+ * Why the calling run may not steer `run`: it may do more than the caller, or was given more by
+ * whoever dispatched it on a thread the caller started. An agent does nothing through another that
+ * it could not do itself.
+ */
+const steerRefusal = (rt: Runtime, scope: Toolkit.AgentCaller, run: Store.Run) => {
+  const named = rt.agents.get(run.agent);
+  if (named === undefined) {
+    return `There is no agent ${run.agent}.`;
+  }
+  if (named.job !== undefined) {
+    return `Refused: ${run.agent} is a job, which has no turn to steer. Steer a run it started: list_threads has their threads.`;
+  }
+  const access = Agents.settingsOf(Agents.effective(named, run), run.permissions);
+  if (exceeds(access, scope.access)) {
+    return `Refused: run ${run.id} has access ${Access.describe(access)}, above your own (${Access.describe(scope.access)}).`;
+  }
+  if (Access.fewerApprovals(access.permissions, scope.access.permissions)) {
+    return `Refused: run ${run.id} answers its own approvals, and yours are asked for.`;
+  }
+  const given = run.ceiling === undefined ? Agents.steerRaised(named, run) : undefined;
+  return given === undefined ? undefined : `Refused: ${given}`;
+};
+
+/** Times a call may be made again in one turn after no turn took it, each a steer of its own. */
+const MAX_REPEATS = 64;
+
+/**
+ * The calling run's name for a steer, one per target: its own key, or one made of the turn and the
+ * words, so a call repeated by its transport is not a second message. A repeat of words that no
+ * turn took is a new try.
+ */
+const steerKey = Effect.fnUntraced(function* (
+  rt: Runtime,
+  scope: Toolkit.AgentCaller,
+  run: string,
+  request: { readonly message: string; readonly idempotencyKey?: string | undefined },
+) {
+  if (request.idempotencyKey !== undefined) {
+    return `agent:${scope.run}:key:${request.idempotencyKey}`;
+  }
+  const words = createHash("sha256").update(request.message).digest("hex");
+  const base = `agent:${scope.run}:${scope.turn}:${words}`;
+  for (let step = 0; step < MAX_REPEATS; step++) {
+    const key = step === 0 ? base : `${base}:${step}`;
+    const prior = yield* rt.store.steers.byKey({ run, idempotencyKey: key });
+    if (Option.isNone(prior) || prior.value.status !== "not_taken") {
+      return key;
+    }
+  }
+  return yield* Effect.fail(`Refused: run ${run} did not take this message ${MAX_REPEATS} times.`);
+});
+
+/**
+ * Adds a message to the turn of a run the caller reaches (its thread's children and theirs, a
+ * job's agents among them). It is never queued: an agent that says "stop, do this instead" is not
+ * served by a run that hears it once the work is done, and a run of the tree is not started by it.
+ */
+export const steer = (
+  rt: Runtime,
+  scope: Toolkit.AgentCaller,
+  request: {
+    readonly run: string;
+    readonly message: string;
+    readonly idempotencyKey?: string | undefined;
+  },
+) =>
+  Effect.gen(function* () {
+    const run = yield* reachRun(rt, scope, request.run);
+    const refusal = steerRefusal(rt, scope, run);
+    if (refusal !== undefined) {
+      return yield* Effect.fail(refusal);
+    }
+    return yield* Steers.ask(rt.store, run, {
+      input: { kind: "steer", text: request.message },
+      by: scope.actor,
+      idempotencyKey: yield* steerKey(rt, scope, run.id, request),
+      queue: false,
+      guard: (tx) => isLive(tx, rt, scope.run),
+    });
   }).pipe(
     Effect.catch((error) => (typeof error === "string" ? Effect.fail(error) : failWith(error))),
   );

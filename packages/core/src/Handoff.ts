@@ -543,7 +543,11 @@ const workOf = (turn: Turn): ReadonlyArray<string> => {
 };
 
 const labelOf = (actor: Events.Actor | undefined): string =>
-  actor?.label === undefined ? "User" : `User ${inline(actor.label, 60)}`;
+  actor?.kind === "agent"
+    ? `The agent ${inline(actor.label ?? actor.id, 60)}`
+    : actor?.label === undefined
+      ? "User"
+      : `User ${inline(actor.label, 60)}`;
 
 /** Who gave a turn its input. */
 const askerOf = (run: Store.Run, input: Events.TurnInput): string => {

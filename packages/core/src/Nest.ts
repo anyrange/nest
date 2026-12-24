@@ -197,6 +197,8 @@ export interface Options {
  * - `accepted`: added to the turn in progress (the run's events have a `turn.steered`).
  * - `queued`: no turn took it, so it is the thread's next message, as `run`: once, whoever
  *   retries.
+ * - `not_taken`: no turn took it, and it was sent with `queue: false`: nothing came of it. `reason`
+ *   says why: `no_turn`, `run_ended`, `declined` (by its harness), or `not_taken` (by no worker).
  * - `uncertain`: it was handed to the harness, and whether the turn took it is not known (its
  *   worker died, or the harness did not answer). It was not sent again: look at the run, then
  *   decide.
@@ -205,6 +207,7 @@ export interface Options {
 export type SteerOutcome =
   | { readonly outcome: "accepted"; readonly steer: string }
   | { readonly outcome: "queued"; readonly steer: string; readonly run: Run }
+  | { readonly outcome: "not_taken"; readonly steer: string; readonly reason: string }
   | { readonly outcome: "uncertain"; readonly steer: string }
   | { readonly outcome: "cancelled"; readonly steer: string };
 

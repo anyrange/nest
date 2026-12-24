@@ -3,7 +3,7 @@
 A toolkit is a named set of tools Nest serves, switched on per agent or per dispatch. Two ship
 with Nest:
 
-- `orchestration`: start, message, wait for, read and cancel other agents' threads
+- `orchestration`: start, message, steer, wait for, read and cancel other agents' threads
   ([orchestration](orchestration.md)). For a client (an MCP client), the same toolkit is the
   tools [`@anyrange/nest/mcp`](../integrations/mcp.md) serves.
 - `schedules`: schedule runs of an agent's own thread or of threads it started, and, where the
@@ -64,7 +64,8 @@ running is refused.
 A client's `project` limits every tool to that project's threads, runs, requests and
 schedules. `raiseAccess: false` (what `/mcp` over HTTP has, unless the server allows it) refuses
 a `start_thread`, `schedule_run` or `update_schedule` that asks for more access than the agent's
-own, or for a schedule's runs to work in a directory or repository other than its own.
+own, or for a schedule's runs to work in a directory or repository other than its own, and a
+`steer_run` of a run that was dispatched with more than its agent's own.
 
 ## Schedules
 
@@ -155,6 +156,38 @@ const nest = await createNest({ agents, harnesses, models, toolkits: [notes] });
 `run` gets the decoded input and `{ scope, options, signal }`. What it returns is what the caller
 is told (a string as it is, anything else as JSON, or `structuredContent` with an `output`
 schema); what it throws is told as an error.
+
+## Acting on runs the host started
+
+The `orchestration` toolkit reaches only what the agent's own thread started. A run the host
+dispatched for an agent (a button the agent pressed through a tool of the host's) is the host's, and
+so is the decision which agent may touch it. The host keeps which runs those are, and gives the
+agent a tool for them:
+
+```ts
+{
+  name: "message_job",
+  description: "Tells the agents of a job you started something while they work.",
+  input: z.object({ job: z.string(), message: z.string() }),
+  audience: "agent",
+  effect: "write",
+  run: async ({ job, message }, { scope }) => {
+    // The host's own record: the runs of a job this thread asked for, and no other's.
+    const runs = await runsOfJob(job, scope.thread);
+    return Promise.all(
+      runs.map(async (id) => {
+        const run = await nest.run(id);
+        // `queue: false`: heard now or not at all. `actor` says to the run who speaks.
+        const steered = await run?.steer(message, { actor: scope.actor, queue: false });
+        return { run: id, outcome: steered?.outcome ?? "not_taken" };
+      }),
+    );
+  },
+}
+```
+
+Nest checks nothing here that the tool does not: `run.steer` is the host's own call, and reaches any
+run.
 
 ## Defining one (`@anyrange/nest/effect`)
 

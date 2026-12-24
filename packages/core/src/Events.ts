@@ -856,6 +856,8 @@ export const SteerRequested = Schema.Struct({
   /** The caller's name for it, one per run: asking again with it is the same steer. */
   idempotencyKey: Schema.optional(Schema.String),
   by: Schema.optional(Actor),
+  /** `false`: a turn takes it or no one does; it never becomes a run of its own. */
+  queue: Schema.optional(Schema.Boolean),
 });
 
 /**
@@ -875,6 +877,7 @@ export const SteerDelivering = Schema.Struct({
 export const SteerResult = Schema.Literals([
   "accepted",
   "queued",
+  "not_taken",
   "uncertain",
   "cancelled",
   "failed",
@@ -887,6 +890,7 @@ export type SteerResult = typeof SteerResult.Type;
  * - `accepted`: the turn took it.
  * - `queued`: no turn took it, and it is the message of a run of its own (`queuedRun`), written in
  *   the same transaction.
+ * - `not_taken`: no turn took it, and it was asked for with `queue: false`: nothing came of it.
  * - `uncertain`: it was handed to the harness, and whether the turn took it is not known. It is
  *   neither sent again nor queued.
  * - `cancelled`: its run was cancelled, or its thread deleted, before it was handed over.

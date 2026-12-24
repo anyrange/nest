@@ -21,13 +21,14 @@ import * as Stream from "effect/Stream";
 
 import * as Agent from "@nest/core/Agent";
 import * as Harness from "@nest/core/Harness";
+import * as Job from "@nest/core/Job";
 import * as Nest from "@nest/core/Nest";
 import * as Steers from "@nest/core/Steers";
 import * as Store from "@nest/core/Store";
 import { memory } from "@nest/core/storage/memory";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
-import type { Script } from "../src/testing.ts";
+import type { Script, ScriptedTurn } from "../src/testing.ts";
 import { faulty } from "./helpers.ts";
 import type { Faulty } from "./helpers.ts";
 
@@ -631,6 +632,236 @@ describe("a steer that cannot be queued", () => {
       assert.deepStrictEqual(harness.asked, ["more"]);
       assert.deepStrictEqual(yield* statusesOf(nest, id), ["failed: max_runs"]);
       yield* Deferred.succeed(release, undefined);
+    }).pipe(Effect.scoped, quick({})),
+  );
+});
+
+describe("a steer that is not to be queued", () => {
+  it.live("declined, it is dropped, for whoever retries it, and starts no run", () =>
+    Effect.gen(function* () {
+      const release = yield* Deferred.make<void>();
+      const harness = answering(holding(release), () => Effect.succeed("declined"));
+      const nest = yield* open(nestOn(harness.harness, { storage: sqlite(fresh()) }));
+      const run = yield* inTurn(nest);
+      const options = { queue: false, idempotencyKey: "k" };
+      const dropped = yield* inTime(run.steer("now", options));
+      assert.deepInclude(dropped, { outcome: "not_taken", reason: "declined" });
+      // What it was asked for with stays: a retry that would queue does not.
+      const again = yield* run.steer("now", { idempotencyKey: "k" });
+      assert.deepStrictEqual(again, dropped);
+      assert.deepStrictEqual(harness.asked, ["now"]);
+      assert.strictEqual((yield* threadRuns(nest, run.thread)).length, 1);
+      yield* Deferred.succeed(release, undefined);
+    }).pipe(Effect.scoped, quick({})),
+  );
+
+  it.live("asked of a run that ended, or left when it ends, it is dropped", () =>
+    Effect.gen(function* () {
+      const release = yield* Deferred.make<void>();
+      const answer = yield* Deferred.make<Harness.SteerAnswer>();
+      const harness = answering(holding(release), () => Deferred.await(answer));
+      const nest = yield* open(nestOn(harness.harness));
+      const run = yield* inTurn(nest);
+      // The first is with the harness, so the second still waits its turn when the run ends.
+      const first = yield* Effect.forkChild(run.steer("one", { queue: false }));
+      yield* untilSteers(nest, run.id, ["delivering"]);
+      const second = yield* Effect.forkChild(run.steer("two", { queue: false }));
+      yield* untilSteers(nest, run.id, ["delivering", "pending"]);
+      yield* Deferred.succeed(release, undefined);
+      yield* inTime(run.await);
+      assert.deepInclude(yield* inTime(Fiber.join(second)), {
+        outcome: "not_taken",
+        reason: "run_ended",
+      });
+      yield* Deferred.succeed(answer, "accepted");
+      yield* inTime(Fiber.join(first));
+      const late = yield* run.steer("three", { queue: false });
+      assert.deepInclude(late, { outcome: "not_taken", reason: "run_ended" });
+      assert.deepStrictEqual(harness.asked, ["one"]);
+      assert.strictEqual((yield* threadRuns(nest, run.thread)).length, 1);
+    }).pipe(Effect.scoped, quick({})),
+  );
+});
+
+// --- from an agent ---------------------------------------------------------------------------------
+
+/** An agent that starts what the test tells it to: its turns are held, and given to the test. */
+const boss = Agent.make({
+  name: "boss",
+  instructions: "ROLE:boss",
+  access: "full",
+  toolkits: { orchestration: { agents: ["echo", "crew"] } },
+});
+const crew = Job.make({
+  name: "crew",
+  run: (job) => Effect.map(job.agent("one", echo, { message: "hold" }), ({ text }) => text),
+});
+
+const decodeRun = Schema.decodeUnknownSync(
+  Schema.Struct({ run: Schema.String, thread: Schema.String }),
+);
+
+/** The boss's turn in progress on a Nest whose `echo` holds until `release`. */
+const bossOn = (
+  options: {
+    readonly answer?: Harness.SteerAnswer;
+    readonly dispatch?: Partial<Nest.DispatchOptions>;
+  } = {},
+) =>
+  Effect.gen(function* () {
+    const release = yield* Deferred.make<void>();
+    const turns: Array<ScriptedTurn> = [];
+    const harness = answering(
+      (turn) =>
+        turn.instructions.includes("ROLE:boss")
+          ? Effect.suspend(() => {
+              turns.push(turn);
+              return Effect.as(Deferred.await(release), "led");
+            })
+          : holding(release)(turn),
+      () => Effect.succeed(options.answer ?? "accepted"),
+    );
+    const nest = yield* open(nestOn(harness.harness, { agents: [echo, boss, crew] }));
+    const lead = (thread?: string, given = options.dispatch) =>
+      Effect.gen(function* () {
+        const before = turns.length;
+        const run = yield* nest.dispatch("boss", {
+          message: "lead",
+          ...given,
+          ...(thread === undefined ? {} : { thread }),
+        });
+        const [turn] = yield* until(
+          Effect.sync(() => turns.slice(before)),
+          (now) => now.length > 0,
+        );
+        return { run, call: turn!.callTool };
+      });
+    const start = (
+      call: ScriptedTurn["callTool"],
+      agent: string,
+      extra: { readonly notify?: boolean } = {},
+    ) =>
+      Effect.gen(function* () {
+        const started = yield* call("start_thread", { agent, message: "hold", ...extra });
+        const child = decodeRun(started.structured);
+        if (agent === "echo") {
+          yield* inTime(Stream.runHead(nest.events({ run: child.run, types: ["turn.started"] })));
+        }
+        return child;
+      });
+    return { nest, harness, release, lead, start };
+  });
+
+describe("steer_run, for an agent inside a run", () => {
+  it.live("reaches its child's turn, says who speaks, and is once for a repeated call", () =>
+    Effect.gen(function* () {
+      const { nest, harness, lead, start } = yield* bossOn();
+      const { run, call } = yield* lead();
+      const child = yield* start(call, "echo");
+      const input = { run: child.run, message: "stop, do B" };
+      const steered = yield* inTime(call("steer_run", input));
+      assert.isFalse(steered.isError, steered.text);
+      assert.deepInclude(steered.structured, { outcome: "accepted" });
+      assert.deepStrictEqual((yield* call("steer_run", input)).structured, steered.structured);
+      assert.deepStrictEqual(harness.asked, [
+        "[The agent boss sent this message while you work, not the user.]\n\nstop, do B",
+      ]);
+      const [kept] = yield* steersOf(nest, child.run);
+      assert.deepStrictEqual(kept?.by, { kind: "agent", id: run.id, label: "boss" });
+      assert.deepStrictEqual(kept?.input, { kind: "steer", text: "stop, do B" });
+      // Its own key names one message, whatever the words, and is not the host's of that name.
+      const keyed = { run: child.run, message: "one", idempotencyKey: "k" };
+      yield* call("steer_run", keyed);
+      yield* call("steer_run", { ...keyed, message: "two" });
+      yield* (yield* runOf(nest, child.run)).steer("host's", { idempotencyKey: "k" });
+      assert.strictEqual(harness.asked.length, 3);
+      assert.strictEqual(harness.asked[2], "host's");
+    }).pipe(Effect.scoped, quick({})),
+  );
+
+  it.live("what no turn takes is never queued, and the same words may be tried again", () =>
+    Effect.gen(function* () {
+      const { nest, harness, lead, start } = yield* bossOn({ answer: "declined" });
+      const { call } = yield* lead();
+      const child = yield* start(call, "echo");
+      const input = { run: child.run, message: "now" };
+      for (const tries of [1, 2]) {
+        const dropped = yield* inTime(call("steer_run", input));
+        assert.deepInclude(dropped.structured, { outcome: "not_taken", reason: "declined" });
+        assert.strictEqual(harness.asked.length, tries);
+      }
+      assert.strictEqual((yield* threadRuns(nest, child.thread)).length, 1);
+    }).pipe(Effect.scoped, quick({})),
+  );
+
+  it.live("reaches the agents of a job it started; the job itself has no turn", () =>
+    Effect.gen(function* () {
+      const { nest, lead, start } = yield* bossOn();
+      const { call } = yield* lead();
+      const job = yield* start(call, "crew");
+      const refused = yield* call("steer_run", { run: job.run, message: "now" });
+      assert.match(refused.text, /^Refused: crew is a job, which has no turn to steer/);
+      const [inner] = yield* until(nest.runs.children(job.run), (runs) => runs.length > 0);
+      const id = inner?.id ?? "";
+      yield* inTime(Stream.runHead(nest.events({ run: id, types: ["turn.started"] })));
+      const steered = yield* inTime(call("steer_run", { run: id, message: "now" }));
+      assert.deepInclude(steered.structured, { outcome: "accepted" });
+    }).pipe(Effect.scoped, quick({})),
+  );
+
+  it.live("refuses a run it did not start, and one that may do more than it", () =>
+    Effect.gen(function* () {
+      const { nest, harness, lead, start } = yield* bossOn();
+      const other = yield* inTurn(nest);
+      const first = yield* lead();
+      const child = yield* start(first.call, "echo");
+      const outside = yield* first.call("steer_run", { run: other.id, message: "now" });
+      assert.match(outside.text, /is outside what you started/);
+      // The user is on the child's thread, with servers the child was not given.
+      yield* first.call("cancel_run", { run: child.run });
+      const taken = yield* inTurn(nest, {
+        thread: child.thread,
+        mcpServers: [{ name: "x", transport: "stdio", command: "true" }],
+      });
+      const given = yield* first.call("steer_run", { run: taken.id, message: "now" });
+      assert.match(given.text, /^Refused: Run \S+ was dispatched with more: MCP servers/);
+      yield* taken.cancel();
+      const again = yield* start(first.call, "echo");
+      yield* first.run.cancel();
+      // The cancel took the child with it, so the next run's reach is tried on a new one of the user's.
+      const full = yield* inTurn(nest, { thread: again.thread, access: "full" });
+      const lower = yield* lead(first.run.thread, { access: "read" });
+      const above = yield* lower.call("steer_run", { run: full.id, message: "now" });
+      assert.match(above.text, /has access full.*above your own \(read/);
+      yield* lower.run.cancel();
+      const asking = yield* lead(first.run.thread, { permissions: "ask" });
+      yield* full.cancel();
+      const auto = yield* inTurn(nest, { thread: again.thread });
+      const looser = yield* asking.call("steer_run", { run: auto.id, message: "now" });
+      assert.match(looser.text, /answers its own approvals/);
+      assert.deepStrictEqual(harness.asked, []);
+    }).pipe(Effect.scoped, quick({})),
+  );
+});
+
+describe("a steer of a child its parent is told of", () => {
+  it.live("queued, its follow-up tells the parent too", () =>
+    Effect.gen(function* () {
+      const { nest, release, lead, start } = yield* bossOn({ answer: "declined" });
+      const { run, call } = yield* lead();
+      const child = yield* start(call, "echo", { notify: true });
+      const steered = yield* inTime((yield* runOf(nest, child.run)).steer("later"));
+      assert.strictEqual(steered.outcome, "queued");
+      yield* Deferred.succeed(release, undefined);
+      const told = yield* until(
+        Effect.map(threadRuns(nest, run.thread), (runs) =>
+          runs.flatMap(({ input }) =>
+            input.kind === "children" ? input.settled.map(({ text }) => text) : [],
+          ),
+        ),
+        (texts) => texts.length >= 2,
+      );
+      assert.sameMembers(told, ["held", "heard: later"]);
     }).pipe(Effect.scoped, quick({})),
   );
 });

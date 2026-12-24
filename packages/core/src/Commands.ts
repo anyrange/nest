@@ -1192,19 +1192,26 @@ export interface SteerOptions {
    * the same steer, whose outcome it gives, whatever came of it.
    */
   readonly idempotencyKey?: string;
+  /**
+   * What becomes of it when no turn takes it. By default it is the thread's next message
+   * (`queued`); with `false` it is dropped (`not_taken`), for a message that is worth nothing
+   * once the turn is over.
+   */
+  readonly queue?: boolean;
 }
 
 /** What came of a steer, with its id; see `Steers` for when it is which. */
 export type Steered =
   | { readonly outcome: "accepted"; readonly steer: string }
   | { readonly outcome: "queued"; readonly steer: string; readonly run: Store.Run }
+  | { readonly outcome: "not_taken"; readonly steer: string; readonly reason: string }
   | { readonly outcome: "uncertain"; readonly steer: string }
   | { readonly outcome: "cancelled"; readonly steer: string };
 
 /**
  * Asks for a message to be added to a run's turn in progress, from any process, and waits for
  * what came of it: the store's worker hands it to the turn, and where no turn takes it, it is
- * the thread's next message, held to all the run was.
+ * the thread's next message, held to all the run was, or, with `queue: false`, nothing.
  */
 export const steer = Effect.fnUntraced(function* (
   rt: Runtime,
@@ -1225,6 +1232,7 @@ export const steer = Effect.fnUntraced(function* (
     input: { kind: "steer", text, ...(attachments.length === 0 ? {} : { attachments }) },
     by: options.actor ?? rt.config.actor,
     idempotencyKey: options.idempotencyKey,
+    queue: options.queue,
   });
   if (steer.status === "accepted" || steer.status === "cancelled") {
     return { outcome: steer.status, steer: steer.id };
@@ -1234,6 +1242,9 @@ export const steer = Effect.fnUntraced(function* (
     return Option.isSome(queued)
       ? { outcome: "queued", steer: steer.id, run: queued.value }
       : yield* Effect.die(new Error(`steer ${steer.id} names no run`));
+  }
+  if (steer.status === "not_taken") {
+    return { outcome: "not_taken", steer: steer.id, reason: steer.reason ?? "no_turn" };
   }
   if (steer.status === "failed") {
     return yield* new InvalidDispatch({

@@ -321,6 +321,8 @@ export const Steer = Schema.Struct({
   input: Events.TurnInput,
   idempotencyKey: Schema.optional(Schema.String),
   by: Schema.optional(Events.Actor),
+  /** `false`: when no turn takes it, it is `not_taken` and not queued. */
+  queue: Schema.optional(Schema.Boolean),
   /** The worker that handed it over, by its lease's owner, and the turn it handed it to. */
   worker: Schema.optional(Schema.String),
   turn: Schema.optional(Schema.String),

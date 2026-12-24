@@ -2,7 +2,6 @@
 // `yield* Nest`; these helpers answer with runs and map Nest's errors to statuses.
 import { createHash, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { isAbsolute } from "node:path";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as ByteSize from "effect/ByteSize";
@@ -26,7 +25,6 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { withCauses } from "./errorText.ts";
 import { InvalidDispatch, ScheduleError, ThreadError, UnknownRun } from "./Errors.ts";
 import * as Access from "./Access.ts";
-import type * as Agent from "./Agent.ts";
 import * as Agents from "./Agents.ts";
 import * as Attachments from "./Attachments.ts";
 import * as Auth from "./Auth.ts";
@@ -221,6 +219,8 @@ export const SteerBody = Schema.Struct({
   attachments: Schema.optional(Schema.Array(Harness.Attachment)),
   /** The caller's name for this steer, or the `Idempotency-Key` header: a retry is the same one. */
   idempotencyKey: Schema.optional(Schema.String),
+  /** `false`: when no turn takes it, it is `not_taken` instead of the thread's next message. */
+  queue: Schema.optional(Schema.Boolean),
 });
 
 /** What `POST /runs/:id/cancel` takes. */
@@ -869,42 +869,6 @@ const optionalBodyOf = <S extends Schema.Top>(schema: S) =>
 
 const param = (name: string) => Effect.map(HttpRouter.params, (params) => params[name] ?? "");
 
-/** Where a dispatch sends its run, or what it gives it, beyond what its agent has. */
-const reachRaised = (
-  agent: string,
-  named: Agent.Spec,
-  body: Pick<typeof DispatchBody.Type, "workspace" | "cwd" | "mcpServers" | "toolkits">,
-): string | undefined => {
-  const { workspace, cwd } = body;
-  if (
-    workspace !== undefined &&
-    workspace !== "worktree" &&
-    !(typeof workspace === "object" && "kind" in workspace && workspace.repository === undefined) &&
-    !(workspace === "current" && (named.workspace ?? "current") === "current")
-  ) {
-    return `workspace ${JSON.stringify(workspace)} is another than ${agent}'s own; a worktree of Nest's repository is all that may be asked for.`;
-  }
-  if (cwd !== undefined && (isAbsolute(cwd) || cwd.split(/[\\/]/).includes(".."))) {
-    return `cwd ${JSON.stringify(cwd)} is outside the run's workspace.`;
-  }
-  if (body.mcpServers !== undefined && body.mcpServers.length > 0) {
-    return "MCP servers run programs, or reach servers, that the agent was not given.";
-  }
-  const switched = Object.entries(body.toolkits ?? {})
-    .filter(([, given]) => given !== false)
-    .map(([name]) => name);
-  if (switched.length > 0) {
-    return `toolkits ${switched.join(", ")} would be switched on, or changed, for ${agent}.`;
-  }
-  return undefined;
-};
-
-/** What a run is given beyond its agent's own: its access and approvals, and where it works. */
-type Reach = Parameters<typeof reachRaised>[2] & {
-  readonly access?: Events.RunAccess | undefined;
-  readonly permissions?: Access.Permissions | undefined;
-};
-
 /** The refusal of a request that asks for more than the agent's own access. */
 const accessRaised = (agent: string, raised: string) =>
   new InvalidDispatch({
@@ -912,13 +876,6 @@ const accessRaised = (agent: string, raised: string) =>
     agent,
     issues: `${raised} A request over HTTP may lower an agent's access, not raise it, unless the server allows it (raiseAccess).`,
   });
-
-/** Why a run with these settings is more than its agent's own, in words; none when it is not. */
-const raisedOver = (agent: string, named: Agent.Spec, reach: Reach): string | undefined =>
-  (reach.access === undefined && reach.permissions === undefined
-    ? undefined
-    : Agents.raisedBy(named, { access: reach.access, permissions: reach.permissions })) ??
-  reachRaised(agent, named, reach);
 
 /**
  * Refuses a request that asks for more than the agent's own access, unless the server allows it
@@ -930,7 +887,7 @@ const checkRaise = (
   options: Options,
   nest: Nest["Service"],
   agent: string,
-  body: Parameters<typeof reachRaised>[2] & {
+  body: Agents.Reach & {
     readonly access?: Events.AccessChoice | undefined;
     readonly permissions?: Access.Permissions | undefined;
   },
@@ -939,7 +896,7 @@ const checkRaise = (
   if (options.raiseAccess === true || named === undefined) {
     return Effect.void;
   }
-  const raised = raisedOver(agent, named, {
+  const raised = Agents.raisedOver(agent, named, {
     ...body,
     access: Events.runAccessOf(body.access),
   });
@@ -953,42 +910,9 @@ const checkRaise = (
  * refused as well, as nothing is left to hold it to.
  */
 const checkSteer = (options: Options, nest: Nest["Service"], run: Store.Run) => {
-  if (options.raiseAccess === true) {
-    return Effect.void;
-  }
-  const named = nest.agents.get(run.agent);
-  if (named === undefined) {
-    return Effect.fail(
-      accessRaised(run.agent, `${run.agent}, the agent of ${run.id}, is not known here.`),
-    );
-  }
-  if (run.tools !== undefined && run.tools.length > 0) {
-    return Effect.fail(
-      accessRaised(
-        run.agent,
-        `Run ${run.id} was dispatched with private tools, which HTTP cannot reach without raiseAccess.`,
-      ),
-    );
-  }
-  if (run.cwd !== undefined && run.restrictCwd !== true) {
-    return Effect.fail(
-      accessRaised(
-        run.agent,
-        `Run ${run.id} was dispatched with an unrestricted cwd, which HTTP cannot reach without raiseAccess.`,
-      ),
-    );
-  }
-  const raised = raisedOver(run.agent, named, {
-    access: run.access,
-    permissions: run.permissions,
-    workspace: run.workspace,
-    cwd: run.cwd,
-    mcpServers: run.mcpServers,
-    toolkits: run.toolkits,
-  });
-  return raised === undefined
-    ? Effect.void
-    : Effect.fail(accessRaised(run.agent, `Run ${run.id} was dispatched with more: ${raised}`));
+  const raised =
+    options.raiseAccess === true ? undefined : Agents.steerRaised(nest.agents.get(run.agent), run);
+  return raised === undefined ? Effect.void : Effect.fail(accessRaised(run.agent, raised));
 };
 
 /** An object without its `undefined` fields, as an optional field must be left out. */
@@ -1595,7 +1519,7 @@ const attachmentRoutes = Layer.mergeAll(
  *   /schedules/:id`, `GET /schedules/:id/history?limit`, and `POST /schedules/:id/pause`,
  *   `/resume` and `/trigger` (`/disable` and `/enable` are the first two, by their first names).
  * - `GET /runs/:id`: `202 { run, thread, state }` until the run ends, then its result or error.
- * - `POST /runs/:id/steer` `{ message, attachments?, idempotencyKey? }`: `{ outcome, steer }`,
+ * - `POST /runs/:id/steer` `{ message, attachments?, idempotencyKey?, queue? }`: `{ outcome, steer }`,
  *   and `run` for `queued`; refused (`400`), unless `raiseAccess`, for a run dispatched with more
  *   than its agent's own. `GET /runs/:id/steers` and `GET /steers/:id`: the steers as stored.
  * - `POST /runs/:id/cancel` `{ reason? }`: `204` once it is cancelled.
@@ -1770,6 +1694,7 @@ export const routes = (options: Options = {}) => {
           const outcome = yield* run.steer(body.message, {
             ...(body.attachments === undefined ? {} : { attachments: body.attachments }),
             ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+            ...(body.queue === undefined ? {} : { queue: body.queue }),
           });
           return HttpServerResponse.jsonUnsafe(
             outcome.outcome === "queued" ? { ...outcome, run: outcome.run.id } : outcome,

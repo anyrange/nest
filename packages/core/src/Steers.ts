@@ -4,7 +4,8 @@
 //
 // - Asked (`steer.requested`), it is `pending`: no harness was asked, so it can still go another
 //   way. No turn takes it: it becomes the message of the thread's next run, which is written with
-//   its end (`queued`), so that it is never queued twice, or lost.
+//   its end (`queued`), so that it is never queued twice, or lost. One asked for with
+//   `queue: false` is `not_taken` there instead, whichever process settles it.
 // - The worker writes `steer.delivering` before it asks the harness. From then on the harness may
 //   have the message: only the harness's own refusal queues it. A worker that is gone, or a
 //   harness that gave no answer, leaves it `uncertain`, and it is sent nowhere else.
@@ -129,7 +130,8 @@ const isRollingBack = (tx: Store.Tx, thread: string) =>
 /**
  * Writes a run that says `steer` as its thread's next message, held to all that `run` was: its
  * models with their settings, mode, access, approvals, toolkits, instructions, context, data,
- * MCP servers, workspace, time limits, ceiling and (for a caused run) its tree and limits. It is made
+ * MCP servers, workspace, time limits, ceiling and (for a caused run) its tree, its limits and whether
+ * its parent is told of its end. It is made
  * from the run as the store has it, so any process can write it, whatever agents and harnesses it
  * has.
  */
@@ -176,18 +178,25 @@ const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, stee
       ...(run.access === undefined ? {} : { access: run.access }),
       ...(run.ceiling === undefined ? {} : { ceiling: run.ceiling }),
       ...(caused && run.limits !== undefined ? { limits: run.limits } : {}),
+      ...(caused && run.notify === true ? { notify: true } : {}),
     }),
   ]);
   return id;
 });
 
-/** No turn takes it: queues it, or says why it cannot be. The caller checked that it is open. */
+/**
+ * No turn takes it: queues it, or says why it cannot be, or, for one that is not to be queued,
+ * that none took it. The caller checked that it is open.
+ */
 const queue = Effect.fnUntraced(function* (
   tx: Store.Tx,
   run: Store.Run,
   steer: Store.Steer,
   reason: string,
 ) {
+  if (steer.queue === false) {
+    return yield* settled(tx, steer, { outcome: "not_taken", reason });
+  }
   if (yield* isRollingBack(tx, run.thread)) {
     return yield* settled(tx, steer, {
       outcome: "failed",
@@ -204,7 +213,7 @@ const queue = Effect.fnUntraced(function* (
 });
 
 /**
- * What follows when no turn takes an open steer: it is queued, unless its run was cancelled after
+ * What follows when no turn takes an open steer: it is queued (or `not_taken`), unless its run was cancelled after
  * it was asked for, which cancels it too: a cancel starts no new work.
  */
 const fallBack = Effect.fnUntraced(function* (tx: Store.Tx, steer: Store.Steer, reason: string) {
@@ -265,10 +274,14 @@ const settleLeft = Effect.fnUntraced(function* (tx: Store.Tx, id: string, patien
 
 // --- asking --------------------------------------------------------------------------------------
 
-export interface Ask {
+export interface Ask<E = never> {
   readonly input: Extract<Events.TurnInput, { readonly kind: "steer" }>;
   readonly by: Events.Actor;
   readonly idempotencyKey: string | undefined;
+  /** `false`: a turn takes it, or it is `not_taken`. */
+  readonly queue?: boolean | undefined;
+  /** Checked first, in the transaction that records it: a failure records nothing. */
+  readonly guard?: ((tx: Store.Tx) => Effect.Effect<void, E>) | undefined;
 }
 
 type Reads = Store.Store["Service"];
@@ -277,9 +290,12 @@ type Reads = Store.Store["Service"];
  * Records a steer, or finds the one its key names. One for a run no worker is working (or whose
  * cancel was asked for already: this came after it) is queued at once, in the same transaction.
  */
-const request = (store: Reads, runId: string, agent: string, ask: Ask) =>
+const request = <E>(store: Reads, runId: string, agent: string, ask: Ask<E>) =>
   store.transaction((tx) =>
     Effect.gen(function* () {
+      if (ask.guard !== undefined) {
+        yield* ask.guard(tx);
+      }
       const run = Option.getOrUndefined(yield* tx.runs.get(runId));
       if (run === undefined) {
         return yield* Effect.die(new Error(`there is no run ${runId}`));
@@ -306,6 +322,7 @@ const request = (store: Reads, runId: string, agent: string, ask: Ask) =>
           input: ask.input,
           ...(ask.idempotencyKey === undefined ? {} : { idempotencyKey: ask.idempotencyKey }),
           by: ask.by,
+          ...(ask.queue === false ? { queue: false } : {}),
         }),
       ]);
       const read = Effect.flatMap(
@@ -322,7 +339,7 @@ const request = (store: Reads, runId: string, agent: string, ask: Ask) =>
         return steer;
       }
       // Refused outright, nothing is recorded, so that the caller may ask again.
-      const full = yield* fullTree(tx, run);
+      const full = ask.queue === false ? undefined : yield* fullTree(tx, run);
       if (full !== undefined) {
         return yield* new InvalidDispatch({
           reason: "invalid_toolkits",
@@ -381,7 +398,11 @@ const isLeft = Effect.fnUntraced(function* (store: Reads, steer: Store.Steer, pa
  * Asks for a steer of `run` and waits until it has settled. Asked for, it goes on whatever becomes
  * of the caller; its key finds it again.
  */
-export const ask = Effect.fn("Nest.steer")(function* (store: Reads, run: Store.Run, given: Ask) {
+export const ask = Effect.fn("Nest.steer")(function* <E = never>(
+  store: Reads,
+  run: Store.Run,
+  given: Ask<E>,
+) {
   const asked = yield* Store.keyNotTaken(request(store, run.id, run.agent, given));
   // Recorded: a store error that may pass does not cut the wait short.
   return yield* Store.retryTransient(Store.keyNotTaken(awaitSettled(store, asked)));
@@ -392,7 +413,7 @@ export const ask = Effect.fn("Nest.steer")(function* (store: Reads, run: Store.R
 /** A turn in progress that can take a message: its harness's id of it, and how to hand one over. */
 export interface Target {
   readonly turn: string;
-  readonly send: (input: Events.TurnInput) => Effect.Effect<SteerAnswer>;
+  readonly send: (steer: Pick<Store.Steer, "input" | "by">) => Effect.Effect<SteerAnswer>;
 }
 
 /** The steer, while it is still as `status` says. */
@@ -504,7 +525,7 @@ export const makeDelivery = Effect.fnUntraced(function* (options: {
         return;
       }
       const exit = yield* target
-        .send(steer.input)
+        .send(steer)
         .pipe(Effect.timeoutOption(Duration.millis(tuning.answer)), Effect.exit);
       if (Exit.isFailure(exit)) {
         if (Cause.hasInterruptsOnly(exit.cause)) {

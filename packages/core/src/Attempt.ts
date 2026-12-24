@@ -2308,21 +2308,21 @@ export const make = Effect.fnUntraced(function* (
     const id = turn.id;
     return {
       turn: id,
-      send: (input) =>
+      send: (sent) =>
         Effect.suspend(() => {
           // The turn it was meant for ended before the harness was asked: it has not been sent.
           if (entry.turn !== turn || turn.id !== id) {
             return Effect.succeed("declined" as const);
           }
           const takes = session.capabilities.attachments;
-          return withBytes(takes ? History.attachmentsOf(input) : []).pipe(
+          return withBytes(takes ? History.attachmentsOf(sent.input) : []).pipe(
             Effect.matchEffect({
               // The next message says what is missing.
               onFailure: () => Effect.succeed("declined" as const),
               onSuccess: (attachments) =>
                 entry.turn !== turn || turn.id !== id
                   ? Effect.succeed("declined" as const)
-                  : steer({ text: History.textOf(input, !takes), attachments }),
+                  : steer({ text: History.steerTextOf(sent, !takes), attachments }),
             }),
           );
         }),

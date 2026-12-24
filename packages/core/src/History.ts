@@ -50,6 +50,20 @@ export const textOf = (input: Events.TurnInput, listAttachments = true): string 
   }
 };
 
+/**
+ * A steer as the turn is told it: one an agent sent says so, since a message that comes in while
+ * an agent works is otherwise read as its user's.
+ */
+export const steerTextOf = (
+  { input, by }: { readonly input: Events.TurnInput; readonly by?: Events.Actor | undefined },
+  listAttachments = true,
+): string => {
+  const text = textOf(input, listAttachments);
+  return by?.kind === "agent"
+    ? `[The agent ${by.label ?? by.id} sent this message while you work, not the user.]\n\n${text}`
+    : text;
+};
+
 /** A turn's attachments, for a session that takes them. */
 export const attachmentsOf = (input: Events.TurnInput): ReadonlyArray<Harness.Attachment> =>
   input.kind === "message" || input.kind === "steer" ? (input.attachments ?? []) : [];

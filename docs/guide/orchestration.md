@@ -1,7 +1,7 @@
 # Orchestration
 
 An agent can hand work to other agents: start a thread of one, give a thread it started its
-next message, wait for what they answer, read and cancel them. These are the tools of the
+next message, steer it while it works, wait for what they answer, read and cancel them. These are the tools of the
 `orchestration` [toolkit](toolkits.md), switched on per agent:
 
 ```ts
@@ -31,16 +31,17 @@ agent may start one, named here as any agent is.
 
 ## The tools an agent gets
 
-| Tool            | Input                                                                  | What it does                                                             |
-| --------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `list_agents`   | `{}`                                                                   | The agents it may start, with their result and data schemas              |
-| `start_thread`  | `agent`, `message`, optional `title`, `notify`                         | Starts a thread of the agent, and returns its `run` and `thread` at once |
-| `send_message`  | `thread`, `message`, optional `notify`                                 | Gives a thread this run's thread started its next message                |
-| `wait_children` | `runs`, optional `mode`, `failFast`, `timeoutSeconds`, `inlineSeconds` | Waits for runs it started (below)                                        |
-| `read_run`      | `run`, optional `events`                                               | A run it started, or one of theirs: state, result, last events           |
-| `read_thread`   | `thread`                                                               | A thread it started, or one of theirs (any of its project with `read`)   |
-| `list_threads`  | optional `agent`, `archived`                                           | The threads it started, and theirs                                       |
-| `cancel_run`    | `run`, optional `reason`                                               | Cancels a run it started, or one of theirs, with the runs they started   |
+| Tool            | Input                                                                  | What it does                                                                                                  |
+| --------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `list_agents`   | `{}`                                                                   | The agents it may start, with their result and data schemas                                                   |
+| `start_thread`  | `agent`, `message`, optional `title`, `notify`                         | Starts a thread of the agent, and returns its `run` and `thread` at once                                      |
+| `send_message`  | `thread`, `message`, optional `notify`                                 | Gives a thread this run's thread started its next message                                                     |
+| `steer_run`     | `run`, `message`, optional `idempotencyKey`                            | Adds a message to the turn a run it started, or one of theirs, is in now ([below](#steering-what-it-started)) |
+| `wait_children` | `runs`, optional `mode`, `failFast`, `timeoutSeconds`, `inlineSeconds` | Waits for runs it started (below)                                                                             |
+| `read_run`      | `run`, optional `events`                                               | A run it started, or one of theirs: state, result, last events                                                |
+| `read_thread`   | `thread`                                                               | A thread it started, or one of theirs (any of its project with `read`)                                        |
+| `list_threads`  | optional `agent`, `archived`                                           | The threads it started, and theirs                                                                            |
+| `cancel_run`    | `run`, optional `reason`                                               | Cancels a run it started, or one of theirs, with the runs they started                                        |
 
 Nest appends a paragraph to the agent's instructions on what they are for and its limits.
 
@@ -76,12 +77,42 @@ None of them has more than its cause, on every path:
 - A schedule that stands on its own (`scope: "project"`, which a host opts in to) is the one
   exception to the tree: its runs are roots, and go on when the run that made it is cancelled. They
   keep a `ceiling` ([toolkits.md](toolkits.md#schedules)).
-- It never answers a request, steers or waits on a run with `wait_run`: those are a client's.
+- It never answers a request or waits on a run with `wait_run`: those are a client's.
+- It steers only a run that may do no more than it: at most its access, `permissions: "ask"` when
+  its own are, and nothing a client gave that run beyond its agent's own.
 - Its tools work only while its run is `running`: a call after the run ended, or between runs,
   is refused.
 - `maxChildren`, `maxRuns` and `maxDepth` are checked in the transaction that writes the child.
   A run at `maxDepth` is not offered `start_thread` or `send_message` at all. A child inherits the
   tree's `maxDepth` and `maxRuns`, lowered by its own agent's options.
+
+## Steering what it started
+
+`send_message` is a thread's next message: a child that works hears it only when its run has ended.
+`steer_run({ run, message })` adds to the turn the run is in now, to correct or redirect it. It
+reaches the same runs as `read_run` and `cancel_run`: its children, theirs, and the agents of a
+[job](jobs.md) it started. A job itself has no turn, and is refused.
+
+| `outcome`   | What it means                                                                                                     |
+| ----------- | ----------------------------------------------------------------------------------------------------------------- |
+| `accepted`  | The turn has it                                                                                                   |
+| `not_taken` | No turn took it (`reason`: `run_ended`, `no_turn`, `declined` by its harness, or `not_taken` by a worker in time) |
+| `uncertain` | The turn may have it: read the run before saying it again                                                         |
+| `cancelled` | The run was cancelled first                                                                                       |
+
+- It is never queued: a correction heard after the work is done is of no use, and it would start a
+  run the agent did not ask for.
+- The run is told who speaks: `[The agent lead sent this message while you work, not the user.]`
+  comes before the text. The stored text is as it was sent, with the agent as `by`.
+- The same words to the same run in one turn are one message, so a call its transport repeats is
+  not heard twice; after `not_taken` they are a new try. An `idempotencyKey` is the agent's own name
+  for the message, one per target in its run.
+- A run suspended in `wait_children` hears nothing itself, from its user or from an agent. One that
+  must stay free to steer, or to be spoken to, starts its children with [`notify`](#notify-for-a-conversation)
+  and ends its turn; a later run of its thread reaches the same children.
+
+A run the host started is not the agent's, and is out of its reach. Where the host wants an agent
+to steer one, it gives the agent a tool that does: [toolkits.md](toolkits.md#acting-on-runs-the-host-started).
 
 ## Waiting: the run suspends
 
@@ -132,7 +163,8 @@ parent's thread starts with origin `child` and the child's outcome as its input,
 parent run's ceiling and in its tree (above). Children of one parent run that end while the
 parent's thread is busy are delivered in one run. Nothing is delivered when the
 parent run was cancelled or superseded, or its thread archived or deleted. A child started with
-`notify` cannot be waited for.
+`notify` cannot be waited for. A steer of it that is queued (a host's or a client's) runs with
+`notify` too, so the parent is told of both ends.
 
 ## Examples of a run's log
 

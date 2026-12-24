@@ -274,6 +274,10 @@ describe("cli", () => {
           );
           assert.strictEqual(queued.length, 2);
           assert.strictEqual(queued[0], queued[1]);
+          const dropped = yield* Effect.flip(
+            run(["steer", waiting.id, "now", "--now-only", "--root", PROJECT]),
+          );
+          assert.match(String(dropped), /took the message, and it was not queued/);
           yield* run(["cancel", queued[0] ?? "", "--root", PROJECT]);
           yield* run(["cancel", waiting.id, "--root", PROJECT]);
           yield* Fiber.await(waiting.fiber);
