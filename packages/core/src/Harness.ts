@@ -1299,6 +1299,23 @@ export interface SessionCapabilities {
 /** What a session says of a message for its turn in progress (`Session.steer`). */
 export type SteerAnswer = "accepted" | "declined" | "uncertain";
 
+/**
+ * What a session's agent does outside the turns it was asked for: work it left running when a turn
+ * ended (a build, a watch), and the turn it begins by itself once that ends.
+ */
+export interface Background {
+  /** What it left running, in words. A session with some is not closed for being idle. */
+  readonly running: () => ReadonlyArray<string>;
+  /**
+   * Waits until the agent has begun a turn by itself, and gives what ended before it, in words
+   * (nothing, where the harness does not say). It gives it at once until the turn is taken, by
+   * `turn`, or by a `prompt`, whose turn it is then part of.
+   */
+  readonly begun: Effect.Effect<ReadonlyArray<string>>;
+  /** That turn, from its start, as `prompt` gives one; `undefined` when there is none to take. */
+  readonly turn: () => Stream.Stream<SessionEvent, HarnessError> | undefined;
+}
+
 /** One thread's context on a harness. It lives until its scope closes. */
 export interface Session {
   /** The harness's own ID of the session: enough to resume it from another process. */
@@ -1353,6 +1370,8 @@ export interface Session {
     readonly model?: string | undefined;
     readonly effort?: string | undefined;
   }) => Effect.Effect<void, HarnessError>;
+  /** For a harness whose agent goes on by itself after its turn; left out, it never does. */
+  readonly background?: Background | undefined;
   /** Stops the turn in progress, if there is one. */
   readonly cancel: Effect.Effect<void>;
   /** Whether this session has already closed or been abandoned and must not be reused. */

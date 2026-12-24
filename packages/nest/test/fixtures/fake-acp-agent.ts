@@ -447,6 +447,65 @@ acp
         update: value as acp.SessionUpdate,
       });
 
+    // As the Claude adapter does with a command left running in the background (`background 50`,
+    // milliseconds): its call completes, and when it ends its terminal does, and the agent goes on
+    // by itself, in a turn no prompt asked for, whose last usage says where it came from.
+    // `background 50 ask` asks for a permission in it; `background 50 never` never ends.
+    const background = /(?:^|\n)background (\d+) ?(\w*)$/.exec(text);
+    if (background !== null) {
+      const toolCallId = `call-bg-${++next}`;
+      await update({
+        sessionUpdate: "tool_call",
+        toolCallId,
+        title: "make build",
+        kind: "execute",
+      });
+      await update({
+        sessionUpdate: "tool_call_update",
+        toolCallId,
+        _meta: { claudeCode: { toolName: "Bash", toolResponse: { backgroundTaskId: "bg" } } },
+      });
+      await update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
+      await say("Building.");
+      void (async () => {
+        await sleep(Number(background[1]));
+        if (background[2] === "never") {
+          return;
+        }
+        await update({
+          sessionUpdate: "tool_call_update",
+          toolCallId,
+          _meta: { terminal_exit: { terminal_id: toolCallId, exit_code: null, signal: null } },
+        });
+        await say("The build ");
+        if (background[2] === "ask") {
+          const answer = await context.client.request(
+            acp.methods.client.session.requestPermission,
+            {
+              sessionId,
+              toolCall: { toolCallId: `call-bg-${++next}`, title: "Deploy it", kind: "execute" },
+              options: [
+                { optionId: "yes", name: "Yes", kind: "allow_once" },
+                { optionId: "no", name: "No", kind: "reject_once" },
+              ],
+            },
+          );
+          await say(`(${JSON.stringify(answer.outcome)}) `);
+        }
+        await sleep(30);
+        await say("is done.");
+        session.spent += 0.5;
+        await update({
+          sessionUpdate: "usage_update",
+          used: 100,
+          size: 1000,
+          cost: { amount: session.spent, currency: "USD" },
+          _meta: { "_claude/origin": { kind: "task-notification" } },
+        });
+      })();
+      return { stopReason: "end_turn" };
+    }
+
     // As the adapters do: a compaction is a command, told of by `compaction_update`, its summary
     // in chunks. `/compact refuse` is refused by the model; `/compact quiet` says nothing of one.
     if (text.startsWith("/compact")) {

@@ -29,6 +29,22 @@ Harnesses start lazily on the first session and stop when Nest closes, or once t
 
 A thread's session stays open between its runs, its process with it, so the next message goes on at once. One that no run uses for `sessionIdleTimeout` (default 5 minutes; `0` keeps each until Nest stops) is closed, and the thread's next run resumes it. `maxLiveSessions` (default 32) is the most open at once: one more closes the idle one least lately used. A session a run works in is never closed for it.
 
+#### Work an agent leaves running
+
+Claude Code can end its turn with a command still running in the background (a build, a deploy, `gh pr
+checks --watch`), or a `Monitor`. Its session is then kept past `sessionIdleTimeout`, for 12 hours at
+most, and is the last to go under `maxLiveSessions`. When the command ends, Claude Code goes on by itself, and
+that turn is a run of the thread, with origin `{ kind: "background", ownerRun }`: its events, its cost
+and its answer are the thread's like any other's, and it asks for approvals as the run before it did.
+It has that run's models, access and tools, and is in its tree. If a message comes first, the turn is
+part of that message's run.
+
+- The work is a process of the session's: it ends with it, when Nest stops for one. A
+  [follow](follows.md) or a [job](jobs.md) holds over that.
+- An agent with a typed `result`, or with [subagents](agents.md#subagents) of its own, has none: Nest does
+  not take up the turn of the first, and the second's commands stay in the foreground.
+- In a harness of your own, `Session.background` tells Nest of it.
+
 Opening a session (starting the harness's process, its sign-in, loading the session) may take `openTimeout` at most (default 90 seconds; ms in `@anyrange/nest`, a `Duration.Input` in `@anyrange/nest/effect`; `0` as long as it takes). One that takes longer fails the attempt (`HarnessError`, `timeout`), and the run goes on to its next model, so a harness that hangs as it starts does not hold a run until its turn's limit.
 
 ## Several accounts
@@ -518,6 +534,7 @@ interface Session {
    * when it fails, Nest opens the session again on the new settings, resumed.
    */
   readonly setModel?: (settings: { model?: string; effort?: string }) => Effect<void, HarnessError>;
+  readonly background?: Background; // the turns its agent begins by itself, and what it left running
   readonly cancel: Effect<void>;
   readonly close: Effect<void>;
 }

@@ -166,6 +166,24 @@ const RESUMED_NOTE =
 const unfinishedNote = (model: string, reason: string) =>
   `The message below was being answered by ${model}, which did not finish: ${reason} Go on from what it did: that may already show in the workspace.`;
 
+/**
+ * How long at most a session is kept from being closed as idle for what its agent left running:
+ * a server it started and forgot would keep it for good.
+ */
+const MAX_BACKGROUND = Duration.toMillis(Duration.hours(12));
+
+/** How long after it could not be given a run of its own an agent's turn is looked at again. */
+const BACKGROUND_RETRY = Duration.millis(250);
+
+/** How long one of Nest's tools, called in a turn no run has taken yet, waits for one that does. */
+const ADOPT_WAIT = Duration.seconds(30);
+
+/** What a run its agent began by itself takes, for when its session is gone and it must be told. */
+const backgroundText = (ended: ReadonlyArray<string>): string =>
+  ended.length === 0
+    ? "Something you left waiting in the background came. Go on from there."
+    : `What you left running in the background has ended:\n${ended.map((what) => `- ${what}`).join("\n")}\nLook at what came of it, and go on from there.`;
+
 const isHarnessError = Schema.is(Harness.HarnessError);
 const decodeDecision = Schema.decodeUnknownOption(Harness.Decision);
 const decodeQuestionAnswer = Schema.decodeUnknownOption(Harness.QuestionAnswer);
@@ -326,6 +344,8 @@ interface LiveSession {
   /** Whether no message has been sent in it yet. */
   fresh: boolean;
   turn: LiveTurn | undefined;
+  /** The tools the last run's dispatch gave: a run its agent begins by itself has them too. */
+  dispatchTools: ReadonlyArray<Tool.Tool>;
   /** When its harness last said anything: the idle timer's. */
   readonly activity: Activity;
 }
@@ -740,6 +760,14 @@ export const make = Effect.fnUntraced(function* (
   >();
 
   const isIdle = (thread: string) => !working.has(thread) && !tending.has(thread);
+  const isLeftRunning = ({ session }: LiveSession) =>
+    (session.background?.running().length ?? 0) > 0;
+  /** When an idle session is closed: later, while its agent has something running. */
+  const closesAt = (entry: LiveSession) =>
+    entry.lastUsedAt +
+    (isLeftRunning(entry)
+      ? Math.max(MAX_BACKGROUND, config.sessionIdleMillis)
+      : config.sessionIdleMillis);
 
   /** Does something with a thread's session while no run uses it: the next one waits for it. */
   const tend = <A, E, R>(thread: string, effect: Effect.Effect<A, E, R>) =>
@@ -808,7 +836,11 @@ export const make = Effect.fnUntraced(function* (
       }
       const idle = [...live]
         .filter(([thread]) => isIdle(thread))
-        .toSorted(([, a], [, b]) => a.lastUsedAt - b.lastUsedAt)
+        // One whose agent left something running goes last.
+        .toSorted(
+          ([, a], [, b]) =>
+            Number(isLeftRunning(a)) - Number(isLeftRunning(b)) || a.lastUsedAt - b.lastUsedAt,
+        )
         .slice(0, over);
       return closeAll(idle.map(([thread]) => thread));
     });
@@ -1177,13 +1209,25 @@ export const make = Effect.fnUntraced(function* (
           }
         : undefined;
     const untracked = submit ?? own;
+    // In a turn the agent began by itself, a tool may be called before a run has taken the turn.
+    const taken = Effect.suspend(() => {
+      const entry = current();
+      return entry === undefined || entry.turn !== undefined || !isLeftRunning(entry)
+        ? Effect.void
+        : Effect.sleep(20).pipe(
+            Effect.repeat({ until: () => entry.turn !== undefined }),
+            Effect.timeoutOption(ADOPT_WAIT),
+            Effect.asVoid,
+          );
+    });
     return {
       /** The agent's own, by name: what its subagents have too. */
       own: own_.map((tool) => tool.name),
       // A call of one of Nest's tools is a wait that is not the harness's: the idle timer stops.
       set: {
         list: untracked.list,
-        call: (name, input) => busyWhile(activity, untracked.call(name, input)),
+        call: (name, input) =>
+          busyWhile(activity, Effect.andThen(taken, untracked.call(name, input))),
       } satisfies Harness.ToolSet,
     };
   });
@@ -1256,6 +1300,52 @@ export const make = Effect.fnUntraced(function* (
         ),
       );
   };
+
+  /**
+   * Gives each turn a session's agent begins by itself a run of its thread, which takes it: it
+   * goes on as the run before it. While another run of the thread is open, that one's next turn
+   * takes it instead (`Harness.Background`).
+   */
+  const followOn = (thread: string, entry: LiveSession, background: Harness.Background) =>
+    Effect.gen(function* () {
+      const ended = yield* background.begun;
+      const id = Events.makeRunId();
+      const { dispatchTools } = entry;
+      const written = yield* Effect.exit(
+        store.transaction((tx) =>
+          Effect.gen(function* () {
+            yield* Store.holdsWorker(tx, owner);
+            const now = Option.getOrUndefined(yield* tx.threads.get(thread));
+            const open = yield* tx.runs.list({ thread, states: Commands.OPEN_STATES, limit: 1 });
+            const last =
+              now?.lastRun === undefined || now.deletedAt !== undefined || open.length > 0
+                ? undefined
+                : Option.getOrUndefined(yield* tx.runs.get(now.lastRun));
+            if (last === undefined) {
+              return false;
+            }
+            // Before the run is there to be taken.
+            rt.dispatchTools.set(id, dispatchTools);
+            yield* Commands.goOn(tx, last, {
+              id,
+              origin: {
+                kind: "background",
+                ownerRun: last.id,
+                rootRun: last.rootRun,
+                depth: last.depth,
+              },
+              input: { kind: "system", reason: "background", text: backgroundText(ended) },
+              tools: dispatchTools.map((tool) => tool.name),
+            });
+            return true;
+          }),
+        ),
+      );
+      if (Exit.isFailure(written) || !written.value) {
+        rt.dispatchTools.delete(id);
+      }
+      yield* Effect.sleep(BACKGROUND_RETRY);
+    }).pipe(Effect.forever);
 
   const sessionFor = Effect.fnUntraced(function* (
     setup: Setup,
@@ -1406,11 +1496,16 @@ export const make = Effect.fnUntraced(function* (
       mode: settings.mode,
       fresh: true,
       turn: undefined,
+      dispatchTools: [],
       activity,
       lastUsedAt: yield* Clock.currentTimeMillis,
     };
     live.set(run.thread, entry);
     model.on.slot.opened(run.thread, opened.id);
+    // The answer of an agent with a typed result is the one it submitted: it does not go on.
+    if (opened.background !== undefined && agent.result === undefined) {
+      yield* Effect.forkIn(followOn(run.thread, entry, opened.background), scope);
+    }
     return entry;
   });
 
@@ -1782,6 +1877,10 @@ export const make = Effect.fnUntraced(function* (
             : `${unfinishedNote(unfinished.model, unfinished.reason)}\n\n`;
         entry.fresh = false;
         entry.turn = turn;
+        entry.dispatchTools = dispatchTools;
+        // The turn its agent began by itself, for the run that was made to take it. With the
+        // session gone since, the agent is told instead what its message says.
+        let begun = run.origin.kind === "background" ? entry.session.background?.turn() : undefined;
         yield* events.record(
           Events.encode({
             type: "attempt.started",
@@ -2027,7 +2126,9 @@ export const make = Effect.fnUntraced(function* (
         // A turn that outlasts its time is interrupted, which cancels it on the harness. A
         // session that takes no attachments gets them as lines of the text.
         const converse = (text: string, attachments: ReadonlyArray<Harness.Attachment>) => {
-          const turned = Harness.runTurn(entry.session.prompt({ text, attachments }), observe);
+          const events = begun ?? entry.session.prompt({ text, attachments });
+          begun = undefined;
+          const turned = Harness.runTurn(events, observe);
           // A turn whose harness goes quiet is stopped too, unless the idle time is 0.
           return Effect.flatMap(Clock.currentTimeMillis, (now) => {
             activity.last = now;
@@ -2373,9 +2474,7 @@ export const make = Effect.fnUntraced(function* (
   /** Closes a session once no run uses it, if it is still one nobody does. */
   const closeIdle = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
-    const due = [...live].filter(
-      ([thread, { lastUsedAt }]) => isIdle(thread) && now - lastUsedAt >= config.sessionIdleMillis,
-    );
+    const due = [...live].filter(([thread, entry]) => isIdle(thread) && now >= closesAt(entry));
     // Apart from the caller, which a harness slow to stop must not hold up.
     if (config.sessionIdleMillis > 0 && due.length > 0) {
       yield* Effect.forkIn(closeAll(due.map(([thread]) => thread)), nestScope);
@@ -2579,7 +2678,7 @@ export const make = Effect.fnUntraced(function* (
       const idle = [...live].filter(([thread]) => isIdle(thread));
       return config.sessionIdleMillis === 0 || idle.length === 0
         ? undefined
-        : Math.min(...idle.map(([, { lastUsedAt }]) => lastUsedAt)) + config.sessionIdleMillis;
+        : Math.min(...idle.map(([, entry]) => closesAt(entry)));
     },
     steerTarget,
     closeThreads: (threads) => Effect.forEach(threads, closeLive, { discard: true }),
