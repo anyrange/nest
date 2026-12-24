@@ -72,6 +72,13 @@ Components take plain props and depend on no agent framework.
 - `environment-map`: Map of the environments an app runs agents in, with routes, link state, and zoom. Also as a list.
 - `agent-lineage`: Panel of a thread's parents and nested subagents, with live status and stop.
 - `agent-grid`: Grid of agent cards with status, recent log lines, tokens, and elapsed time.
+- `providers-settings`: Settings page of an app's agent providers: order, accounts, sign-in, plan limits, models, variables, and model fallback lists.
+- `provider-row`: Provider row with account, status, a switch, and settings that open under it. Made of slots.
+- `provider-sign-in`: Sign-in steps for a provider: a page to open, a code to bring back, a device code, or a key.
+- `provider-models`: A provider's models with search, visibility, favorites, context size, and ones added by id.
+- `provider-form`: Form for how a provider runs: name, command, arguments, and home.
+- `add-provider`: Dialog that adds a provider: its kind, then its settings.
+- `env-editor`: Editor of environment variables. Secrets are given once and never shown.
 - `model-lineup`: Reorderable model fallback list. Drag or arrow keys.
 - `mcp-server`: MCP server row with connection state and a toggle per tool.
 
@@ -120,6 +127,10 @@ Components take plain props and depend on no agent framework.
 - `fold`: Animated collapsible used by the other components.
 - `row-link`: List row that is a link when it has an address and a button when not.
 - `scroll-box`: Scroll area that fades at an edge with more content.
+- `reorder-grip`: Handle that moves a row of a list, by dragging or arrow keys.
+- `use-reorder`: List order set by dragging a handle or with arrow keys.
+- `providers-page`: Types of a providers settings page and its changes as plain data, with an optimistic reducer.
+- `shell-args`: Splits a line into a command's arguments, and joins them back.
 - `agent-format`: Formatters for durations, relative time, tokens, and cost.
 - `use-now`: Current time on an interval.
 - `tokens`: CSS variables for messages and states, and the keyframes the components use.

@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 
 import * as Auth from "./Auth.ts";
 import type * as Catalog from "./Catalog.ts";
+import { Cooldown } from "./Cooldowns.ts";
 import * as Harness from "./Harness.ts";
 import type * as Limits from "./Limits.ts";
 import type * as Models from "./Models.ts";
@@ -88,6 +89,8 @@ export const Page = Schema.Struct({
   kinds: Schema.Array(ProviderRecord.Kind),
   lineups: Schema.Array(Lineup),
   favorites: Schema.Array(Schema.String),
+  /** What is passed over after a limit, and until when. */
+  cooldowns: Schema.Array(Cooldown),
 });
 export type Page = typeof Page.Type;
 
@@ -108,6 +111,8 @@ export const Change = Schema.Union([
     models: Schema.Array(Pick),
   }),
   Schema.Struct({ type: Schema.Literal("favorites"), models: Schema.Array(Schema.String) }),
+  /** Ends a cooldown: that model, or every one of the provider, is tried again now. */
+  Schema.Struct({ type: Schema.Literal("retry"), ref: Schema.String }),
   Schema.Struct({ ...Auth.SignInOptions.fields, type: Schema.Literal("sign-in"), id }),
   Schema.Struct({ ...Auth.Answer.fields, type: Schema.Literal("answer"), id }),
   Schema.Struct({ type: Schema.Literal("cancel"), id }),
@@ -169,6 +174,7 @@ export interface Parts {
   readonly signIns: ReadonlyArray<Auth.State>;
   readonly lineups: Readonly<Record<string, ReadonlyArray<Models.Entry>>>;
   readonly favorites: ReadonlyArray<string>;
+  readonly cooldowns: ReadonlyArray<Cooldown>;
 }
 
 const statusOf = (
@@ -221,4 +227,5 @@ export const pageOf = (parts: Parts): Page => ({
     models: models.map(pickOf),
   })),
   favorites: parts.favorites,
+  cooldowns: parts.cooldowns,
 });

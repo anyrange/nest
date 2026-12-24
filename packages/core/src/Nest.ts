@@ -1079,6 +1079,7 @@ const make = Effect.fnUntraced(function* (
       signIns: states.flatMap(Option.toArray),
       lineups: yield* Lineups.all(store),
       favorites: yield* Lineups.favorites(store),
+      cooldowns: yield* Cooldowns.list(rt),
     });
   });
   const save = Effect.fn("Nest.providers.save")(function* (change: ProvidersPage.Change) {
@@ -1110,6 +1111,9 @@ const make = Effect.fnUntraced(function* (
         break;
       case "favorites":
         yield* Commands.setFavorites(rt, change.models);
+        break;
+      case "retry":
+        yield* Cooldowns.clear(rt, change.ref);
         break;
       case "sign-in":
         yield* signIns.signIn(change.id, { method: change.method, browser: change.browser });

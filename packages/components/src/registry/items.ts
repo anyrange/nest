@@ -315,6 +315,52 @@ export const items: ReadonlyArray<Item> = [
     group: "Agents",
   },
   {
+    name: "providers-settings",
+    title: "Providers settings",
+    description:
+      "Settings page of an app's agent providers: order, accounts, sign-in, plan limits, models, variables, and model fallback lists.",
+    group: "Agents",
+  },
+  {
+    name: "provider-row",
+    title: "Provider row",
+    description:
+      "Provider row with account, status, a switch, and settings that open under it. Made of slots.",
+    group: "Agents",
+  },
+  {
+    name: "provider-sign-in",
+    title: "Provider sign-in",
+    description:
+      "Sign-in steps for a provider: a page to open, a code to bring back, a device code, or a key.",
+    group: "Agents",
+  },
+  {
+    name: "provider-models",
+    title: "Provider models",
+    description:
+      "A provider's models with search, visibility, favorites, context size, and ones added by id.",
+    group: "Agents",
+  },
+  {
+    name: "provider-form",
+    title: "Provider form",
+    description: "Form for how a provider runs: name, command, arguments, and home.",
+    group: "Agents",
+  },
+  {
+    name: "add-provider",
+    title: "Add provider",
+    description: "Dialog that adds a provider: its kind, then its settings.",
+    group: "Agents",
+  },
+  {
+    name: "env-editor",
+    title: "Environment editor",
+    description: "Editor of environment variables. Secrets are given once and never shown.",
+    group: "Agents",
+  },
+  {
     name: "model-lineup",
     title: "Model lineup",
     description: "Reorderable model fallback list. Drag or arrow keys.",
@@ -489,6 +535,34 @@ export const items: ReadonlyArray<Item> = [
     title: "Scroll box",
     description: "Scroll area that fades at an edge with more content.",
     group: "Foundations",
+  },
+  {
+    name: "reorder-grip",
+    title: "Reorder grip",
+    description: "Handle that moves a row of a list, by dragging or arrow keys.",
+    group: "Foundations",
+  },
+  {
+    name: "use-reorder",
+    title: "useReorder",
+    description: "List order set by dragging a handle or with arrow keys.",
+    group: "Foundations",
+    kind: "hook",
+  },
+  {
+    name: "providers-page",
+    title: "Providers page",
+    description:
+      "Types of a providers settings page and its changes as plain data, with an optimistic reducer.",
+    group: "Foundations",
+    kind: "lib",
+  },
+  {
+    name: "shell-args",
+    title: "Shell args",
+    description: "Splits a line into a command's arguments, and joins them back.",
+    group: "Foundations",
+    kind: "lib",
   },
   {
     name: "agent-format",

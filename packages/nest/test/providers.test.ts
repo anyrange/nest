@@ -590,6 +590,10 @@ describe("a settings page of providers", () => {
         (await nest.providers.save({ type: "lineup", name: "router", models: [] })).lineups,
         [],
       );
+      assert.deepStrictEqual(
+        (await nest.providers.save({ type: "retry", ref: "a" })).cooldowns,
+        [],
+      );
       assert.lengthOf((await nest.providers.save({ type: "remove", id: "b" })).providers, 1);
       assert.strictEqual(
         await failure(nest.providers.save({ type: "remove", id: "b" })),

@@ -1009,6 +1009,188 @@
       ]
     },
     {
+      "name": "providers-settings",
+      "title": "Providers settings",
+      "description": "Settings page of an app's agent providers: order, accounts, sign-in, plan limits, models, variables, and model fallback lists.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/add-provider",
+        "anyrange/nest/env-editor",
+        "anyrange/nest/model-lineup",
+        "anyrange/nest/model-picker",
+        "anyrange/nest/provider-form",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/provider-models",
+        "anyrange/nest/provider-row",
+        "anyrange/nest/provider-sign-in",
+        "anyrange/nest/providers-page",
+        "anyrange/nest/reorder-grip",
+        "anyrange/nest/tokens",
+        "anyrange/nest/usage-limits",
+        "anyrange/nest/use-reorder",
+        "button"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/providers-settings.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/providers-settings.tsx"
+        }
+      ]
+    },
+    {
+      "name": "provider-row",
+      "title": "Provider row",
+      "description": "Provider row with account, status, a switch, and settings that open under it. Made of slots.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/fold",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/providers-page",
+        "anyrange/nest/tokens",
+        "anyrange/nest/working",
+        "switch"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/provider-row.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/provider-row.tsx"
+        }
+      ]
+    },
+    {
+      "name": "provider-sign-in",
+      "title": "Provider sign-in",
+      "description": "Sign-in steps for a provider: a page to open, a code to bring back, a device code, or a key.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/copy-button",
+        "anyrange/nest/providers-page",
+        "anyrange/nest/working",
+        "button",
+        "input"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/provider-sign-in.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/provider-sign-in.tsx"
+        }
+      ]
+    },
+    {
+      "name": "provider-models",
+      "title": "Provider models",
+      "description": "A provider's models with search, visibility, favorites, context size, and ones added by id.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/providers-page",
+        "button",
+        "input",
+        "switch"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/provider-models.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/provider-models.tsx"
+        }
+      ]
+    },
+    {
+      "name": "provider-form",
+      "title": "Provider form",
+      "description": "Form for how a provider runs: name, command, arguments, and home.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/providers-page",
+        "anyrange/nest/shell-args",
+        "button",
+        "input"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/provider-form.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/provider-form.tsx"
+        }
+      ]
+    },
+    {
+      "name": "add-provider",
+      "title": "Add provider",
+      "description": "Dialog that adds a provider: its kind, then its settings.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/provider-form",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/providers-page",
+        "button",
+        "dialog"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/add-provider.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/add-provider.tsx"
+        }
+      ]
+    },
+    {
+      "name": "env-editor",
+      "title": "Environment editor",
+      "description": "Editor of environment variables. Secrets are given once and never shown.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/providers-page",
+        "button",
+        "input"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/env-editor.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/env-editor.tsx"
+        }
+      ]
+    },
+    {
       "name": "model-lineup",
       "title": "Model lineup",
       "description": "Reorderable model fallback list. Drag or arrow keys.",
@@ -1020,7 +1202,9 @@
         "lucide-react"
       ],
       "registryDependencies": [
-        "anyrange/nest/provider-icon"
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/reorder-grip",
+        "anyrange/nest/use-reorder"
       ],
       "files": [
         {
@@ -1572,6 +1756,73 @@
           "path": "src/components/nestcn/scroll-box.tsx",
           "type": "registry:component",
           "target": "@components/nestcn/scroll-box.tsx"
+        }
+      ]
+    },
+    {
+      "name": "reorder-grip",
+      "title": "Reorder grip",
+      "description": "Handle that moves a row of a list, by dragging or arrow keys.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/reorder-grip.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/reorder-grip.tsx"
+        }
+      ]
+    },
+    {
+      "name": "use-reorder",
+      "title": "useReorder",
+      "description": "List order set by dragging a handle or with arrow keys.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:hook",
+      "files": [
+        {
+          "path": "src/hooks/use-reorder.ts",
+          "type": "registry:hook",
+          "target": "@hooks/use-reorder.ts"
+        }
+      ]
+    },
+    {
+      "name": "providers-page",
+      "title": "Providers page",
+      "description": "Types of a providers settings page and its changes as plain data, with an optimistic reducer.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:lib",
+      "files": [
+        {
+          "path": "src/lib/providers-page.ts",
+          "type": "registry:lib",
+          "target": "@lib/providers-page.ts"
+        }
+      ]
+    },
+    {
+      "name": "shell-args",
+      "title": "Shell args",
+      "description": "Splits a line into a command's arguments, and joins them back.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:lib",
+      "files": [
+        {
+          "path": "src/lib/shell-args.ts",
+          "type": "registry:lib",
+          "target": "@lib/shell-args.ts"
         }
       ]
     },
