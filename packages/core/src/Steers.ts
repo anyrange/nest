@@ -161,6 +161,7 @@ const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, stee
       ...(ref === undefined ? {} : { ref }),
       ...(run.turnTimeout === undefined ? {} : { turnTimeout: run.turnTimeout }),
       ...(run.idleTimeout === undefined ? {} : { idleTimeout: run.idleTimeout }),
+      ...(run.maxPause === undefined ? {} : { maxPause: run.maxPause }),
       ...(run.toolkits === undefined ? {} : { toolkits: run.toolkits }),
       ...(run.instructions === undefined ? {} : { instructions: run.instructions }),
       ...(run.instructionsMode === undefined ? {} : { instructionsMode: run.instructionsMode }),

@@ -106,7 +106,6 @@ await nest.providers.update("claude-work", {
   env: { REGION: "eu", API_TOKEN: secret(value) },
   hiddenModels: ["claude-haiku-5-5"],
   customModels: [{ id: "claude-next", label: "Next" }],
-  switchAt: 10,
 });
 await nest.providers.disable("codex");
 await nest.providers.reorder(["claude-work", "claude"]);
@@ -114,24 +113,23 @@ await nest.providers.check("claude-work"); // its catalog entry, asked now
 await nest.dispatch({ message: "Hello", model: "claude-work" });
 ```
 
-| Setting        | What it is                                                                                                                                                                       |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `label`        | What it is called, in the catalog and the limits                                                                                                                                 |
-| `color`        | An accent to tell it by, `#rrggbb`                                                                                                                                               |
-| `command`      | The program: Claude Code or Codex itself, which its adapter then runs; `agy`; Pi; the ACP agent. A name on the `PATH`, or a path (`~` is home)                                   |
-| `args`         | Its arguments ([launch arguments](#launch-arguments)), for all but `antigravity`                                                                                                 |
-| `home`         | A home of its own ([several accounts](#several-accounts)), for all but `acp`                                                                                                     |
-| `accountHome`  | Codex: a home for this account's sign-in alone, with all else shared with `home` ([one home, two accounts](#one-codex-home-two-accounts))                                        |
-| `signInMethod` | Antigravity: `google`, `gemini-api-key` or `agent-platform`, the last two on a key in `env` ([Antigravity](#antigravity)). Without it, by the key it is given, else `google`     |
-| `env`          | Variables it runs with, by name: a value, or a [secret](#secrets)                                                                                                                |
-| `hiddenModels` | Models a picker leaves out: `hidden: true` in the catalog, and not among those an agent may choose for its children. One named outright still runs                               |
-| `customModels` | Models it runs and does not list: `custom: true` in the catalog, and a dispatch may name them                                                                                    |
-| `modelOrder`   | Its models first to last, by its own names for them, in the catalog and on the page. Those left out come after, as the harness lists them                                        |
-| `switchAt`     | With this much of its plan left, in percent, or less, a run tries the other models of its list first ([failover](models.md#leaving-some-of-a-plan)). Without it, until its limit |
+| Setting        | What it is                                                                                                                                                                   |
+| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `label`        | What it is called, in the catalog and the limits                                                                                                                             |
+| `color`        | An accent to tell it by, `#rrggbb`                                                                                                                                           |
+| `command`      | The program: Claude Code or Codex itself, which its adapter then runs; `agy`; Pi; the ACP agent. A name on the `PATH`, or a path (`~` is home)                               |
+| `args`         | Its arguments ([launch arguments](#launch-arguments)), for all but `antigravity`                                                                                             |
+| `home`         | A home of its own ([several accounts](#several-accounts)), for all but `acp`                                                                                                 |
+| `accountHome`  | Codex: a home for this account's sign-in alone, with all else shared with `home` ([one home, two accounts](#one-codex-home-two-accounts))                                    |
+| `signInMethod` | Antigravity: `google`, `gemini-api-key` or `agent-platform`, the last two on a key in `env` ([Antigravity](#antigravity)). Without it, by the key it is given, else `google` |
+| `env`          | Variables it runs with, by name: a value, or a [secret](#secrets)                                                                                                            |
+| `hiddenModels` | Models a picker leaves out: `hidden: true` in the catalog, and not among those an agent may choose for its children. One named outright still runs                           |
+| `customModels` | Models it runs and does not list: `custom: true` in the catalog, and a dispatch may name them                                                                                |
+| `modelOrder`   | Its models first to last, by its own names for them, in the catalog and on the page. Those left out come after, as the harness lists them                                    |
 
 `update` changes what it is given, by name within `env`, and `null` takes a setting away. A run in progress finishes as it started, and the next one has the change; at the same `home` it goes on in the thread's session.
 
-A built-in harness is set up the same way (`update("claude", { command })`), and `remove("claude")` takes that away again. One your code gave (`harnesses`, `nest.harnesses.set`) stays as your code gave it: of its settings a person changes the label, the color, the models shown and their order, `switchAt`, its place and whether it is on. `list()` says which is which (`source`), which settings of how it runs each takes (`fields`), and why one cannot be made (`problem`).
+A built-in harness is set up the same way (`update("claude", { command })`), and `remove("claude")` takes that away again. One your code gave (`harnesses`, `nest.harnesses.set`) stays as your code gave it: of its settings a person changes the label, the color, the models shown and their order, its place and whether it is on. `list()` says which is which (`source`), which settings of how it runs each takes (`fields`), and why one cannot be made (`problem`).
 
 A failure is a `NestError` (`ProviderError` in `@anyrange/nest/effect`) with a `reason` (`not_found`, `unknown_kind`, `taken`, `bad_name`, `invalid`, `no_secrets`, `secret_failed`, `install_failed`) and a message for the person. Over HTTP these are routes only where the server says so ([`manage`](../integrations/http.md#providers-and-sign-ins)); in a terminal, [`nest provider`](../integrations/cli.md#nest-provider).
 

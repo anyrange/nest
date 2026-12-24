@@ -89,7 +89,6 @@ export const samplePage: ProvidersPage = {
       update: "0.179.0",
       installCommand: "npm install --global @openai/codex@latest",
       account: { email: "ada@example.com", plan: "ChatGPT Plus" },
-      switchAt: 10,
       models: [
         {
           id: "codex/gpt-6.3-astra",
@@ -212,7 +211,7 @@ export const samplePage: ProvidersPage = {
   ],
   favorites: ["claude/claude-opus-5-5"],
   cooldowns: [{ ref: "codex", until: soon(9) }],
-  takes: ["color", "modelOrder", "switchAt"],
+  takes: ["color", "modelOrder"],
   checkedAt: soon(-0.07),
 };
 

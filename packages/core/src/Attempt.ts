@@ -156,8 +156,6 @@ const isSlashCommand = (input: Events.TurnInput): boolean =>
 
 /** How long a session may take to copy itself. */
 const FORK_TIMEOUT = Duration.minutes(1);
-/** How long a run waits to hear how much of a plan is left before it chooses its model. */
-const PLAN_TIMEOUT = Duration.seconds(10);
 
 /** Before the message of a run picked up after its worker died in the middle of its turn. */
 const RESUMED_NOTE =
@@ -2368,31 +2366,6 @@ export const make = Effect.fnUntraced(function* (
       ),
     );
 
-    /**
-     * The models with those last whose provider is to be left at the plan it has (`switchAt`): one
-     * that cannot say its plan in time is taken as it is.
-     */
-    const spareFirst = Effect.fnUntraced(function* (list: ReadonlyArray<Usable>) {
-      const saved = yield* Effect.filter(
-        list,
-        Effect.fnUntraced(function* (model) {
-          const at = rt.providers.switchAt(model.harness);
-          if (at === undefined || list.length === 1) {
-            return false;
-          }
-          const plan = yield* rt.limits
-            .read(model.harness)
-            .pipe(Effect.timeout(PLAN_TIMEOUT), Effect.option);
-          const left = Option.isNone(plan)
-            ? undefined
-            : Limits.leftFor(plan.value.usage, model.model);
-          return left !== undefined && left <= at;
-        }),
-        { concurrency: "unbounded" },
-      );
-      return [...list.filter((model) => !saved.includes(model)), ...saved];
-    });
-
     // With every model cooling after a usage limit, the run pauses until the first reset, as
     // long as its pauses stay within `maxPause`; past that, the models are tried anyway.
     const pausedFor = ownEvents.reduce((total, stored) => {
@@ -2408,7 +2381,9 @@ export const make = Effect.fnUntraced(function* (
         return undefined;
       }
       const wait = until - (yield* Clock.currentTimeMillis);
-      return wait > 0 && pausedFor + wait <= config.maxPauseMillis ? until : undefined;
+      return wait > 0 && pausedFor + wait <= (run.maxPause ?? config.maxPauseMillis)
+        ? until
+        : undefined;
     });
     const pausedAt = yield* pauseFor;
     if (pausedAt !== undefined) {
@@ -2422,7 +2397,7 @@ export const make = Effect.fnUntraced(function* (
       ending.after = checkpoint(run, workspace, "after", fence);
     }
     // A toolkit's cleanup is the worker's, once the run has ended (a `run.release` row).
-    const outcome = yield* Effect.result(failover.run(yield* spareFirst(usable), attempt));
+    const outcome = yield* Effect.result(failover.run(usable, attempt));
     if (outcome._tag === "Success") {
       return outcome.success;
     }

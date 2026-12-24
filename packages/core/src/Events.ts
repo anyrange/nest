@@ -606,6 +606,8 @@ export const RunStarted = Schema.Struct({
   turnTimeout: Schema.optional(Schema.Number),
   /** How long a turn may go without a harness event, in milliseconds, when the dispatch said. */
   idleTimeout: Schema.optional(Schema.Number),
+  /** How long it may wait for a usage limit to reset, in milliseconds, when the dispatch said. */
+  maxPause: Schema.optional(Schema.Number),
   /**
    * The toolkits the dispatch switched on or off, by name, over the agent's: each one's options
    * as JSON, or `false`.

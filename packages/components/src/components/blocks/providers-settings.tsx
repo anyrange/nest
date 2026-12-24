@@ -279,30 +279,24 @@ function TextSetting({
   description,
   value,
   placeholder,
-  parse = (text) => text,
   onSave,
   before,
-  after,
-  className,
   ...props
 }: Omit<ComponentProps<typeof SettingInput>, "value" | "title"> & {
   readonly title: string;
   readonly description?: string | undefined;
   readonly value: string;
-  /** What is kept of what was typed; with `undefined` it goes back to what was there. */
-  readonly parse?: ((text: string) => string | undefined) | undefined;
   readonly onSave: (value: string | null) => void;
   /** What stands beside the line. */
   readonly before?: ReactNode;
-  readonly after?: ReactNode;
 }) {
   const id = useId();
   // What was typed over what is there: untouched, it follows `value`.
   const [typed, setTyped] = useState<string>();
-  const parsed = typed === undefined || typed.trim() === "" ? "" : parse(typed.trim());
   const save = () => {
-    if (typed !== undefined && parsed !== undefined && parsed !== value) {
-      onSave(parsed === "" ? null : parsed);
+    const text = typed?.trim();
+    if (text !== undefined && text !== value) {
+      onSave(text === "" ? null : text);
     }
     setTyped(undefined);
   };
@@ -317,7 +311,6 @@ function TextSetting({
           <SettingInput
             id={id}
             aria-describedby={description === undefined ? undefined : `${id}-about`}
-            aria-invalid={parsed === undefined}
             value={typed ?? value}
             placeholder={placeholder}
             onChange={(event) => setTyped(event.target.value)}
@@ -331,10 +324,8 @@ function TextSetting({
                 setTyped(undefined);
               }
             }}
-            className={className}
             {...props}
           />
-          {after}
         </span>
       }
     />
@@ -644,16 +635,10 @@ function Status({ provider }: { readonly provider: ProviderInfo }) {
   );
 }
 
-/** A percentage, of what a person typed. */
-const percentOf = (text: string): string | undefined => {
-  const percent = Number(text.replace(/%$/, ""));
-  return Number.isFinite(percent) && percent >= 0 && percent <= 100 ? String(percent) : undefined;
-};
-
 /** All there is to set of the one that is picked. */
 function Detail({ provider }: { readonly provider: ProviderInfo }) {
   const { page, send } = usePage();
-  const { id, name, account, enabled, fields, models, signIn, status, switchAt } = provider;
+  const { id, name, account, enabled, fields, models, signIn, status } = provider;
   const update = (changes: ProviderChanges) => void send({ type: "update", id, changes });
   const hide = (changed: ReadonlyArray<ProviderModel>, shown: boolean) => {
     const refs = new Set(changed.map((model) => model.id));
@@ -692,19 +677,6 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
             ) : undefined
           }
         />
-        {offers(page, "switchAt", provider) ? (
-          <TextSetting
-            title="Switch at"
-            description="With this much of its plan left, runs try other models first."
-            value={switchAt === undefined ? "" : String(switchAt)}
-            placeholder="0"
-            inputMode="decimal"
-            parse={percentOf}
-            onSave={(percent) => update({ switchAt: percent === null ? null : Number(percent) })}
-            after={<span className="text-xs text-muted-foreground">% left</span>}
-            className="w-16 text-right @md/setting:w-16"
-          />
-        ) : null}
       </div>
       {canSignIn ? (
         <Group title="Account">

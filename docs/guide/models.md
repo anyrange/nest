@@ -94,9 +94,27 @@ Nest tries models in order. Failover triggers on these `HarnessError` kinds:
 - When a fallback model takes over, it is told the thread so far, with what the failed model had already said and done in this turn, and goes on from there. A fallback on a harness that has a session on the thread goes on in that session, and is told only what it missed ([Changing models on a thread](runs-and-threads.md#changing-models-on-a-thread)).
 - If every model fails, the run settles as `failed` with `reason: "models_exhausted"` (`ModelsExhausted` in `@anyrange/nest/effect`) and per-model `attempts`.
 
-### Leaving some of a plan
+### Leaving a plan early
 
-A provider with `switchAt` is left before its limit: `nest.providers.update("claude", { switchAt: 10 })` has a run whose list has other models try those first while `claude` has 10% of its plan left, or less, by the fullest window that counts the model. The others failing, it is still tried, and a list of it alone runs on it as before. How much is left is read as the run starts, from the same minute's cache as `nest.usage.limits()`; a harness that cannot say in time is taken as it is.
+Nest uses a model until its limit. When to leave one before that is your app's to say: read what is left, and give the dispatch its `models` in that order.
+
+```ts
+const plans = await nest.usage.limits(); // from a short-lived cache
+const isNearlyUsed = (model: string) =>
+  plans.some(
+    ({ harness, usage }) =>
+      harness === model.split("/")[0] &&
+      usage.available &&
+      usage.windows.some(({ usedPercent }) => usedPercent >= 90),
+  );
+
+const models = ["claude/claude-opus-5-5", "codex/gpt-6.1-sol"];
+await nest.dispatch({
+  message: "Hello",
+  // The nearly used ones last, not out: they are still better than a run that fails.
+  models: models.toSorted((a, b) => Number(isNearlyUsed(a)) - Number(isNearlyUsed(b))),
+});
+```
 
 ## Rate-limit cooldowns and pausing
 
@@ -108,7 +126,7 @@ When a model fails with `usage_limit`:
 4. If **all** models in a run's list are cooling, the run pauses instead of failing:
    - Emits `run.paused` (`{ reason: "usage_limit", until }`), and both the run and thread report status `paused`.
    - At the earliest reset time, emits `run.resumed` and retries the model list.
-   - `maxPause` caps total pause time per run (default 6 hours; set `0` to disable pausing). If the earliest reset exceeds the remaining `maxPause`, the run fails with `models_exhausted`.
+   - `maxPause` caps total pause time per run (default 6 hours; set `0` to disable pausing; a dispatch may say its own). If the earliest reset exceeds the remaining `maxPause`, the run fails with `models_exhausted`.
    - A paused run holds no process: the store has its resume, which whichever process is the worker at `until` works.
    - Which models are cooling is kept in the store (`model_cooldowns`): a new worker, or another process's, skips them too.
 
@@ -122,6 +140,39 @@ await nest.cooldowns.clear("claude"); // every model of the harness; "claude/opu
 
 `clear` has the runs that were paused for those models go on at once. A harness that is signed in or out through `nest.auth` starts with none. `nest limits` prints them, and `nest limits --clear claude` ends them.
 
+### Auto-resume
+
+A run goes on by itself once its limit resets, for resets within `maxPause`. What an app needs for a setting of its own, and a banner on a thread:
+
+```ts
+// The person's setting, read at each dispatch. A weekly limit takes days to reset.
+const run = await nest.dispatch({ thread, message, maxPause: autoResume ? 7 * 86_400_000 : 0 });
+
+const { state, pausedUntil } = await run.status(); // "paused": say when it goes on
+await run.cancel(); // do not go on
+await nest.cooldowns.clear("claude"); // go on now
+```
+
+With `maxPause: 0`, or a reset further away than it allows, the run fails with `models_exhausted`, and its `attempts` say `until` when each model is passed over: the reset, or `cooldownMillis` from then where the harness gave none. To go on later all the same, for one a person asks for after the fact, schedule the thread's next message:
+
+```ts
+const settled = await run.wait();
+
+if (settled.status === "failed") {
+  const [at] = settled.attempts.flatMap(({ until }) => until ?? []).toSorted();
+  if (at !== undefined) {
+    await nest.schedules.create({
+      name: "Continue",
+      thread: run.thread,
+      message: "Continue where you left off.",
+      at,
+    });
+  }
+}
+```
+
+The schedule is in the store, so it outlives the process; `nest.schedules.remove(id)` takes it back.
+
 ### Timing options on `createNest` / `Nest.layer`
 
 | Option           | Default         | Description                                                                                                               |
@@ -129,7 +180,7 @@ await nest.cooldowns.clear("claude"); // every model of the harness; "claude/opu
 | `turnTimeout`    | `1800000` (30m) | Max time per prompt (ms in `@anyrange/nest`, `Duration.Input` in `@anyrange/nest/effect`). Also overridable per dispatch. |
 | `idleTimeout`    | `600000` (10m)  | Max time a turn may go without a harness event; `0` never. Also on an agent and a dispatch.                               |
 | `cooldownMillis` | `300000` (5m)   | Fallback cooldown when a harness reports no `resetsAt`                                                                    |
-| `maxPause`       | `21600000` (6h) | Max total wait time for rate-limit resets (`0` disables pause)                                                            |
+| `maxPause`       | `21600000` (6h) | Max total wait time for rate-limit resets (`0` disables pause). Also on a dispatch.                                       |
 
 ## What a harness can run
 

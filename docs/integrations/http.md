@@ -240,7 +240,7 @@ The dispatch routes' body is what `nest.dispatch` takes, as JSON, but `tools` an
 `idempotency`, `supersede`, `actor`, `model` with `options` (`{ effort, mode, fastMode,
 serviceTier, thinking, extra }`) or `models`, `instructions`, `instructionsMode`, `context`,
 `mode`, `access`, `permissions`, `workspace`, `cwd`, `ref`, `toolkits`, `mcpServers`,
-`checkpoints`, `budget` (`{ cost?, tokens? }`), `turnTimeout` and `idleTimeout` (milliseconds, or a number and its unit: `"90
+`checkpoints`, `budget` (`{ cost?, tokens? }`), `turnTimeout`, `idleTimeout` and `maxPause` (milliseconds, or a number and its unit: `"90
 seconds"`, `"1.5 minutes"`). A duration that is negative, endless or in other words (`"-5
 seconds"`, `".5 seconds"`, `"1e3 seconds"`, `"Infinity"`) is `400`. Without `raiseAccess`,
 `workspace`, `cwd`, `mcpServers` and `toolkits` are held to the agent's own, and the worker holds

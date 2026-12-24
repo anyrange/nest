@@ -12,10 +12,11 @@ import * as Store from "./Store.ts";
 const isHarnessError = Schema.is(HarnessError);
 
 /** A model passed over: it, or its account, still cools. */
-const skippedOf = ({ ref }: Models.ModelRef): Models.Attempt => ({
+const skippedOf = ({ ref }: Models.ModelRef, until: number): Models.Attempt => ({
   model: ref,
   kind: "cooling",
   reason: "skipped after a usage limit",
+  until: new Date(until).toISOString(),
 });
 
 /**
@@ -53,14 +54,15 @@ const make = (cooldownMillis: number) =>
       const attempts: Array<Models.Attempt> = models
         .values()
         .filter((model) => !order.includes(model))
-        .map(skippedOf)
+        .map((model) => skippedOf(model, coolingUntil(model)))
         .toArray();
       /** The harnesses whose account hit its limit in this run: their other models wait too. */
-      const spent = new Set<string>();
+      const spent = new Map<string, number>();
 
       for (const [index, model] of order.entries()) {
-        if (spent.has(model.harness)) {
-          attempts.push(skippedOf(model));
+        const spentUntil = spent.get(model.harness);
+        if (spentUntil !== undefined) {
+          attempts.push(skippedOf(model, spentUntil));
           continue;
         }
         const outcome = yield* Effect.result(attempt(model));
@@ -71,21 +73,29 @@ const make = (cooldownMillis: number) =>
         if (!isHarnessError(error) || error.kind === "cancelled") {
           return yield* Effect.fail(error);
         }
+        let until: number | undefined;
         if (error.kind === "usage_limit") {
           const at = yield* Clock.currentTimeMillis;
           const { window } = error;
+          until = Models.coolUntil(at, error.resetsAt, cooldownMillis);
           const account = window !== undefined && Models.isAccountWindow(window);
           if (account) {
-            spent.add(model.harness);
+            spent.set(model.harness, until);
           }
           yield* cool({
             model: account ? Models.accountRef(model.harness) : model.ref,
-            until: Models.coolUntil(at, error.resetsAt, cooldownMillis),
+            until,
             reason: error.message,
             ...(window === undefined ? {} : { window }),
           });
         }
-        attempts.push({ model: model.ref, kind: error.kind, reason: error.message, cause: error });
+        attempts.push({
+          model: model.ref,
+          kind: error.kind,
+          reason: error.message,
+          ...(until === undefined ? {} : { until: new Date(until).toISOString() }),
+          cause: error,
+        });
         const next = order.slice(index + 1).find(({ harness }) => !spent.has(harness));
         if (next !== undefined) {
           onFailover?.(model.ref, next.ref, error.message);

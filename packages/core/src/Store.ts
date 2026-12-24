@@ -215,6 +215,7 @@ export const Run = Schema.Struct({
   ref: Schema.optional(Schema.String),
   turnTimeout: Schema.optional(Schema.Number),
   idleTimeout: Schema.optional(Schema.Number),
+  maxPause: Schema.optional(Schema.Number),
   /** The toolkits its dispatch switched on or off, over its agent's. */
   toolkits: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   /** For a child: the limits of its tree. */

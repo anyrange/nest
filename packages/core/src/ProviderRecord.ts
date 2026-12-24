@@ -49,8 +49,6 @@ export type ListedAgent = typeof ListedAgent.Type;
 /** A color as a page has it: `#rrggbb`. */
 export const Color = Schema.String.check(Schema.isPattern(/^#[0-9a-fA-F]{6}$/));
 
-const Percent = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
-
 /** What of a kind's settings a person may give: the rest of a form is every provider's. */
 export const Field = Schema.Literals([
   "command",
@@ -63,7 +61,7 @@ export const Field = Schema.Literals([
 export type Field = typeof Field.Type;
 
 /** The settings of every provider, whatever it is and whoever gave it, that a page may offer. */
-export const Common = Schema.Literals(["color", "modelOrder", "switchAt"]);
+export const Common = Schema.Literals(["color", "modelOrder"]);
 export type Common = typeof Common.Type;
 export const COMMON: ReadonlyArray<Common> = Common.literals;
 
@@ -87,11 +85,6 @@ const settings = {
   /** Its models first to last, by id: those left out come after, as the harness lists them. */
   modelOrder: Schema.optional(Schema.Array(Schema.String)),
   customModels: Schema.optional(Schema.Array(CustomModel)),
-  /**
-   * With this much of its plan left, in percent, or less, a run tries the other models of its list
-   * first. Default: it is used until its limit.
-   */
-  switchAt: Schema.optional(Percent),
 } as const;
 
 /** As the store keeps it. What is left out is the default. */
@@ -187,7 +180,6 @@ export const Changes = Schema.Struct({
   hiddenModels: nullable(Schema.Array(Schema.String)),
   modelOrder: nullable(Schema.Array(Schema.String)),
   customModels: nullable(Schema.Array(CustomModel)),
-  switchAt: nullable(Percent),
   enabled: Schema.optional(Schema.Boolean),
 });
 export type Changes = typeof Changes.Type;

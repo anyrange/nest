@@ -65,36 +65,37 @@ typed, or its name.
 
 ### `dispatch` options
 
-| Option             | Type                                 | Description                                                                                                               |
-| ------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
-| `message`          | `string`                             | Required. The message                                                                                                     |
-| `thread`           | `string`                             | The thread, by its id                                                                                                     |
-| `key`              | `string`                             | The thread by a key of yours: the one that has it, or a new one that takes it                                             |
-| `project`          | `string`                             | The project a new thread is in, and where a key is looked up. Default: Nest's `project`                                   |
-| `attachments`      | `Array<Attachment>`                  | Files, URLs, stored ids or bytes the message carries ([below](#attachments))                                              |
-| `title`            | `string`                             | The thread's title when this dispatch creates it. Default: the message's first line                                       |
-| `data`             | the agent's `data` input             | Creation data, recorded when this dispatch creates the thread and ignored after                                           |
-| `runData`          | the agent's `runData` input          | This run's own data, for its tools and its check ([agents.md](agents.md#a-runs-own-data-rundata))                         |
-| `workspace`        | `WorkspaceChoice`                    | Where this run works, instead of the thread's or the agent's ([workspaces.md](workspaces.md))                             |
-| `ref`              | `string`                             | The commit, branch or tag the run's worktree is put at                                                                    |
-| `cwd`              | `string`                             | Where the agent works, from the workspace                                                                                 |
-| `models`           | `Array<string \| { model, effort }>` | Instead of the agent's models                                                                                             |
-| `instructions`     | `string`                             | Added after the agent's own                                                                                               |
-| `instructionsMode` | `"append" \| "replace"`              | What the instructions do to the harness's own system prompt, instead of the agent's ([below](#what-a-session-is-given))   |
-| `context`          | `string`                             | What you know of the moment, for this message alone ([below](#what-a-session-is-given))                                   |
-| `mode`             | `string`                             | The mode the harness works in (`plan`), instead of the agent's ([below](#what-a-session-is-given))                        |
-| `mcpServers`       | `McpServerConfig[]`                  | MCP servers for the harness's agent, over the agent's ([tools.md](tools.md#mcp-servers-of-your-own))                      |
-| `checkpoints`      | `boolean`                            | Keep the workspace's files before and after this run, instead of the agent's ([workspaces.md](workspaces.md#checkpoints)) |
-| `permissions`      | `"auto" \| "ask"`                    | Instead of the agent's                                                                                                    |
-| `turnTimeout`      | `number` (ms)                        | Instead of Nest's (30 minutes)                                                                                            |
-| `idleTimeout`      | `number` (ms)                        | How long a turn may go without a harness event, instead of the agent's or Nest's (10 minutes); `0` never                  |
-| `budget`           | `{ cost?, tokens? }`                 | What the run and all it leads to may use ([below](#a-budget))                                                             |
-| `idempotencyKey`   | `string`                             | A second dispatch with the same key gets the first one's run ([below](#idempotency))                                      |
-| `idempotency`      | `"retry" \| "once"`                  | How long the key's run holds it. Default `retry`                                                                          |
-| `supersede`        | `string`                             | Cancels the thread's unfinished runs dispatched with the same key ([below](#supersede))                                   |
-| `actor`            | `Actor`                              | Who dispatches it. Default: Nest's `actor`                                                                                |
-| `toolkits`         | `{ [name]: options \| boolean }`     | Toolkits switched on (JSON options, or `true`) or off (`false`) for this run ([toolkits.md](toolkits.md))                 |
-| `signal`           | `AbortSignal`                        | Aborting it cancels the run                                                                                               |
+| Option             | Type                                 | Description                                                                                                                                            |
+| ------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `message`          | `string`                             | Required. The message                                                                                                                                  |
+| `thread`           | `string`                             | The thread, by its id                                                                                                                                  |
+| `key`              | `string`                             | The thread by a key of yours: the one that has it, or a new one that takes it                                                                          |
+| `project`          | `string`                             | The project a new thread is in, and where a key is looked up. Default: Nest's `project`                                                                |
+| `attachments`      | `Array<Attachment>`                  | Files, URLs, stored ids or bytes the message carries ([below](#attachments))                                                                           |
+| `title`            | `string`                             | The thread's title when this dispatch creates it. Default: the message's first line                                                                    |
+| `data`             | the agent's `data` input             | Creation data, recorded when this dispatch creates the thread and ignored after                                                                        |
+| `runData`          | the agent's `runData` input          | This run's own data, for its tools and its check ([agents.md](agents.md#a-runs-own-data-rundata))                                                      |
+| `workspace`        | `WorkspaceChoice`                    | Where this run works, instead of the thread's or the agent's ([workspaces.md](workspaces.md))                                                          |
+| `ref`              | `string`                             | The commit, branch or tag the run's worktree is put at                                                                                                 |
+| `cwd`              | `string`                             | Where the agent works, from the workspace                                                                                                              |
+| `models`           | `Array<string \| { model, effort }>` | Instead of the agent's models                                                                                                                          |
+| `instructions`     | `string`                             | Added after the agent's own                                                                                                                            |
+| `instructionsMode` | `"append" \| "replace"`              | What the instructions do to the harness's own system prompt, instead of the agent's ([below](#what-a-session-is-given))                                |
+| `context`          | `string`                             | What you know of the moment, for this message alone ([below](#what-a-session-is-given))                                                                |
+| `mode`             | `string`                             | The mode the harness works in (`plan`), instead of the agent's ([below](#what-a-session-is-given))                                                     |
+| `mcpServers`       | `McpServerConfig[]`                  | MCP servers for the harness's agent, over the agent's ([tools.md](tools.md#mcp-servers-of-your-own))                                                   |
+| `checkpoints`      | `boolean`                            | Keep the workspace's files before and after this run, instead of the agent's ([workspaces.md](workspaces.md#checkpoints))                              |
+| `permissions`      | `"auto" \| "ask"`                    | Instead of the agent's                                                                                                                                 |
+| `turnTimeout`      | `number` (ms)                        | Instead of Nest's (30 minutes)                                                                                                                         |
+| `idleTimeout`      | `number` (ms)                        | How long a turn may go without a harness event, instead of the agent's or Nest's (10 minutes); `0` never                                               |
+| `maxPause`         | `number` (ms)                        | How long the run may wait in all for a usage limit to reset, instead of Nest\'s (6 hours); `0` fails it at once ([auto-resume](models.md#auto-resume)) |
+| `budget`           | `{ cost?, tokens? }`                 | What the run and all it leads to may use ([below](#a-budget))                                                                                          |
+| `idempotencyKey`   | `string`                             | A second dispatch with the same key gets the first one's run ([below](#idempotency))                                                                   |
+| `idempotency`      | `"retry" \| "once"`                  | How long the key's run holds it. Default `retry`                                                                                                       |
+| `supersede`        | `string`                             | Cancels the thread's unfinished runs dispatched with the same key ([below](#supersede))                                                                |
+| `actor`            | `Actor`                              | Who dispatches it. Default: Nest's `actor`                                                                                                             |
+| `toolkits`         | `{ [name]: options \| boolean }`     | Toolkits switched on (JSON options, or `true`) or off (`false`) for this run ([toolkits.md](toolkits.md))                                              |
+| `signal`           | `AbortSignal`                        | Aborting it cancels the run                                                                                                                            |
 
 An `Actor` is `{ kind: "user" | "agent" | "service" | "system", id, label? }`. It is recorded on
 a dispatch, a cancel, an answer and a change to a thread. A run records its `origin`

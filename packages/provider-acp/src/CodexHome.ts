@@ -13,8 +13,8 @@ import {
   readdirSync,
   readlinkSync,
   realpathSync,
-  rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -78,6 +78,20 @@ const entryAt = (path: string): Entry => {
     : found.isSymbolicLink()
       ? { type: "link", to: resolve(dirname(path), readlinkSync(path)) }
       : { type: "own" };
+};
+
+/**
+ * Takes a link or a file away; one another process took first is gone as well. Not `rmSync`, which
+ * in some versions of Node refuses a link to a directory.
+ */
+const unlink = (path: string): void => {
+  try {
+    unlinkSync(path);
+  } catch (error) {
+    if (entryAt(path).type !== "none") {
+      throw error;
+    }
+  }
 };
 
 const namesIn = (directory: string): ReadonlyArray<string> =>
@@ -154,7 +168,7 @@ export const prepare = (homes: Homes): string | undefined => {
         continue;
       }
       if (entry.type !== "none") {
-        rmSync(link, { force: true });
+        unlink(link);
       }
       try {
         symlinkSync(target, link);

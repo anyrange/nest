@@ -663,6 +663,7 @@ describe("HTTP", () => {
           checkpoints: false,
           turnTimeout: "1 minute",
           idleTimeout: 0,
+          maxPause: "2 days",
           options: { effort: "high", extra: { verbose: true } },
           actor: { kind: "user", id: "u1", label: "Ada" },
           idempotency: "once",
@@ -701,7 +702,7 @@ describe("HTTP", () => {
         400,
       );
       // Words a duration's schema would take but Nest cannot wait for: refused, never a 500.
-      for (const field of ["turnTimeout", "idleTimeout"]) {
+      for (const field of ["turnTimeout", "idleTimeout", "maxPause"]) {
         for (const duration of [
           ".5 seconds",
           "+1 second",

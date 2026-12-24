@@ -89,7 +89,12 @@ export const REASONS: Readonly<Record<string, FailureReason>> = {
 const hasAttempts = Schema.is(
   Schema.Struct({
     attempts: Schema.Array(
-      Schema.Struct({ model: Schema.String, kind: Schema.String, reason: Schema.String }),
+      Schema.Struct({
+        model: Schema.String,
+        kind: Schema.String,
+        reason: Schema.String,
+        until: Schema.optional(Schema.String),
+      }),
     ),
   }),
 );
@@ -97,7 +102,12 @@ const hasAttempts = Schema.is(
 /** Each model's try, of the error of a run, or of that error as it is stored. */
 export const attemptsOf = (error: unknown): ReadonlyArray<Attempt> =>
   hasAttempts(error)
-    ? error.attempts.map(({ model, kind, reason }) => ({ model, kind, message: reason }))
+    ? error.attempts.map(({ model, kind, reason, until }) => ({
+        model,
+        kind,
+        message: reason,
+        ...(until === undefined ? {} : { until }),
+      }))
     : [];
 
 // --- promises and iterators --------------------------------------------------------------------

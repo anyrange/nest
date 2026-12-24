@@ -103,20 +103,6 @@ export const make = Effect.fnUntraced(function* (
   return service;
 });
 
-/** How much of the plan a model has left, by the fullest window that counts it: 0 to 100. */
-export const leftFor = (
-  usage: Harness.PlanUsage,
-  model: string | undefined,
-): number | undefined => {
-  if (!usage.available) {
-    return undefined;
-  }
-  const used = usage.windows
-    .filter(({ id }) => Models.windowCovers(id, model))
-    .map(({ usedPercent }) => usedPercent);
-  return used.length === 0 ? undefined : 100 - Math.max(...used);
-};
-
 /** The window that keeps a model from running: used up, and of those the last to reset. */
 export const spentWindow = (
   usage: Harness.PlanUsage,

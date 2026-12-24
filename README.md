@@ -107,7 +107,7 @@ The harnesses as a person sets them up on a settings page, kept in the store: mo
 
 ```ts
 await nest.providers.add("claude-work", { kind: "claude", home: "~/.claude-work" });
-await nest.providers.update("claude-work", { env: { API_TOKEN: secret(value) }, switchAt: 10 });
+await nest.providers.update("claude-work", { env: { API_TOKEN: secret(value) } });
 await nest.providers.disable("codex");
 await nest.dispatch({ message: "Hello", model: "claude-work" });
 ```

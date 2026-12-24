@@ -214,6 +214,69 @@ describe("nest.cooldowns", () => {
     }
   });
 
+  it("waits as long as its dispatch says, or fails with when to go on", async () => {
+    let resetsAt = new Date(Date.now() + 3_600_000);
+    let limited = true;
+    const nest = await createNest({
+      maxPause: 60_000,
+      harnesses: {
+        ...off,
+        a: harness({}, async (turn) => {
+          if (limited) {
+            throw new HarnessFailure("usage_limit", "out", { resetsAt });
+          }
+          return said(turn);
+        }),
+      },
+    });
+    try {
+      const patient = await nest.dispatch({ message: "x", model: "a/1", maxPause: 7_200_000 });
+      while ((await patient.status()).state !== "paused") {
+        await sleep(10);
+      }
+      assert.closeTo(
+        Date.parse((await patient.status()).pausedUntil ?? ""),
+        resetsAt.getTime(),
+        1000,
+      );
+      await patient.cancel();
+      assert.strictEqual((await patient.wait()).status, "cancelled");
+      await nest.cooldowns.clear();
+
+      resetsAt = new Date(Date.now() + 2000);
+      const run = await nest.dispatch({ message: "x", models: ["a/1", "a/2"], maxPause: 0 });
+      const failed = await run.wait();
+      assert.strictEqual(failed.status, "failed");
+      const attempts = failed.status === "failed" ? failed.attempts : [];
+      assert.deepStrictEqual(
+        attempts.map(({ kind }) => kind),
+        ["usage_limit", "usage_limit"],
+      );
+      const [first, second] = attempts.map(({ until }) => until);
+      assert.strictEqual(first, second);
+      assert.closeTo(Date.parse(first ?? ""), resetsAt.getTime(), 1000);
+      // As the store has it, for a process that did not run it.
+      assert.deepStrictEqual((await nest.run(run.id).then((it) => it?.wait())) ?? failed, failed);
+
+      limited = false;
+      const later = await nest.schedules.create({
+        name: "Go on",
+        thread: run.thread,
+        message: "Continue where you left off.",
+        at: first ?? "",
+      });
+      let read = await nest.schedules.read(later.id);
+      while (read?.lastOutcome === undefined) {
+        await sleep(20);
+        read = await nest.schedules.read(later.id);
+      }
+      assert.strictEqual(read.lastOutcome.state, "succeeded");
+      assert.strictEqual((await nest.schedules.history(later.id)).length, 1);
+    } finally {
+      await nest.close();
+    }
+  });
+
   it("is over once the harness is signed in anew", async () => {
     let limited = true;
     const nest = await createNest({
