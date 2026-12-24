@@ -41,9 +41,14 @@ export interface NpmServer {
   readonly entry: string;
 }
 
+export type Server = FilesServer | NpmServer;
+
 export interface SshOptions {
-  /** Which server a machine gets. */
-  readonly server: FilesServer | NpmServer;
+  /**
+   * Which server a machine gets, or what makes it: called once, when a machine is first reached or
+   * updated.
+   */
+  readonly server: Server | (() => Promise<Server>);
   /** What it is started with, beside its environment. */
   readonly args?: ReadonlyArray<string>;
   /**
@@ -204,7 +209,7 @@ const CONFIG = [
 
 /** A way to reach a machine by its SSH host, which brings up the server there. */
 export const ssh = (options: SshOptions): MachineKind => {
-  const { server, name = "nest", command = ["ssh"] } = options;
+  const { name = "nest", command = ["ssh"] } = options;
   const [program, ...before] = command;
   if (!NAME.test(name)) {
     throw new TypeError(`"${name}" cannot name a directory: letters, digits, ".", "_" and "-".`);
@@ -212,18 +217,25 @@ export const ssh = (options: SshOptions): MachineKind => {
   const inner = (options.path ?? "/").replaceAll(/^\/+|\/+$/g, "");
   const path = inner === "" ? "/" : `/${inner}/`;
 
-  let known: Promise<string> | undefined;
-  const version = async () => {
-    // Read once: the files of an app that runs do not change under it.
-    known ??=
-      "files" in server && server.version === undefined
-        ? versionOf(server.files)
-        : Promise.resolve(server.version ?? "");
-    const found = await known;
-    if (!NAME.test(found)) {
-      throw new TypeError(`"${found}" is not a version: letters, digits, ".", "_" and "-".`);
+  let known: Promise<{ readonly server: Server; readonly version: string }> | undefined;
+  const find = async () => {
+    const server = typeof options.server === "function" ? await options.server() : options.server;
+    const version =
+      "files" in server ? (server.version ?? (await versionOf(server.files))) : server.version;
+    if (!NAME.test(version)) {
+      throw new TypeError(`"${version}" is not a version: letters, digits, ".", "_" and "-".`);
     }
-    return found;
+    return { server, version };
+  };
+  /** Found once: the files of an app that runs do not change under it. */
+  const shipped = async () => {
+    known ??= find();
+    try {
+      return await known;
+    } catch (error) {
+      known = undefined;
+      throw error;
+    }
   };
 
   const start = (
@@ -319,9 +331,10 @@ export const ssh = (options: SshOptions): MachineKind => {
   const bring = async (request: MachineRequest, what: Pick<Asked, "do" | "force">) => {
     const { settings, progress, signal } = request;
     const { host = "", directory } = settings;
+    const { server, version } = await shipped();
     const asked: Asked = {
       ...what,
-      version: await version(),
+      version,
       args: options.args ?? [],
       env: options.env ?? {},
       path,

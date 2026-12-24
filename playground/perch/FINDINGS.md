@@ -229,3 +229,24 @@ Perch passes one to the other. An `agents.json` from before is moved into Nest's
 Found on the way: one provider that is slow to answer (`npx` downloading an agent) held up the
 whole page, so a click seemed to do nothing. The page now waits two seconds for each at most and
 calls it `checking` until it answers.
+
+## 19. Another machine was another app
+
+Perch worked on the machine it ran on. To work on a second one took another Perch there, a way to
+reach its port and a second token, and a phone or a laptop needed all of that for each machine.
+
+**Fixed in Nest:** a Nest keeps the machines it reaches (`nest.machines`), sets a server up on one
+over SSH (`nest/ssh`), and passes a client's requests on to it, the app's own routes too. Perch
+gives its own backend as that server. Its screens did not change: on another machine they have
+another base address.
+
+What Perch had to do: check its own routes with `nest.tokens.caller`, since a request may now be
+passed on for somebody who may only read; keep what the page saves for each machine apart; and
+leave out what acts on the machine the person is at (a folder dialog, "Open in editor").
+
+Found on the way: `nest/ssh` wanted the server's files when the kind was made, so every start of
+Perch would have bundled a server for a machine nobody had added. `server` may now be a function,
+called when a machine is first reached.
+
+Kept as it is: one machine at a time. A list of threads across machines would need one feed over
+several stores, and a thread belongs to the machine its files are on.

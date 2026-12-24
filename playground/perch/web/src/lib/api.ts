@@ -1,5 +1,6 @@
 // The window's side of the wire: Nest's own routes (`/nest/*`) and the app's (`/api/*`), on the
-// backend, with Perch's token. What comes back is decoded with Nest's schemas (`nest/schemas`)
+// backend, with Perch's token. On another machine they are that machine's, reached through this
+// one's (`/nest/machines/:id/app/*`): the same routes under another base. What comes back is decoded with Nest's schemas (`nest/schemas`)
 // and the app's (`shared/api.ts`), never cast.
 import * as Schema from "effect/Schema";
 import type { ProvidersPageChange } from "nest";
@@ -9,6 +10,9 @@ import {
   DiffResult,
   FeedEvent,
   ListedAgent,
+  Machine,
+  MachineKindInfo,
+  MachineStatus,
   ModelOptions,
   PlanUsage,
   ProvidersPage,
@@ -30,21 +34,28 @@ import {
 } from "../../../shared/api.ts";
 import type { AccessMode, AddProjectBody, ThreadData } from "../../../shared/api.ts";
 
+import { machine } from "./persist.ts";
+
 export class ApiError extends Error {
   readonly status: number;
   readonly tag: string | undefined;
-  constructor(status: number, message: string, tag?: string) {
+  readonly reason: string | undefined;
+  constructor(status: number, message: string, tag?: string, reason?: string) {
     super(message);
     this.status = status;
     this.tag = tag;
+    this.reason = reason;
   }
 }
 
-/** Where the backend is and its token: from Electron's preload, else the page's own address. */
+/** Where the routes of the machine the window is on are. */
+const base = machine === undefined ? "" : `/nest/machines/${encodeURIComponent(machine.id)}/app`;
+
+/** The window's token: from Electron's preload, else from the page's own address. */
 const connection = (() => {
   const bridge = window.perch;
   if (bridge !== undefined) {
-    return { base: "", token: bridge.token };
+    return { token: bridge.token };
   }
   const fromHash = /token=([^&]+)/.exec(window.location.hash)?.[1];
   if (fromHash !== undefined) {
@@ -61,7 +72,7 @@ const connection = (() => {
   } catch {
     stored = null;
   }
-  return { base: "", token: fromHash ?? stored ?? "" };
+  return { token: fromHash ?? stored ?? "" };
 })();
 
 const headers = (extra: Record<string, string> = {}) => ({
@@ -74,13 +85,12 @@ const decodeError = Schema.decodeUnknownOption(Schema.fromJsonString(ApiErrorBod
 const call = async <S extends Schema.Top & { readonly DecodingServices: never }>(
   schema: S,
   path: string,
-  init: { readonly method?: string; readonly body?: unknown; readonly signal?: AbortSignal } = {},
+  init: { readonly method?: string; readonly body?: unknown; readonly at?: string } = {},
 ): Promise<S["Type"]> => {
-  const response = await fetch(`${connection.base}${path}`, {
+  const response = await fetch(`${init.at ?? base}${path}`, {
     method: init.method ?? (init.body === undefined ? "GET" : "POST"),
     headers: headers(init.body === undefined ? {} : { "content-type": "application/json" }),
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-    ...(init.signal === undefined ? {} : { signal: init.signal }),
   });
   const text = await response.text();
   if (!response.ok) {
@@ -89,6 +99,7 @@ const call = async <S extends Schema.Top & { readonly DecodingServices: never }>
       response.status,
       error._tag === "Some" ? error.value.error : `${response.status} ${response.statusText}`,
       error._tag === "Some" ? error.value.tag : undefined,
+      error._tag === "Some" ? error.value.reason : undefined,
     );
   }
   return Schema.decodeUnknownSync(Schema.fromJsonString(schema))(text === "" ? "null" : text);
@@ -124,6 +135,9 @@ export type Feed = typeof FeedEvent.Type;
 export type Attachment = typeof AttachmentMeta.Type;
 export type Usage = typeof PlanUsage.Type;
 export type Providers = typeof ProvidersPage.Type;
+export type MachineInfo = typeof Machine.Type;
+export type MachineKind = typeof MachineKindInfo.Type;
+export type MachineState = typeof MachineStatus.Type;
 export type Workspace = typeof WorkspaceRecord.Type;
 
 /** What a message is sent with, as the composer chose it. */
@@ -164,7 +178,7 @@ const icons = new Map<string, Promise<string | undefined>>();
 export const projectIcon = (project: string) => {
   let icon = icons.get(project);
   if (icon === undefined) {
-    icon = fetch(`${connection.base}/api/projects/${project}/icon`, { headers: headers() })
+    icon = fetch(`${base}/api/projects/${project}/icon`, { headers: headers() })
       .then(async (response) =>
         response.ok ? URL.createObjectURL(await response.blob()) : undefined,
       )
@@ -174,7 +188,25 @@ export const projectIcon = (project: string) => {
   return icon;
 };
 
+/** Routes of the machine the person is at, whichever the window is on. */
+const HERE = { at: "" };
+
 export const api = {
+  // --- the machines this one reaches
+  machines: () => call(Schema.Array(Machine), "/nest/machines", HERE),
+  machineKinds: () => call(Schema.Array(MachineKindInfo), "/nest/machine-kinds", HERE),
+  machineStatus: (id: string) => call(MachineStatus, `/nest/machines/${id}/status`, HERE),
+  /** Sets the machine up, where its kind does: the first time takes about a minute. */
+  addMachine: (body: {
+    readonly name: string;
+    readonly kind: string;
+    readonly settings: Readonly<Record<string, string>>;
+  }) => call(Machine, "/nest/machines", { ...HERE, body }),
+  updateMachine: (id: string, force: boolean) =>
+    call(Nothing, `/nest/machines/${id}/update`, { ...HERE, body: { force } }),
+  removeMachine: (id: string) =>
+    call(Nothing, `/nest/machines/${id}`, { ...HERE, method: "DELETE" }),
+
   // --- the app's own routes
   boot: () => call(Boot, "/api/boot"),
   projects: () => call(Projects, "/api/projects"),
@@ -298,7 +330,7 @@ export const api = {
       body: toRun === undefined ? {} : { toRun },
     }),
   attach: async (file: File): Promise<Attachment> => {
-    const response = await fetch(`${connection.base}/nest/attachments`, {
+    const response = await fetch(`${base}/nest/attachments`, {
       method: "POST",
       headers: headers({
         "content-type": file.type === "" ? "application/octet-stream" : file.type,
@@ -317,7 +349,7 @@ export const api = {
     return Schema.decodeUnknownSync(Schema.fromJsonString(AttachmentMeta))(text);
   },
   attachmentUrl: (id: string) =>
-    `${connection.base}/nest/attachments/${id}?token=${encodeURIComponent(connection.token)}`,
+    `${base}/nest/attachments/${id}?token=${encodeURIComponent(connection.token)}`,
 };
 
 const decodeFeed = Schema.decodeUnknownOption(Schema.fromJsonString(FeedEvent));
@@ -327,7 +359,7 @@ const decodeFeed = Schema.decodeUnknownOption(Schema.fromJsonString(FeedEvent));
  * `fetch` and parsed here: `EventSource` cannot send the token (FINDINGS.md).
  */
 const blocksOf = async function* (path: string, signal: AbortSignal) {
-  const response = await fetch(`${connection.base}${path}`, { headers: headers(), signal });
+  const response = await fetch(`${base}${path}`, { headers: headers(), signal });
   if (!response.ok || response.body === null) {
     throw new Error(`The feed answered ${response.status}.`);
   }

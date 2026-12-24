@@ -8,6 +8,7 @@ import {
   FolderOpen,
   Info,
   RefreshCw,
+  Monitor,
   MoreHorizontal,
   Search,
   ShieldCheck,
@@ -33,7 +34,9 @@ import {
   toast,
   useStore,
 } from "./lib/store.ts";
+import { machine } from "./lib/persist.ts";
 import { Login } from "./Login.tsx";
+import { Machines } from "./Machines.tsx";
 import { HarnessIcon } from "./ModelPicker.tsx";
 import { ProjectIcon } from "./Picker.tsx";
 import { MenuButton } from "./ui.tsx";
@@ -72,6 +75,13 @@ const SECTIONS: ReadonlyArray<Section> = [
     group: 2,
     words: "folders repositories add remove",
   },
+  {
+    id: "machines",
+    label: "Machines",
+    icon: Monitor,
+    group: 3,
+    words: "ssh server remote host box add update remove",
+  },
   { id: "about", label: "About", icon: Info, group: 3, words: "version data store sqlite" },
 ];
 
@@ -82,6 +92,9 @@ const FIRST: Section = SECTIONS[0] ?? {
   group: 0,
   words: "",
 };
+
+/** The sections that show nothing of the harnesses. */
+const CATALOG_FREE = new Set(["projects", "machines", "about"]);
 
 const NUMBERS: Record<string, string> = {
   one: "1",
@@ -136,7 +149,7 @@ const levelsOf = (entry: CatalogEntry) => {
 
 // --- pieces ------------------------------------------------------------------------------------
 
-const Card = ({
+export const Card = ({
   title,
   head,
   children,
@@ -154,7 +167,7 @@ const Card = ({
   </section>
 );
 
-const Row = ({
+export const Row = ({
   label,
   detail,
   children,
@@ -181,8 +194,12 @@ const Providers = () => {
       {...page}
       onBrowse={api.agents}
       onChange={(change) =>
-        // The browser that opens is on Nest's own machine, so no code has to be copied back.
-        changeProviders(change.type === "sign-in" ? { ...change, browser: "local" } : change)
+        // Here, the browser that opens is on Nest's own machine: no code has to be copied back.
+        changeProviders(
+          change.type === "sign-in" && machine === undefined
+            ? { ...change, browser: "local" }
+            : change,
+        )
       }
     />
   );
@@ -333,6 +350,11 @@ const About = () => {
   const boot = useStore((state) => state.boot);
   return (
     <Card title="Perch">
+      {machine === undefined ? null : (
+        <Row label="Machine">
+          <span className="set-dim">{machine.name}</span>
+        </Row>
+      )}
       <Row label="Version">
         <span className="set-dim">{boot?.version}</span>
       </Row>
@@ -466,7 +488,7 @@ export const Settings = ({ section: open }: { readonly section: string }) => {
           </div>
           <div className="settings-body">
             <div className="settings-inner">
-              {catalog === undefined && section.id !== "projects" && section.id !== "about" ? (
+              {catalog === undefined && !CATALOG_FREE.has(section.id) ? (
                 <span className="spinner" />
               ) : section.id === "providers" ? (
                 <Providers />
@@ -476,6 +498,8 @@ export const Settings = ({ section: open }: { readonly section: string }) => {
                 (catalog ?? []).map((entry) => <UsageCard key={entry.name} entry={entry} />)
               ) : section.id === "projects" ? (
                 <Projects />
+              ) : section.id === "machines" ? (
+                <Machines />
               ) : (
                 <About />
               )}

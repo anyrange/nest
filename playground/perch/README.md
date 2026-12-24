@@ -1,6 +1,6 @@
 # Perch
 
-A desktop app for coding agents, built on [Nest](../../README.md). Claude Code, Codex, Antigravity, Pi and any [ACP](https://agentclientprotocol.com) agent work behind one composer, on your machine.
+A desktop app for coding agents, built on [Nest](../../README.md). Claude Code, Codex, Antigravity, Pi and any [ACP](https://agentclientprotocol.com) agent work behind one composer, on your machine and on the others you can `ssh` into.
 
 > [!NOTE]
 > A playground, not a product. It exists to put Nest under a real app's load.
@@ -13,6 +13,7 @@ A desktop app for coding agents, built on [Nest](../../README.md). Claude Code, 
 - **Attachments that open.** An image opens in a viewer in the window, with the message's other images beside it; any other file opens in its default app.
 - **Answers in place.** Approvals, questions and plans appear in the transcript as the run streams.
 - **Git built in.** A thread works in the project's checkout or in its own worktree. Its changes, runs and checkpoints sit beside it, and you can fork or roll back from any reply.
+- **Your other machines.** Add one by its SSH host and Perch puts its server there. Pick it at the top of the sidebar and everything in the window (projects, threads, sign-ins, usage) is that machine's; what runs there goes on with the window closed.
 - **Add agents.** Add a second account, any agent from the ACP registry, or a local command, from Settings.
 
 ## Run it
@@ -33,6 +34,7 @@ Everything a thread is (its runs, timeline, workspace, checkpoints, requests and
 
 - `electron/`: the window. It starts the backend as a child process and opens the page with its token.
 - `server/`: the backend. It makes the Nest (SQLite store, the harnesses, the `coder` agent) and answers `/api/*` (projects, git, files) and `/nest/*` (Nest's own routes).
+  The same backend runs on another machine: `bundle.ts` makes it into files a bare Node runs, `nest/ssh` puts them there, and the window's requests go through this one (`/nest/machines/:id/app/*`). The window works on one machine at a time, and opens the page again when it changes.
 - `web/`: the page, in React. The transcript, the composer, the pickers, the diffs and the context meter are [nestcn](../../packages/components)'s, run from its source; `nestcn.css` gives them Perch's colors. The palette, settings and the sidebar (but for its hover card) are Perch's own, in plain CSS. It decodes every answer with `nest/schemas` and folds the event feed into timelines with Nest's `applyEvent`.
 
 `pnpm --filter perch test` runs the backend over HTTP on the demo harness.

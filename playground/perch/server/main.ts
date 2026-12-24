@@ -1,4 +1,5 @@
 // Perch's backend process: `node server/main.ts [--dev] [--port 0] [--data DIR] [--no-demo]`.
+// On another machine, `nest/ssh` starts it and says where by `PORT`, `NEST_DATA` and `NEST_TOKEN`.
 // Electron starts it with its own Node (`ELECTRON_RUN_AS_NODE`), and it runs in a terminal too,
 // for a browser. One process: the Nest that is the store's worker, the app's routes, and the
 // window's page (Vite's dev server with `--dev`, else the built `web/dist`). Once it listens it
@@ -15,9 +16,12 @@ import { serveStatic } from "./static.ts";
 const { values } = parseArgs({
   options: {
     dev: { type: "boolean", default: false },
-    port: { type: "string", default: process.env["PERCH_PORT"] ?? "0" },
-    data: { type: "string", default: process.env["PERCH_DATA"] ?? ".perch" },
-    token: { type: "string", default: process.env["PERCH_TOKEN"] },
+    port: { type: "string", default: process.env["PERCH_PORT"] ?? process.env["PORT"] ?? "0" },
+    data: {
+      type: "string",
+      default: process.env["PERCH_DATA"] ?? process.env["NEST_DATA"] ?? ".perch",
+    },
+    token: { type: "string", default: process.env["PERCH_TOKEN"] ?? process.env["NEST_TOKEN"] },
     "no-demo": { type: "boolean", default: false },
   },
 });

@@ -1857,3 +1857,111 @@ kbd {
   width: 36px;
   text-align: right;
 }
+
+/* --- machines ----------------------------------------------------------------------------- */
+
+.machine-picker {
+  flex: none;
+  padding: 0 8px 4px;
+}
+.machine-button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--r-row);
+  color: var(--ink-soft);
+  text-align: left;
+}
+.machine-button:hover,
+.machine-button:focus-visible,
+.machine-button[aria-expanded="true"] {
+  outline: none;
+  background: var(--row-hover);
+  color: var(--ink);
+}
+.machine-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.machine-chevron {
+  flex: none;
+  color: var(--ink-faint);
+}
+.machine-down {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 32px;
+  color: var(--ink-faint);
+  text-align: center;
+}
+.machine-down h2 {
+  margin: 6px 0 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+}
+.machine-down p {
+  max-width: 460px;
+  margin: 0 0 10px;
+  overflow-wrap: anywhere;
+}
+.machine-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.machine-about {
+  margin: 0;
+  padding: 14px 0 0;
+  color: var(--ink-soft);
+}
+.machine-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 0 16px;
+}
+.machine-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.machine-form label > span {
+  display: flex;
+  gap: 8px;
+}
+.machine-form small {
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+.machine-form input {
+  height: 34px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--control);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--ink) 12%, transparent);
+}
+.machine-form input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--ink) 35%, transparent);
+  outline-offset: 0;
+}
+.machine-form .machine-actions {
+  justify-content: space-between;
+}
+.machine-wrong {
+  margin: 0;
+  color: var(--remove);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}

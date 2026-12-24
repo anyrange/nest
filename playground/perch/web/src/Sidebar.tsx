@@ -38,7 +38,9 @@ import type { ThreadInfo } from "./lib/api.ts";
 import { ago, basename, rowBadge, rowStatus, statusWords } from "./lib/model.ts";
 import { THREAD_DRAG } from "./lib/mention.ts";
 import { go, openSettings, refreshThreads, setState, useStore } from "./lib/store.ts";
+import { machine } from "./lib/persist.ts";
 import { Login } from "./Login.tsx";
+import { MachinePicker } from "./Machines.tsx";
 import { ProjectIcon } from "./Picker.tsx";
 import { workspaceOf } from "./ThreadView.tsx";
 import { Menu, mod, useConfirm } from "./ui.tsx";
@@ -366,11 +368,15 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
           sub: `${mod}N`,
           onSelect: () => newThreadIn(project.id),
         },
-        {
-          key: "finder",
-          label: "Show in Finder",
-          onSelect: () => void window.perch?.reveal(project.path),
-        },
+        ...(machine === undefined
+          ? [
+              {
+                key: "finder",
+                label: "Show in Finder",
+                onSelect: () => void window.perch?.reveal(project.path),
+              },
+            ]
+          : []),
         {
           key: "rename",
           label: "Rename…",
@@ -427,6 +433,7 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
           </button>
         </span>
       </div>
+      <MachinePicker />
       <div className="sidebar-scroll">
         <div className="section-label">
           <span>Projects</span>

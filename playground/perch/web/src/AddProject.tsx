@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 
 import { addFolder, addProject } from "./actions.ts";
 import { api } from "./lib/api.ts";
+import { machine } from "./lib/persist.ts";
 import { setState } from "./lib/store.ts";
 
 type Source = "create" | "folder" | "url" | "github";
@@ -26,8 +27,8 @@ const SOURCES: ReadonlyArray<{
   {
     key: "folder",
     icon: <FolderPlus size={16} />,
-    label: "Local folder",
-    detail: "Browse a folder on disk",
+    label: machine === undefined ? "Local folder" : "Folder",
+    detail: machine === undefined ? "Browse a folder on disk" : `A folder on ${machine.name}`,
   },
   { key: "url", icon: <Link2 size={16} />, label: "Git URL", detail: "Clone from a remote URL" },
   {
@@ -38,21 +39,22 @@ const SOURCES: ReadonlyArray<{
   },
 ];
 
-const ASK: Record<
-  Exclude<Source, "folder">,
-  { readonly placeholder: string; readonly verb: string }
-> = {
+const ASK: Record<Source, { readonly placeholder: string; readonly verb: string }> = {
+  folder: { placeholder: "~/code/app", verb: "Add" },
   create: { placeholder: "Project name", verb: "Create" },
   url: { placeholder: "https://… or git@…", verb: "Clone" },
   github: { placeholder: "owner/repo", verb: "Clone" },
 };
+
+/** The system's own dialog shows this machine's folders alone. */
+const bridge = machine === undefined ? window.perch : undefined;
 
 const close = () => setState({ adding: false });
 
 const Key = ({ children }: { readonly children: ReactNode }) => <kbd>{children}</kbd>;
 
 export const AddProject = () => {
-  const [source, setSource] = useState<Exclude<Source, "folder"> | undefined>();
+  const [source, setSource] = useState<Source | undefined>();
   const [active, setActive] = useState(0);
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
@@ -74,7 +76,7 @@ export const AddProject = () => {
   }, []);
 
   const pick = (key: Source) => {
-    if (key === "folder") {
+    if (key === "folder" && bridge !== undefined) {
       close();
       void addFolder();
       return;
@@ -95,9 +97,11 @@ export const AddProject = () => {
     }
     setBusy(true);
     const project = await addProject(
-      source === "create"
-        ? { create: given, ...(parent === undefined ? {} : { parent }) }
-        : { clone: given, ...(parent === undefined ? {} : { parent }) },
+      source === "folder"
+        ? { path: given }
+        : source === "create"
+          ? { create: given, ...(parent === undefined ? {} : { parent }) }
+          : { clone: given, ...(parent === undefined ? {} : { parent }) },
     );
     setBusy(false);
     if (project !== undefined) {
@@ -141,7 +145,7 @@ export const AddProject = () => {
 
   const named = source === undefined ? undefined : SOURCES.find((each) => each.key === source);
   const where =
-    source === undefined || parent === undefined
+    source === undefined || source === "folder" || parent === undefined
       ? undefined
       : source === "create"
         ? `${parent}/${value.trim() || "…"}`
@@ -213,12 +217,12 @@ export const AddProject = () => {
                   <span>{ASK[source].verb}s</span> <code>{where}</code>
                 </>
               )}
-              {window.perch === undefined ? null : (
+              {bridge === undefined || source === "folder" ? null : (
                 <button
                   type="button"
                   className="link-button"
                   onClick={() =>
-                    void window.perch?.pickFolder().then((picked) => {
+                    void bridge.pickFolder().then((picked) => {
                       if (picked !== undefined) {
                         setParent(picked);
                       }

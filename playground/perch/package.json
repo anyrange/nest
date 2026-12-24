@@ -2,7 +2,7 @@
   "name": "perch",
   "version": "0.0.0",
   "private": true,
-  "description": "A desktop agent workspace over Nest: projects, threads, worktrees, approvals and child runs on one machine.",
+  "description": "A desktop agent workspace over Nest: projects, threads, worktrees, approvals and child runs, on this machine and the others you reach.",
   "type": "module",
   "main": "electron/main.ts",
   "scripts": {
