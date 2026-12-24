@@ -20,7 +20,7 @@ export const samplePage: ProvidersPage = {
       status: "ready",
       version: "2.1.358",
       defaultModel: "claude/claude-opus-5-5",
-      account: { email: "ada@example.com" },
+      account: { email: "ada@example.com", plan: "Claude Max" },
       models: [
         {
           id: "claude/claude-opus-5-5",
@@ -74,6 +74,7 @@ export const samplePage: ProvidersPage = {
       },
       fields: ["command", "home", "env"],
       home: "~/.claude-work",
+      color: "#7c3aed",
       env: { API_TOKEN: { secret: "claude-work/API_TOKEN" }, REGION: { value: "eu" } },
     },
     {
@@ -86,7 +87,8 @@ export const samplePage: ProvidersPage = {
       version: "0.178.2",
       canInstall: true,
       update: "0.179.0",
-      account: { email: "ada@example.com" },
+      account: { email: "ada@example.com", plan: "ChatGPT Plus" },
+      switchAt: 10,
       models: [
         {
           id: "codex/gpt-6.3-astra",
@@ -97,7 +99,8 @@ export const samplePage: ProvidersPage = {
         },
       ],
       signIn: { phase: "idle", methods: [], canSignOut: false },
-      fields: ["command", "home", "env"],
+      fields: ["command", "home", "accountHome", "args", "env"],
+      accountHome: "~/.codex-ada",
       env: {},
     },
     {
@@ -115,7 +118,7 @@ export const samplePage: ProvidersPage = {
         methods: [{ id: "google", name: "Google account" }],
         canSignOut: true,
       },
-      fields: ["command", "home", "env"],
+      fields: ["signInMethod", "command", "home", "env"],
       env: {},
     },
     {
@@ -132,12 +135,60 @@ export const samplePage: ProvidersPage = {
   ],
   kinds: [
     { id: "claude", label: "Claude Code", fields: ["command", "home", "env"], required: [] },
-    { id: "codex", label: "Codex", fields: ["command", "home", "env"], required: [] },
+    {
+      id: "codex",
+      label: "Codex",
+      fields: ["command", "home", "accountHome", "args", "env"],
+      required: [],
+      form: [
+        {
+          field: "command",
+          label: "Binary path",
+          description: "The Codex program it runs.",
+          placeholder: "codex",
+        },
+        {
+          field: "home",
+          label: "CODEX_HOME",
+          description: "Its settings, sessions and sign-in.",
+          placeholder: "~/.codex",
+        },
+        {
+          field: "accountHome",
+          label: "Account home",
+          description: "Its sign-in alone. The rest is shared with CODEX_HOME.",
+          placeholder: "~/.codex-work",
+        },
+        {
+          field: "args",
+          label: "Launch arguments",
+          description: "Given to codex app-server when a session starts.",
+        },
+      ],
+    },
     {
       id: "antigravity",
       label: "Antigravity",
-      fields: ["command", "home", "env"],
+      fields: ["signInMethod", "command", "home", "env"],
       required: [],
+      form: [
+        {
+          field: "signInMethod",
+          label: "Sign-in method",
+          description: "An account uses your plan. A key is charged by use.",
+          placeholder: "Google account",
+          options: [
+            { id: "api-key", label: "Gemini API key" },
+            { id: "vertex", label: "Google Cloud project" },
+          ],
+        },
+        {
+          field: "command",
+          label: "Binary path",
+          description: "Empty, it is found or installed.",
+          placeholder: "Automatic",
+        },
+      ],
     },
     { id: "pi", label: "Pi", fields: ["command", "args", "home", "env"], required: [] },
     {
@@ -160,6 +211,8 @@ export const samplePage: ProvidersPage = {
   ],
   favorites: ["claude/claude-opus-5-5"],
   cooldowns: [{ ref: "codex", until: soon(9) }],
+  takes: ["color", "modelOrder", "switchAt"],
+  checkedAt: soon(-0.07),
 };
 
 const pause = async (ms: number) => {
@@ -182,7 +235,7 @@ export const browse = async (): Promise<ReadonlyArray<ListedAgent>> => {
 /** What only the host can say of a change: it is signed in, there is one more. */
 const answered = (page: ProvidersPage, change: ProvidersChange): ProvidersPage => {
   if (change.type === "add") {
-    const { kind, label, home, command } = change.settings;
+    const { kind, label, home, command, args, accountHome, signInMethod, color } = change.settings;
     const known = page.kinds.find(({ id }) => id === kind);
     return {
       ...page,
@@ -198,11 +251,15 @@ const answered = (page: ProvidersPage, change: ProvidersChange): ProvidersPage =
           models: [],
           signIn: {
             phase: "idle",
-            methods: [{ id: "account", name: "its account" }],
+            methods: [{ id: "account", name: "your account" }],
             canSignOut: true,
           },
           fields: known?.fields ?? [],
           home: home ?? undefined,
+          args: args ?? undefined,
+          accountHome: accountHome ?? undefined,
+          signInMethod: signInMethod ?? undefined,
+          color: color ?? undefined,
           command: command ?? undefined,
           env: {},
         },
@@ -231,6 +288,9 @@ const answered = (page: ProvidersPage, change: ProvidersChange): ProvidersPage =
         },
       ],
     };
+  }
+  if (change.type === "check" && change.id === undefined) {
+    return { ...page, checkedAt: soon(0) };
   }
   if (!("id" in change) || change.id === undefined) {
     return page;

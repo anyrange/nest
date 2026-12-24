@@ -10,6 +10,7 @@ function Form() {
   });
   return (
     <ProviderForm
+      className="max-w-xl"
       fields={["command", "args", "home"]}
       value={value}
       onSave={(changes) =>

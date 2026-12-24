@@ -1,9 +1,9 @@
 "use client";
 
 // A provider's models: which of them the pickers show, which are favourites, how much each holds
-// and how hard it thinks by default, and those a person added because their provider does not
-// list them.
-import { PlusIcon, SearchIcon, StarIcon, XIcon } from "lucide-react";
+// and how hard it thinks by default, the order they are in, and those a person added because their
+// provider does not list them.
+import { ArrowDownIcon, ArrowUpIcon, PlusIcon, SearchIcon, StarIcon, XIcon } from "lucide-react";
 import { createContext, use, useMemo, useState } from "react";
 import type { ComponentProps, SyntheticEvent } from "react";
 
@@ -29,6 +29,8 @@ interface Context {
   readonly onFavoriteChange?: ((model: ProviderModel, favorite: boolean) => void) | undefined;
   readonly onAdd?: ((id: string) => void) | undefined;
   readonly onRemove?: ((model: ProviderModel) => void) | undefined;
+  /** Moves one a place up or down. Not there while a search leaves some out. */
+  readonly onMove?: ((model: ProviderModel, by: -1 | 1) => void) | undefined;
 }
 
 const ModelsContext = createContext<Context | null>(null);
@@ -50,10 +52,11 @@ function Root({
   onFavoriteChange,
   onAdd,
   onRemove,
+  onMove,
   className,
   ...props
 }: ComponentProps<"div"> &
-  Pick<Context, "onShownChange" | "onFavoriteChange" | "onAdd" | "onRemove"> & {
+  Pick<Context, "onShownChange" | "onFavoriteChange" | "onAdd" | "onRemove" | "onMove"> & {
     models: ReadonlyArray<ProviderModel>;
     /** The ids of the favourites. */
     favorites?: ReadonlyArray<string> | undefined;
@@ -74,8 +77,9 @@ function Root({
       onFavoriteChange,
       onAdd,
       onRemove,
+      onMove: words.length === 0 ? onMove : undefined,
     };
-  }, [all, starred, query, onShownChange, onFavoriteChange, onAdd, onRemove]);
+  }, [all, starred, query, onShownChange, onFavoriteChange, onAdd, onRemove, onMove]);
   return (
     <ModelsContext value={context}>
       <div
@@ -127,13 +131,27 @@ function Search({ className, ...props }: Omit<ComponentProps<"div">, "children">
   );
 }
 
-function Row({ model }: { readonly model: ProviderModel }) {
-  const { favorites, onShownChange, onFavoriteChange, onRemove } = useModels();
+const MOVES = [
+  { by: -1, to: "up", Icon: ArrowUpIcon },
+  { by: 1, to: "down", Icon: ArrowDownIcon },
+] as const;
+
+function Row({
+  model,
+  index,
+  onMoved,
+}: {
+  readonly model: ProviderModel;
+  readonly index: number;
+  /** Given what to say of a move. */
+  readonly onMoved: (said: string) => void;
+}) {
+  const { favorites, total, onShownChange, onFavoriteChange, onRemove, onMove } = useModels();
   const { id, name, hidden = false, custom = false, contextWindow, efforts, defaultEffort } = model;
   const favorite = favorites.has(id);
   const effort = efforts?.find((level) => level.id === defaultEffort)?.label;
   return (
-    <li className="flex h-9 min-w-0 items-center gap-2">
+    <li className="group/model flex h-9 min-w-0 items-center gap-2">
       {onFavoriteChange === undefined ? null : (
         <button
           type="button"
@@ -162,6 +180,34 @@ function Row({ model }: { readonly model: ProviderModel }) {
             .join(" · ")}
         </span>
       </span>
+      {onMove === undefined || total < 2 ? null : (
+        <span className="flex shrink-0 opacity-0 group-focus-within/model:opacity-100 group-hover/model:opacity-100 pointer-coarse:opacity-100">
+          {MOVES.map(({ by, to, Icon }) => {
+            const end = index + by < 0 || index + by >= total;
+            return (
+              <Button
+                key={to}
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={`Move ${name} ${to}`}
+                title={`Move ${to}`}
+                // Not `disabled`, which would drop the focus of who moves it to the end.
+                aria-disabled={end}
+                onClick={() => {
+                  if (!end) {
+                    onMove(model, by);
+                    onMoved(`${name} is now ${index + by + 1} of ${total}`);
+                  }
+                }}
+                className="text-muted-foreground aria-disabled:opacity-30"
+              >
+                <Icon aria-hidden />
+              </Button>
+            );
+          })}
+        </span>
+      )}
       {custom && onRemove !== undefined ? (
         <Button
           type="button"
@@ -185,23 +231,29 @@ function Row({ model }: { readonly model: ProviderModel }) {
 
 function List({ className, ...props }: Omit<ComponentProps<"ul">, "children">) {
   const { models, query } = useModels();
+  const [said, setSaid] = useState("");
   return models.length === 0 ? (
     <p className="py-1 text-muted-foreground">
       {query.trim() === "" ? "It lists no models." : `No model is called “${query.trim()}”.`}
     </p>
   ) : (
-    <ul
-      data-slot="provider-models-list"
-      className={cn(
-        "-mr-2 flex max-h-72 min-w-0 flex-col overflow-y-auto overscroll-contain pr-2",
-        className,
-      )}
-      {...props}
-    >
-      {models.map((model) => (
-        <Row key={model.id} model={model} />
-      ))}
-    </ul>
+    <>
+      <ul
+        data-slot="provider-models-list"
+        className={cn(
+          "-mr-2 flex max-h-72 min-w-0 flex-col overflow-y-auto overscroll-contain pr-2",
+          className,
+        )}
+        {...props}
+      >
+        {models.map((model, index) => (
+          <Row key={model.id} model={model} index={index} onMoved={setSaid} />
+        ))}
+      </ul>
+      <span role="status" className="sr-only">
+        {said}
+      </span>
+    </>
   );
 }
 

@@ -6,7 +6,7 @@
 import { createContext, use, useMemo } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
-import { ProviderIcon } from "@/components/nestcn/provider-icon";
+import { AccentIcon, ProviderIcon } from "@/components/nestcn/provider-icon";
 import { WorkingDots } from "@/components/nestcn/working";
 import { Switch } from "@/components/ui/switch";
 import type { ProviderStatus } from "@/lib/providers-page";
@@ -24,6 +24,7 @@ const STATUS: Record<ProviderStatus, { readonly label: string; readonly classNam
 interface RowState {
   readonly provider: string;
   readonly icon: string | undefined;
+  readonly color: string | undefined;
   readonly status: ProviderStatus;
   readonly busy: string | undefined;
   readonly active: boolean;
@@ -42,6 +43,7 @@ const useRow = (): RowState => {
 function Root({
   provider,
   icon,
+  color,
   status,
   busy,
   active = false,
@@ -52,6 +54,8 @@ function Root({
   provider: string;
   /** The address of an image, for one that has no icon by that name. */
   icon?: string | undefined;
+  /** What it is told apart by: `#rrggbb`. */
+  color?: string | undefined;
   status: ProviderStatus;
   /** What is being done with it, in place of how it stands: "Installing". */
   busy?: string | undefined;
@@ -59,8 +63,8 @@ function Root({
   active?: boolean | undefined;
 }) {
   const state = useMemo(
-    () => ({ provider, icon, status, busy, active }),
-    [provider, icon, status, busy, active],
+    () => ({ provider, icon, color, status, busy, active }),
+    [provider, icon, color, status, busy, active],
   );
   return (
     <RowContext value={state}>
@@ -70,7 +74,9 @@ function Root({
         data-active={active}
         className={cn(
           "relative flex min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] transition-colors",
-          active ? "bg-accent" : "has-[button[data-slot=provider-row-trigger]]:hover:bg-accent/50",
+          active
+            ? "bg-accent [--icon-ground:var(--accent)]"
+            : "has-[button[data-slot=provider-row-trigger]]:hover:bg-accent/50",
           className,
         )}
         {...props}
@@ -97,18 +103,17 @@ function Trigger({ className, ...props }: ComponentProps<"button">) {
 }
 
 function Icon({ className, ...props }: ComponentProps<typeof ProviderIcon>) {
-  const { provider, icon, status } = useRow();
+  const { provider, icon, color, status } = useRow();
+  const off = status === "off" && "opacity-40 grayscale";
   return (
-    <ProviderIcon
-      of={provider}
-      src={icon}
-      className={cn(
-        "mt-0.5 size-4 shrink-0",
-        status === "off" && "opacity-40 grayscale",
-        className,
-      )}
-      {...props}
-    />
+    <AccentIcon color={color} className={cn("mt-0.5", off)}>
+      <ProviderIcon
+        of={provider}
+        src={icon}
+        className={cn("size-4 shrink-0", color === undefined && ["mt-0.5", off], className)}
+        {...props}
+      />
+    </AccentIcon>
   );
 }
 

@@ -2,15 +2,25 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
-import { providerId } from "../src/components/nestcn/add-provider.tsx";
+import { colorOf } from "../src/components/nestcn/accent-color.tsx";
+import { stepTo } from "../src/components/nestcn/add-provider.tsx";
 import { EnvEditor } from "../src/components/nestcn/env-editor.tsx";
+import { ProviderForm } from "../src/components/nestcn/provider-form.tsx";
 import { ProviderModels } from "../src/components/nestcn/provider-models.tsx";
 import { ProviderRow } from "../src/components/nestcn/provider-row.tsx";
 import { ProviderSignIn } from "../src/components/nestcn/provider-sign-in.tsx";
 import { ProvidersSettings } from "../src/components/nestcn/providers-settings.tsx";
 import { RedactedText, standInFor } from "../src/components/nestcn/redacted-text.tsx";
 import { samplePage } from "../src/demos/providers.ts";
-import { applyChange } from "../src/lib/providers-page.ts";
+import {
+  applyChange,
+  formOf,
+  idProblem,
+  orderWith,
+  providerId,
+  resetOf,
+  updatesOf,
+} from "../src/lib/providers-page.ts";
 import type { ProvidersChange, SignInState } from "../src/lib/providers-page.ts";
 import { joinArgs, splitArgs } from "../src/lib/shell-args.ts";
 
@@ -65,7 +75,109 @@ describe("a page of providers while a change is made", () => {
       ["codex", "off"],
       ["pi", "off"],
       ["claude", "ready"],
+      ["antigravity", "signed_out"],
     ]);
+  });
+
+  it("goes back to its defaults, and only where something was set", () => {
+    const page = after(
+      { type: "update", id: "claude", changes: { hiddenModels: null } },
+      { type: "update", id: "codex", changes: { env: { TOKEN: { secretValue: "x" } } } },
+    );
+    const [claude, work, codex] = page.providers;
+    if (claude === undefined || work === undefined || codex === undefined) {
+      throw new Error("The sample has too few providers.");
+    }
+    expect(resetOf({ ...claude, color: undefined }, page)).toBeUndefined();
+    expect(resetOf({ ...claude, name: "Mine" }, page)).toBeDefined();
+    // One that was added has no default.
+    expect(resetOf(work, page)).toBeUndefined();
+    const changes = resetOf(codex, page);
+    expect(changes).toMatchObject({ home: null, env: { TOKEN: null } });
+    const reset = applyChange(page, { type: "update", id: "codex", changes: changes ?? {} });
+    expect(reset.providers[2]).toMatchObject({ home: undefined, env: {}, enabled: true });
+  });
+
+  it("keeps the new settings, and takes them away again", () => {
+    const settings = {
+      color: "#16a34a",
+      accountHome: "~/.codex-b",
+      switchAt: 25,
+      args: ["--x"],
+    };
+    const page = after({ type: "update", id: "codex", changes: settings });
+    expect(page.providers[2]).toMatchObject(settings);
+    const [, , codex] = page.providers;
+    const changes = codex === undefined ? undefined : resetOf(codex, page);
+    expect(changes).toMatchObject({
+      color: null,
+      accountHome: null,
+      switchAt: null,
+      modelOrder: null,
+    });
+    // It has no such field.
+    expect(changes).not.toHaveProperty("signInMethod");
+    const reset = applyChange(page, { type: "update", id: "codex", changes: changes ?? {} });
+    expect(reset.providers[2]).toMatchObject({
+      color: undefined,
+      accountHome: undefined,
+      switchAt: undefined,
+      args: undefined,
+    });
+  });
+
+  it("asks a host that has not heard of a setting for none", () => {
+    const [claude] = samplePage.providers;
+    if (claude === undefined) {
+      throw new Error("The sample has no provider.");
+    }
+    const { takes: _takes, ...older } = samplePage;
+    const changes = resetOf({ ...claude, name: "Mine" }, older);
+    expect(Object.keys(changes ?? {}).toSorted()).toEqual([
+      "args",
+      "command",
+      "customModels",
+      "env",
+      "hiddenModels",
+      "home",
+      "label",
+    ]);
+  });
+
+  it("has its models in the order given, and keeps it as one is added", () => {
+    const [claude] = samplePage.providers;
+    if (claude === undefined) {
+      throw new Error("The sample has no provider.");
+    }
+    const modelOrder = orderWith(claude, "claude/claude-haiku-5-5", -1);
+    expect(modelOrder).toEqual(["claude-opus-5-5", "claude-haiku-5-5", "claude-sonnet-5-5"]);
+    expect(orderWith(claude, "claude/claude-opus-5-5", -1)).toBeUndefined();
+    expect(orderWith(claude, "claude/claude-haiku-5-5", 1)).toBeUndefined();
+    const page = after(
+      { type: "update", id: "claude", changes: { modelOrder } },
+      { type: "update", id: "claude", changes: { customModels: [{ id: "next" }] } },
+    );
+    expect(page.providers[0]?.models.map(({ id }) => id)).toEqual([
+      "claude/claude-opus-5-5",
+      "claude/claude-haiku-5-5",
+      "claude/claude-sonnet-5-5",
+      "claude/next",
+    ]);
+  });
+
+  it("updates each program once, and none that is off", () => {
+    const [claude, , , , pi] = samplePage.providers;
+    if (claude === undefined || pi === undefined) {
+      throw new Error("The sample has too few providers.");
+    }
+    const behind = { ...claude, update: "3" };
+    const updates = updatesOf([
+      behind,
+      { ...behind, id: "claude-work" },
+      { ...behind, id: "claude-own", command: "~/claude" },
+      { ...pi, update: "2" },
+    ]);
+    expect(updates.map(({ id }) => id)).toEqual(["claude", "claude-own"]);
   });
 
   it("keeps lists by name, and drops an empty one", () => {
@@ -94,12 +206,79 @@ describe("arguments on one line", () => {
 });
 
 describe("a new provider's id", () => {
+  const claude = { id: "claude", label: "Claude Code" };
+  const codex = { id: "codex", label: "Codex" };
+
   it("says its kind and its name, and is free", () => {
-    expect(providerId("claude", "Work", ["claude"])).toBe("claude-work");
-    expect(providerId("claude", "Work", ["claude-work"])).toBe("claude-work-2");
-    expect(providerId("claude", "Claude, work", [])).toBe("claude-work");
-    expect(providerId("codex", "", ["codex"])).toBe("codex-2");
-    expect(providerId("pi", "Работа", [])).toBe("pi");
+    expect(providerId(claude, "Work", ["claude"])).toBe("claude_work");
+    expect(providerId(claude, "Work", ["claude_work"])).toBe("claude_work_2");
+    expect(providerId(claude, "Claude, work", [])).toBe("claude_work");
+    expect(providerId(claude, "Claude Code", ["claude"])).toBe("claude_2");
+    expect(providerId(codex, "Codex", ["codex", "codex_2"])).toBe("codex_3");
+    expect(providerId(codex, "", ["codex"])).toBe("codex_2");
+    expect(providerId({ id: "pi", label: "Pi" }, "Работа", [])).toBe("pi");
+    const long = "a".repeat(80);
+    const first = providerId(codex, long, []);
+    expect(idProblem(first, [])).toBeUndefined();
+    expect(idProblem(providerId(codex, long, [first]), [first])).toBeUndefined();
+  });
+
+  it("is refused in words where it cannot be", () => {
+    expect(idProblem("codex_2", ["codex"])).toBeUndefined();
+    expect(idProblem("codex", ["codex"])).toContain("already");
+    expect(idProblem("", [])).toContain("needs an id");
+    expect(idProblem("a/b", [])).toContain("letters");
+    expect(idProblem("_a", [])).toContain("start with");
+    expect(idProblem("a".repeat(65), [])).toContain("64");
+  });
+
+  it("stands in the way of the steps after its own alone", () => {
+    expect(stepTo(1, [undefined, "taken"])).toBe(1);
+    expect(stepTo(2, [undefined, "taken"])).toBe(1);
+    expect(stepTo(0, [undefined, "taken"])).toBe(0);
+    expect(stepTo(2, [undefined, undefined])).toBe(2);
+  });
+});
+
+describe("the fields of a kind", () => {
+  const codex = samplePage.kinds.find(({ id }) => id === "codex");
+
+  it("are in its words and its order, and in others where it has none", () => {
+    expect(formOf(codex?.fields ?? [], codex?.form).map(({ label }) => label)).toEqual([
+      "Binary path",
+      "CODEX_HOME",
+      "Account home",
+      "Launch arguments",
+      "Variables",
+    ]);
+    expect(formOf(["home", "command"]).map(({ field }) => field)).toEqual(["command", "home"]);
+    // Which ways to sign in there are, nobody said.
+    expect(formOf(["signInMethod"])).toEqual([]);
+  });
+
+  it("are a list where there is a choice, and named for who does not see them", () => {
+    const antigravity = samplePage.kinds.find(({ id }) => id === "antigravity");
+    const shown = html(
+      <ProviderForm
+        named={false}
+        fields={antigravity?.fields ?? []}
+        words={antigravity?.form}
+        onSave={nothing}
+      />,
+    );
+    expect(shown).toContain("Gemini API key</option>");
+    expect(shown).not.toContain(">Name</label>");
+    const [, id] = /<label for="([^"]+)"[^>]*>Sign-in method/.exec(shown) ?? [];
+    expect(shown).toMatch(new RegExp(`<select [^>]*id="${id}"`));
+  });
+});
+
+describe("an accent color", () => {
+  it("is six hex digits, however they were typed", () => {
+    expect(colorOf(" 2563EB ")).toBe("#2563eb");
+    expect(colorOf("#2563eb")).toBe("#2563eb");
+    expect(colorOf("blue")).toBeUndefined();
+    expect(colorOf("#25e")).toBeUndefined();
   });
 });
 
@@ -200,6 +379,19 @@ describe("the page of providers", () => {
         </ProvidersSettings.Root>,
       ),
     ).toContain("Opus 5.5");
+  });
+
+  it("offers what its host keeps, and nothing more", () => {
+    const { takes: _takes, checkedAt: _checkedAt, ...older } = samplePage;
+    const full = html(<ProvidersSettings {...samplePage} onChange={nothing} />);
+    const page = html(<ProvidersSettings {...older} onChange={nothing} />);
+    for (const words of ["Accent color of", "Switch at", "Move Opus 5.5 down"]) {
+      expect(full).toContain(words);
+      expect(page).not.toContain(words);
+    }
+    expect(full).toContain("Authenticated · Claude Max");
+    expect(full).toContain("Checked 4m ago");
+    expect(page).toContain("Check all");
   });
 
   it("hides whose account a provider is signed in with", () => {

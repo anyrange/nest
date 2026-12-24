@@ -169,6 +169,38 @@ export function ProviderIcon({
 }
 
 /**
+ * An icon with the color its provider is told apart by, as a dot on its corner. With no color it
+ * is the icon alone.
+ */
+export function AccentIcon({
+  color,
+  children,
+  className,
+  ...props
+}: ComponentProps<"span"> & {
+  /** `#rrggbb`. */
+  color: string | undefined;
+}) {
+  return color === undefined ? (
+    children
+  ) : (
+    <span
+      data-slot="accent-icon"
+      className={cn("relative inline-grid shrink-0 place-items-center", className)}
+      {...props}
+    >
+      {children}
+      <span
+        aria-hidden
+        // The ring is the ground it stands on: set `--icon-ground` where that is not a card.
+        className="absolute -right-1 -bottom-1 size-2 rounded-full ring-2 ring-(--icon-ground,var(--card)) forced-color-adjust-none"
+        style={{ backgroundColor: color }}
+      />
+    </span>
+  );
+}
+
+/**
  * A model's name beside its provider's icon, less what the icon already says: "6.3 Astra" for
  * "GPT-6.3 Astra". A screen reader, which has no icon, reads all of it.
  */
