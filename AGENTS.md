@@ -44,8 +44,8 @@ A Vite+ workspace (pnpm). Run commands from the root.
   runs its source as it is (the alias `@`), so a change to a component is a change to Perch: look
   at it there too. Its `README.md` says how to add a component; run its `registry` script after.
   The site, https://nestcn.anyranges.workers.dev, serves the same registry
-  under `/r/` (`scripts/hosted.ts`). CI deploys it from `main` once the repository has its
-  Cloudflare credentials; until then it is deployed by hand (`run deploy`).
+  under `/r/` (`scripts/hosted.ts`). It is deployed by hand (`run deploy`), after every
+  merge that changes a component.
 - The root holds the workspace config, the `vite.config.ts` for lint, format and tests, `docs/`
   and `scripts/`. `packages/nest/vite.config.ts` has only how the package is bundled.
 - A package is a boundary the tooling holds, not a unit of publishing. Make one for a piece that

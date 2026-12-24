@@ -33,27 +33,6 @@ jobs:
       - run: pnpm check
       - run: pnpm test
 
-  # nestcn's site and the registry it serves, so that both follow main. Skipped until the
-  # repository has the variable CLOUDFLARE_ACCOUNT_ID and the secret CLOUDFLARE_API_TOKEN.
-  site:
-    name: Deploy nestcn
-    needs: check
-    if: github.event_name == 'push' && vars.CLOUDFLARE_ACCOUNT_ID != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v7
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @nest/components exec alchemy deploy --stage prod --yes --no-input
-        env:
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-
   release:
     name: Release
     needs: check
