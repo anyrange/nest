@@ -1,5 +1,26 @@
 # @anyrange/nest
 
+## 0.17.0
+
+### Minor Changes
+
+- ebf72f3: `nest.providers.page()` says what a person can run in a terminal to install or update a provider's program: `installCommand`, beside `update`. A `program` of your own gives it with `manual`.
+- 50e2b33: One Nest can reach other machines for its clients, so that a phone or a laptop holds one address and one token:
+
+  - `nest.machines` keeps the machines (`add`, `list`, `read`, `status`, `remove`, `kinds`), by the environment that must answer there. `machines.connect(name)` gives a machine's Nest, on the main Nest and through `connectNest` alike, with its feeds, files and the app's own routes (`fetch`). `nest machine` does the same from the CLI, `/machines` over HTTP, and `machineKinds` adds ways to reach one.
+  - A machine you can `ssh` into needs nothing else: `machines.add("box", { kind: "ssh", settings: { host } })`, or `nest machine add box --ssh <host>`, puts `nest serve` there (and Node, where there is none), starts it, and reaches it through a tunnel. `machines.update` brings it to the main Nest's version. An app gives its own server with `ssh({ server })` of `@anyrange/nest/ssh`.
+  - A token made with `nest.tokens.create` (`nest token add`) takes `access`, `read`, `use` or `full` (the default, as before), and the `machines` it reaches (none by default).
+  - `nest.tokens.caller(request)` says who calls an app's own route and what they may do, for a request another Nest passed on too.
+  - What a client's token asks for is written down as its (`actor`), where the request names nobody.
+  - A `RemoteError` may have the reason `machine_unreachable`: the main Nest answers, and the machine behind it does not.
+
+- f23d7c6: Going on by itself once a usage limit resets can be chosen run by run: `maxPause` on a dispatch says how long that run may wait, instead of Nest's 6 hours, and `0` fails it at once. The `attempts` of a run that failed for a limit say `until` when each model is passed over, so an app can offer to go on then ([auto-resume](https://github.com/anyrange/nest/blob/main/docs/guide/models.md#auto-resume)).
+- f23d7c6: `switchAt` is gone from providers, with `nest provider --switch-at`: when to leave a plan before its limit is your app's to say. Read `nest.usage.limits()` and give the dispatch its `models` in the order you want ([an example](https://github.com/anyrange/nest/blob/main/docs/guide/models.md#leaving-a-plan-early)). One that was saved is ignored. Failover, cooldowns, and pausing until a limit resets are as they were. `Limits.leftFor` of `@anyrange/nest/effect` is gone too.
+
+### Patch Changes
+
+- f23d7c6: A Codex account's home can go over to another shared home on Node versions whose `rmSync` refuses a link to a directory, such as 25.2.1. It said that its links could not be made.
+
 ## 0.16.0
 
 ### Minor Changes
