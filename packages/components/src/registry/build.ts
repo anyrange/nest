@@ -5,6 +5,9 @@ import { css, dark, itemOfToken, light } from "./tokens.ts";
 
 const OWNER = "anyrange/nest";
 
+/** The site, which serves the registry under `/r/` beside the repository. */
+export const HOMEPAGE = "https://nestcn.anyranges.workers.dev";
+
 /** An item's file, from the package's root. */
 export const fileOf = (item: Item): string => {
   switch (item.kind) {
@@ -114,6 +117,50 @@ export const registryJson = (all: ReadonlyArray<Item>, read: (path: string) => s
     null,
     2,
   )}\n`;
+
+// An item of ours by its URL, so an install from the site stays on the site: a namespace would
+// need the project to know it, and the repository may be ahead of what is deployed.
+const hosted = (address: string) =>
+  address.startsWith(`${OWNER}/`)
+    ? `${HOMEPAGE}/r/${address.slice(OWNER.length + 1)}.json`
+    : address;
+
+const text = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
+
+/**
+ * The registry as the site serves it, by file name under `/r/`: `registry.json`, the index,
+ * whose files have no content, and `<name>.json` for each item, whose files do.
+ */
+export const hostedFiles = (
+  all: ReadonlyArray<Item>,
+  read: (path: string) => string,
+): ReadonlyMap<string, string> => {
+  const entries = all.map((item) => {
+    const json = itemJson(item, read);
+    return "registryDependencies" in json && json.registryDependencies !== undefined
+      ? { ...json, registryDependencies: json.registryDependencies.map(hosted) }
+      : json;
+  });
+  const index = {
+    $schema: "https://ui.shadcn.com/schema/registry.json",
+    name: "nestcn",
+    homepage: HOMEPAGE,
+    items: entries,
+  };
+  return new Map([
+    ["registry.json", text(index)],
+    ...entries.map((entry): [string, string] => [
+      `${entry.name}.json`,
+      text({
+        $schema: "https://ui.shadcn.com/schema/registry-item.json",
+        ...entry,
+        ...("files" in entry
+          ? { files: entry.files.map((file) => ({ ...file, content: read(file.path) })) }
+          : {}),
+      }),
+    ]),
+  ]);
+};
 
 type CssValue = string | { readonly [key: string]: CssValue };
 
