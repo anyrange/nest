@@ -5,6 +5,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { link, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
+import { basename, dirname } from "node:path";
 
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -1157,6 +1158,22 @@ export const runGit = (
 export const repositoryRoot = (dir: string) =>
   runGit(dir, ["rev-parse", "--show-toplevel"]).pipe(
     Effect.map(({ stdout }) => stdout.replace(/\r?\n$/, "")),
+    Effect.mapError(
+      (cause) => new WorkspaceError({ workspace: dir, reason: "not_git", command: "git", cause }),
+    ),
+  );
+
+/**
+ * The repository `dir` is in, for another worktree of it: its own checkout, or a bare repository, and
+ * never the linked worktree `dir` may be, which may be removed before the other is. `prefix` is
+ * where in the working tree `dir` is.
+ */
+export const sharedRepository = (dir: string) =>
+  runGit(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-prefix"]).pipe(
+    Effect.map(({ stdout }) => {
+      const [common = "", prefix = ""] = stdout.split(/\r?\n/);
+      return { repository: basename(common) === ".git" ? dirname(common) : common, prefix };
+    }),
     Effect.mapError(
       (cause) => new WorkspaceError({ workspace: dir, reason: "not_git", command: "git", cause }),
     ),

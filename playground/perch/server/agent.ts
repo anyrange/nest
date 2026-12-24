@@ -52,8 +52,12 @@ export const coder = (dataDir: string) =>
         maxDepth: 2,
         maxChildren: 8,
         maxRuns: 32,
-        // A message may name another of the person's threads: the model reads it itself.
-        read: "project",
+        // A message may name another of the person's threads: the model reads it, or passes a
+        // message on to it.
+        message: "project",
+        // The person says "start it on Opus" or "in its own worktree" in the chat.
+        models: true,
+        worktrees: true,
       },
     },
   });

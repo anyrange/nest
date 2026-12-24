@@ -352,9 +352,22 @@ export interface OrchestrationOptions<D = unknown> {
   /**
    * What `read_thread` and `list_threads` reach: the threads it started and theirs (`started`,
    * the default), or every thread of its project (`project`), as t3code's agents read any
-   * thread. Reading only: it messages, waits for and cancels only what it started.
+   * thread. Reading only: see `message`.
    */
   readonly read?: "started" | "project";
+  /**
+   * What `send_message` and `steer_run` reach: what it started (`started`, the default), or every
+   * thread of its project of the `agents` it may start (`project`), which it may then read too. It
+   * waits for and cancels only what it started.
+   */
+  readonly message?: "started" | "project";
+  /**
+   * The models it may choose for what it starts, each `harness/model`, or a harness for all of its
+   * models; `true` for any. Default none: a child runs on its agent's models, or on its parent's.
+   */
+  readonly models?: boolean | ReadonlyArray<string>;
+  /** Whether it may give a child a git worktree of its own, from the commit it works at. */
+  readonly worktrees?: boolean;
 }
 
 /** The `schedules` toolkit's options. */

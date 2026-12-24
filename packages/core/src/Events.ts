@@ -147,6 +147,21 @@ export const SETTLED_STATES: ReadonlyArray<SettledState> = SettledState.literals
 export const isSettled = (state: RunState): state is SettledState =>
   (SETTLED_STATES as ReadonlyArray<string>).includes(state);
 
+/**
+ * What a run did in its worktree, as its worker saw it when the run ended: the commits made
+ * since the run first took the worktree (oldest first, at most 100), the branch it was on (none
+ * when detached at a ref), and whether it left changes it did not commit. A run in the current
+ * checkout or a directory has none.
+ */
+export const WorktreeReport = Schema.Struct({
+  /** The worktree's id. */
+  worktree: Schema.String,
+  branch: Schema.optional(Schema.String),
+  commits: Schema.Array(Schema.Struct({ sha: Schema.String, subject: Schema.String })),
+  uncommitted: Schema.Boolean,
+});
+export type WorktreeReport = typeof WorktreeReport.Type;
+
 /** How a child ended, as its parent is told. */
 export const ChildOutcome = Schema.Struct({
   run: Schema.String,
@@ -156,6 +171,8 @@ export const ChildOutcome = Schema.Struct({
   text: Schema.optional(Schema.String),
   output: Schema.optional(Schema.Unknown),
   error: Schema.optional(Schema.Unknown),
+  /** What it did in its worktree, for one that worked in one: where its parent finds the work. */
+  worktree: Schema.optional(WorktreeReport),
 });
 export type ChildOutcome = typeof ChildOutcome.Type;
 
@@ -606,21 +623,6 @@ export const RunResumed = Schema.Struct({
   /** What its next turn takes, when not what it took last (the children it waited for). */
   input: Schema.optional(TurnInput),
 });
-
-/**
- * What a run did in its worktree, as its worker saw it when the run ended: the commits made
- * since the run first took the worktree (oldest first, at most 100), the branch it was on (none
- * when detached at a ref), and whether it left changes it did not commit. A run in the current
- * checkout or a directory has none.
- */
-export const WorktreeReport = Schema.Struct({
-  /** The worktree's id. */
-  worktree: Schema.String,
-  branch: Schema.optional(Schema.String),
-  commits: Schema.Array(Schema.Struct({ sha: Schema.String, subject: Schema.String })),
-  uncommitted: Schema.Boolean,
-});
-export type WorktreeReport = typeof WorktreeReport.Type;
 
 /**
  * The worktree a run first took, and the commit it was at then: what its report counts from.
