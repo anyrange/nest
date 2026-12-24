@@ -1248,36 +1248,6 @@ kbd {
   margin: 0 0 10px 2px;
 }
 
-.set-more {
-  display: block;
-  width: 100%;
-  height: 40px;
-  border-top: 0.5px solid var(--line-3);
-  color: var(--ink-soft);
-  text-align: left;
-}
-.set-more:hover {
-  color: var(--ink);
-}
-.mask-icon {
-  display: inline-block;
-  flex: none;
-  background: currentColor;
-  mask-size: contain;
-  mask-repeat: no-repeat;
-  mask-position: center;
-  -webkit-mask-size: contain;
-  -webkit-mask-repeat: no-repeat;
-  -webkit-mask-position: center;
-}
-.sheet-scroll {
-  max-height: 46vh;
-  overflow-y: auto;
-}
-.sheet-row.off {
-  opacity: 0.5;
-}
-
 .set-card {
   background: var(--panel-2);
   border-radius: 14px;
@@ -1322,10 +1292,6 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.set-aside {
-  color: var(--ink-faint);
-  margin-left: 10px;
-}
 .set-row-text > span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1353,23 +1319,6 @@ code.set-dim {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-}
-.set-check {
-  width: 18px;
-  height: 18px;
-  flex: none;
-  display: grid;
-  place-items: center;
-  border-radius: 5px;
-  color: var(--ink);
-  box-shadow: inset 0 0 0 1px var(--line-3);
-  background: color-mix(in srgb, var(--ink) 4%, transparent);
-}
-.set-check[aria-checked="true"] {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 30%, transparent);
-}
-.set-check:hover {
-  background: color-mix(in srgb, var(--ink) 10%, transparent);
 }
 .set-select {
   display: inline-flex;
@@ -1815,11 +1764,6 @@ kbd {
 }
 
 /* A harness's card: its version beside its name, and the filter over a long model list. */
-.set-version {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--ink-faint);
-}
 .settings-login {
   display: flex;
   align-items: center;

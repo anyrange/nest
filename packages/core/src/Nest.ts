@@ -6,6 +6,7 @@
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import type * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -45,6 +46,7 @@ import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as Harnesses from "./Harnesses.ts";
 import * as Failover from "./Failover.ts";
+import * as Installs from "./Installs.ts";
 import * as Lineups from "./Lineups.ts";
 import * as Limits from "./Limits.ts";
 import type * as Models from "./Models.ts";
@@ -111,7 +113,7 @@ export interface Options {
   /**
    * The harnesses models run on, by the name models use: `claude/claude-sonnet-5-5` runs on `claude`. Each
    * is built when first needed. `false` leaves out one a caller of this layer gave by default
-   * (`nest` gives Claude Code, Codex and Pi). Their order is the order a dispatch that names no
+   * (`nest` gives Claude Code, Codex, Antigravity and Pi). Their order is the order a dispatch that names no
    * model looks for an available one in. `Nest.harnesses` changes them while Nest runs.
    */
   readonly harnesses?: Harnesses.Given;
@@ -127,6 +129,8 @@ export interface Options {
    * environment (`{ secret: "env:NAME" }`).
    */
   readonly secrets?: Providers.PlainSecrets | Providers.Secrets;
+  /** Where a person may add agents from (`Nest.providers.registry`). `false` for nowhere. */
+  readonly providerRegistry?: Providers.Registry | false;
   /**
    * The models of every agent that names none, in the order they are tried, or the name of a
    * saved list (`Nest.models`). They go before the saved list `default`. Default: that one, else
@@ -471,6 +475,23 @@ export class Nest extends Context.Service<
       readonly check: (
         id: string,
       ) => Effect.Effect<Option.Option<Catalog.Entry>, Providers.ProviderError | Store.StoreError>;
+      /**
+       * Installs a provider's program where it is not there, as its maker says to, and otherwise
+       * brings it to its newest version, by what installed it. Then every provider on it is asked
+       * anew.
+       */
+      readonly install: (
+        id: string,
+      ) => Effect.Effect<ProviderRecord.Provider, Providers.ProviderError | Store.StoreError>;
+      /** The agents there are to add: by default the official registry of those that speak ACP. */
+      readonly registry: Effect.Effect<
+        ReadonlyArray<ProviderRecord.ListedAgent>,
+        Providers.ProviderError
+      >;
+      /** Adds one of them, by its id there, at the version there; `install` brings it to a newer. */
+      readonly addFromRegistry: (
+        agent: string,
+      ) => Effect.Effect<ProviderRecord.Provider, Providers.ProviderError | Store.StoreError>;
       /**
        * What a settings page of providers shows, whole: each with how it is, its account, its
        * plan's limits, its models and its sign-in, and the lists of models. `changes` says when to
@@ -917,6 +938,8 @@ const DEFAULT_MAX_PAUSE = Duration.hours(6);
 const DEFAULT_LEASE = Duration.seconds(30);
 const DEFAULT_SESSION_IDLE = Duration.minutes(5);
 const DEFAULT_MAX_SESSIONS = 32;
+/** How long the page of providers waits for one to say what it is. */
+const PAGE_WAIT = Duration.seconds(2);
 const PROJECT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 const millis = (input: Duration.Input) => Duration.toMillis(Duration.fromInputUnsafe(input));
@@ -972,6 +995,7 @@ const make = Effect.fnUntraced(function* (
   const store = yield* Store.Store;
   const path = yield* Path.Path;
   const services = yield* Effect.context<Services>();
+  const scope = yield* Effect.scope;
   const harnesses = yield* Harnesses.make(definitions);
   const told = yield* PubSub.unbounded<Changes.Kind>();
   const tell = (kind: Changes.Kind) => () => {
@@ -1088,23 +1112,66 @@ const make = Effect.fnUntraced(function* (
   const setEnabled = (id: string, enabled: boolean) => providers.update(id, { enabled });
   const check = (id: string) =>
     Effect.andThen(providers.restart(id), catalog.get(id, { refresh: true }));
+  const installs = yield* Installs.make({
+    providers,
+    kinds: options.providerKinds ?? {},
+    registry: options.providerRegistry === false ? undefined : options.providerRegistry,
+    check,
+    onRead: tell("catalog"),
+  });
+  const removeProvider = Effect.fnUntraced(function* (id: string) {
+    const before = (yield* providers.list).find((each) => each.id === id);
+    yield* providers.remove(id);
+    if (before !== undefined) {
+      yield* installs.forget(before);
+    }
+  });
+  /**
+   * What a provider says, if it does in time. One that takes long is asked on, and does not keep
+   * the others from being shown: `catalog` and `auth` are told of when it answers.
+   */
+  const inTime = <A, E>(ask: Effect.Effect<A, E>): Effect.Effect<Option.Option<A>> =>
+    Effect.forkIn(Effect.option(ask), scope).pipe(
+      Effect.flatMap(Fiber.join),
+      Effect.timeoutOption(PAGE_WAIT),
+      Effect.map(Option.flatten),
+    );
   const page = Effect.gen(function* () {
     const all = yield* providers.list;
     const on = all.filter(({ enabled, problem }) => enabled && problem === undefined);
-    const [entries, states] = yield* Effect.all(
+    const [answers, states] = yield* Effect.all(
       [
-        catalog.list(),
-        Effect.forEach(on, ({ id }) => Effect.option(signIns.state(id)), {
+        Effect.forEach(
+          on,
+          ({ id }) => Effect.map(inTime(catalog.get(id)), (entry) => [id, entry] as const),
+          { concurrency: "unbounded" },
+        ),
+        Effect.forEach(on, ({ id }) => inTime(signIns.state(id)), {
           concurrency: "unbounded",
         }),
       ],
       { concurrency: "unbounded" },
     );
+    const entries = answers.flatMap(([, entry]) =>
+      Option.isSome(entry) && entry.value !== undefined ? [entry.value] : [],
+    );
     return ProvidersPage.pageOf({
       providers: all,
+      asking: new Set(answers.flatMap(([id, entry]) => (Option.isNone(entry) ? [id] : []))),
       kinds: providers.kinds,
       catalog: entries,
       signIns: states.flatMap(Option.toArray),
+      installs: new Map(
+        yield* Effect.forEach(all.filter(installs.canInstall), (provider) =>
+          Effect.map(
+            installs.update(
+              provider,
+              entries.find(({ name }) => name === provider.id),
+            ),
+            (version) => [provider.id, version] as const,
+          ),
+        ),
+      ),
       lineups: yield* Lineups.all(store),
       favorites: yield* Lineups.favorites(store),
       cooldowns: yield* Cooldowns.list(rt),
@@ -1116,11 +1183,17 @@ const make = Effect.fnUntraced(function* (
       case "add":
         yield* providers.add(change.id, change.settings);
         break;
+      case "add-from-registry":
+        yield* installs.addFromRegistry(change.agent);
+        break;
+      case "install":
+        yield* installs.install(change.id);
+        break;
       case "update":
         yield* providers.update(change.id, change.changes);
         break;
       case "remove":
-        yield* providers.remove(change.id);
+        yield* removeProvider(change.id);
         break;
       case "order":
         yield* providers.reorder(change.ids);
@@ -1229,11 +1302,14 @@ const make = Effect.fnUntraced(function* (
       list: providers.list,
       add: providers.add,
       update: providers.update,
-      remove: providers.remove,
+      remove: removeProvider,
       enable: (id) => setEnabled(id, true),
       disable: (id) => setEnabled(id, false),
       reorder: providers.reorder,
       check: (id) => Effect.map(check(id), Option.fromUndefinedOr),
+      install: installs.install,
+      registry: installs.registry,
+      addFromRegistry: installs.addFromRegistry,
       page,
       save,
     },

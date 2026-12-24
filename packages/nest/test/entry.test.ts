@@ -95,7 +95,7 @@ describe("entries", () => {
     // Asking the catalog builds each built-in, and so loads its package.
     const asked = graphOf(
       `${SRC}index.ts`,
-      `const nest = await entry.createNest({ harnesses: { codex: false, pi: false } });
+      `const nest = await entry.createNest({ harnesses: { codex: false, antigravity: false, pi: false } });
        await nest.catalog();
        await nest.close();`,
     );

@@ -79,6 +79,16 @@ const settled = async (id: string, answer?: Decision): Promise<number> => {
   throw new Error(`run ${id} did not end`);
 };
 
+/** A registry of one agent, which says no more than its name. */
+const goose = { id: "goose", name: "goose", version: "1.0.0", by: "npx" } as const;
+const registry = {
+  list: async () => [goose],
+  resolve: async (id: string) =>
+    id === goose.id
+      ? { agent: goose, command: "/no/such/goose", args: ["acp"], env: {} }
+      : undefined,
+};
+
 const firstProject = async () => {
   const projects = await call<ReadonlyArray<Named>>("/api/projects");
   return projects.json[0]?.id ?? "";
@@ -116,7 +126,12 @@ beforeAll(async () => {
     "-m",
     "init",
   ]);
-  perch = await openPerch({ dataDir: NodePath.join(dir, "data"), harnesses: {}, token: "secret" });
+  perch = await openPerch({
+    dataDir: NodePath.join(dir, "data"),
+    harnesses: { claude: false, codex: false, antigravity: false, pi: false },
+    providerRegistry: registry,
+    token: "secret",
+  });
   server = createServer((request, response) => {
     void perch.handle(request, response).then((handled) => {
       if (!handled) {
@@ -178,13 +193,34 @@ describe("Perch's backend", { timeout: 20_000 }, () => {
     );
   });
 
-  it("removes a harness and brings it back on the Nest that is running", async () => {
+  it("sets providers up as Settings does, with the page Nest answers with", async () => {
+    interface Page {
+      readonly providers: ReadonlyArray<{ id: string; enabled: boolean; from?: { agent: string } }>;
+      readonly favorites: ReadonlyArray<string>;
+    }
+    const change = (body: unknown) => call<Page>("/nest/providers-page", { body });
     const names = async () =>
       (await call<ReadonlyArray<{ name: string }>>("/nest/catalog")).json.map(({ name }) => name);
-    assert.strictEqual((await call("/api/agents/demo", { method: "DELETE" })).status, 204);
+    const off = await change({ type: "update", id: "demo", changes: { enabled: false } });
+    assert.strictEqual(off.status, 200);
+    assert.isFalse(off.json.providers.find(({ id }) => id === "demo")?.enabled);
     assert.notInclude(await names(), "demo");
-    assert.strictEqual((await call("/api/agents", { body: { builtin: "demo" } })).status, 204);
+    await change({ type: "update", id: "demo", changes: { enabled: true } });
     assert.include(await names(), "demo");
+
+    const listed = await call<ReadonlyArray<Named>>("/nest/provider-registry");
+    assert.deepEqual(
+      listed.json.map(({ id }) => id),
+      ["goose"],
+    );
+    const added = await change({ type: "add-from-registry", agent: "goose" });
+    assert.strictEqual(added.json.providers.find(({ id }) => id === "goose")?.from?.agent, "goose");
+    const removed = await change({ type: "remove", id: "goose" });
+    assert.isUndefined(removed.json.providers.find(({ id }) => id === "goose"));
+
+    const starred = await change({ type: "favorites", models: ["demo/swift"] });
+    assert.deepEqual(starred.json.favorites, ["demo/swift"]);
+    assert.strictEqual((await call("/nest/providers-page", { token: null })).status, 401);
   });
 
   it("runs an approved edit and shows it in the thread's diff", async () => {

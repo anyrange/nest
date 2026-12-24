@@ -37,7 +37,7 @@ const kindOf = (made: Array<Connection> = []): KindDefinition => ({
   },
 });
 
-const off = { claude: false, codex: false, pi: false } as const;
+const off = { claude: false, codex: false, antigravity: false, pi: false } as const;
 
 const text = async (nest: Nest, options: DispatchOptions) => {
   const settled = await (await nest.dispatch(options)).wait();
@@ -151,7 +151,10 @@ describe("nest.providers", () => {
 
   it("goes over a built-in one, which is as it was once that is taken away", async () => {
     await using(
-      { harnesses: { codex: false, pi: false }, providerKinds: { claude: kindOf() } },
+      {
+        harnesses: { codex: false, antigravity: false, pi: false },
+        providerKinds: { claude: kindOf() },
+      },
       async (nest) => {
         const [builtin] = await nest.providers.list();
         assert.deepInclude(builtin, { id: "claude", source: "built-in", kind: "claude" });
@@ -244,14 +247,14 @@ describe("nest.providers", () => {
     try {
       assert.deepStrictEqual(
         nest.providers.kinds().map(({ id, required }) => [id, ...required]),
-        [["claude"], ["codex"], ["pi"], ["acp", "command"]],
+        [["claude"], ["codex"], ["antigravity"], ["pi"], ["acp", "command"]],
       );
-      await nest.providers.add("gemini", {
+      await nest.providers.add("goose", {
         kind: "acp",
         command: process.execPath,
         args: [FAKE_ACP],
       });
-      assert.isTrue((await nest.providers.check("gemini"))?.available);
+      assert.isTrue((await nest.providers.check("goose"))?.available);
     } finally {
       await nest.close();
     }
@@ -597,6 +600,26 @@ describe("a settings page of providers", () => {
     });
   });
 
+  it("does not wait for one that is slow to say what it is", async () => {
+    await using({ harnesses: off }, async (nest) => {
+      const { harness: quick } = scripted(async () => "x");
+      await nest.harnesses.set("quick", quick);
+      const page = await nest.providers.save({
+        type: "add",
+        id: "slow",
+        // It never answers.
+        settings: {
+          kind: "acp",
+          command: process.execPath,
+          args: ["-e", "setInterval(() => {}, 1000)"],
+        },
+      });
+      const statusOf = (id: string) => page.providers.find((each) => each.id === id)?.status;
+      assert.strictEqual(statusOf("quick"), "ready");
+      assert.strictEqual(statusOf("slow"), "checking");
+    });
+  });
+
   it("says how a sign-in goes, and that it went on", async () => {
     const { harness: mine } = scripted(async () => "x", {
       auth: {
@@ -620,6 +643,7 @@ describe("a settings page of providers", () => {
       })();
       const read = async () => (await nest.providers.page()).providers[0];
       const before = await read();
+      assert.strictEqual(before?.name, "Scripted");
       const [method] = before?.signIn?.methods ?? [];
       await nest.providers.save({ type: "sign-in", id: "mine", method: method?.id });
       await until(async () => (await read())?.signIn?.phase === "waiting");

@@ -94,7 +94,13 @@ const backend = async (dataDir: string) => {
   const perch = await openPerch({
     dataDir,
     demo: false,
-    harnesses: { bench: harness.harness, claude: false, codex: false, pi: false },
+    harnesses: {
+      bench: harness.harness,
+      claude: false,
+      codex: false,
+      antigravity: false,
+      pi: false,
+    },
   });
   const { serveStatic } = await import("../server/static.ts");
   const server = createServer((request, response) => {

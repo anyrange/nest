@@ -31,7 +31,7 @@ const lanes: ReadonlyArray<TimelineLane> = [
   {
     id: "tests",
     name: "Tests",
-    of: "claude",
+    of: "antigravity",
     parent: "lead",
     segments: [
       { kind: "thinking", start: 4900, end: 7600 },

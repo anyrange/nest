@@ -1,24 +1,24 @@
 "use client";
 
-// Which model answers, and which one next if it cannot. The order is the setting: drag a row by
-// its grip, or move it with the arrow keys while the grip has focus.
+// The providers something runs on, in order, each with the model picked for it. Drag a row by its
+// grip, or move it with the arrow keys while the grip has focus.
 import { XIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
-import { ProviderIcon, ModelName } from "@/components/nestcn/provider-icon";
+import { ProviderIcon } from "@/components/nestcn/provider-icon";
 import { ReorderGrip } from "@/components/nestcn/reorder-grip";
 import { useReorder } from "@/hooks/use-reorder";
 import { cn } from "@/lib/utils";
 
 export interface LineupModel {
-  /** `harness/model`, or the model alone. */
+  /** Its own in the list, such as `claude/claude-opus-5-5`. Its icon is found by it. */
   readonly id: string;
+  /** Whose model it is: "Claude Code". */
   readonly name: string;
-  /** Whose icon it gets, where its id does not say: `claude`. */
-  readonly provider?: string | undefined;
-  readonly effort?: string | undefined;
-  /** What else its row says, before how it stands. */
-  readonly detail?: ReactNode;
+  /** Its icon, in place of the one found by its id. */
+  readonly icon?: ReactNode;
+  /** The model, or what picks it: a `ModelPicker`. */
+  readonly model: ReactNode;
   /** Why it is passed over now: "Limit until 18:40". */
   readonly unavailable?: string | undefined;
 }
@@ -27,7 +27,6 @@ export function ModelLineup({
   models: saved,
   onModelsChange,
   onRemove,
-  keepOne = true,
   children,
   className,
   ...props
@@ -35,10 +34,9 @@ export function ModelLineup({
   models: ReadonlyArray<LineupModel>;
   /** Called once for a move: when the row is let go. */
   onModelsChange: (models: ReadonlyArray<LineupModel>) => void;
+  /** Takes one out. The last one stays. */
   onRemove?: ((model: LineupModel) => void) | undefined;
-  /** Whether the last one stays. */
-  keepOne?: boolean | undefined;
-  /** What stands under the list: a picker that adds one. */
+  /** What stands under the rows: a picker that adds one. */
   children?: ReactNode;
 }) {
   const {
@@ -53,55 +51,56 @@ export function ModelLineup({
     nameOf: ({ name }) => name,
     onReorder: onModelsChange,
   });
-  const answers = models.findIndex((model) => model.unavailable === undefined);
   return (
     <div
       data-slot="model-lineup"
-      className={cn("flex min-w-0 flex-col gap-2", className)}
+      className={cn(
+        "flex min-w-0 flex-col rounded-2xl bg-card p-1 text-[13px] text-card-foreground",
+        className,
+      )}
       {...props}
     >
-      <ol ref={list} className="flex min-w-0 flex-col gap-1">
+      <ol ref={list} className="flex min-w-0 flex-col">
         {models.map((model, index) => (
           <li
             key={model.id}
             className={cn(
-              "flex h-11 min-w-0 items-center gap-2.5 rounded-xl border border-border bg-card pr-2 pl-1 text-[13px] text-card-foreground",
-              isHeld(model) && "relative z-10 border-ring shadow-md",
+              "group/lineup flex min-h-11 min-w-0 items-center gap-1.5 rounded-xl px-1.5",
+              isHeld(model) && "relative z-10 bg-accent shadow-md",
             )}
           >
-            <ReorderGrip {...gripProps(index)} />
-            <ProviderIcon
-              of={model.provider ?? model.id}
-              className={cn(model.unavailable !== undefined && "opacity-40 grayscale")}
-            />
-            <span className="flex min-w-0 flex-1 items-baseline gap-2.5">
-              <span
-                className={cn(
-                  "min-w-0 truncate",
-                  model.unavailable !== undefined && "text-muted-foreground",
-                )}
-              >
-                <ModelName>{model.name}</ModelName>
-                {model.effort === undefined ? null : (
-                  <span className="pl-1.5 text-muted-foreground">{model.effort}</span>
-                )}
-              </span>
-              {model.detail}
-              <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-                {model.unavailable ??
-                  (index === answers ? <span className="text-foreground">Answers now</span> : null)}
-              </span>
+            <span
+              aria-hidden
+              className="w-3.5 shrink-0 text-right text-xs text-muted-foreground tabular-nums"
+            >
+              {index + 1}
             </span>
-            {onRemove === undefined || (keepOne && models.length === 1) ? null : (
+            <ReorderGrip {...gripProps(index)} />
+            <span
+              className={cn(
+                "mr-1 grid shrink-0 place-items-center",
+                model.unavailable !== undefined && "opacity-40 grayscale",
+              )}
+            >
+              {model.icon ?? <ProviderIcon of={model.id} />}
+            </span>
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate">{model.name}</span>
+              {model.unavailable === undefined ? null : (
+                <span className="truncate text-xs text-muted-foreground">{model.unavailable}</span>
+              )}
+            </span>
+            {onRemove === undefined || models.length === 1 ? null : (
               <button
                 type="button"
-                aria-label={`Remove ${model.name}`}
+                aria-label={`Take ${model.name} out`}
                 onClick={() => onRemove(model)}
-                className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground opacity-0 outline-none group-hover/lineup:opacity-100 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:opacity-100"
               >
                 <XIcon aria-hidden className="size-3.5" />
               </button>
             )}
+            {model.model}
           </li>
         ))}
       </ol>

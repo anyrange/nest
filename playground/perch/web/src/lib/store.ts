@@ -7,11 +7,12 @@
 // that differ.
 import { useSyncExternalStore } from "react";
 
+import type { ProvidersPageChange } from "nest";
 import { applyEvent } from "nest/schemas";
 
-import type { Boot, CustomAgent, GitInfo, Project } from "../../../shared/api.ts";
-import { api, follow } from "./api.ts";
-import type { Catalog, Feed, RequestInfo, ThreadInfo, Timeline } from "./api.ts";
+import type { Boot, GitInfo, Project } from "../../../shared/api.ts";
+import { api, follow, followChanges } from "./api.ts";
+import type { Catalog, Feed, Providers, RequestInfo, ThreadInfo, Timeline } from "./api.ts";
 import { load, save } from "./persist.ts";
 
 export type Route =
@@ -59,14 +60,8 @@ export interface State {
    * run Nest made for it once the dispatch answers, and goes when the timeline has that run.
    */
   readonly outgoing: Readonly<Record<string, ReadonlyArray<Outgoing>>>;
-  /** Models switched off in Settings, which the model picker leaves out. */
-  readonly hiddenModels: Readonly<Record<string, true>>;
-  /** Models starred in the model picker, in the order they were starred. */
-  readonly favoriteModels: ReadonlyArray<string>;
-  /** The ACP agents added in Settings. */
-  readonly agents: ReadonlyArray<CustomAgent>;
-  /** The built-in harnesses removed in Settings. */
-  readonly removedHarnesses: ReadonlyArray<string>;
+  /** Nest's providers as Settings shows them, with the starred models and the saved lists. */
+  readonly providers: Providers | undefined;
   /** The open section of the Settings dialog, when it is open. */
   readonly settings: string | undefined;
 }
@@ -104,10 +99,7 @@ const initial: State = {
   inspectorTab: load("inspectorTab", "changes"),
   palette: false,
   outgoing: {},
-  hiddenModels: load("hiddenModels", {}),
-  favoriteModels: load("favoriteModels", []),
-  agents: [],
-  removedHarnesses: [],
+  providers: undefined,
   settings: undefined,
   adding: false,
   showArchived: false,
@@ -138,16 +130,7 @@ export const useStore = <T>(select: (state: State) => T): T =>
 
 // --- persistence of what the person arranged ---------------------------------------------------
 
-const KEPT = [
-  "route",
-  "unread",
-  "collapsed",
-  "sidebar",
-  "inspector",
-  "inspectorTab",
-  "hiddenModels",
-  "favoriteModels",
-] as const;
+const KEPT = ["route", "unread", "collapsed", "sidebar", "inspector", "inspectorTab"] as const;
 
 let kept = state;
 subscribe(() => {
@@ -239,21 +222,44 @@ export const refreshRequests = async () => {
 };
 
 export const refreshCatalog = async (refresh = false) => {
-  const [catalog, defaultModel, agents, removedHarnesses] = await Promise.all([
+  const [catalog, defaultModel, providers] = await Promise.all([
     api.catalog(refresh),
     api.defaultModel(),
-    api.agents().catch(() => state.agents),
-    api.removedHarnesses().catch(() => state.removedHarnesses),
+    api.providers(),
   ]);
   setState({
-    agents,
-    removedHarnesses,
+    providers,
     catalog,
     defaultModel:
       defaultModel === undefined
         ? undefined
         : { model: defaultModel.model, effort: defaultModel.options?.effort },
   });
+};
+
+/** Makes a change to the providers, their models or the saved lists: Nest answers with all of it. */
+export const changeProviders = async (change: ProvidersPageChange) => {
+  setState({ providers: await api.changeProviders(change) });
+};
+
+/** Gives Nest the models starred and switched off here, once. */
+const moveModels = async () => {
+  const starred = load<ReadonlyArray<string>>("favoriteModels", []);
+  const { favorites = [], providers = [] } = state.providers ?? {};
+  if (starred.length > 0) {
+    await changeProviders({ type: "favorites", models: [...new Set([...favorites, ...starred])] });
+  }
+  save("favoriteModels", undefined);
+  const hidden = Object.keys(load<Record<string, true>>("hiddenModels", {}));
+  for (const { id } of providers) {
+    const own = hidden
+      .filter((model) => model.startsWith(`${id}/`))
+      .map((model) => model.slice(id.length + 1));
+    if (own.length > 0) {
+      await changeProviders({ type: "update", id, changes: { hiddenModels: own } });
+    }
+  }
+  save("hiddenModels", undefined);
 };
 
 /**
@@ -287,6 +293,7 @@ const soon = (read: () => Promise<void>, ms: number) => {
 const scheduleThreads = soon(readThreads, 120);
 const scheduleArchived = soon(readArchived, 120);
 const scheduleRequests = soon(refreshRequests, 80);
+const scheduleCatalog = soon(refreshCatalog, 80);
 
 // --- the feed ----------------------------------------------------------------------------------
 
@@ -462,15 +469,24 @@ export const loadOlder = async (thread: string) => {
 // --- navigation --------------------------------------------------------------------------------
 
 /** Stars a model in the picker, or takes its star away. */
-export const toggleFavorite = (model: string) =>
-  setState((current) => ({
-    favoriteModels: current.favoriteModels.includes(model)
-      ? current.favoriteModels.filter((each) => each !== model)
-      : [...current.favoriteModels, model],
-  }));
+export const toggleFavorite = (model: string) => {
+  const { providers } = state;
+  if (providers === undefined) {
+    return;
+  }
+  const { favorites } = providers;
+  const models = favorites.includes(model)
+    ? favorites.filter((each) => each !== model)
+    : [...favorites, model];
+  setState({ providers: { ...providers, favorites: models } });
+  void changeProviders({ type: "favorites", models }).catch((error: unknown) => {
+    fail(error);
+    scheduleCatalog();
+  });
+};
 
 /** Settings is a dialog over the window, open on one of its sections. */
-export const openSettings = (section = "general") => setState({ settings: section });
+export const openSettings = (section = "providers") => setState({ settings: section });
 export const closeSettings = () => setState({ settings: undefined });
 
 export const go = (route: Route) => {
@@ -511,6 +527,9 @@ export const start = async () => {
     refreshRequests(),
     refreshCatalog().catch(fail),
   ]);
+  // What a Perch before this one kept in the window, and Nest keeps now.
+  void moveModels().catch(fail);
+  void followChanges(scheduleCatalog);
   const route = state.route;
   if (route.kind === "thread") {
     if (state.threads.some((thread) => thread.id === route.thread)) {

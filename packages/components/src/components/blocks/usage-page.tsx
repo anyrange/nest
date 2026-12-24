@@ -31,6 +31,14 @@ const plans: ReadonlyArray<ComponentProps<typeof UsageLimits>> = [
       { id: "7d", label: "Weekly", usedPercent: 88, resetsAt: now + 1 * DAY, lengthMs: 7 * DAY },
     ],
   },
+  {
+    provider: "antigravity",
+    name: "Antigravity",
+    plan: "Pro",
+    windows: [
+      { id: "7d", label: "Weekly", usedPercent: 26, resetsAt: now + 5 * DAY, lengthMs: 7 * DAY },
+    ],
+  },
 ];
 
 const models = [
@@ -51,6 +59,15 @@ const models = [
     output: 96_000,
     cached: 1_520_000,
     cost: 6.07,
+  },
+  {
+    id: "carbon",
+    name: "Gemini 4 Carbon",
+    provider: "antigravity",
+    input: 1_380_000,
+    output: 58_000,
+    cached: 940_000,
+    cost: 2.96,
   },
 ];
 

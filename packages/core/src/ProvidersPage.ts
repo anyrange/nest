@@ -5,7 +5,7 @@
 import * as Schema from "effect/Schema";
 
 import * as Auth from "./Auth.ts";
-import type * as Catalog from "./Catalog.ts";
+import * as Catalog from "./Catalog.ts";
 import { Cooldown } from "./Cooldowns.ts";
 import * as Harness from "./Harness.ts";
 import type * as Models from "./Models.ts";
@@ -32,7 +32,14 @@ export type Model = typeof Model.Type;
  * How a provider is: `ready`, `signed_out`, `not_installed`, `off` (a person switched it off), or
  * `failed`, which has its reason in `message`.
  */
-export const Status = Schema.Literals(["ready", "signed_out", "not_installed", "failed", "off"]);
+export const Status = Schema.Literals([
+  "ready",
+  "signed_out",
+  "not_installed",
+  "failed",
+  "off",
+  "checking",
+]);
 export type Status = typeof Status.Type;
 
 export const Provider = Schema.Struct({
@@ -40,12 +47,20 @@ export const Provider = Schema.Struct({
   name: Schema.String,
   kind: Schema.optional(Schema.String),
   source: ProviderRecord.Provider.fields.source,
+  /** The agent of the registry it was added from, with its icon. */
+  from: Schema.optional(ProviderRecord.From),
   enabled: Schema.Boolean,
   status: Status,
   message: Schema.optional(Schema.String),
   version: Schema.optional(Schema.String),
+  /** Whether its program can be installed, or updated, from the page (`install`). */
+  canInstall: Schema.Boolean,
+  /** The newer version its program can be brought to. */
+  update: Schema.optional(Schema.String),
   account: Schema.optional(Harness.Account),
   models: Schema.Array(Model),
+  /** The id of the one it runs on when none is named. */
+  defaultModel: Schema.optional(Schema.String),
   /** Its sign-in; left out for one that is off. */
   signIn: Schema.optional(Auth.State),
   /** The settings of how it runs that may be changed. */
@@ -84,6 +99,10 @@ const id = Schema.String;
 /** What a page does, one at a time. */
 export const Change = Schema.Union([
   Schema.Struct({ type: Schema.Literal("add"), id, settings: ProviderRecord.Added }),
+  /** Adds an agent the registry has, by its id there (`Nest.providers.registry`). */
+  Schema.Struct({ type: Schema.Literal("add-from-registry"), agent: Schema.String }),
+  /** Installs its program, or brings it to its newest version. */
+  Schema.Struct({ type: Schema.Literal("install"), id }),
   Schema.Struct({ type: Schema.Literal("update"), id, changes: ProviderRecord.Changes }),
   Schema.Struct({ type: Schema.Literal("remove"), id }),
   Schema.Struct({ type: Schema.Literal("order"), ids: Schema.Array(Schema.String) }),
@@ -128,7 +147,11 @@ export interface Parts {
   readonly providers: ReadonlyArray<ProviderRecord.Provider>;
   readonly kinds: ReadonlyArray<ProviderRecord.Kind>;
   readonly catalog: ReadonlyArray<Catalog.Entry>;
+  /** The providers that have not answered yet what they are. */
+  readonly asking: ReadonlySet<string>;
   readonly signIns: ReadonlyArray<Auth.State>;
+  /** The providers whose program can be installed, with the newer version there is of it. */
+  readonly installs: ReadonlyMap<string, string | undefined>;
   readonly lineups: Readonly<Record<string, ReadonlyArray<Models.Entry>>>;
   readonly favorites: ReadonlyArray<string>;
   readonly cooldowns: ReadonlyArray<Cooldown>;
@@ -137,12 +160,16 @@ export interface Parts {
 const statusOf = (
   provider: ProviderRecord.Provider,
   entry: Catalog.Entry | undefined,
+  asking: boolean,
 ): { readonly status: Status; readonly message?: string } => {
   if (!provider.enabled) {
     return { status: "off" };
   }
   if (provider.problem !== undefined) {
     return { status: "failed", message: provider.problem };
+  }
+  if (asking) {
+    return { status: "checking" };
   }
   if (entry === undefined) {
     return { status: "failed", message: "It could not be asked what it is." };
@@ -164,15 +191,20 @@ export const pageOf = (parts: Parts): Page => ({
       ...rest
     } = provider;
     const entry = parts.catalog.find((each) => each.name === name);
+    const update = parts.installs.get(name);
     const signIn = parts.signIns.find((each) => each.harness === name);
     return {
       ...rest,
       id: name,
-      name: label,
-      ...statusOf(provider, entry),
+      // One the host's code gave has its name from its harness.
+      name: label === name ? (entry?.label ?? label) : label,
+      ...statusOf(provider, entry, parts.asking.has(name)),
       ...(entry?.version === undefined ? {} : { version: entry.version }),
+      canInstall: parts.installs.has(name),
+      ...(update === undefined ? {} : { update }),
       ...(entry?.account === undefined ? {} : { account: entry.account }),
       models: (entry?.models ?? []).map((model) => modelOf(name, model)),
+      ...(entry?.defaultModel === undefined ? {} : { defaultModel: Catalog.defaultRef(entry) }),
       ...(signIn === undefined ? {} : { signIn }),
     };
   }),

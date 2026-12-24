@@ -112,7 +112,7 @@ anything in `.repos/`.
   is complete for Effect users. A subpath that offers both shapes (`nest/github`, `nest/mcp`,
   `nest/remote`, `nest/testing`) exports both from one module.
 - Nest works with nothing said: `createNest()` and `layer()` from `nest` and `nest/effect` have
-  Claude Code, Codex and Pi built in, by those names, and a dispatch needs no agent and no model.
+  Claude Code, Codex, Antigravity and Pi built in, by those names, and a dispatch needs no agent and no model.
   An option overrides a default; it is never needed to start.
 - The core is headless: no config file, folder convention, CLI or harness. `nest` and
   `nest/effect` add the built-in harnesses as definitions whose packages load the first time one

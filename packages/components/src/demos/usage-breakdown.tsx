@@ -21,6 +21,15 @@ const rows = [
   },
   {
     id: "3",
+    name: "Gemini 4 Carbon",
+    provider: "antigravity",
+    input: 1_380_000,
+    output: 58_000,
+    cached: 940_000,
+    cost: 2.96,
+  },
+  {
+    id: "4",
     name: "Haiku 5.5",
     provider: "claude",
     input: 910_000,

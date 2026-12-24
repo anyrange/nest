@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import { AddProvider } from "@/components/nestcn/add-provider";
 import { Button } from "@/components/ui/button";
-import { samplePage } from "@/demos/providers";
+import { browse, samplePage } from "@/demos/providers";
 
 function Add() {
   const [added, setAdded] = useState<ReadonlyArray<string>>([]);
@@ -12,6 +12,8 @@ function Add() {
         kinds={samplePage.kinds}
         taken={["claude", ...added]}
         onAdd={({ id }) => setAdded((was) => [...was, id])}
+        onBrowse={browse}
+        onPick={({ id }) => setAdded((was) => [...was, id])}
       >
         <Button size="sm" variant="outline">
           Add provider

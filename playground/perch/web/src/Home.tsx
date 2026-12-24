@@ -61,7 +61,7 @@ export const Home = ({ projectId }: { readonly projectId: string | undefined }) 
             <h1>Welcome to Perch</h1>
             <p className="lede">
               Add a folder you work in. Each thread is an agent working there, on Claude Code,
-              Codex, Pi or any harness Nest runs
+              Codex, Antigravity, Pi or any harness Nest runs
               {boot?.fake === true ? ", or the demo harness, which needs no sign-in" : ""}.
             </p>
             <button type="button" className="button primary" onClick={addProjectFlow}>

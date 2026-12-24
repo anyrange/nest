@@ -33,6 +33,13 @@ const models: ReadonlyArray<ScoredModel> = [
     scores: { Intelligence: 4, Speed: 3, Cost: 3 },
     context: 400_000,
   },
+  {
+    id: "antigravity/gemini-4-carbon",
+    name: "Gemini 4 Carbon",
+    summary: "Large codebases read in one go.",
+    scores: { Intelligence: 4, Speed: 4, Cost: 3 },
+    context: 1_000_000,
+  },
 ];
 
 function Scorecards() {

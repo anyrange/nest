@@ -10,7 +10,7 @@ import * as Catalog from "@nest/core/Catalog";
 import { build, define } from "@nest/core/Harness";
 import type { Definition, Discovery } from "@nest/core/Harness";
 import * as Harnesses from "@nest/core/Harnesses";
-import { acp, claude, codex } from "@nest/provider-acp/Acp";
+import { acp, antigravity, claude, codex } from "@nest/provider-acp/Acp";
 import * as Claude from "@nest/provider-acp/Claude";
 import * as Codex from "@nest/provider-acp/Codex";
 import { pi } from "@nest/provider-pi/Pi";
@@ -338,6 +338,7 @@ describe("the catalog", () => {
           const builtins = {
             "`claude()`": claude(command),
             "`codex()`": codex(command),
+            "`antigravity()`": antigravity(command),
             "`acp()`": acp(command),
             "`pi()`": pi({ command: process.execPath, args: [FAKE_PI] }),
           };

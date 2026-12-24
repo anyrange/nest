@@ -287,6 +287,8 @@ export type ProviderKind = ProviderRecord.Kind;
 export type NewProvider = ProviderRecord.Added;
 /** What `nest.providers.update` changes: `null` takes a setting away. */
 export type ProviderChanges = ProviderRecord.Changes;
+/** An agent there is to add (`nest.providers.registry`). */
+export type ListedAgent = ProviderRecord.ListedAgent;
 /** What a settings page of providers shows (`nest.providers.page`). */
 export type ProvidersPage = Page.Page;
 /** What such a page does (`nest.providers.save`): plain data, to send as it is. */
@@ -941,6 +943,16 @@ export interface Nest {
      * `undefined` for one that is off or cannot be made (its `problem` says why).
      */
     check(id: string): Promise<CatalogEntry | undefined>;
+    /**
+     * Installs a provider's program where it is not there, as its maker says to, and otherwise
+     * brings it to its newest version, by what installed it (npm, pnpm, Homebrew, its own
+     * `update`). It may take minutes.
+     */
+    install(id: string): Promise<ProviderInfo>;
+    /** The agents there are to add: by default the official registry of those that speak ACP. */
+    registry(): Promise<ReadonlyArray<ListedAgent>>;
+    /** Adds one of them, by its id there, at the version there; `install` brings it to a newer. */
+    addFromRegistry(agent: string): Promise<ProviderInfo>;
     /**
      * What a settings page of providers shows, whole: each with how it is, its account, its plan's
      * limits, its models and its sign-in, and the lists of models. `changes()` says when to read it

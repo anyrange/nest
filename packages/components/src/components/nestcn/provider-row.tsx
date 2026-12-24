@@ -1,12 +1,11 @@
 "use client";
 
-// One provider in a list of them: who it is, whose account, how it stands, and its switch. A row
-// is made of the slots of `ProviderRow`, which read what its `Root` was given. What there is to
-// set opens under it.
+// One provider in a list of them: who it is, how it stands, and its switch. A row is made of the
+// slots of `ProviderRow`, which read what its `Root` was given. Pressing it opens it, where you
+// say.
 import { createContext, use, useMemo } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
-import { Fold, FoldChevron, FoldContent, FoldTrigger } from "@/components/nestcn/fold";
 import { ProviderIcon } from "@/components/nestcn/provider-icon";
 import { WorkingDots } from "@/components/nestcn/working";
 import { Switch } from "@/components/ui/switch";
@@ -19,15 +18,15 @@ const STATUS: Record<ProviderStatus, { readonly label: string; readonly classNam
   not_installed: { label: "Not installed" },
   failed: { label: "Does not start", className: "text-destructive" },
   off: { label: "Off" },
+  checking: { label: "Checking" },
 };
-
-type Density = "default" | "compact";
 
 interface RowState {
   readonly provider: string;
+  readonly icon: string | undefined;
   readonly status: ProviderStatus;
-  readonly checking: boolean;
-  readonly density: Density;
+  readonly busy: string | undefined;
+  readonly active: boolean;
 }
 
 const RowContext = createContext<RowState | null>(null);
@@ -42,30 +41,36 @@ const useRow = (): RowState => {
 
 function Root({
   provider,
+  icon,
   status,
-  checking = false,
-  density = "default",
+  busy,
+  active = false,
   className,
   ...props
-}: ComponentProps<typeof Fold> & {
+}: ComponentProps<"div"> & {
   /** What it is, for its icon: `claude`. */
   provider: string;
+  /** The address of an image, for one that has no icon by that name. */
+  icon?: string | undefined;
   status: ProviderStatus;
-  /** It is being asked how it is. */
-  checking?: boolean | undefined;
-  density?: Density | undefined;
+  /** What is being done with it, in place of how it stands: "Installing". */
+  busy?: string | undefined;
+  /** Whether it is the one that is open. */
+  active?: boolean | undefined;
 }) {
   const state = useMemo(
-    () => ({ provider, status, checking, density }),
-    [provider, status, checking, density],
+    () => ({ provider, icon, status, busy, active }),
+    [provider, icon, status, busy, active],
   );
   return (
     <RowContext value={state}>
-      <Fold
+      <div
         data-slot="provider-row"
         data-status={status}
+        data-active={active}
         className={cn(
-          "min-w-0 rounded-xl border border-border bg-card text-[13px] text-card-foreground",
+          "relative flex min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] transition-colors",
+          active ? "bg-accent" : "has-[button[data-slot=provider-row-trigger]]:hover:bg-accent/50",
           className,
         )}
         {...props}
@@ -74,15 +79,16 @@ function Root({
   );
 }
 
-/** The line itself: a grip, the trigger, and what is pressed apart from it. */
-function Header({ className, ...props }: ComponentProps<"div">) {
-  const { density } = useRow();
+/** Opens it. All of the row but the switch is pressed. */
+function Trigger({ className, ...props }: ComponentProps<"button">) {
+  const { active } = useRow();
   return (
-    <div
-      data-slot="provider-row-header"
+    <button
+      type="button"
+      data-slot="provider-row-trigger"
+      aria-current={active ? "true" : undefined}
       className={cn(
-        "flex min-w-0 items-center gap-2",
-        density === "compact" ? "min-h-9 px-2" : "min-h-12 pr-3 pl-1.5",
+        "flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
         className,
       )}
       {...props}
@@ -90,25 +96,31 @@ function Header({ className, ...props }: ComponentProps<"div">) {
   );
 }
 
-function Trigger({ className, children, ...props }: ComponentProps<typeof FoldTrigger>) {
-  return (
-    <FoldTrigger
-      data-slot="provider-row-trigger"
-      className={cn("flex-1 items-baseline gap-2.5 self-stretch leading-5", className)}
-      {...props}
-    >
-      {children}
-      <FoldChevron />
-    </FoldTrigger>
-  );
-}
-
 function Icon({ className, ...props }: ComponentProps<typeof ProviderIcon>) {
-  const { provider, status } = useRow();
+  const { provider, icon, status } = useRow();
   return (
     <ProviderIcon
       of={provider}
-      className={cn("self-center", status === "off" && "opacity-40 grayscale", className)}
+      src={icon}
+      className={cn(
+        "mt-0.5 size-4 shrink-0",
+        status === "off" && "opacity-40 grayscale",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** Its name and version on a line, and how it stands under them. */
+function Body({ className, ...props }: ComponentProps<"span">) {
+  return (
+    <span
+      data-slot="provider-row-body"
+      className={cn(
+        "flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 leading-5",
+        className,
+      )}
       {...props}
     />
   );
@@ -120,7 +132,7 @@ function Title({ className, ...props }: ComponentProps<"span">) {
     <span
       data-slot="provider-row-title"
       className={cn(
-        "max-w-full shrink-0 self-center truncate font-medium",
+        "min-w-0 truncate font-medium",
         status === "off" && "text-muted-foreground",
         className,
       )}
@@ -129,86 +141,60 @@ function Title({ className, ...props }: ComponentProps<"span">) {
   );
 }
 
-/** Whose it is, or what it runs: the first to go where there is no room. */
-function Detail({ className, ...props }: ComponentProps<"span">) {
-  return (
+function Version({ children, className, ...props }: ComponentProps<"span">) {
+  return children === undefined ? null : (
     <span
-      data-slot="provider-row-detail"
-      className={cn(
-        "min-w-0 truncate self-center text-xs text-muted-foreground max-sm:hidden",
-        className,
-      )}
+      data-slot="provider-row-version"
+      className={cn("shrink-0 font-mono text-xs text-muted-foreground", className)}
       {...props}
-    />
+    >
+      v{children}
+    </span>
   );
 }
 
-/** How it stands, in words; in place of "Ready", what you say: "62% left". */
+/** How it stands, in words; in place of "Ready", what you say. */
 function Status({
   children,
   className,
   ...props
 }: ComponentProps<"span"> & { children?: ReactNode }) {
-  const { status, checking } = useRow();
+  const { status, busy: doing } = useRow();
+  const busy = doing ?? (status === "checking" ? STATUS.checking.label : undefined);
   const { label, className: tone } = STATUS[status];
   return (
     <span
       data-slot="provider-row-status"
       className={cn(
-        "ml-auto inline-flex shrink-0 items-center gap-1.5 self-center text-xs text-muted-foreground tabular-nums",
-        checking ? undefined : tone,
+        "flex min-w-0 basis-full items-center gap-1.5 text-xs text-muted-foreground",
+        busy === undefined && tone,
         className,
       )}
       {...props}
     >
-      {checking ? (
-        <>
-          <WorkingDots />
-          Checking
-        </>
-      ) : status === "ready" ? (
-        (children ?? label)
-      ) : (
-        label
-      )}
+      {busy === undefined ? null : <WorkingDots />}
+      <span className="min-w-0 truncate">
+        {busy ?? (status === "ready" ? (children ?? label) : label)}
+      </span>
     </span>
   );
 }
 
 /** Whether it is used at all. */
-function Toggle(props: Omit<ComponentProps<typeof Switch>, "checked">) {
+function Toggle({ className, ...props }: Omit<ComponentProps<typeof Switch>, "checked">) {
   const { status } = useRow();
-  return <Switch size="sm" checked={status !== "off"} {...props} />;
-}
-
-function Content({ className, ...props }: ComponentProps<typeof FoldContent>) {
   return (
-    <FoldContent
-      data-slot="provider-row-content"
-      className={cn("border-t border-border px-4 py-4", className)}
-      {...props}
-    />
+    <Switch size="sm" checked={status !== "off"} className={cn("relative", className)} {...props} />
   );
 }
 
 Root.displayName = "ProviderRow.Root";
-Header.displayName = "ProviderRow.Header";
 Trigger.displayName = "ProviderRow.Trigger";
 Icon.displayName = "ProviderRow.Icon";
+Body.displayName = "ProviderRow.Body";
 Title.displayName = "ProviderRow.Title";
-Detail.displayName = "ProviderRow.Detail";
+Version.displayName = "ProviderRow.Version";
 Status.displayName = "ProviderRow.Status";
 Toggle.displayName = "ProviderRow.Toggle";
-Content.displayName = "ProviderRow.Content";
 
-export const ProviderRow = {
-  Root,
-  Header,
-  Trigger,
-  Icon,
-  Title,
-  Detail,
-  Status,
-  Toggle,
-  Content,
-};
+export const ProviderRow = { Root, Trigger, Icon, Body, Title, Version, Status, Toggle };

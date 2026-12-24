@@ -95,7 +95,11 @@
   background: var(--panel-2);
 }
 
-/* A picker opens over Settings too. */
+/* A dialog and a picker open over Settings too, and a picker over a dialog. */
+[data-slot="dialog-overlay"],
+[data-slot="dialog-content"] {
+  z-index: 90;
+}
 [data-radix-popper-content-wrapper] {
   z-index: 100 !important;
 }

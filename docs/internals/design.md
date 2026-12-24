@@ -25,7 +25,7 @@ are the same values.
 `createNest()` works with no options: Nest has its harnesses, a default agent and a way to pick a
 model, and every option overrides one of them.
 
-- **Built-in harnesses.** `Builtins.ts` gives `claude`, `codex` and `pi` as harness definitions
+- **Built-in harnesses.** `Builtins.ts` gives `claude`, `codex`, `antigravity` and `pi` as harness definitions
   whose build first does a dynamic `import()` of their package. The core takes them as any other
   definitions (`Harnesses.ts`): each is built once, the first time a run, a dispatch's access
   check or the catalog needs it, in Nest's scope, and shared. So importing `@anyrange/nest` loads no
@@ -98,6 +98,7 @@ the package manager.
 | `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts` | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds                  |
 | `Providers.ts`, `ProviderRecord.ts`                   | The harnesses a person set up: kept in the store, made real in each process over those the host gave; their schemas        |
 | `ProvidersPage.ts`                                    | What a settings page of providers shows, whole, and the changes it makes, as data: pure, for a client too                  |
+| `Installs.ts`                                         | Installing and updating the programs of providers, one at a time, and adding agents of a registry; the host gives how      |
 | `Lineups.ts`, `Settings.ts`                           | The lists of models saved by a name, and favourites; what people set, read from the store through a schema                 |
 | `Cooldowns.ts`, `Limits.ts`                           | What is passed over after a usage limit, and ending it; every plan's usage, kept a minute                                  |
 | `UsageReport.ts`, `Usage.ts`                          | What the runs used, summed (pure, and no Node); reading it from the store, and the prices of models                        |
@@ -374,6 +375,12 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
   and fields, not its `cause`, which may hold a harness's stderr. The message is the one its class
   builds from its fields, kept beside them for a client that knows none of them; decoding ignores
   it.
+- **Antigravity is signed in apart from the machine's.** `antigravity()` runs Google's own `agy acp`
+  in a profile of Nest's (`Antigravity.ts`), with the machine's Google variables taken away. `agy`
+  keeps the machine's own sign-in in the keychain and falls back to it from any profile, and its
+  `logout` deletes it there. So Nest opens no session until the profile has a sign-in file of its
+  own, and signs out by removing that file. It signs in with `agy acp --login`, whose page and code
+  a person may use on another machine.
 - **Nest ships Claude Code's adapter.** `@anyrange/nest` depends on
   `@agentclientprotocol/claude-agent-acp` and runs it with Node: `claude` in the catalog is then
   what a run starts. Fetching it with `npx` at run time failed inside a workspace whose
@@ -492,6 +499,9 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 - **The store holds a reference to a secret, never the secret.** Encrypting it there would only move
   the question to where the key is. The host has a keychain or a secret manager, and Nest asks it. A
   provider whose secret cannot be read does not run: without it, it could run on another account.
+- **What installed a program updates it.** Two package managers with a copy each leave a person on the
+  old one, so Nest reads from the program's path what put it there, and does nothing where it cannot
+  tell. How that is done is the host's (`KindDefinition.program`): the core runs no package manager.
 - **`switchAt` puts a model last, not out.** A plan that is nearly used is still better than a run
   that fails, and a list with one model has nothing to switch to.
 - **A sign-in's state is not in the store.** The program it is the state of ends with its process, so

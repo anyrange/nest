@@ -37,8 +37,9 @@ export const start = (options: NestOptions = {}) => {
   return createNest({
     agents: [researcher, lead, editor, brief],
     storage: sqlite(`${STORE}nest.db`),
-    // When Claude Code is out of quota, signed out or missing, the run goes on in Codex, then Pi.
-    models: ["claude", "codex", "pi"],
+    // When Claude Code is out of quota, signed out or missing, the run goes on in Codex, then
+    // Antigravity, then Pi.
+    models: ["claude", "codex", "antigravity", "pi"],
     ...options,
   });
 };

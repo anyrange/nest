@@ -1,6 +1,6 @@
 # Projects and CLI
 
-The `nest` CLI runs in any directory, with no config: Claude Code, Codex and Pi are built in,
+The `nest` CLI runs in any directory, with no config: Claude Code, Codex, Antigravity and Pi are built in,
 and `nest run "message"` sends the message to Nest's own agent on the first harness that is
 installed and signed in. `@anyrange/nest/project` loads what a directory adds (agents, skills, a config,
 routes) into Nest's options; every part of it is optional.
@@ -160,9 +160,11 @@ with the models [passed over](../guide/models.md#rate-limit-cooldowns-and-pausin
 
 ```sh
 nest provider list [--json]
-nest provider add <name> --kind claude|codex|pi|acp [settings]
+nest provider add <name> --kind claude|codex|antigravity|pi|acp [settings]
 nest provider set <name> [settings] [--unset <variable or setting>]...
-nest provider enable|disable|remove|check <name>
+nest provider enable|disable|remove|check|install <name>
+nest provider agents [--json]
+nest provider add-agent <agent>
 nest provider order <name>...
 ```
 
@@ -175,6 +177,9 @@ NAME=env:VARIABLE` (repeat: a variable of Nest's environment, or a reference of 
 nest provider add claude-work --kind claude --home ~/.claude-work --secret API_TOKEN=env:WORK_TOKEN
 nest provider add opencode --kind acp --command opencode --arg=acp
 ```
+
+`install` puts its program on this machine, or updates it; `agents` prints those of the
+[registry](../guide/harnesses.md#installing-and-updating), and `add-agent` adds one by its id there.
 
 ### `nest token`
 

@@ -37,6 +37,8 @@ export class ProviderError extends Schema.TaggedError<ProviderError>()("Provider
     /** The host gave Nest nowhere to keep a secret, or it could not be kept. */
     "no_secrets",
     "secret_failed",
+    /** Its program could not be installed or updated, or the registry of agents did not answer. */
+    "install_failed",
   ]),
   provider: Schema.String,
   detail: Schema.String,
@@ -45,6 +47,39 @@ export class ProviderError extends Schema.TaggedError<ProviderError>()("Provider
   override get message(): string {
     return this.detail;
   }
+}
+
+export type Failure = ProviderError | Store.StoreError;
+
+/**
+ * The program a kind of provider runs, as it is put on this machine. `command` is what the person
+ * gave in place of the usual one. What it rejects with is told to the person.
+ */
+export interface Program {
+  /** The newest version there is; `undefined` where that cannot be told. */
+  readonly latest: (command: string | undefined) => Promise<string | undefined>;
+  /** Installs it where it is not there, and otherwise brings it to its newest version. */
+  readonly install: (command: string | undefined) => Promise<void>;
+}
+
+/** A place that has agents a person may add. What it rejects with is told to the person. */
+export interface Registry {
+  readonly list: () => Promise<ReadonlyArray<Record_.ListedAgent>>;
+  /**
+   * How one is run, by the kind `acp`, once it is on this machine as far as it has to be; at its
+   * newest version each time. `undefined` when there is none by that id.
+   */
+  readonly resolve: (id: string) => Promise<
+    | {
+        readonly agent: Record_.ListedAgent;
+        readonly command: string;
+        readonly args: ReadonlyArray<string>;
+        readonly env: Readonly<Record<string, string>>;
+      }
+    | undefined
+  >;
+  /** Takes away what `resolve` put on this machine. */
+  readonly remove?: (id: string) => Promise<void>;
 }
 
 /** How a provider runs, as its kind makes a harness of it: the secrets are read. */
@@ -63,6 +98,8 @@ export interface KindDefinition {
   /** Those it does not run without. */
   readonly required?: ReadonlyArray<Field>;
   readonly make: (connection: Connection) => Harness.Definition;
+  /** Its program, where Nest may install and update it. */
+  readonly program?: Program;
 }
 
 /**
@@ -114,10 +151,12 @@ export interface Service {
   readonly add: (
     id: string,
     settings: Added,
+    from?: Record_.From,
   ) => Effect.Effect<Provider, ProviderError | Store.StoreError>;
   readonly update: (
     id: string,
     changes: Changes,
+    from?: Record_.From,
   ) => Effect.Effect<Provider, ProviderError | Store.StoreError>;
   /** Removes an added one; one of the host's, or a built-in one, is as it was given again. */
   readonly remove: (id: string) => Effect.Effect<void, ProviderError | Store.StoreError>;
@@ -390,6 +429,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       hiddenModels: record.hiddenModels ?? [],
       customModels: record.customModels ?? [],
       ...(kind === undefined ? {} : { kind }),
+      ...(record.from === undefined ? {} : { from: record.from }),
       ...(problem === undefined ? {} : { problem }),
       ...(record.command === undefined ? {} : { command: record.command }),
       ...(record.args === undefined ? {} : { args: record.args }),
@@ -475,7 +515,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     Math.max(Date.now(), ...[...saved.values()].map(({ addedAt = 0 }) => addedAt + 1));
 
   const add: Service["add"] = Effect.fn("Nest.providers.add")(
-    function* (id, { kind, ...given }) {
+    function* (id, { kind, ...given }, from) {
       yield* syncNow;
       if (!NAME.test(id)) {
         return yield* fail(
@@ -494,7 +534,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           `There is no kind of provider ${kind}. Kinds: ${Object.keys(kinds).join(", ") || "none"}.`,
         );
       }
-      const record = yield* changed(id, { kind, addedAt: addedNow() }, given);
+      const first: Saved = { kind, addedAt: addedNow(), ...(from === undefined ? {} : { from }) };
+      const record = yield* changed(id, first, given);
       const taken = yield* store.transaction((tx) =>
         Effect.gen(function* () {
           if (Option.isSome(yield* tx.settings.get(PREFIX + id))) {
@@ -515,13 +556,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   );
 
   const update: Service["update"] = Effect.fn("Nest.providers.update")(
-    function* (id, changes) {
+    function* (id, changes, from) {
       yield* syncNow;
       if (!known(id)) {
         return yield* notFound(id);
       }
       const before = saved.get(id);
-      const after = yield* changed(id, before ?? {}, changes);
+      const as = { ...before, ...(from === undefined ? {} : { from }) };
+      const after = yield* changed(id, as, changes);
       yield* store.transaction((tx) =>
         Object.keys(after).length === 0
           ? tx.settings.clear(PREFIX + id)

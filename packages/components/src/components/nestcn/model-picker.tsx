@@ -114,6 +114,7 @@ export function ModelPicker({
   disabled = false,
   align = "end",
   label = "Pick a model",
+  showIcon = true,
   className,
   ...props
 }: Omit<ComponentProps<"button">, "value" | "children" | "name"> & {
@@ -126,6 +127,8 @@ export function ModelPicker({
   align?: "start" | "center" | "end" | undefined;
   /** What it says while there is no `value`. */
   label?: string | undefined;
+  /** Whether the button has its provider's icon: not where that stands beside it. */
+  showIcon?: boolean | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const own = providers.find((provider) =>
@@ -135,9 +138,9 @@ export function ModelPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <ModelTrigger
-        model={value?.model}
+        model={showIcon ? value?.model : undefined}
         name={current?.name ?? value?.model ?? label}
-        icon={own?.icon}
+        icon={showIcon ? own?.icon : undefined}
         disabled={disabled}
         className={className}
         {...props}

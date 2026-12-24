@@ -318,14 +318,13 @@ export const items: ReadonlyArray<Item> = [
     name: "providers-settings",
     title: "Providers settings",
     description:
-      "Settings page of an app's agent providers: order, accounts, sign-in, models, variables, and model fallback lists.",
+      "Settings page of an app's agent providers: default models, accounts, sign-in, installs, commands and variables.",
     group: "Agents",
   },
   {
     name: "provider-row",
     title: "Provider row",
-    description:
-      "Provider row with account, status, a switch, and settings that open under it. Made of slots.",
+    description: "Provider row with version, account or status, and a switch. Made of slots.",
     group: "Agents",
   },
   {
@@ -363,7 +362,7 @@ export const items: ReadonlyArray<Item> = [
   {
     name: "model-lineup",
     title: "Model lineup",
-    description: "Reorderable model fallback list. Drag or arrow keys.",
+    description: "Providers in order, each with the model picked for it. Drag or arrow keys.",
     group: "Agents",
   },
   {
@@ -482,6 +481,13 @@ export const items: ReadonlyArray<Item> = [
     name: "code-block",
     title: "Code block",
     description: "Highlighted code with a file name, copy button, and folding for long files.",
+    group: "Foundations",
+  },
+  {
+    name: "redacted-text",
+    title: "Redacted text",
+    description:
+      "Text blurred until it is pressed, such as an email. Hidden, it is not in the page.",
     group: "Foundations",
   },
   {

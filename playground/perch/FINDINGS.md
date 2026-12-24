@@ -213,4 +213,19 @@ Settings lists each harness's models the way Raycast and T3 do, and both show a 
 window beside it (1M, 272k). Nest's `ModelInfo` has an id, a label, a description and its settings,
 but no context size, so Perch shows the number of reasoning levels in its place. The harnesses
 know it (Claude Code's model list and Codex's `model/list` report it), and a product needs it
-for a context meter as much as for a list. Open: add an optional `contextWindow` to `ModelInfo`.
+for a context meter as much as for a list.
+
+**Fixed in Nest:** `ModelInfo` has an optional `contextWindow`, and the page of providers shows it.
+
+## 18. Perch kept its own agents and settings of providers
+
+Perch had an `agents.json`, a reader of the ACP registry, a dialog to add an agent and a list of
+harnesses and models of its own, which every product on Nest would write again.
+
+**Fixed in Nest:** providers, their installs and the registry are Nest's, read by
+`nest.providers.page()` and changed by `save`, and nestcn's `ProvidersSettings` is the screen.
+Perch passes one to the other. An `agents.json` from before is moved into Nest's store once.
+
+Found on the way: one provider that is slow to answer (`npx` downloading an agent) held up the
+whole page, so a click seemed to do nothing. The page now waits two seconds for each at most and
+calls it `checking` until it answers.

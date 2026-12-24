@@ -382,7 +382,7 @@ const listAgents = Toolkit.builtin({
 const listHarnesses = Toolkit.builtin({
   name: "list_harnesses",
   description:
-    "Lists the harnesses Nest runs agents on (Claude Code, Codex, Pi, ...): whether each is installed and signed in, and why not; its version; its models, each with its settings (effort) and their allowed values and defaults; its default model; and every access with whether it holds it. Name a model to start_thread as harness/model. With refresh, each harness is asked again.",
+    "Lists the harnesses Nest runs agents on (Claude Code, Codex, Antigravity, Pi, ...): whether each is installed and signed in, and why not; its version; its models, each with its settings (effort) and their allowed values and defaults; its default model; and every access with whether it holds it. Name a model to start_thread as harness/model. With refresh, each harness is asked again.",
   input: Schema.Struct({ refresh: Schema.optional(Schema.Boolean) }),
   output: Schema.Struct({ harnesses: Schema.Array(Catalog.Entry) }),
   audience: "client",

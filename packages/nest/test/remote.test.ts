@@ -987,6 +987,20 @@ describe("providers", () => {
       harnesses: { s: harness.harness },
       providerKinds: {
         fake: { label: "Fake", fields: ["home"], make: () => scripted(script).harness },
+        acp: {
+          label: "ACP",
+          fields: ["command", "args", "env"],
+          make: () => scripted(script).harness,
+        },
+      },
+      providerRegistry: {
+        list: async () => [{ id: "listed", name: "Listed", by: "npx" }],
+        resolve: async () => ({
+          agent: { id: "listed", name: "Listed", by: "npx" },
+          command: "listed",
+          args: [],
+          env: {},
+        }),
       },
       http: { token: TOKEN, manage: true },
     });
@@ -1006,6 +1020,11 @@ describe("providers", () => {
     assert.deepStrictEqual(await remote.providers.page(), await there.providers.page());
     const page = await remote.providers.save({ type: "favorites", models: ["s"] });
     assert.deepStrictEqual(page, await there.providers.page());
+
+    assert.deepStrictEqual(await remote.providers.registry(), await there.providers.registry());
+    const listed = await remote.providers.addFromRegistry("listed");
+    assert.include(listed, { id: "listed", label: "Listed" });
+    assert.include(await remote.providers.install("listed"), { id: "listed" });
 
     const states: Array<unknown> = [];
     const watching = (async () => {

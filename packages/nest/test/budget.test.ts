@@ -9,7 +9,7 @@ import type { Nest, NestOptions } from "../src/index.ts";
 import { scripted } from "../src/testing.ts";
 import type { AsyncScript } from "../src/testing.ts";
 
-const off = { claude: false, codex: false, pi: false } as const;
+const off = { claude: false, codex: false, antigravity: false, pi: false } as const;
 
 /** Each turn uses 100 tokens and a dollar, then does what the script says. */
 const nestWith = (

@@ -68,7 +68,13 @@ export interface SignInAnswer {
 export type ProviderField = "command" | "args" | "home" | "env";
 
 /** How a provider is. `off` is a person's doing; `failed` says why in `message`. */
-export type ProviderStatus = "ready" | "signed_out" | "not_installed" | "failed" | "off";
+export type ProviderStatus =
+  | "ready"
+  | "signed_out"
+  | "not_installed"
+  | "failed"
+  | "off"
+  | "checking";
 
 /** A variable as it is kept: its value, or the name its secret is kept by. */
 export type EnvValue = { readonly value: string } | { readonly secret: string };
@@ -98,10 +104,16 @@ export interface ProviderInfo {
   readonly kind?: string | undefined;
   /** One that was `added` can be removed. */
   readonly source: "built-in" | "code" | "added";
+  /** The agent of a registry it was added from: its icon is found by it, else at `icon`. */
+  readonly from?: { readonly agent: string; readonly icon?: string | undefined } | undefined;
   readonly enabled: boolean;
   readonly status: ProviderStatus;
   readonly message?: string | undefined;
   readonly version?: string | undefined;
+  /** Whether its program can be installed, or updated, from here. */
+  readonly canInstall?: boolean | undefined;
+  /** The newer version its program can be brought to. */
+  readonly update?: string | undefined;
   readonly account?:
     | {
         readonly email?: string | undefined;
@@ -109,6 +121,8 @@ export interface ProviderInfo {
       }
     | undefined;
   readonly models: ReadonlyArray<ProviderModel>;
+  /** The id of the one it runs on when none is named. */
+  readonly defaultModel?: string | undefined;
   readonly signIn?: SignInState | undefined;
   readonly fields: ReadonlyArray<ProviderField>;
   readonly command?: string | undefined;
@@ -123,6 +137,18 @@ export interface ProviderKind {
   readonly label: string;
   readonly fields: ReadonlyArray<ProviderField>;
   readonly required: ReadonlyArray<ProviderField>;
+}
+
+/** An agent there is to add, from a registry of them. */
+export interface ListedAgent {
+  readonly id: string;
+  readonly name: string;
+  readonly version?: string | undefined;
+  readonly description?: string | undefined;
+  /** The address of its icon: a shape, which is drawn in the text's color. */
+  readonly icon?: string | undefined;
+  /** What it is run by; none where it has no build for the machine. */
+  readonly by?: "npx" | "uvx" | "download" | undefined;
 }
 
 export interface LineupPick {
@@ -171,6 +197,10 @@ export type ProvidersChange =
       readonly id: string;
       readonly settings: ProviderChanges & { readonly kind: string };
     }
+  /** Add an agent the registry has. */
+  | { readonly type: "add-from-registry"; readonly agent: string }
+  /** Install its program, or bring it to its newest version. */
+  | { readonly type: "install"; readonly id: string }
   | { readonly type: "update"; readonly id: string; readonly changes: ProviderChanges }
   | { readonly type: "remove"; readonly id: string }
   | { readonly type: "order"; readonly ids: ReadonlyArray<string> }
@@ -185,6 +215,16 @@ export type ProvidersChange =
   | ({ readonly type: "answer"; readonly id: string } & SignInAnswer)
   | { readonly type: "cancel"; readonly id: string }
   | { readonly type: "sign-out"; readonly id: string };
+
+/** What a provider's icon is found by, and an image for one that has none here. */
+export const iconOf = ({
+  id,
+  kind,
+  from,
+}: Pick<ProviderInfo, "id" | "kind" | "from">): {
+  readonly of: string;
+  readonly src: string | undefined;
+} => ({ of: from?.agent ?? kind ?? id, src: from?.icon });
 
 /** A model by its provider's own name for it: what `hiddenModels` and `customModels` have. */
 export const ownModelId = (provider: string, model: string): string =>
@@ -279,6 +319,8 @@ export const applyChange = (page: ProvidersPage, change: ProvidersChange): Provi
       return { ...page, cooldowns: page.cooldowns.filter(({ ref }) => ref !== change.ref) };
     // What comes of these only the host can say.
     case "add":
+    case "add-from-registry":
+    case "install":
     case "check":
     case "sign-in":
     case "answer":

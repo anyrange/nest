@@ -1,5 +1,5 @@
 // Nest in a few lines: no agent, no config, no harness named. It sends one message to the first
-// harness installed here (Claude Code, Codex or Pi), on its default model, and prints the reply
+// harness installed here (Claude Code, Codex, Antigravity or Pi), on its default model, and prints the reply
 // as it streams.
 //
 //   node main.ts "Name three rivers"

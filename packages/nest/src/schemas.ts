@@ -116,6 +116,7 @@ export {
   EnvValue as ProviderEnvValue,
   Field as ProviderField,
   Kind as ProviderKind,
+  ListedAgent,
   Provider,
   secret,
 } from "@nest/core/ProviderRecord";

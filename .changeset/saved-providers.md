@@ -9,3 +9,5 @@ With `switchAt: 10`, a run leaves a provider that has 10% of its plan left for t
 The catalog has the account a harness is signed in with (for the host alone), what kind it is, and the context window of the models that said theirs. `nest provider` sets providers up in a terminal; over HTTP, `/providers` and `/auth` are there with `manage: true`.
 
 `nest.providers.page()` is all a settings page of providers shows, in one read, and `nest.providers.save(change)` takes any change it makes, as data: they fit nestcn's `providers-settings`. Over HTTP both are `/providers-page`.
+
+`nest.providers.install("codex")` installs a provider's program, or updates it by what installed it. `nest.providers.registry()` lists the agents of the official ACP registry, and `addFromRegistry("opencode")` adds one. In a terminal these are `nest provider install`, `agents` and `add-agent`.

@@ -1,19 +1,15 @@
 // Settings, as a dialog over the window, as t3code has it: sections in a rail (search, groups),
-// the open one beside it as grouped cards. What it shows comes from Nest's catalog: each harness,
-// whether it is installed and signed in, its models, its plan's usage and the access it holds;
-// and the default model, which Nest keeps in its store.
+// the open one beside it. The providers are nestcn's screen over Nest's page of them; the access each
+// holds is from the catalog, and its plan's usage has a section of its own.
 import {
   Bot,
-  Check,
   Gauge,
   LogIn,
-  Plus,
   FolderOpen,
   Info,
   RefreshCw,
   MoreHorizontal,
   Search,
-  Settings2,
   ShieldCheck,
   X,
 } from "lucide-react";
@@ -21,24 +17,24 @@ import type { LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
+import { ProvidersSettings } from "@/components/nestcn/providers-settings";
+
 import { addProjectFlow, removeProject } from "./actions.ts";
-import { AddAgent } from "./AddAgent.tsx";
 import { api } from "./lib/api.ts";
 import type { CatalogEntry, Usage } from "./lib/api.ts";
-import type { CustomAgent } from "../../shared/api.ts";
-import { harnessLabel, modelsOf, startingModel } from "./lib/model.ts";
+import { harnessLabel } from "./lib/model.ts";
 import {
+  changeProviders,
   closeSettings,
   fail,
   go,
   openSettings,
   refreshCatalog,
-  setState,
   toast,
   useStore,
 } from "./lib/store.ts";
 import { Login } from "./Login.tsx";
-import { HarnessIcon, ModelPicker } from "./ModelPicker.tsx";
+import { HarnessIcon } from "./ModelPicker.tsx";
 import { ProjectIcon } from "./Picker.tsx";
 import { MenuButton } from "./ui.tsx";
 
@@ -54,18 +50,12 @@ const GROUPS = ["", "Agents", "Code", "More"];
 
 const SECTIONS: ReadonlyArray<Section> = [
   {
-    id: "general",
-    label: "General",
-    icon: Settings2,
-    group: 0,
-    words: "default model reasoning effort new thread",
-  },
-  {
-    id: "models",
-    label: "Models",
+    id: "providers",
+    label: "Providers",
     icon: Bot,
-    group: 1,
-    words: "harness provider claude codex pi acp agent registry add signed in version",
+    group: 0,
+    words:
+      "models harness claude codex antigravity pi acp agent registry add sign in account version update default model reasoning effort new thread",
   },
   {
     id: "permissions",
@@ -85,10 +75,10 @@ const SECTIONS: ReadonlyArray<Section> = [
   { id: "about", label: "About", icon: Info, group: 3, words: "version data store sqlite" },
 ];
 
-const GENERAL: Section = SECTIONS[0] ?? {
-  id: "general",
-  label: "General",
-  icon: Settings2,
+const FIRST: Section = SECTIONS[0] ?? {
+  id: "providers",
+  label: "Providers",
+  icon: Bot,
   group: 0,
   words: "",
 };
@@ -121,28 +111,6 @@ const resetLabel = (at: string) => {
     ? time
     : `${date.toLocaleDateString([], { weekday: "short" })} ${time}`;
 };
-
-const authWords = (entry: CatalogEntry) =>
-  !entry.installed
-    ? "Not installed"
-    : entry.auth === "signed_in"
-      ? "Signed in"
-      : entry.auth === "signed_out"
-        ? "Signed out"
-        : "Installed";
-
-const pickDefault = (model: string, effort: string | undefined, label?: string) =>
-  void api
-    .setDefaultModel(model, effort)
-    .then(() => refreshCatalog())
-    .then(() => (label === undefined ? undefined : toast(`New threads start on ${label}`)))
-    .catch(fail);
-
-const toggleModel = (id: string, shown: boolean) =>
-  setState((state) => {
-    const { [id]: _was, ...rest } = state.hiddenModels;
-    return { hiddenModels: shown ? rest : { ...rest, [id]: true } };
-  });
 
 const recheck = () =>
   void refreshCatalog(true)
@@ -204,177 +172,20 @@ const Row = ({
   </div>
 );
 
-const Checkbox = ({
-  checked,
-  label,
-  onChange,
-}: {
-  readonly checked: boolean;
-  readonly label: string;
-  readonly onChange: (checked: boolean) => void;
-}) => (
-  <button
-    type="button"
-    role="checkbox"
-    aria-checked={checked}
-    aria-label={label}
-    className="set-check"
-    onClick={() => onChange(!checked)}
-  >
-    {checked ? <Check size={12} strokeWidth={2.6} /> : null}
-  </button>
-);
-
 // --- sections ----------------------------------------------------------------------------------
 
-const General = () => {
-  const catalog = useStore((state) => state.catalog);
-  const saved = useStore((state) => state.defaultModel);
-  const models = modelsOf(catalog);
-  const current = models.find((model) => model.id === saved?.model);
-  const starting = startingModel(catalog, saved);
-  return (
-    <Card title="New threads">
-      <Row
-        label="Default model"
-        detail="What a new thread starts on, and how hard it thinks. Nest keeps it in its store."
-      >
-        <ModelPicker
-          model={current?.id ?? starting.model}
-          effort={current === undefined ? starting.effort : saved?.effort}
-          onPick={(model, effort) =>
-            pickDefault(model, effort, models.find((each) => each.id === model)?.label)
-          }
-        />
-      </Row>
-    </Card>
-  );
-};
-
-/** The models a provider shows before "Show all". */
-const FEW = 8;
-
-const ModelRows = ({
-  entry,
-  models,
-}: {
-  readonly entry: CatalogEntry;
-  readonly models: CatalogEntry["models"];
-}) => {
-  const hidden = useStore((state) => state.hiddenModels);
-  return models.map((model) => {
-    const id = `${entry.name}/${model.id}`;
-    const efforts = model.options.find(
-      (option) => option.role === "reasoning" || option.id === "effort",
-    );
-    return (
-      <Row
-        key={id}
-        label={
-          <>
-            {model.label}
-            {model.description === undefined ? null : (
-              <span className="set-aside">{model.description}</span>
-            )}
-          </>
-        }
-      >
-        {efforts === undefined ? null : (
-          <span className="set-dim">{efforts.values.length} levels</span>
-        )}
-        <Checkbox
-          checked={hidden[id] === undefined}
-          label={`Show ${model.label} in the model picker`}
-          onChange={(shown) => toggleModel(id, shown)}
-        />
-      </Row>
-    );
-  });
-};
-
-/** One harness, as a card: who it is, then its models, a few at a time. */
-const HarnessModels = ({ entry }: { readonly entry: CatalogEntry }) => {
-  const custom = useStore((state) => state.agents.find((agent) => agent.id === entry.name));
-  const [all, setAll] = useState(false);
-  // A long list (Pi's runs to hundreds) shows a few until "Show all".
-  const shown = all ? entry.models : entry.models.slice(0, FEW);
-  return (
-    <Card head={<HarnessHead entry={entry} custom={custom} />}>
-      {entry.unavailable === undefined ? null : (
-        <Row label={<span className="set-dim">{entry.unavailable.message}</span>} />
-      )}
-      {entry.models.length === 0 ? (
-        entry.unavailable === undefined ? (
-          <Row label={<span className="set-dim">No models listed</span>} />
-        ) : null
-      ) : (
-        <ModelRows entry={entry} models={shown} />
-      )}
-      {entry.models.length > FEW ? (
-        <button type="button" className="set-more" onClick={() => setAll((was) => !was)}>
-          {all ? "Show fewer" : `Show all ${entry.models.length}`}
-        </button>
-      ) : null}
-    </Card>
-  );
-};
-
-const removeAgent = (id: string, label: string) =>
-  void api
-    .removeAgent(id)
-    .then(() => refreshCatalog(true))
-    .then(() => toast(`Removed ${label}`))
-    .catch(fail);
-
-const HarnessHead = ({
-  entry,
-  custom,
-}: {
-  readonly entry: CatalogEntry;
-  readonly custom?: CustomAgent | undefined;
-}) => (
-  <>
-    <HarnessIcon harness={entry.name} size={16} />
-    <b>{harnessLabel(entry)}</b>
-    {entry.version === undefined ? null : (
-      <code className="set-version">v{entry.version.replace(/^v/, "")}</code>
-    )}
-    <span className="grow" />
-    <span className={`set-pill ${entry.available ? "good" : ""}`}>{authWords(entry)}</span>
-    <MenuButton
-      className="icon-button"
-      title="More"
-      align="end"
-      width={260}
-      label={<MoreHorizontal size={15} />}
-      entries={() => [
-        ...(custom === undefined
-          ? []
-          : [
-              {
-                key: "command",
-                label: [custom.command, ...custom.args].join(" "),
-                detail: custom.registryId === undefined ? "Local command" : "From the ACP registry",
-                disabled: true,
-                onSelect: () => {},
-              },
-              { separator: true as const },
-            ]),
-        {
-          key: "remove",
-          label: `Remove ${harnessLabel(entry)}`,
-          detail: custom === undefined ? "Add it back from Add provider" : undefined,
-          danger: true,
-          onSelect: () => removeAgent(entry.name, harnessLabel(entry)),
-        },
-      ]}
+const Providers = () => {
+  const page = useStore((state) => state.providers);
+  return page === undefined ? null : (
+    <ProvidersSettings
+      {...page}
+      onBrowse={api.agents}
+      onChange={(change) =>
+        // The browser that opens is on Nest's own machine, so no code has to be copied back.
+        changeProviders(change.type === "sign-in" ? { ...change, browser: "local" } : change)
+      }
     />
-  </>
-);
-
-const Models = () => {
-  const catalog = useStore((state) => state.catalog);
-  return (catalog ?? []).map((entry) => <HarnessModels key={entry.name} entry={entry} />);
+  );
 };
 
 const Permissions = () => {
@@ -540,13 +351,16 @@ const About = () => {
 export const Settings = ({ section: open }: { readonly section: string }) => {
   const catalog = useStore((state) => state.catalog);
   const [query, setQuery] = useState("");
-  const [adding, setAdding] = useState(false);
   const [login, setLogin] = useState(false);
   const search = useRef<HTMLInputElement>(null);
-  const section = SECTIONS.find((each) => each.id === open) ?? GENERAL;
+  const section = SECTIONS.find((each) => each.id === open) ?? FIRST;
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      // A dialog or a picker over this one has taken it.
+      if (event.defaultPrevented) {
+        return;
+      }
       const typing =
         document.activeElement?.tagName === "INPUT" ||
         document.activeElement?.tagName === "TEXTAREA";
@@ -576,7 +390,6 @@ export const Settings = ({ section: open }: { readonly section: string }) => {
         }
       }}
     >
-      {adding ? <AddAgent onClose={() => setAdding(false)} /> : null}
       {login ? <Login onClose={() => setLogin(false)} /> : null}
       <div className="settings-dialog" role="dialog" aria-modal="true" aria-label="Settings">
         <nav className="settings-nav">
@@ -636,12 +449,6 @@ export const Settings = ({ section: open }: { readonly section: string }) => {
             <span className="settings-slash">/</span>
             <span>{section.label}</span>
             <span className="grow" />
-            {section.id === "models" ? (
-              <button type="button" className="settings-action" onClick={() => setAdding(true)}>
-                <Plus size={13} />
-                Add provider
-              </button>
-            ) : null}
             {section.group === 1 ? (
               <button type="button" className="settings-action" onClick={recheck}>
                 <RefreshCw size={13} />
@@ -661,10 +468,8 @@ export const Settings = ({ section: open }: { readonly section: string }) => {
             <div className="settings-inner">
               {catalog === undefined && section.id !== "projects" && section.id !== "about" ? (
                 <span className="spinner" />
-              ) : section.id === "general" ? (
-                <General />
-              ) : section.id === "models" ? (
-                <Models />
+              ) : section.id === "providers" ? (
+                <Providers />
               ) : section.id === "permissions" ? (
                 <Permissions />
               ) : section.id === "usage" ? (

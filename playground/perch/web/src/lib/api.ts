@@ -2,13 +2,16 @@
 // backend, with Perch's token. What comes back is decoded with Nest's schemas (`nest/schemas`)
 // and the app's (`shared/api.ts`), never cast.
 import * as Schema from "effect/Schema";
+import type { ProvidersPageChange } from "nest";
 import {
   AttachmentMeta,
   CatalogEntry as CatalogEntrySchema,
   DiffResult,
   FeedEvent,
+  ListedAgent,
   ModelOptions,
   PlanUsage,
+  ProvidersPage,
   Request as NestRequest,
   Run,
   Thread,
@@ -19,15 +22,13 @@ import {
 import {
   ApiError as ApiErrorBody,
   Boot,
-  CustomAgent,
-  RegistryAgent,
   FileHits,
   GitInfo,
   Places,
   Project,
   Projects,
 } from "../../../shared/api.ts";
-import type { AccessMode, AddAgentBody, AddProjectBody, ThreadData } from "../../../shared/api.ts";
+import type { AccessMode, AddProjectBody, ThreadData } from "../../../shared/api.ts";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -122,6 +123,7 @@ export type Diff = typeof DiffResult.Type;
 export type Feed = typeof FeedEvent.Type;
 export type Attachment = typeof AttachmentMeta.Type;
 export type Usage = typeof PlanUsage.Type;
+export type Providers = typeof ProvidersPage.Type;
 export type Workspace = typeof WorkspaceRecord.Type;
 
 /** What a message is sent with, as the composer chose it. */
@@ -193,17 +195,15 @@ export const api = {
       FileHits,
       `/api/projects/${project}/files?q=${encodeURIComponent(query)}${path === undefined ? "" : `&path=${encodeURIComponent(path)}`}`,
     ),
-  agents: () => call(Schema.Array(CustomAgent), "/api/agents"),
-  registry: () => call(Schema.Array(RegistryAgent), "/api/agents/registry"),
-  addAgent: (body: AddAgentBody) => call(CustomAgent, "/api/agents", { body }),
-  removeAgent: (id: string) => call(Nothing, `/api/agents/${id}`, { method: "DELETE" }),
-  /** The built-in harnesses removed in Settings. */
-  removedHarnesses: () => call(Schema.Array(Schema.String), "/api/agents/removed"),
-  restoreHarness: (name: string) => call(Nothing, "/api/agents", { body: { builtin: name } }),
   open: (path: string, app: "finder" | "editor" | "terminal") =>
     call(Nothing, "/api/open", { body: { path, with: app } }),
 
   // --- Nest's routes
+  /** All that Settings shows of the providers, and any change it makes of them. */
+  providers: () => call(ProvidersPage, "/nest/providers-page"),
+  changeProviders: (change: ProvidersPageChange) =>
+    call(ProvidersPage, "/nest/providers-page", { body: change }),
+  agents: () => call(Schema.Array(ListedAgent), "/nest/provider-registry"),
   catalog: (refresh = false) =>
     call(Schema.Array(CatalogEntrySchema), `/nest/catalog${refresh ? "?refresh=1" : ""}`),
   defaultModel: () =>
@@ -323,9 +323,63 @@ export const api = {
 const decodeFeed = Schema.decodeUnknownOption(Schema.fromJsonString(FeedEvent));
 
 /**
- * Follows Nest's `GET /events` after `cursor`, reconnecting after the last stored event it had.
- * Read with `fetch` and parsed here: `EventSource` cannot send the token (FINDINGS.md).
+ * What a route of Nest's sends as server-sent events, a block at a time, until it ends. Read with
+ * `fetch` and parsed here: `EventSource` cannot send the token (FINDINGS.md).
  */
+const blocksOf = async function* (path: string, signal: AbortSignal) {
+  const response = await fetch(`${connection.base}${path}`, { headers: headers(), signal });
+  if (!response.ok || response.body === null) {
+    throw new Error(`The feed answered ${response.status}.`);
+  }
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) {
+      return;
+    }
+    buffer += chunk.value;
+    let end = buffer.indexOf("\n\n");
+    while (end !== -1) {
+      yield buffer.slice(0, end);
+      buffer = buffer.slice(end + 2);
+      end = buffer.indexOf("\n\n");
+    }
+  }
+};
+
+const dataOf = (block: string) =>
+  block
+    .split("\n")
+    .filter((line) => line.startsWith("data: "))
+    .map((line) => line.slice(6))
+    .join("\n");
+
+const pause = async (ms: number) => {
+  await new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+};
+
+/** Tells of each change to the providers, the catalog and the saved models, for as long as it runs. */
+export const followChanges = async (onChange: () => void): Promise<never> => {
+  for (;;) {
+    try {
+      for await (const block of blocksOf("/nest/changes", new AbortController().signal)) {
+        if (dataOf(block) !== "") {
+          onChange();
+        }
+      }
+    } catch {
+      // dropped: try again
+    }
+    await pause(1000);
+    // One may have been missed meanwhile.
+    onChange();
+  }
+};
+
+/** Follows Nest's `GET /events` after `cursor`, reconnecting after the last stored event it had. */
 export const follow = (
   cursor: number,
   onEvent: (item: Feed) => void,
@@ -338,56 +392,27 @@ export const follow = (
     while (!stopped) {
       controller = new AbortController();
       try {
-        const response = await fetch(`${connection.base}/nest/events?after=${last}&coalesceMs=40`, {
-          headers: headers(),
-          signal: controller.signal,
-        });
-        if (!response.ok || response.body === null) {
-          throw new Error(`The feed answered ${response.status}.`);
-        }
-        const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-        let buffer = "";
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) {
-            break;
+        const path = `/nest/events?after=${last}&coalesceMs=40`;
+        for await (const block of blocksOf(path, controller.signal)) {
+          if (block.startsWith(": sync")) {
+            onStatus("live");
+            continue;
           }
-          buffer += chunk.value;
-          let end = buffer.indexOf("\n\n");
-          while (end !== -1) {
-            const block = buffer.slice(0, end);
-            buffer = buffer.slice(end + 2);
-            end = buffer.indexOf("\n\n");
-            if (block.startsWith(": sync")) {
-              onStatus("live");
-              continue;
-            }
-            const data = block
-              .split("\n")
-              .filter((line) => line.startsWith("data: "))
-              .map((line) => line.slice(6))
-              .join("\n");
-            if (data === "") {
-              continue;
-            }
-            const item = decodeFeed(data);
-            if (item._tag === "None") {
-              continue;
-            }
-            if (!("live" in item.value)) {
-              last = Math.max(last, item.value.gseq);
-            }
-            onEvent(item.value);
+          const item = decodeFeed(dataOf(block));
+          if (item._tag === "None") {
+            continue;
           }
+          if (!("live" in item.value)) {
+            last = Math.max(last, item.value.gseq);
+          }
+          onEvent(item.value);
         }
       } catch {
         // dropped: try again
       }
       if (!stopped) {
         onStatus("reconnecting");
-        await new Promise((resolve) => {
-          setTimeout(resolve, 1000);
-        });
+        await pause(1000);
       }
     }
   };

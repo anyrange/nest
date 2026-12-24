@@ -59,7 +59,13 @@ const startedCpu = process.cpuUsage();
 const nest = await createNest({
   storage: sqlite(join(dir, "nest.db")),
   agents: [agent],
-  harnesses: { claude: false, codex: false, pi: false, bench: scripted(work).harness },
+  harnesses: {
+    claude: false,
+    codex: false,
+    antigravity: false,
+    pi: false,
+    bench: scripted(work).harness,
+  },
   models: ["bench"],
   http: { token: false },
   cwd: dir,

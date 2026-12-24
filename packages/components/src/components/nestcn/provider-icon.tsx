@@ -141,14 +141,29 @@ const ICONS = [
  */
 export function ProviderIcon({
   of,
+  src,
   className,
   ...props
-}: Omit<ComponentProps<"svg">, "ref"> & { of?: string | undefined }) {
+}: Omit<ComponentProps<"svg">, "ref"> & {
+  of?: string | undefined;
+  /** An image for one that has no icon here: a shape, drawn in the text's color. */
+  src?: string | undefined;
+}) {
   const name = (of ?? "").toLowerCase();
   const shared = { "aria-hidden": true, className: cn("size-4 shrink-0", className), ...props };
   const Icon = ICONS.find(([pattern]) => pattern.test(name))?.[1];
   if (Icon !== undefined) {
     return <Icon {...shared} />;
+  }
+  if (src !== undefined) {
+    const image = `url(${JSON.stringify(src)})`;
+    return (
+      <span
+        aria-hidden
+        className={cn("inline-block size-4 shrink-0 bg-current", className)}
+        style={{ mask: `${image} center / contain no-repeat` }}
+      />
+    );
   }
   return <BotIcon {...shared} className={cn("size-4 shrink-0 text-muted-foreground", className)} />;
 }

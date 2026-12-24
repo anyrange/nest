@@ -43,6 +43,7 @@ const models: ReadonlyArray<ConfigurableModel> = [
   { id: "claude/claude-sonnet-5-5", name: "Sonnet 5.5", settings: [effort, context] },
   { id: "claude/claude-haiku-5-5", name: "Haiku 5.5" },
   { id: "codex/gpt-6.3-astra", name: "GPT-6.3 Astra", settings: [effort, fast] },
+  { id: "antigravity/gemini-4-carbon", name: "Gemini 4 Carbon", settings: [effort] },
 ];
 
 function Options() {
@@ -52,6 +53,7 @@ function Options() {
     "claude/claude-opus-5-5": { effort: "high", context: "1m" },
     "claude/claude-sonnet-5-5": { effort: "medium", context: "200k" },
     "codex/gpt-6.3-astra": { effort: "medium", fast: true },
+    "antigravity/gemini-4-carbon": { effort: "medium" },
   });
   return (
     <ModelOptions
