@@ -126,7 +126,7 @@ for (let attempt = 1; ; attempt++) {
 ```
 
 A step whose process stopped in the middle of it is begun again (`attempt` counts from 1), five times at
-most. Work that must not happen twice, such as a payment or a post, takes `onInterrupted: "report"`: it
+most, or as often as its `attempts` says. Work that must not happen twice, such as a payment or a post, takes `onInterrupted: "report"`: it
 fails with the reason `interrupted` instead, and the job can ask a person whether it went through.
 
 ## Waiting

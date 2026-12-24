@@ -42,6 +42,7 @@ import type {
   UnknownRequest,
   WorkerUnavailable,
 } from "./Errors.ts";
+import * as Elsewhere from "./Elsewhere.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as Harnesses from "./Harnesses.ts";
@@ -1052,7 +1053,41 @@ const make = Effect.fnUntraced(function* (
   };
   const live = yield* PubSub.unbounded<Events.Live>();
   const worktrees = yield* Workspace.makeWorktrees;
+  /** The store's id, made the first time it is asked for, by whichever process that is. */
+  const identity = Effect.gen(function* () {
+    const known = yield* Settings.get(store, "environment", Schema.String);
+    if (Option.isSome(known)) {
+      return known.value;
+    }
+    return yield* store.transaction((tx) =>
+      Effect.gen(function* () {
+        const meanwhile = yield* Settings.get(tx, "environment", Schema.String);
+        if (Option.isSome(meanwhile)) {
+          return meanwhile.value;
+        }
+        const fresh = Events.makeId("env");
+        yield* tx.settings.set("environment", fresh);
+        return fresh;
+      }),
+    );
+  });
+
+  const machines = yield* Machines.make({
+    store,
+    secrets: options.secrets,
+    kinds: options.machineKinds,
+    identity,
+  });
+  // The worker needs the runtime it is part of, for toolkits' tools: given once it is made.
+  let made: Runtime | undefined;
+  const full = (): Runtime => {
+    if (made === undefined) {
+      throw new Error("Nest's runtime is not made yet.");
+    }
+    return made;
+  };
   const base: Omit<Runtime, "local"> = {
+    machines,
     toolkits,
     config: {
       root,
@@ -1081,7 +1116,7 @@ const make = Effect.fnUntraced(function* (
         checkpoints: options.checkpoints ?? false,
       },
     },
-    agents,
+    agents: Elsewhere.reaching(agents, full),
     harnesses,
     providers,
     catalog,
@@ -1094,14 +1129,6 @@ const make = Effect.fnUntraced(function* (
     folded: new Map(),
     worktrees,
     services,
-  };
-  // The worker needs the runtime it is part of, for toolkits' tools: given once it is made.
-  let made: Runtime | undefined;
-  const full = (): Runtime => {
-    if (made === undefined) {
-      throw new Error("Nest's runtime is not made yet.");
-    }
-    return made;
   };
   const worker = yield* Worker.make(base, options.role ?? "auto", full);
   const local = worker.local;
@@ -1266,32 +1293,6 @@ const make = Effect.fnUntraced(function* (
   };
 
   const role = Effect.sync(() => (local.isWorker() ? "worker" : "client"));
-  /** The store's id, made the first time it is asked for, by whichever process that is. */
-  const identity = Effect.gen(function* () {
-    const known = yield* Settings.get(store, "environment", Schema.String);
-    if (Option.isSome(known)) {
-      return known.value;
-    }
-    return yield* store.transaction((tx) =>
-      Effect.gen(function* () {
-        const meanwhile = yield* Settings.get(tx, "environment", Schema.String);
-        if (Option.isSome(meanwhile)) {
-          return meanwhile.value;
-        }
-        const fresh = Events.makeId("env");
-        yield* tx.settings.set("environment", fresh);
-        return fresh;
-      }),
-    );
-  });
-
-  const machines = yield* Machines.make({
-    store,
-    secrets: options.secrets,
-    kinds: options.machineKinds,
-    identity,
-  });
-
   return Nest.of({
     cwd: root,
     project: rt.config.project,

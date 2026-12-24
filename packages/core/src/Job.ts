@@ -35,6 +35,11 @@ export interface StepOptions {
    * twice, such as publishing. The job may catch it, and ask a person.
    */
   readonly onInterrupted?: Agent.OnInterrupted;
+  /**
+   * How often it is begun at most, its process stopping in the middle of it each time, before it
+   * fails: a step that takes its process down with it is not done for ever. Default 5.
+   */
+  readonly attempts?: number;
 }
 
 /** What a job starts an agent with: a dispatch's options, but for those that are the job's. */

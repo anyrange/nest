@@ -159,6 +159,8 @@ export const DispatchBody = Schema.Struct({
   maxPause: Schema.optional(DurationInput),
   /** What the run and all it leads to may use; the agent's own, where it is lower. */
   budget: Schema.optional(Events.Budget),
+  /** The most the run, and what it causes, may do, whatever its agent may. */
+  ceiling: Schema.optional(Events.Ceiling),
   /** What the harness's own tools may do: a level, or `{ level?, network?, shell?, enforce? }`. */
   access: Schema.optional(Events.AccessChoice),
   /** How permission requests are answered: `auto`, or `ask` for an approval. */
@@ -410,6 +412,7 @@ export const RunsQuery = Schema.Struct({
   thread: Schema.optional(Schema.String),
   parentRun: Schema.optional(Schema.String),
   rootRun: Schema.optional(Schema.String),
+  idempotencyKey: Schema.optional(Schema.String),
   /** Run states, separated by commas. */
   states: Schema.optional(Schema.String),
   /** Dispatched at or after this ISO time. */
@@ -1728,6 +1731,7 @@ const runRoutes = Layer.mergeAll(
               thread: query.thread,
               parentRun: query.parentRun,
               rootRun: query.rootRun,
+              idempotencyKey: query.idempotencyKey,
               states,
               since: query.since,
               limit: query.limit,
@@ -2484,7 +2488,7 @@ export const machineRoutes = (options: Options = {}) => {
  * - `POST /runs/:id/cancel` `{ reason?, actor? }`: `204` once it is cancelled.
  * - `POST /runs/:id/interrupt` `{ actor?, reason? }`: ends the turn in progress where it is,
  *   `{ interrupted }`.
- * - `GET /runs?project&agent&thread&parentRun&rootRun&states&since&limit`, `GET
+ * - `GET /runs?project&agent&thread&parentRun&rootRun&idempotencyKey&states&since&limit`, `GET
  *   /runs/:id/events?after&limit` (its stored events), `GET /runs/:id/diff` (`DiffQuery`).
  * - `GET /threads?project&agent&archived&limit`, `GET /threads/:id` (with its runs and its
  *   transcript), `PATCH /threads/:id` `{ title?, archived? }`, `DELETE /threads/:id?force`,

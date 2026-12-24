@@ -345,12 +345,17 @@ export interface Toolkits<D = unknown> {
 export interface OrchestrationOptions<D = unknown> {
   /**
    * The agents it may start threads of: names, or `{ agent, data }` where `data` makes the
-   * child thread's creation data from this thread's (the model never chooses it). None: it
+   * child thread's creation data from this thread's (the model never chooses it), and from the
+   * machine it is to work on, when that is another. None: it
    * starts none, and only reads and cancels.
    */
   readonly agents?: ReadonlyArray<
-    // oxlint-disable-next-line quality/no-unknown-returns -- the child's creation data, which its agent's schema decodes.
-    string | { readonly agent: string; readonly data?: (parent: D) => unknown }
+    | string
+    | {
+        readonly agent: string;
+        // oxlint-disable-next-line quality/no-unknown-returns -- the child's creation data, which its agent's schema decodes.
+        readonly data?: (parent: D, at: { readonly machine?: string }) => unknown;
+      }
   >;
   /** How deep its tree of runs goes: a run at this depth starts none. Default 2. */
   readonly maxDepth?: number;
@@ -377,6 +382,12 @@ export interface OrchestrationOptions<D = unknown> {
   readonly models?: boolean | ReadonlyArray<string>;
   /** Whether it may give a child a git worktree of its own, from the commit it works at. */
   readonly worktrees?: boolean;
+  /**
+   * The other machines (`nest.machines`) it may start its `agents` on, by name; `true` for all.
+   * Such a child is an agent of that machine's Nest by the same name, which need not be one here,
+   * held to no more access than its parent has. Default none.
+   */
+  readonly machines?: boolean | ReadonlyArray<string>;
 }
 
 /** The `schedules` toolkit's options. */

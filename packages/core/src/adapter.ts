@@ -94,6 +94,8 @@ export type Actor = Events.Actor;
 /** Why a thread or a run began. */
 export type Origin = Events.Origin;
 export type RunState = Events.RunState;
+/** The most a run may do, whatever its agent may: a dispatch's `ceiling`. */
+export type Ceiling = Events.Ceiling;
 /** A run as the store has it: its state, thread, input, model, result or error, times. */
 export type RunInfo = Store.Run;
 /**
@@ -1056,6 +1058,8 @@ export interface Nest {
       readonly thread?: string;
       readonly parentRun?: string;
       readonly rootRun?: string;
+      /** The runs dispatched with this key. */
+      readonly idempotencyKey?: string;
       readonly states?: ReadonlyArray<RunState>;
       readonly since?: string;
       readonly limit?: number;

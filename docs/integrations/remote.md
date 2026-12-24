@@ -229,6 +229,9 @@ nothing of it. On the main Nest itself, `nest.machines.connect("box")` gives the
 
 `machines.update(machine)` is for a kind that brings the server up, as `ssh` does.
 
+An agent of the main Nest may hand work to the agents of a machine, where its host lets it:
+[a child on another machine](../guide/orchestration.md#a-child-on-another-machine).
+
 Over HTTP a client adds and removes machines with a `full` token where the server has
 `manage` ([http.md](http.md#other-machines)).
 
