@@ -1021,6 +1021,7 @@
       ],
       "registryDependencies": [
         "anyrange/nest/add-provider",
+        "anyrange/nest/agent-format",
         "anyrange/nest/env-editor",
         "anyrange/nest/model-lineup",
         "anyrange/nest/model-picker",
@@ -1031,6 +1032,7 @@
         "anyrange/nest/providers-page",
         "anyrange/nest/redacted-text",
         "anyrange/nest/shell-args",
+        "anyrange/nest/use-now",
         "anyrange/nest/working",
         "button",
         "input"

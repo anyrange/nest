@@ -230,6 +230,53 @@ export const iconOf = ({
 export const ownModelId = (provider: string, model: string): string =>
   model.startsWith(`${provider}/`) ? model.slice(provider.length + 1) : model;
 
+/**
+ * What takes away all that was set of a provider, but for its switch; `undefined` where nothing
+ * was. One that was added has no default to go back to: it is removed.
+ */
+export const resetOf = (
+  provider: ProviderInfo,
+  kinds: ReadonlyArray<ProviderKind>,
+): ProviderChanges | undefined => {
+  const { source, kind, name, command, args, home, env, models } = provider;
+  if (source === "added") {
+    return undefined;
+  }
+  // What the host's code named only the host can tell.
+  const usual = source === "built-in" ? kinds.find(({ id }) => id === kind)?.label : undefined;
+  const variables = Object.keys(env);
+  const changed =
+    (usual !== undefined && name !== usual) ||
+    [command, args, home].some((each) => each !== undefined) ||
+    variables.length > 0 ||
+    models.some(({ hidden, custom }) => hidden === true || custom === true);
+  return changed
+    ? {
+        label: null,
+        command: null,
+        args: null,
+        home: null,
+        env: Object.fromEntries(variables.map((variable) => [variable, null])),
+        hiddenModels: null,
+        customModels: null,
+      }
+    : undefined;
+};
+
+/** The providers to update for all to be at their newest: one for each program. */
+export const updatesOf = (providers: ReadonlyArray<ProviderInfo>): ReadonlyArray<ProviderInfo> => {
+  const programs = new Map<string, ProviderInfo>();
+  for (const provider of providers) {
+    const { id, kind, from, command, enabled, update } = provider;
+    // Two accounts of one kind run the same program, and two agents of a registry do not.
+    const program = JSON.stringify([from === undefined ? (kind ?? id) : id, command]);
+    if (enabled && update !== undefined && !programs.has(program)) {
+      programs.set(program, provider);
+    }
+  }
+  return [...programs.values()];
+};
+
 const setting = <T>(change: T | null | undefined, was: T | undefined): T | undefined =>
   change === undefined ? was : (change ?? undefined);
 

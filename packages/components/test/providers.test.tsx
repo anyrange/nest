@@ -10,7 +10,7 @@ import { ProviderSignIn } from "../src/components/nestcn/provider-sign-in.tsx";
 import { ProvidersSettings } from "../src/components/nestcn/providers-settings.tsx";
 import { RedactedText, standInFor } from "../src/components/nestcn/redacted-text.tsx";
 import { samplePage } from "../src/demos/providers.ts";
-import { applyChange } from "../src/lib/providers-page.ts";
+import { applyChange, resetOf, updatesOf } from "../src/lib/providers-page.ts";
 import type { ProvidersChange, SignInState } from "../src/lib/providers-page.ts";
 import { joinArgs, splitArgs } from "../src/lib/shell-args.ts";
 
@@ -66,6 +66,40 @@ describe("a page of providers while a change is made", () => {
       ["pi", "off"],
       ["claude", "ready"],
     ]);
+  });
+
+  it("goes back to its defaults, and only where something was set", () => {
+    const page = after(
+      { type: "update", id: "claude", changes: { hiddenModels: null } },
+      { type: "update", id: "codex", changes: { env: { TOKEN: { secretValue: "x" } } } },
+    );
+    const [claude, work, codex] = page.providers;
+    if (claude === undefined || work === undefined || codex === undefined) {
+      throw new Error("The sample has too few providers.");
+    }
+    expect(resetOf(claude, page.kinds)).toBeUndefined();
+    expect(resetOf({ ...claude, name: "Mine" }, page.kinds)).toBeDefined();
+    // One that was added has no default.
+    expect(resetOf(work, page.kinds)).toBeUndefined();
+    const changes = resetOf(codex, page.kinds);
+    expect(changes).toMatchObject({ home: null, env: { TOKEN: null } });
+    const reset = applyChange(page, { type: "update", id: "codex", changes: changes ?? {} });
+    expect(reset.providers[2]).toMatchObject({ home: undefined, env: {}, enabled: true });
+  });
+
+  it("updates each program once, and none that is off", () => {
+    const [claude, , , , pi] = samplePage.providers;
+    if (claude === undefined || pi === undefined) {
+      throw new Error("The sample has too few providers.");
+    }
+    const behind = { ...claude, update: "3" };
+    const updates = updatesOf([
+      behind,
+      { ...behind, id: "claude-work" },
+      { ...behind, id: "claude-own", command: "~/claude" },
+      { ...pi, update: "2" },
+    ]);
+    expect(updates.map(({ id }) => id)).toEqual(["claude", "claude-own"]);
   });
 
   it("keeps lists by name, and drops an empty one", () => {

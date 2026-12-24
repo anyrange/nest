@@ -98,6 +98,7 @@ export const samplePage: ProvidersPage = {
       ],
       signIn: { phase: "idle", methods: [], canSignOut: false },
       fields: ["command", "home", "env"],
+      home: "~/.codex-work",
       env: {},
     },
     {

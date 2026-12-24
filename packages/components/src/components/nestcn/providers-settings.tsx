@@ -4,7 +4,7 @@
 // under them the providers, with the one that is picked open beside the list.
 // It is given a page and tells each change as data, so a host has one read and one write. What a
 // change comes to shows at once; one that fails goes back, and says why.
-import { DownloadIcon, PlusIcon, RefreshCwIcon, Trash2Icon } from "lucide-react";
+import { DownloadIcon, PlusIcon, RefreshCwIcon, Trash2Icon, Undo2Icon } from "lucide-react";
 import {
   Fragment,
   createContext,
@@ -32,7 +32,9 @@ import { RedactedText } from "@/components/nestcn/redacted-text";
 import { WorkingDots } from "@/components/nestcn/working";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { applyChange, iconOf, ownModelId } from "@/lib/providers-page";
+import { useNow } from "@/hooks/use-now";
+import { formatAgo } from "@/lib/agent-format";
+import { applyChange, iconOf, ownModelId, resetOf, updatesOf } from "@/lib/providers-page";
 import type {
   LineupPick,
   ListedAgent,
@@ -70,6 +72,8 @@ interface Context {
   readonly busy: ReadonlyMap<string, string>;
   /** The agent being added, which has no row yet. */
   readonly adding: string | undefined;
+  /** When all of them were last checked from here. */
+  readonly checkedAt: number | undefined;
   readonly onBrowse: (() => Promise<ReadonlyArray<ListedAgent>>) | undefined;
   readonly failure: Failure | undefined;
 }
@@ -135,6 +139,7 @@ function Root({
   const [page, expect] = useOptimistic(given, applyChange);
   const [busy, setBusy] = useState<ReadonlyMap<string, string>>(new Map());
   const [adding, setAdding] = useState<string>();
+  const [checkedAt, setCheckedAt] = useState<number>();
   const [failure, setFailure] = useState<Failure>();
   const send = useCallback(
     (change: ProvidersChange) => {
@@ -150,6 +155,9 @@ function Root({
         expect(change);
         try {
           await onChange(change);
+          if (change.type === "check" && change.id === undefined) {
+            setCheckedAt(Date.now());
+          }
         } catch (error) {
           setFailure({ about: aboutOf(change), message: messageOf(error) });
         } finally {
@@ -165,8 +173,8 @@ function Root({
     [expect, onChange],
   );
   const context = useMemo(
-    () => ({ page, send, busy, adding, onBrowse, failure }),
-    [page, send, busy, adding, onBrowse, failure],
+    () => ({ page, send, busy, adding, checkedAt, onBrowse, failure }),
+    [page, send, busy, adding, checkedAt, onBrowse, failure],
   );
   return (
     <PageContext value={context}>
@@ -303,16 +311,33 @@ const timeOf = (at: string) => {
   });
 };
 
-/** Removes a provider, asked twice. */
-function Remove({ name, onRemove }: { readonly name: string; readonly onRemove: () => void }) {
+/** A button for what cannot be taken back, asked twice. */
+function Twice({
+  label,
+  title,
+  keep,
+  icon,
+  onConfirm,
+}: {
+  /** What is done, and with which provider. */
+  readonly label: string;
+  readonly title: string;
+  readonly keep: string;
+  readonly icon: ReactNode;
+  readonly onConfirm: () => void;
+}) {
   const [asked, setAsked] = useState(false);
+  const confirm = () => {
+    setAsked(false);
+    onConfirm();
+  };
   return asked ? (
     <span className="flex items-center gap-2">
-      <Button type="button" size="sm" variant="destructive" autoFocus onClick={onRemove}>
-        Remove {name}
+      <Button type="button" size="sm" variant="destructive" autoFocus onClick={confirm}>
+        {label}
       </Button>
       <Button type="button" size="sm" variant="ghost" onClick={() => setAsked(false)}>
-        Keep it
+        {keep}
       </Button>
     </span>
   ) : (
@@ -320,11 +345,11 @@ function Remove({ name, onRemove }: { readonly name: string; readonly onRemove: 
       type="button"
       size="icon-sm"
       variant="ghost"
-      aria-label={`Remove ${name}`}
-      title="Remove"
+      aria-label={label}
+      title={title}
       onClick={() => setAsked(true)}
     >
-      <Trash2Icon aria-hidden />
+      {icon}
     </Button>
   );
 }
@@ -350,8 +375,9 @@ const standingOf = ({ status, message, models }: ProviderInfo): string => {
 
 /** Who the picked one is, how it stands, and what is done with it. */
 function Head({ provider }: { readonly provider: ProviderInfo }) {
-  const { send, busy } = usePage();
+  const { page, send, busy } = usePage();
   const { id, name, status, version, update, enabled } = provider;
+  const reset = resetOf(provider, page.kinds);
   const doing = busy.get(id);
   const install = (label: string, main: boolean) => (
     <Button
@@ -404,8 +430,23 @@ function Head({ provider }: { readonly provider: ProviderInfo }) {
         </Button>
       ) : null}
       {provider.source === "added" ? (
-        <Remove name={name} onRemove={() => send({ type: "remove", id })} />
+        <Twice
+          label={`Remove ${name}`}
+          title="Remove"
+          keep="Keep it"
+          icon={<Trash2Icon aria-hidden />}
+          onConfirm={() => send({ type: "remove", id })}
+        />
       ) : null}
+      {reset === undefined ? null : (
+        <Twice
+          label={`Reset ${name}`}
+          title="Reset to default"
+          keep="Keep settings"
+          icon={<Undo2Icon aria-hidden />}
+          onConfirm={() => send({ type: "update", id, changes: reset })}
+        />
+      )}
     </header>
   );
 }
@@ -549,6 +590,51 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
   );
 }
 
+/** What is done with all of them: brought to their newest version, and asked again. */
+function Actions() {
+  const { page, send, busy, checkedAt } = usePage();
+  const now = useNow(checkedAt !== undefined, 30_000);
+  const updates = updatesOf(page.providers);
+  const checking = busy.has(ALL);
+  const ago = checkedAt === undefined ? undefined : formatAgo(checkedAt, now);
+  return (
+    <div className="flex min-w-0 flex-wrap items-center justify-end gap-1 text-muted-foreground">
+      {updates.length === 0 ? null : (
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          disabled={updates.some(({ id }) => busy.has(id))}
+          onClick={() => {
+            for (const { id } of updates) {
+              send({ type: "install", id });
+            }
+          }}
+        >
+          Update all
+        </Button>
+      )}
+      <Button
+        type="button"
+        size="sm"
+        variant="ghost"
+        title="Check all again"
+        disabled={checking}
+        onClick={() => send({ type: "check" })}
+      >
+        <RefreshCwIcon aria-hidden />
+        {checking
+          ? "Checking"
+          : ago === undefined
+            ? "Check all"
+            : ago === "now"
+              ? "Checked just now"
+              : `Checked ${ago} ago`}
+      </Button>
+    </div>
+  );
+}
+
 /** Every provider, each with its switch, and the one that is picked beside them. */
 function Providers({
   title = "Providers",
@@ -563,13 +649,14 @@ function Providers({
     providers.findLast(({ from }) => from !== undefined && from.agent === picked) ??
     providers[0];
   const ids = providers.map(({ id }) => id);
-  // What is about no row there is: one that could not be added.
+  // What is not said beside the list: of one that could not be added, or that is not open.
   const loose =
     failure?.about !== undefined &&
-    !ids.includes(failure.about) &&
+    failure.about !== open?.id &&
     !page.lineups.some(({ name }) => name === failure.about);
   return (
     <Section title={title} {...props}>
+      <Actions />
       <FailureOf about={undefined} />
       {loose ? <FailureOf about={failure.about} /> : null}
       <div className="grid min-w-0 items-start gap-3 *:min-w-0 *:rounded-2xl *:bg-card *:text-card-foreground @xl:grid-cols-[16rem_minmax(0,1fr)]">
