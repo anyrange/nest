@@ -106,6 +106,11 @@ export class HarnessError extends Schema.TaggedError<HarnessError>()("HarnessErr
    * `usage.limit.resetsAt`). The model cools until then.
    */
   resetsAt: Schema.optional(Schema.Number),
+  /**
+   * For `usage_limit`: which of the plan's windows ran out (`five_hour`, `seven_day_opus`), where
+   * the harness says. One of the whole account cools every model of the harness.
+   */
+  window: Schema.optional(Schema.String),
   /** For `access_not_held`: what it could not set, in Nest's words (never the harness's). */
   issue: Schema.optional(Schema.String),
   /** For `exited` and `start_failed`: the code its process ended with, where it ended with one. */
@@ -789,6 +794,18 @@ export const QuestionCancelled = Schema.Struct({
   request: Schema.String,
 });
 
+/** A plan's usage limit as a turn meets it. `status`: `allowed`, `allowed_warning`, `rejected`. */
+export const UsageLimit = Schema.Struct({
+  status: Schema.String,
+  /** Unix seconds. */
+  resetsAt: Schema.optional(Schema.Number),
+  /** Which limit, such as `five_hour`. */
+  window: Schema.optional(Schema.String),
+  /** From 0 to 1. */
+  utilization: Schema.optional(Schema.Number),
+});
+export type UsageLimit = typeof UsageLimit.Type;
+
 /**
  * What the turn used, as far as the harness reports it: the turn's tokens and cost so far, the
  * context window, and a usage limit's state. A later `usage` event of the turn replaces the
@@ -807,17 +824,7 @@ export const Usage = Schema.Struct({
   contextSize: Schema.optional(Schema.Number),
   cost: Schema.optional(Schema.Struct({ amount: Schema.Number, currency: Schema.String })),
   /** A plan's usage limit (Claude's rate limit info): `allowed`, `allowed_warning`, `rejected`. */
-  limit: Schema.optional(
-    Schema.Struct({
-      status: Schema.String,
-      /** Unix seconds. */
-      resetsAt: Schema.optional(Schema.Number),
-      /** Which limit, such as `five_hour`. */
-      window: Schema.optional(Schema.String),
-      /** From 0 to 1. */
-      utilization: Schema.optional(Schema.Number),
-    }),
-  ),
+  limit: Schema.optional(UsageLimit),
 });
 
 /**

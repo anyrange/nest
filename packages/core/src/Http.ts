@@ -36,6 +36,7 @@ import { Nest } from "./Nest.ts";
 import type { Run, RunResult } from "./Nest.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Store from "./Store.ts";
+import * as Usage from "./Usage.ts";
 import * as Workspace from "./Workspace.ts";
 
 /** Whether a duration's words name one Nest can wait for: finite, and not below zero. */
@@ -117,8 +118,8 @@ export const DispatchBody = Schema.Struct({
   model: Schema.optional(Schema.String),
   /** The model's settings, as the catalog lists them: `{ effort, mode, fastMode, ... }`. */
   options: Schema.optional(Models.OptionsSchema),
-  /** A failover list, instead of `model`. */
-  models: Schema.optional(Schema.Array(Models.EntrySchema)),
+  /** A failover list, or the name of a saved one, instead of `model`. */
+  models: Schema.optional(Models.ListSchema),
   /** The mode the harness works in, as it names its modes. */
   mode: Schema.optional(Schema.String),
   /** Instructions for the run, after the agent's own. */
@@ -173,7 +174,7 @@ const scheduleSettings = {
   model: Schema.String,
   /** The model's settings, as the catalog lists them: `{ effort, mode, fastMode, ... }`. */
   options: Models.OptionsSchema,
-  models: Schema.Array(Models.EntrySchema),
+  models: Models.ListSchema,
   instructions: Schema.String,
   workspace: Events.WorkspaceChoice,
   ref: Schema.String,
@@ -369,6 +370,29 @@ export const DefaultModelBody = Schema.Struct({
   model: Schema.String.check(Schema.isMinLength(1)),
   options: Schema.optional(Models.OptionsSchema),
 });
+
+/** What `PUT /models/:name` and `PUT /favorite-models` take. */
+export const ModelsBody = Schema.Struct({ models: Schema.Array(Models.EntrySchema) });
+export const FavoriteModelsBody = Schema.Struct({ models: Schema.Array(Schema.String) });
+
+/** What `DELETE /cooldowns` reads from its query: a model, or a harness; without it, all of them. */
+export const CooldownsQuery = Schema.Struct({ ref: Schema.optional(Schema.String) });
+
+/** What `GET /usage` reads from its query: `nest.usage.totals`' options. */
+export const UsageQuery = Schema.Struct({
+  by: Schema.optional(Usage.Grouping),
+  since: Schema.optional(Schema.String),
+  until: Schema.optional(Schema.String),
+  project: Schema.optional(Schema.String),
+  agent: Schema.optional(Schema.String),
+  thread: Schema.optional(Schema.String),
+  rootRun: Schema.optional(Schema.String),
+  timeZone: Schema.optional(Schema.String),
+});
+
+/** What `PUT /prices` takes, and `DELETE /prices` reads from its query. */
+export const PriceBody = Schema.Struct({ model: Schema.String, price: Usage.Price });
+export const PriceQuery = Schema.Struct({ model: Schema.String });
 
 /**
  * What `POST /attachments` takes as JSON: the bytes as text (`bytes`, read as `encoding`, `utf8`
@@ -646,6 +670,7 @@ const STATUS: Readonly<Record<string, number>> = {
   UnknownRequest: 404,
   UnknownRun: 404,
   InvalidDispatch: 400,
+  InvalidOptions: 400,
   ThreadKeyTaken: 409,
   UnknownHarness: 404,
   SchemaError: 400,
@@ -960,6 +985,37 @@ const sse = (event: Events.FeedEvent): Uint8Array =>
 const KEEPALIVE = encoder.encode(": keepalive\n\n");
 
 const DEFAULT_HEARTBEAT_MILLIS = 15_000;
+
+/** A feed answered as server-sent events, kept open by a comment while it is quiet. */
+const sseResponse = (
+  feed: Stream.Stream<Uint8Array, Store.StoreError>,
+  options: Options,
+): HttpServerResponse.HttpServerResponse => {
+  const told = Stream.catch(feed, (error) =>
+    Stream.fromEffect(
+      Effect.as(
+        Effect.logWarning(`Nest: an event feed failed: ${withCauses(error)}`),
+        encoder.encode(`event: error\ndata: ${JSON.stringify({ error: error.message })}\n\n`),
+      ),
+    ),
+  );
+  const heartbeat = options.sseHeartbeatMillis ?? DEFAULT_HEARTBEAT_MILLIS;
+  const body =
+    heartbeat > 0
+      ? Stream.merge(
+          told,
+          Stream.tick(heartbeat).pipe(
+            Stream.drop(1),
+            Stream.map(() => KEEPALIVE),
+          ),
+          { haltStrategy: "left" },
+        )
+      : told;
+  return HttpServerResponse.stream(body, {
+    contentType: "text/event-stream",
+    headers: { "cache-control": "no-cache", connection: "keep-alive" },
+  });
+};
 
 /** The event types `coalesceMs` joins. */
 const DELTAS = new Set(["message.delta", "reasoning.delta", "tool.output.delta"]);
@@ -1441,6 +1497,131 @@ const modelRoutes = Layer.mergeAll(
   ),
   HttpRouter.add(
     "GET",
+    "/models",
+    respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.models.list, json))),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/models/:name",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const name = yield* param("name");
+        const saved = yield* nest.models.get(name);
+        return Option.isNone(saved)
+          ? json({ error: "No list of models is saved by that name.", tag: "NoModels" }, 404)
+          : json(saved.value);
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "PUT",
+    "/models/:name",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const name = yield* param("name");
+        const { models } = yield* bodyOf(ModelsBody);
+        return json(yield* nest.models.set(name, models));
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "DELETE",
+    "/models/:name",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        yield* nest.models.remove(yield* param("name"));
+        return noContent();
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/favorite-models",
+    respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.models.favorites, json))),
+  ),
+  HttpRouter.add(
+    "PUT",
+    "/favorite-models",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const { models } = yield* bodyOf(FavoriteModelsBody);
+        return json(yield* nest.models.setFavorites(models));
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/cooldowns",
+    respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.cooldowns.list, json))),
+  ),
+  HttpRouter.add(
+    "DELETE",
+    "/cooldowns",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const { ref } = yield* HttpServerRequest.schemaSearchParams(CooldownsQuery);
+        return json({ cleared: yield* nest.cooldowns.clear(ref) });
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/limits",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const { refresh } = yield* HttpServerRequest.schemaSearchParams(CatalogQuery);
+        return json(yield* nest.usage.limits(definedOf({ refresh: flag(refresh) })));
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/usage",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const query = yield* HttpServerRequest.schemaSearchParams(UsageQuery);
+        return json(yield* nest.usage.totals(definedOf(query)));
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/prices",
+    respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.usage.prices, json))),
+  ),
+  HttpRouter.add(
+    "PUT",
+    "/prices",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const { model, price } = yield* bodyOf(PriceBody);
+        yield* nest.usage.setPrice(model, price);
+        return noContent();
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "DELETE",
+    "/prices",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const { model } = yield* HttpServerRequest.schemaSearchParams(PriceQuery);
+        yield* nest.usage.clearPrice(model);
+        return noContent();
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
     "/plan-usage/:harness",
     respond(
       Effect.gen(function* () {
@@ -1539,6 +1720,13 @@ const attachmentRoutes = Layer.mergeAll(
  *   /workspaces/:id/diff` (`DiffQuery`).
  * - `GET`, `PUT` `{ model, options? }` and `DELETE /default-model`; `GET /harnesses` (their
  *   names); `GET /plan-usage/:harness`.
+ * - `GET /models`, and `GET`, `PUT` `{ models }` and `DELETE /models/:name`: the saved lists of
+ *   models; `GET` and `PUT` `{ models }` `/favorite-models`.
+ * - `GET /cooldowns`, `DELETE /cooldowns?ref` (a model, a harness, or all of them): `{ cleared }`.
+ * - `GET /limits?refresh`: how much of its plan each harness has used. `GET /usage?by&since&until&
+ *   project&agent&thread&rootRun&timeZone`: what the runs used. `GET`, `PUT` `{ model, price }` and
+ *   `DELETE /prices?model`.
+ * - `GET /changes`: as server-sent events (`change`), which of these changed.
  * - `POST /attachments`: JSON (`AttachmentBody`), or the bytes themselves with their
  *   `Content-Type` and an `X-Attachment-Name`: `201` with what is kept. `GET /attachments`, `GET
  *   /attachments/:id` (the bytes, never rendered as a page of Nest's) and `DELETE
@@ -1828,35 +2016,23 @@ export const routes = (options: Options = {}) => {
               Stream.make(encoder.encode(`: sync ${head}\n\n`)),
               Stream.map(joined(nest.events({ ...filter, after: Math.max(after, head) })), sse),
             ),
-          ).pipe(
-            Stream.catch((error) =>
-              Stream.fromEffect(
-                Effect.as(
-                  Effect.logWarning(`Nest: an event feed failed: ${withCauses(error)}`),
-                  encoder.encode(
-                    `event: error\ndata: ${JSON.stringify({ error: error.message })}\n\n`,
-                  ),
-                ),
-              ),
-            ),
           );
-          const heartbeat = options.sseHeartbeatMillis ?? DEFAULT_HEARTBEAT_MILLIS;
-          const body =
-            heartbeat > 0
-              ? Stream.merge(
-                  feed,
-                  Stream.tick(heartbeat).pipe(
-                    Stream.drop(1),
-                    Stream.map(() => KEEPALIVE),
-                  ),
-                  { haltStrategy: "left" },
-                )
-              : feed;
-          return HttpServerResponse.stream(body, {
-            contentType: "text/event-stream",
-            headers: { "cache-control": "no-cache", connection: "keep-alive" },
-          });
+          return sseResponse(feed, options);
         }),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/changes",
+      respond(
+        Effect.map(Nest, (nest) =>
+          sseResponse(
+            Stream.map(nest.changes, (change) =>
+              encoder.encode(`event: change\ndata: ${JSON.stringify(change)}\n\n`),
+            ),
+            options,
+          ),
+        ),
       ),
     ),
   ).pipe(Layer.provide(guard(options)));

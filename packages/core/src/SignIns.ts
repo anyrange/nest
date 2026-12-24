@@ -58,8 +58,8 @@ export interface SignIns {
 export interface Options {
   /** How long a sign-in may take in all. Default 10 minutes. */
   readonly timeout?: Duration.Input | undefined;
-  /** Runs after a harness was started anew: closes what is left on the one before. */
-  readonly onRenewed?: Effect.Effect<void> | undefined;
+  /** Runs after a harness, by its name, was started anew: what is left of the one before goes. */
+  readonly onRenewed?: ((harness: string) => Effect.Effect<void>) | undefined;
 }
 
 const DEFAULT_TIMEOUT = Duration.minutes(10);
@@ -285,7 +285,7 @@ export const make = Effect.fnUntraced(function* (
       if (renewed !== undefined) {
         // The same harness: what it can do, and how the flow ended, are still so.
         entry.slot = renewed;
-        yield* options.onRenewed ?? Effect.void;
+        yield* options.onRenewed?.(entry.name) ?? Effect.void;
       }
     }
     const failure =

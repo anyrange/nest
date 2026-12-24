@@ -23,18 +23,23 @@ import { isAgent } from "./Agent.ts";
 import type * as Attachments from "./Attachments.ts";
 import type * as Auth from "./Auth.ts";
 import type * as Catalog from "./Catalog.ts";
+import type * as Changes from "./Changes.ts";
+import type * as Cooldowns from "./Cooldowns.ts";
 import * as Errors from "./Errors.ts";
 import type * as Events from "./Events.ts";
 import type * as Harness from "./Harness.ts";
 import type { Definition as HarnessDefinition } from "./Harness.ts";
 import * as Http from "./Http.ts";
 import type * as Job from "./Job.ts";
+import type * as Limits from "./Limits.ts";
+import type * as Lineups from "./Lineups.ts";
 import type * as Models from "./Models.ts";
 import * as NestCore from "./Nest.ts";
 import * as Schedules from "./Schedules.ts";
 import type * as Store from "./Store.ts";
 import type * as Timeline from "./Timeline.ts";
 import type * as Tool from "./Tool.ts";
+import type * as Usage from "./Usage.ts";
 import type * as Workspace from "./Workspace.ts";
 
 // --- errors ------------------------------------------------------------------------------------
@@ -186,7 +191,7 @@ export interface ScheduleSettings {
   /** The model its runs are on, with its `options`; or `models`, a failover list. */
   readonly model?: string;
   readonly options?: ModelOptions;
-  readonly models?: ReadonlyArray<ModelEntry>;
+  readonly models?: ModelList;
   /** Instructions for its runs, after the agent's own. */
   readonly instructions?: string;
   /** Where its runs work, instead of the thread's or the agent's; and a worktree's ref. */
@@ -255,6 +260,37 @@ export type PlanUsage = Harness.PlanUsage;
 export type UsageWindow = Harness.UsageWindow;
 /** A model of a list: `harness/model`, or `{ model, effort }`. */
 export type ModelEntry = Models.Entry;
+/** A failover list, tried in order, or the name of a saved one (`nest.models`). */
+export type ModelList = Models.List;
+/** What is passed over after a usage limit: a model, or a whole account (`nest.cooldowns`). */
+export type CooldownInfo = Cooldowns.Cooldown;
+/** How much of its plan a harness has used (`nest.usage.limits`). */
+export type LimitsInfo = Limits.Limits;
+/** What a model costs, in US dollars for a million tokens. */
+export type ModelPrice = Usage.Price;
+/** What the runs used, summed (`nest.usage.totals`): in all, and by row. */
+export type UsageSummary = Usage.Totals;
+export type UsageSum = Usage.Sum;
+export type UsageRow = Usage.Row;
+/** Which of the things a settings page shows changed (`nest.changes`). */
+export type SettingsChange = Changes.Change;
+
+/** What `nest.usage.totals` sums. */
+export interface UsageOptions {
+  /** What a row is of. Default `model`. */
+  readonly by?: Usage.Grouping;
+  /** Runs dispatched since an ISO time, or in the last while (`"7 days"`, or milliseconds). */
+  readonly since?: string | number;
+  /** Runs dispatched before this ISO time. */
+  readonly until?: string;
+  readonly project?: string;
+  readonly agent?: string;
+  readonly thread?: string;
+  /** A run and all the runs it led to. */
+  readonly rootRun?: string;
+  /** Whose days `day` counts, as an IANA name. Default: this machine's. */
+  readonly timeZone?: string;
+}
 /** A model's settings, as the catalog lists them: `{ effort: "high" }`. */
 export type ModelOptions = Models.Options;
 /**
@@ -287,7 +323,7 @@ export interface SignInOptions {
 }
 
 /** The saved default model (`nest.defaultModel`), in the shape a dispatch takes a model in. */
-export type DefaultModel = Store.DefaultModel;
+export type DefaultModel = Lineups.DefaultModel;
 /** What the harness's own tools may do: a level, or it with the network and the shell. */
 export type AccessChoice =
   | "none"
@@ -479,7 +515,7 @@ export interface DispatchOptions<I = unknown, E = unknown> {
   /** The model's settings, as the catalog lists them for it: `{ effort: "high" }`. */
   readonly options?: ModelOptions;
   /** A failover list, tried in order, instead of the agent's models. */
-  readonly models?: ReadonlyArray<ModelEntry>;
+  readonly models?: ModelList;
   /** Instructions for this run, after the agent's own (Nest's default agent has none). */
   readonly instructions?: string;
   /**
@@ -688,6 +724,58 @@ export interface Nest {
     /** Forgets it. */
     clear(): Promise<void>;
   };
+  /**
+   * Lists of models saved by a name of yours (`router`, `reviewer`), each tried in order. Whatever
+   * takes `models` takes such a name, read as the run is dispatched. A name no one has saved says
+   * nothing: the next that would be asked is. `default` is what a dispatch that names no model runs
+   * on; `defaultModel` is its first.
+   */
+  readonly models: {
+    /** Every saved list, by its name. */
+    list(): Promise<Readonly<Record<string, ReadonlyArray<ModelEntry>>>>;
+    get(name: string): Promise<ReadonlyArray<ModelEntry> | undefined>;
+    /**
+     * Saves a list and returns it by the catalog's ids. Throws a `NestError` for a harness, model
+     * or effort the catalog does not have. A model that goes later is passed over while another
+     * is left.
+     */
+    set(name: string, models: ReadonlyArray<ModelEntry>): Promise<ReadonlyArray<ModelEntry>>;
+    remove(name: string): Promise<void>;
+    /** The models a person marked, as `harness/model`, for a picker to put first. */
+    favorites(): Promise<ReadonlyArray<string>>;
+    setFavorites(models: ReadonlyArray<string>): Promise<ReadonlyArray<string>>;
+  };
+  /**
+   * What is passed over after a usage limit: a model, or, for a limit of the whole account, every
+   * model of its harness. A run whose every model waits is paused until the first is ready.
+   */
+  readonly cooldowns: {
+    list(): Promise<ReadonlyArray<CooldownInfo>>;
+    /**
+     * Tries a model again now, every one of a harness (its name), or all of them, and has the runs
+     * that waited for them go on. Returns how many cooldowns it ended.
+     */
+    clear(ref?: string): Promise<number>;
+  };
+  readonly usage: {
+    /**
+     * How much of its plan each harness has used, as read in the last minute, or now with
+     * `refresh`. One that cannot say says why; it never throws.
+     */
+    limits(options?: { readonly refresh?: boolean }): Promise<ReadonlyArray<LimitsInfo>>;
+    /** What the runs used, summed by model, harness, agent, project, thread or day. */
+    totals(options?: UsageOptions): Promise<UsageSummary>;
+    /** What models cost, by their refs, where you said: it goes before what their harness tells. */
+    prices(): Promise<Readonly<Record<string, ModelPrice>>>;
+    setPrice(model: string, price: ModelPrice): Promise<void>;
+    clearPrice(model: string): Promise<void>;
+  };
+  /**
+   * Which of the things a settings page shows changed, as they do: the saved lists, the cooldowns
+   * and the prices by any process on the store, the catalog and the plans' limits by this one. It
+   * says what to read again. It does not end by itself.
+   */
+  changes(options?: { readonly signal?: AbortSignal }): AsyncIterableIterator<SettingsChange>;
   /**
    * The harnesses, changed while Nest runs. A run in progress finishes on the harnesses it
    * started with; one that was replaced or removed stops when the last run and session on it have
@@ -1544,6 +1632,26 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
       set: (model, modelOptions = {}) => run(service.defaultModel.set(model, modelOptions)),
       clear: () => run(service.defaultModel.clear),
     },
+    models: {
+      list: () => run(service.models.list),
+      get: async (name) => Option.getOrUndefined(await run(service.models.get(name))),
+      set: (name, models) => run(service.models.set(name, models)),
+      remove: (name) => run(service.models.remove(name)),
+      favorites: () => run(service.models.favorites),
+      setFavorites: (models) => run(service.models.setFavorites(models)),
+    },
+    cooldowns: {
+      list: () => run(service.cooldowns.list),
+      clear: (ref) => run(service.cooldowns.clear(ref)),
+    },
+    usage: {
+      limits: (limitsOptions = {}) => run(service.usage.limits(limitsOptions)),
+      totals: (totalsOptions = {}) => run(service.usage.totals(totalsOptions)),
+      prices: () => run(service.usage.prices),
+      setPrice: (model, price) => run(service.usage.setPrice(model, price)),
+      clearPrice: (model) => run(service.usage.clearPrice(model)),
+    },
+    changes: (changesOptions = {}) => iterate(nest, service.changes, changesOptions.signal),
     harnesses: {
       names: () => run(service.harnesses.names),
       set: (name, definition) => run(service.harnesses.set(name, definition)),

@@ -38,9 +38,13 @@ import * as Catalog from "@nest/core/Catalog";
 import { HarnessError } from "@nest/core/Harness";
 import type * as Harness from "@nest/core/Harness";
 import * as Http from "@nest/core/Http";
+import type * as Limits from "@nest/core/Limits";
+import type * as Lineups from "@nest/core/Lineups";
+import type * as Models from "@nest/core/Models";
 import * as Nest from "@nest/core/Nest";
 import * as Schedules from "@nest/core/Schedules";
 import type * as Store from "@nest/core/Store";
+import * as Usage from "@nest/core/Usage";
 import type * as Workspace from "@nest/core/Workspace";
 import * as Builtins from "./Builtins.ts";
 import * as McpServer from "./McpServer.ts";
@@ -1561,7 +1565,7 @@ export const describeEntry = (entry: Catalog.Entry): Array<string> => {
 };
 
 /** A saved model on a line: `claude/claude-opus-5-5, effort high`. */
-const describeModel = ({ model, options }: Store.DefaultModel): string =>
+const describeModel = ({ model, options }: Lineups.DefaultModel): string =>
   options?.effort === undefined ? model : `${model}, effort ${options.effort}`;
 
 const catalogCommand = Command.make(
@@ -1664,12 +1668,183 @@ const modelCommand = Command.make("model").pipe(
   Command.withSubcommands([modelGet, modelSet, modelClear]),
 );
 
+// --- saved lists of models, limits and usage ---------------------------------------------------
+
+const describeModels = (models: ReadonlyArray<Models.Entry>): string =>
+  models
+    .map((entry) =>
+      typeof entry === "string"
+        ? entry
+        : `${entry.model}${entry.effort === undefined ? "" : `@${entry.effort}`}`,
+    )
+    .join(", ");
+
+/** `claude/haiku@low`: a model with its effort. */
+const entryOf = (text: string): Models.Entry => {
+  const at = text.lastIndexOf("@");
+  return at <= 0 ? text : { model: text.slice(0, at), effort: text.slice(at + 1) };
+};
+
+const modelsList = Command.make(
+  "list",
+  { json, root },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const lists = yield* nest.models.list;
+      if (input.json) {
+        return yield* Console.log(JSON.stringify(lists, null, 2));
+      }
+      const saved = Object.entries(lists);
+      return yield* saved.length === 0
+        ? Console.error("[nest] no list is saved: `nest models set <name> <harness/model>...`")
+        : Console.log(
+            saved.map(([name, models]) => `${name}: ${describeModels(models)}`).join("\n"),
+          );
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Print the saved lists of models."));
+
+const modelsSet = Command.make(
+  "set",
+  {
+    name: Argument.String("name").pipe(
+      Argument.withDescription("The list's name; `default` is what runs go to otherwise."),
+    ),
+    models: Argument.String("model").pipe(
+      Argument.withDescription(
+        "Its models in the order they are tried, each harness/model or harness/model@effort.",
+      ),
+      Argument.variadic({ min: 1 }),
+    ),
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const saved = yield* nest.models.set(input.name, input.models.map(entryOf));
+      yield* Console.log(`${input.name}: ${describeModels(saved)}`);
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Save a list of models by a name, for `models` to name."));
+
+const modelsClear = Command.make(
+  "clear",
+  { name: Argument.String("name").pipe(Argument.withDescription("The list's name.")), root },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      yield* nest.models.remove(input.name);
+      yield* Console.error(`[nest] no list is saved as ${input.name} now`);
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Forget a saved list."));
+
+const modelsCommand = Command.make("models").pipe(
+  Command.withDescription("Lists of models saved by a name, each tried in order."),
+  Command.withSubcommands([modelsList, modelsSet, modelsClear]),
+);
+
+const describeLimits = ({ harness, usage }: Limits.Limits): string => {
+  if (!usage.available) {
+    return `${harness}: ${usage.message}`;
+  }
+  const windows = usage.windows.map(
+    ({ id, label, usedPercent, resetsAt }) =>
+      `${label ?? id} ${Math.round(usedPercent)}%${resetsAt === undefined ? "" : `, resets ${resetsAt}`}`,
+  );
+  return `${harness}${usage.plan === undefined ? "" : ` (${usage.plan})`}: ${windows.join("; ") || "no limits"}`;
+};
+
+const limitsCommand = Command.make(
+  "limits",
+  {
+    clear: Flag.String("clear").pipe(
+      Flag.withDescription("Try a model again now, every one of a harness (its name), or `all`."),
+      Flag.optional,
+    ),
+    json,
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      if (Option.isSome(input.clear)) {
+        const ref = input.clear.value;
+        const cleared = yield* nest.cooldowns.clear(ref === "all" ? undefined : ref);
+        return yield* Console.error(`[nest] ${cleared} cooldown(s) ended`);
+      }
+      const cooldowns = yield* nest.cooldowns.list;
+      const limits = yield* nest.usage.limits({ refresh: true });
+      return yield* Console.log(
+        input.json
+          ? JSON.stringify({ limits, cooldowns }, null, 2)
+          : [
+              ...limits.map(describeLimits),
+              ...cooldowns.map(
+                ({ ref, scope, until }) =>
+                  `passed over: ${ref}${scope === "account" ? " (every model)" : ""} until ${until}`,
+              ),
+            ].join("\n"),
+      );
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(
+  Command.withDescription("How much of each plan is used, and the models passed over for a limit."),
+);
+
+const usageLine = (key: string, sum: Usage.Sum): string =>
+  `${key}: ${sum.totalTokens.toLocaleString("en-US")} tokens in ${sum.runs} run(s)${
+    sum.cost === undefined ? "" : `, $${sum.cost.toFixed(2)}${sum.partialCost ? " or more" : ""}`
+  }`;
+
+const usageCommand = Command.make(
+  "usage",
+  {
+    by: Flag.Literals("by", Usage.Grouping.literals).pipe(
+      Flag.withDescription("What a line is of."),
+      Flag.withDefault("model"),
+    ),
+    since: Flag.String("since").pipe(
+      Flag.withDescription('Runs since a time, or in the last while ("7 days").'),
+      Flag.optional,
+    ),
+    json,
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const totals = yield* nest.usage.totals({
+        by: input.by,
+        ...(Option.isSome(input.since) ? { since: input.since.value } : {}),
+      });
+      return yield* Console.log(
+        input.json
+          ? JSON.stringify(totals, null, 2)
+          : [
+              ...totals.rows.map((row) => usageLine(row.key || "(no model)", row)),
+              usageLine("total", totals.total),
+            ].join("\n"),
+      );
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("What the runs in the store used: tokens, and cost where told."));
+
 export const cli = Command.make("nest").pipe(
   Command.withDescription("Runs agents on coding-agent harnesses."),
   Command.withSubcommands([
     runCommand,
     catalogCommand,
     modelCommand,
+    modelsCommand,
+    limitsCommand,
+    usageCommand,
     serveCommand,
     mcpCommand,
     threadCommand,

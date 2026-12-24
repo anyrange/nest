@@ -441,6 +441,18 @@ describe("cli with no config", () => {
     assert.strictEqual(nest("model", "get", "--json").trim(), "null");
   }, 60_000);
 
+  it("saves a list of models by a name, and tells limits and usage", () => {
+    assert.strictEqual(nest("models", "list", "--json").trim(), "{}");
+    const list = "router: pi/anthropic/claude-haiku";
+    assert.strictEqual(nest("models", "set", "router", "pi/anthropic/claude-haiku").trim(), list);
+    assert.strictEqual(nest("models", "list").trim(), list);
+    nest("models", "clear", "router");
+    assert.strictEqual(nest("models", "list", "--json").trim(), "{}");
+    assert.match(nest("limits"), /^pi: /m);
+    nest("limits", "--clear", "all");
+    assert.match(nest("usage", "--since", "7 days"), /^total: [\d,]+ tokens in \d+ run/m);
+  }, 60_000);
+
   it("refuses nest serve with an empty --token", () => {
     let failed = false;
     try {

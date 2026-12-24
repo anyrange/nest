@@ -19,8 +19,10 @@ import * as Agents from "./Agents.ts";
 import * as Attachments from "./Attachments.ts";
 import type * as Auth from "./Auth.ts";
 import * as Catalog from "./Catalog.ts";
+import * as Changes from "./Changes.ts";
 import type * as Checkpoints from "./Checkpoints.ts";
 import * as Commands from "./Commands.ts";
+import * as Cooldowns from "./Cooldowns.ts";
 import { InvalidOptions, UnknownRun } from "./Errors.ts";
 import type {
   CompactError,
@@ -38,6 +40,8 @@ import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as Harnesses from "./Harnesses.ts";
 import * as Failover from "./Failover.ts";
+import * as Lineups from "./Lineups.ts";
+import * as Limits from "./Limits.ts";
 import type * as Models from "./Models.ts";
 import { accessOf } from "./Policy.ts";
 import * as Queries from "./Queries.ts";
@@ -51,6 +55,7 @@ import type * as Timeline from "./Timeline.ts";
 import * as ToolHost from "./ToolHost.ts";
 import * as Toolkit from "./Toolkit.ts";
 import * as Toolkits from "./Toolkits.ts";
+import * as Usage from "./Usage.ts";
 import * as Worker from "./Worker.ts";
 import * as Workspace from "./Workspace.ts";
 
@@ -99,11 +104,11 @@ export interface Options {
    */
   readonly harnesses?: Harnesses.Given;
   /**
-   * The models of every agent that names none, in the order they are tried. They go before the
-   * saved default (`Nest.defaultModel`). Default: that one, else the default model of the first
-   * harness the catalog finds available.
+   * The models of every agent that names none, in the order they are tried, or the name of a
+   * saved list (`Nest.models`). They go before the saved list `default`. Default: that one, else
+   * the default model of the first harness the catalog finds available.
    */
-  readonly models?: ReadonlyArray<Models.Entry>;
+  readonly models?: Models.List;
   /**
    * Where the store is: `memory()` from `nest/storage/memory` (the default) or `sqlite(file)`
    * from `nest/storage/sqlite`, which a worker and its clients share.
@@ -290,19 +295,89 @@ export class Nest extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<Catalog.Entry>>;
     /**
      * The model a dispatch runs on when neither it, its agent nor Nest's options name one. The
-     * store keeps it, so every process on the store has the same one.
+     * store keeps it, so every process on the store has the same one. It is the first of the saved
+     * list `default` (`models`): saving one here makes that list of it alone.
      */
     readonly defaultModel: {
       /** The one saved; none when none is. */
-      readonly get: Effect.Effect<Option.Option<Store.DefaultModel>, Store.StoreError>;
+      readonly get: Effect.Effect<Option.Option<Lineups.DefaultModel>, Store.StoreError>;
       /** Saves one, checked against the catalog as a dispatch's is; gives it by its id there. */
       readonly set: (
         model: string,
         options?: Models.Options,
-      ) => Effect.Effect<Store.DefaultModel, InvalidDispatch | Store.StoreError>;
+      ) => Effect.Effect<Lineups.DefaultModel, InvalidDispatch | Store.StoreError>;
       /** Forgets it. */
       readonly clear: Effect.Effect<void, Store.StoreError>;
     };
+    /**
+     * Lists of models saved by a name of the host's (`router`, `reviewer`), each tried in order.
+     * Whatever takes a list of models takes such a name: a dispatch, an agent, a schedule, Nest's
+     * options; it is read as the run is dispatched. A name no one has saved says nothing: the next
+     * that would be asked is. `default` is what a dispatch that names no model runs on.
+     */
+    readonly models: {
+      /** Every saved list, by its name. */
+      readonly list: Effect.Effect<
+        Readonly<Record<string, ReadonlyArray<Models.Entry>>>,
+        Store.StoreError
+      >;
+      readonly get: (
+        name: string,
+      ) => Effect.Effect<Option.Option<ReadonlyArray<Models.Entry>>, Store.StoreError>;
+      /**
+       * Saves a list, each model checked against the catalog as a dispatch's is; gives it by the
+       * ids there. A model that goes later is passed over while another is left.
+       */
+      readonly set: (
+        name: string,
+        models: ReadonlyArray<Models.Entry>,
+      ) => Effect.Effect<ReadonlyArray<Models.Entry>, InvalidDispatch | Store.StoreError>;
+      readonly remove: (name: string) => Effect.Effect<void, Store.StoreError>;
+      /** The models a person marked, as `harness/model`, for a picker to put first. */
+      readonly favorites: Effect.Effect<ReadonlyArray<string>, Store.StoreError>;
+      readonly setFavorites: (
+        models: ReadonlyArray<string>,
+      ) => Effect.Effect<ReadonlyArray<string>, InvalidDispatch | Store.StoreError>;
+    };
+    /**
+     * What is passed over after a usage limit: a model, or, for a limit of the whole account, every
+     * model of its harness. A run whose every model waits is paused until the first is ready.
+     */
+    readonly cooldowns: {
+      readonly list: Effect.Effect<ReadonlyArray<Cooldowns.Cooldown>, Store.StoreError>;
+      /**
+       * Tries a model again now, every one of a harness (its name), or all of them, and has the
+       * runs that waited for them go on. Gives how many cooldowns it ended.
+       */
+      readonly clear: (ref?: string) => Effect.Effect<number, Store.StoreError>;
+    };
+    readonly usage: {
+      /**
+       * How much of its plan each harness has used, as read in the last minute, or now with
+       * `refresh`. Never fails: one that cannot say says why.
+       */
+      readonly limits: (options?: Limits.Options) => Effect.Effect<ReadonlyArray<Limits.Limits>>;
+      /** What the runs used, summed by model, harness, agent, project, thread or day. */
+      readonly totals: (
+        options?: Usage.TotalsOptions,
+      ) => Effect.Effect<Usage.Totals, InvalidOptions | Store.StoreError>;
+      /**
+       * What models cost, by their refs, where someone said: it goes before what their harness
+       * tells, in the totals of the runs before too.
+       */
+      readonly prices: Effect.Effect<Readonly<Record<string, Usage.Price>>, Store.StoreError>;
+      readonly setPrice: (
+        model: string,
+        price: Usage.Price,
+      ) => Effect.Effect<void, InvalidOptions | Store.StoreError>;
+      readonly clearPrice: (model: string) => Effect.Effect<void, Store.StoreError>;
+    };
+    /**
+     * Which of the things a settings page shows changed, as they do: the saved lists, the
+     * cooldowns and the prices by any process on the store, the catalog and the plans' limits by
+     * this one. It says what to read again, and does not end.
+     */
+    readonly changes: Stream.Stream<Changes.Change, Store.StoreError>;
     /**
      * The harnesses, changed while Nest runs. A run in progress finishes on the harnesses it
      * started with; one that was replaced or removed stops when the last run and session on it
@@ -759,7 +834,12 @@ const make = Effect.fnUntraced(function* (
   const path = yield* Path.Path;
   const services = yield* Effect.context<Services>();
   const harnesses = yield* Harnesses.make(definitions);
-  const catalog = Catalog.make(harnesses);
+  const told = yield* PubSub.unbounded<Changes.Kind>();
+  const tell = (kind: Changes.Kind) => () => {
+    PubSub.publishUnsafe(told, kind);
+  };
+  const catalog = Catalog.make(harnesses, { onRead: tell("catalog") });
+  const limits = yield* Limits.make(harnesses, tell("limits"));
   const live = yield* PubSub.unbounded<Events.Live>();
   const worktrees = yield* Workspace.makeWorktrees;
   const base: Omit<Runtime, "local"> = {
@@ -794,6 +874,7 @@ const make = Effect.fnUntraced(function* (
     agents,
     harnesses,
     catalog,
+    limits,
     dispatchTools: new Map(),
     store,
     attachments,
@@ -816,10 +897,19 @@ const make = Effect.fnUntraced(function* (
   const rt: Runtime = { ...base, local };
   made = rt;
   yield* worker.start;
-  // A harness started anew: the idle sessions on the one before close, so that it can stop.
-  const signIns = yield* SignIns.make(harnesses, { onRenewed: local.closeRetired });
+  const signIns = yield* SignIns.make(harnesses, {
+    // The idle sessions on the one before close, so that it can stop; and what was used up was
+    // the account's it was signed in with.
+    onRenewed: (name) =>
+      Effect.andThen(local.closeRetired, Effect.ignore(Cooldowns.clear(rt, name))).pipe(
+        Effect.andThen(Effect.sync(tell("catalog"))),
+        Effect.andThen(Effect.sync(tell("limits"))),
+      ),
+  });
   // After a change of the harnesses: what is left on the one that went ends with it.
-  const closeRetired = Effect.andThen(signIns.closeRetired, local.closeRetired);
+  const closeRetired = Effect.andThen(signIns.closeRetired, local.closeRetired).pipe(
+    Effect.andThen(Effect.sync(tell("catalog"))),
+  );
   const handle = (found: Store.Run) => handleOf(rt, found);
   const dispatchWith = (
     first: Agent.Any | string | Commands.DispatchOptions,
@@ -837,10 +927,30 @@ const make = Effect.fnUntraced(function* (
     agents,
     catalog: (catalogOptions) => catalog.list(catalogOptions),
     defaultModel: {
-      get: store.defaultModel.get,
+      get: Lineups.defaultModel(store),
       set: (model, modelOptions) => Commands.setDefaultModel(rt, model, modelOptions),
-      clear: store.transaction((tx) => tx.defaultModel.clear),
+      clear: store.transaction((tx) => Lineups.clear(tx, Lineups.DEFAULT)),
     },
+    models: {
+      list: Lineups.all(store),
+      get: (name) => Lineups.read(store, name),
+      set: (name, models) => Commands.setModels(rt, name, models),
+      remove: (name) => store.transaction((tx) => Lineups.clear(tx, name)),
+      favorites: Lineups.favorites(store),
+      setFavorites: (models) => Commands.setFavorites(rt, models),
+    },
+    cooldowns: {
+      list: Cooldowns.list(rt),
+      clear: (ref) => Cooldowns.clear(rt, ref),
+    },
+    usage: {
+      limits: (limitsOptions) => limits.list(limitsOptions),
+      totals: (totalsOptions) => Usage.totals(rt, totalsOptions),
+      prices: Usage.prices(rt),
+      setPrice: (model, price) => Usage.setPrice(rt, model, price),
+      clearPrice: (model) => Usage.clearPrice(rt, model),
+    },
+    changes: Changes.stream(store, told),
     harnesses: {
       names: Effect.sync(harnesses.names),
       // The idle sessions and the sign-in on the one that went end with it, so that it can stop.

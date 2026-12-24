@@ -82,6 +82,15 @@ export const EntrySchema = Schema.Union([
   Schema.Struct({ model: Schema.String, effort: Schema.optional(Schema.String) }),
 ]);
 
+/** A failover list, tried in order, or the name of one that is saved (`Nest.models`). */
+export type List = ReadonlyArray<Entry> | string;
+
+/** `List`, as a request or a schedule has it. */
+export const ListSchema = Schema.Union([
+  Schema.String.check(Schema.isMinLength(1)),
+  Schema.Array(EntrySchema),
+]);
+
 export interface ModelRef {
   /** `harness/model`: what failover, cooling and the logs name it by. */
   readonly ref: string;
@@ -107,6 +116,21 @@ export const parse = (entry: Entry): Effect.Effect<ModelRef, InvalidModel> => {
 /** The entry a model ref came from, to record it. */
 export const entryOf = (model: ModelRef): Entry =>
   model.effort === undefined ? model.ref : { model: model.ref, effort: model.effort };
+
+/** What a limit of the whole account cools: every model of the harness signed in with it. */
+export const accountRef = (harness: string): string => `${harness}/*`;
+
+/**
+ * Whether a plan's window is the whole account's (`five_hour`, `seven_day`, `monthly`), rather
+ * than a model's own week (`seven_day_opus`).
+ */
+export const isAccountWindow = (window: string): boolean =>
+  !window.startsWith("seven_day_") || window === "seven_day_oauth_apps";
+
+/** Whether a plan's window counts what a model uses: every one of the account's, and its own. */
+export const windowCovers = (window: string, model: string | undefined): boolean =>
+  isAccountWindow(window) ||
+  (model !== undefined && covers(words(model), words(window.slice("seven_day_".length))));
 
 const words = (text: string) =>
   text

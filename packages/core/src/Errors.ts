@@ -16,7 +16,8 @@ import * as Workspace from "./Workspace.ts";
  * (`no_instructions`), a name that is not one (`bad_agent_name`), two agents of one name
  * (`duplicate_agent`), tools that break a rule (`bad_tools`), a workspace that is not one
  * (`bad_workspace`), a limit that is not a whole number of at least 1 (`bad_limit`), MCP servers
- * that are not ones (`bad_mcp_servers`), or something that is not a harness or storage value.
+ * that are not ones (`bad_mcp_servers`), a question about usage or a price that is not one
+ * (`bad_usage`), or something that is not a harness or storage value.
  */
 export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("InvalidOptions", {
   reason: Schema.Literals([
@@ -35,6 +36,7 @@ export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("Invali
     "bad_harness_name",
     "bad_limit",
     "bad_mcp_servers",
+    "bad_usage",
   ]),
   agent: Schema.optional(Schema.String),
   name: Schema.optional(Schema.String),
@@ -69,6 +71,8 @@ export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("Invali
         return `"${this.name ?? ""}" is not a harness name: use letters, digits, ., _ and -.`;
       case "bad_mcp_servers":
         return `${this.agent === undefined ? "Nest's MCP servers" : agent}: ${this.problem ?? "the MCP servers are not valid."}`;
+      case "bad_usage":
+        return `${this.name ?? "The usage"}: ${this.problem ?? "it is not valid."}`;
       case "bad_limit":
         return `${this.name ?? "A limit"} is a whole number, 1 or more; leave it out for no limit.`;
       default:
@@ -287,6 +291,7 @@ export const DispatchProblem = Schema.Literals([
   "wrong_project",
   "no_models",
   "invalid_model",
+  "invalid_models_name",
   "unknown_harness",
   "no_data_schema",
   "invalid_data",
@@ -350,6 +355,8 @@ export class InvalidDispatch extends Schema.TaggedError<InvalidDispatch>()("Inva
         return "Tools given with a dispatch run in the process that is the store's worker, and this one is not: give them to a toolkit or an agent instead.";
       case "invalid_model":
         return `"${this.model ?? ""}" is not a model: use harness/model.`;
+      case "invalid_models_name":
+        return `"${this.model ?? ""}" is not the name of a list of models: use letters, digits, ., _ and -. A model goes in \`model\`, or in a list.`;
       case "unknown_harness":
         return `Model "${this.model ?? ""}" names harness "${this.harness ?? ""}", which Nest does not have. ${this.issues ?? ""}`.trimEnd();
       case "no_data_schema":

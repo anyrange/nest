@@ -43,7 +43,16 @@ export type {
   CheckpointInfo,
   CompactionResult,
   CompactOptions,
+  CooldownInfo,
   DefaultModel,
+  LimitsInfo,
+  ModelList,
+  ModelPrice,
+  SettingsChange,
+  UsageOptions,
+  UsageRow,
+  UsageSum,
+  UsageSummary,
   Attempt,
   Decision,
   DiffFile,
@@ -235,9 +244,10 @@ export interface AgentOptions<
   readonly description?: string;
   /**
    * The models to run on, as `harness/model` or `{ model, effort }`, in the order they are
-   * tried. Default: Nest's.
+   * tried; or the name of a saved list (`nest.models`), read as each run is dispatched. Default:
+   * Nest's.
    */
-  readonly models?: ReadonlyArray<Models.Entry>;
+  readonly models?: Models.List;
   /**
    * The result the agent must answer with, as a Standard Schema with JSON Schema (Zod, ArkType,
    * Valibot through `@valibot/to-json-schema`, Effect Schema through `Schema.toStandardSchemaV1`).

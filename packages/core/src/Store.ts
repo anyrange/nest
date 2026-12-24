@@ -276,6 +276,11 @@ export const Run = Schema.Struct({
     }),
   ),
   usage: Schema.optional(Events.UsageTotals),
+  /**
+   * What each model used, by its ref, failed attempts and all, whatever state the run is in: `usage`
+   * is only what a run that succeeded says of itself. None in a run from before Nest kept it.
+   */
+  usageByModel: Schema.optional(Schema.Record(Schema.String, Events.UsageTotals)),
   /** What it did in its worktree: commits, branch, changes left uncommitted. */
   worktree: Schema.optional(Events.WorktreeReport),
   /** How many of its requests wait for an answer. */
@@ -543,7 +548,7 @@ export const Schedule = Schema.Struct({
   /** What its runs are dispatched with, over the agent's: as a dispatch's. */
   model: Schema.optional(Schema.String),
   options: Schema.optional(Models.OptionsSchema),
-  models: Schema.optional(Schema.Array(Models.EntrySchema)),
+  models: Schema.optional(Models.ListSchema),
   instructions: Schema.optional(Schema.String),
   workspace: Schema.optional(Events.WorkspaceChoice),
   ref: Schema.optional(Schema.String),
@@ -595,21 +600,22 @@ export const WorkspaceRecord = Schema.Struct({
 });
 export type WorkspaceRecord = typeof WorkspaceRecord.Type;
 
-/** A model is not tried until `until`, after a usage limit. */
+/** A model, or every model of an account, is not tried until `until`, after a usage limit. */
 export const Cooldown = Schema.Struct({
+  /** The model's ref, or `harness/*` for a limit of the account the harness is signed in with. */
   model: Schema.String,
   until: Schema.Number,
   reason: Schema.optional(Schema.String),
+  /** Which of the plan's windows ran out, where that is known: `five_hour`. */
+  window: Schema.optional(Schema.String),
 });
 export type Cooldown = typeof Cooldown.Type;
 
-/** The model a dispatch runs on when nothing else names one, as someone saved it. */
-export const DefaultModel = Schema.Struct({
-  /** `harness/model`, or a harness's name for its own default. */
-  model: Schema.String,
-  options: Schema.optional(Models.OptionsSchema),
-});
-export type DefaultModel = typeof DefaultModel.Type;
+/** Something a person set, by its key: what it holds is its module's (`Lineups`, `Usage`). */
+export interface Setting {
+  readonly key: string;
+  readonly value: unknown;
+}
 
 /** The one worker of a store, until `expiresAt` unless it renews. */
 export const WorkerLease = Schema.Struct({
@@ -847,13 +853,16 @@ export interface CooldownWrites {
   readonly clear: (model: string) => Read<void>;
 }
 
-export interface DefaultModelReads {
-  readonly get: Read<Option.Option<DefaultModel>>;
+export interface SettingReads {
+  readonly get: (key: string) => Read<Option.Option<Setting>>;
+  /** Those whose key starts with `prefix`, by key. */
+  readonly list: (prefix: string) => Read<ReadonlyArray<Setting>>;
 }
 
-export interface DefaultModelWrites {
-  readonly set: (model: DefaultModel) => Read<void>;
-  readonly clear: Read<void>;
+export interface SettingWrites {
+  /** `value` is JSON. */
+  readonly set: (key: string, value: unknown) => Read<void>;
+  readonly clear: (key: string) => Read<void>;
 }
 
 export interface WorkerReads {
@@ -886,7 +895,7 @@ export interface Reads {
   readonly schedules: ScheduleReads;
   readonly workspaces: WorkspaceReads;
   readonly cooldowns: CooldownReads;
-  readonly defaultModel: DefaultModelReads;
+  readonly settings: SettingReads;
   readonly worker: WorkerReads;
   /** A stream's events, oldest first, after its `seq` `after` (from the start by default). */
   readonly stream: (
@@ -910,7 +919,7 @@ export interface Reads {
  */
 export interface Tx extends Omit<
   Reads,
-  "runs" | "waits" | "outbox" | "schedules" | "workspaces" | "cooldowns" | "defaultModel" | "worker"
+  "runs" | "waits" | "outbox" | "schedules" | "workspaces" | "cooldowns" | "settings" | "worker"
 > {
   /** The transaction's time, epoch milliseconds: every event it appends is at it. */
   readonly now: number;
@@ -928,7 +937,7 @@ export interface Tx extends Omit<
   readonly schedules: ScheduleReads & ScheduleWrites;
   readonly workspaces: WorkspaceReads & WorkspaceWrites;
   readonly cooldowns: CooldownReads & CooldownWrites;
-  readonly defaultModel: DefaultModelReads & DefaultModelWrites;
+  readonly settings: SettingReads & SettingWrites;
   readonly worker: WorkerReads & WorkerWrites;
 }
 
@@ -1109,9 +1118,10 @@ export interface Ops {
   readonly putCooldown: (cooldown: Cooldown) => void;
   readonly deleteCooldown: (model: string) => void;
 
-  readonly defaultModel: () => DefaultModel | undefined;
-  readonly putDefaultModel: (model: DefaultModel) => void;
-  readonly deleteDefaultModel: () => void;
+  readonly setting: (key: string) => Setting | undefined;
+  readonly settings: (prefix: string) => ReadonlyArray<Setting>;
+  readonly putSetting: (setting: Setting) => void;
+  readonly deleteSetting: (key: string) => void;
 
   readonly worker: () => WorkerLease | undefined;
   readonly putWorker: (lease: WorkerLease) => void;
@@ -1394,8 +1404,9 @@ const readsOver = (
     cooldowns: {
       list: timed("cooldowns.list", (millis) => ops().cooldowns(millis)),
     },
-    defaultModel: {
-      get: sync("defaultModel.get", () => Option.fromUndefinedOr(ops().defaultModel())),
+    settings: {
+      get: (key) => sync("settings.get", () => Option.fromUndefinedOr(ops().setting(key))),
+      list: (prefix) => sync("settings.list", () => ops().settings(prefix)),
     },
     worker: {
       holder: timed("worker.holder", (millis) => {
@@ -1593,10 +1604,10 @@ const txOver = (
       set: (cooldown) => sync("cooldowns.set", () => ops.putCooldown(cooldown)),
       clear: (model) => sync("cooldowns.clear", () => ops.deleteCooldown(model)),
     },
-    defaultModel: {
-      ...reads.defaultModel,
-      set: (model) => sync("defaultModel.set", () => ops.putDefaultModel(model)),
-      clear: sync("defaultModel.clear", () => ops.deleteDefaultModel()),
+    settings: {
+      ...reads.settings,
+      set: (key, value) => sync("settings.set", () => ops.putSetting({ key, value })),
+      clear: (key) => sync("settings.clear", () => ops.deleteSetting(key)),
     },
     worker: {
       ...reads.worker,
@@ -2051,7 +2062,7 @@ const makeMemoryDriver = (): Driver => {
   const executions = new Table<ScheduleExecution>();
   const workspaces = new Table<WorkspaceRecord>();
   const cooldowns = new Table<Cooldown>();
-  const defaultModels = new Table<DefaultModel>();
+  const settings = new Table<Setting>();
   const workers = new Table<WorkerLease>();
   const tables: ReadonlyArray<Table<unknown>> = [
     lastSeqs,
@@ -2066,7 +2077,7 @@ const makeMemoryDriver = (): Driver => {
     executions,
     workspaces,
     cooldowns,
-    defaultModels,
+    settings,
     workers,
   ];
 
@@ -2292,9 +2303,13 @@ const makeMemoryDriver = (): Driver => {
       putCooldown: (cooldown) => cooldowns.set(cooldown.model, copy(cooldown)),
       deleteCooldown: (model) => cooldowns.delete(model),
 
-      defaultModel: () => view(defaultModels).get("default"),
-      putDefaultModel: (model) => defaultModels.set("default", copy(model)),
-      deleteDefaultModel: () => defaultModels.delete("default"),
+      setting: (key) => view(settings).get(key),
+      settings: (prefix) =>
+        sorted(settings, (a, b) => (a.key < b.key ? -1 : 1)).filter(({ key }) =>
+          key.startsWith(prefix),
+        ),
+      putSetting: (setting) => settings.set(setting.key, copy(setting)),
+      deleteSetting: (key) => settings.delete(key),
 
       worker: () => view(workers).get("worker"),
       putWorker: (lease) => workers.set("worker", copy(lease)),

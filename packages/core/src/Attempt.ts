@@ -41,6 +41,7 @@ import * as Harness from "./Harness.ts";
 import type * as Harnesses from "./Harnesses.ts";
 import * as Handoff from "./Handoff.ts";
 import * as History from "./History.ts";
+import * as Limits from "./Limits.ts";
 import * as Models from "./Models.ts";
 import { accessOf, accessPolicy, holdingOf, isOurs } from "./Policy.ts";
 import type { ArmedWait, Interrupt, Runtime } from "./Runtime.ts";
@@ -345,58 +346,20 @@ const isNative = (agent: Agents.Named, harness: Harness.Harness) =>
 const shapeOf = ({ list }: Harness.ToolSet) =>
   JSON.stringify(list.map(({ name, inputSchema }) => [name, inputSchema]));
 
-const sum = (a: number | undefined, b: number | undefined) =>
-  a === undefined ? b : b === undefined ? a : a + b;
-
-const USAGE_KEYS = [
-  "inputTokens",
-  "outputTokens",
-  "cachedReadTokens",
-  "cachedWriteTokens",
-  "reasoningTokens",
-  "totalTokens",
-] as const;
-
 /**
  * A run's usage: its turns' last `usage` events, summed, but for the context window, which is as
  * its last turn left it.
  */
 export const usageOf = (events: ReadonlyArray<Events.Stored>): Events.UsageTotals | undefined => {
-  let totals: { -readonly [K in keyof Events.UsageTotals]: Events.UsageTotals[K] } | undefined;
+  let totals: Events.UsageTotals | undefined;
   for (const { event } of events) {
     if (event.type !== "usage") {
       continue;
     }
     const usage = Schema.decodeUnknownOption(Harness.Usage)(event);
-    if (Option.isNone(usage)) {
-      continue;
+    if (Option.isSome(usage)) {
+      totals = Events.addUsage(totals, usage.value);
     }
-    const next: { -readonly [K in keyof Events.UsageTotals]: Events.UsageTotals[K] } = {};
-    for (const key of USAGE_KEYS) {
-      const value = sum(totals?.[key], usage.value[key]);
-      if (value !== undefined) {
-        next[key] = value;
-      }
-    }
-    const cost = usage.value.cost;
-    const total =
-      cost === undefined
-        ? totals?.cost
-        : totals?.cost === undefined
-          ? cost
-          : { amount: totals.cost.amount + cost.amount, currency: totals.cost.currency };
-    if (total !== undefined) {
-      next.cost = total;
-    }
-    const contextUsed = usage.value.contextUsed ?? totals?.contextUsed;
-    const contextSize = usage.value.contextSize ?? totals?.contextSize;
-    if (contextUsed !== undefined) {
-      next.contextUsed = contextUsed;
-    }
-    if (contextSize !== undefined) {
-      next.contextSize = contextSize;
-    }
-    totals = next;
   }
   return totals;
 };
@@ -702,6 +665,9 @@ export interface Executor {
   readonly armWait: Runtime["local"]["armWait"];
 }
 
+/** How long a harness has to say which of its plan's limits ran out. */
+const LIMITS_TIMEOUT = "10 seconds";
+
 /** Why a toolkit's tool is not called: the session has no run, or its run is not running. */
 const NO_TURN = "No run is in progress in this session, so the tool was not called.";
 
@@ -718,6 +684,40 @@ export const make = Effect.fnUntraced(function* (
   const path = yield* Path.Path;
   const nestScope = yield* Effect.scope;
   const { store, config } = rt;
+
+  /**
+   * A usage limit with what is known of it: which window ran out and when it resets, by the error,
+   * else by the turn's usage, else by the harness's plan, read now.
+   */
+  const limitedBy = Effect.fnUntraced(function* (
+    model: Models.ModelRef,
+    error: Harness.HarnessError,
+    shown: Harness.UsageLimit | undefined,
+  ) {
+    let window = error.window ?? shown?.window;
+    let resetsAt = error.resetsAt ?? shown?.resetsAt;
+    if (window === undefined) {
+      const read = yield* rt.limits
+        .read(model.harness, { refresh: true })
+        .pipe(Effect.timeout(LIMITS_TIMEOUT), Effect.option);
+      const spent = Option.isSome(read)
+        ? Limits.spentWindow(read.value.usage, model.model)
+        : undefined;
+      window = spent?.id;
+      const reset = Date.parse(spent?.resetsAt ?? "") / 1000;
+      resetsAt ??= Number.isNaN(reset) ? undefined : reset;
+    }
+    return new Harness.HarnessError({
+      kind: error.kind,
+      harness: error.harness,
+      reason: error.reason,
+      ...(resetsAt === undefined ? {} : { resetsAt }),
+      ...(window === undefined ? {} : { window }),
+      ...(error.exitCode === undefined ? {} : { exitCode: error.exitCode }),
+      ...(error.detail === undefined ? {} : { detail: error.detail }),
+      ...(error.cause === undefined ? {} : { cause: error.cause }),
+    });
+  });
 
   const live = new Map<string, LiveSession>();
   /** What each open request does with its answer, as the store's feed gives it. */
@@ -1833,8 +1833,8 @@ export const make = Effect.fnUntraced(function* (
           });
         }
 
-        // The reset time of a usage limit, where the harness showed it in the turn's usage.
-        let resetsAt: number | undefined;
+        // The usage limit the harness showed in the turn's usage: the one that ran out, if one did.
+        let limit: Harness.UsageLimit | undefined;
         let input: Events.TurnInput = firstInput;
         const activity = entry.activity;
         // The turn in progress, by its harness's id, and the last message said in it: what an
@@ -1866,8 +1866,12 @@ export const make = Effect.fnUntraced(function* (
             if (event.type === "session.updated") {
               entry.said = Events.settingsAfter(entry.said, event);
             }
-            if (event.type === "usage" && event.limit?.resetsAt !== undefined) {
-              resetsAt = event.limit.resetsAt;
+            if (
+              event.type === "usage" &&
+              event.limit !== undefined &&
+              (limit?.status !== "rejected" || event.limit.status === "rejected")
+            ) {
+              limit = event.limit;
             }
             if (
               (event.type === "message.delta" || event.type === "message.completed") &&
@@ -2035,16 +2039,13 @@ export const make = Effect.fnUntraced(function* (
                   }),
                 ),
             }),
-            Effect.mapError((error) =>
-              error.kind === "usage_limit" && error.resetsAt === undefined && resetsAt !== undefined
-                ? new Harness.HarnessError({
-                    kind: error.kind,
-                    harness: error.harness,
-                    reason: error.reason,
-                    resetsAt,
-                    ...(error.cause === undefined ? {} : { cause: error.cause }),
-                  })
-                : error,
+            Effect.catch((error) =>
+              Effect.flatMap(
+                error.kind === "usage_limit"
+                  ? limitedBy(model, error, limit)
+                  : Effect.succeed(error),
+                Effect.fail,
+              ),
             ),
           );
         };

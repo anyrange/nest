@@ -142,6 +142,20 @@ nest model clear
 
 Models the config or an agent names go before it; `set` says so when the config has some.
 
+### `nest models`, `nest limits` and `nest usage`
+
+```sh
+nest models set <name> <harness/model[@effort]>...
+nest models list [--json]
+nest models clear <name>
+nest limits [--clear <harness | harness/model | all>] [--json]
+nest usage [--by model|harness|agent|project|thread|day] [--since "7 days"] [--json]
+```
+
+The [saved lists of models](../guide/models.md#saved-lists) by name; how much of each harness's plan is used,
+with the models [passed over](../guide/models.md#rate-limit-cooldowns-and-pausing) after a limit
+(`--clear` ends that); and [what the runs used](../guide/models.md#usage-tracking).
+
 ### `nest serve`
 
 Serve Nest's routes, `/mcp` and `app.ts` if there is one, behind one token:
