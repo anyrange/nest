@@ -527,15 +527,6 @@ describe("providers over HTTP", () => {
 });
 
 describe("a settings page of providers", () => {
-  const usage = (usedPercent: number): PlanUsage => ({
-    available: true,
-    checkedAt: new Date(0).toISOString(),
-    plan: "max",
-    windows: [
-      { id: "five_hour", usedPercent },
-      { id: "seven_day_fable", label: "Fable", usedPercent: 10 },
-    ],
-  });
   const until = async (done: () => Promise<boolean>) => {
     for (let tries = 0; !(await done()); tries += 1) {
       assert.isBelow(tries, 200, "It did not come to that.");
@@ -606,13 +597,10 @@ describe("a settings page of providers", () => {
     });
   });
 
-  it("says what is left of a plan and how a sign-in goes, and that it went on", async () => {
-    let used = 40;
+  it("says how a sign-in goes, and that it went on", async () => {
     const { harness: mine } = scripted(async () => "x", {
-      planUsage: () => usage(used),
       auth: {
         signIn: async (flow) => {
-          used = 0;
           await flow.ask({
             type: "browser",
             url: "https://example.com/sign-in",
@@ -632,15 +620,6 @@ describe("a settings page of providers", () => {
       })();
       const read = async () => (await nest.providers.page()).providers[0];
       const before = await read();
-      assert.deepStrictEqual(before?.limits, [
-        { id: "five_hour", label: "Session", usedPercent: 40, lengthMs: 5 * 3_600_000 },
-        {
-          id: "seven_day_fable",
-          label: "Weekly, Fable",
-          usedPercent: 10,
-          lengthMs: 7 * 24 * 3_600_000,
-        },
-      ]);
       const [method] = before?.signIn?.methods ?? [];
       await nest.providers.save({ type: "sign-in", id: "mine", method: method?.id });
       await until(async () => (await read())?.signIn?.phase === "waiting");
@@ -657,8 +636,6 @@ describe("a settings page of providers", () => {
         response: { type: "code", code: "1234" },
       });
       await until(async () => (await read())?.signIn?.phase === "succeeded");
-      // Another account's plan: the one before says nothing of it.
-      assert.strictEqual((await read())?.limits[0]?.usedPercent, 0);
       assert.isTrue(heard.has("auth"));
       stop.abort();
       await listening.catch(() => {});

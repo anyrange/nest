@@ -91,15 +91,6 @@ export interface ProviderModel {
   readonly defaultEffort?: string | undefined;
 }
 
-export interface ProviderLimit {
-  readonly id: string;
-  readonly label: string;
-  /** From 0 to 100. */
-  readonly usedPercent: number;
-  readonly resetsAt?: string | undefined;
-  readonly lengthMs?: number | undefined;
-}
-
 export interface ProviderInfo {
   readonly id: string;
   readonly name: string;
@@ -115,10 +106,8 @@ export interface ProviderInfo {
     | {
         readonly email?: string | undefined;
         readonly organization?: string | undefined;
-        readonly plan?: string | undefined;
       }
     | undefined;
-  readonly limits: ReadonlyArray<ProviderLimit>;
   readonly models: ReadonlyArray<ProviderModel>;
   readonly signIn?: SignInState | undefined;
   readonly fields: ReadonlyArray<ProviderField>;
@@ -126,8 +115,6 @@ export interface ProviderInfo {
   readonly args?: ReadonlyArray<string> | undefined;
   readonly home?: string | undefined;
   readonly env: Readonly<Record<string, EnvValue>>;
-  /** With this much of its plan left, in percent, runs go to the next model of their list. */
-  readonly switchAt?: number | undefined;
 }
 
 /** A provider there may be more of. */
@@ -169,7 +156,6 @@ export interface ProviderChanges {
   readonly args?: ReadonlyArray<string> | null | undefined;
   readonly home?: string | null | undefined;
   readonly env?: Readonly<Record<string, EnvInput | null>> | undefined;
-  readonly switchAt?: number | null | undefined;
   readonly enabled?: boolean | undefined;
   /** By the provider's own names for them: `claude-opus-5-5`. */
   readonly hiddenModels?: ReadonlyArray<string> | null | undefined;
@@ -255,7 +241,6 @@ const providerWith = (provider: ProviderInfo, changes: ProviderChanges): Provide
     command: setting(changes.command, provider.command),
     args: setting(changes.args, provider.args),
     home: setting(changes.home, provider.home),
-    switchAt: setting(changes.switchAt, provider.switchAt),
     env: changes.env === undefined ? provider.env : envWith(provider.env, changes.env),
     models: modelsWith(provider, changes),
   };

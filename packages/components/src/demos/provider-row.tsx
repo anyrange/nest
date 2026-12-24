@@ -11,7 +11,7 @@ function Rows() {
             <ProviderRow.Icon />
             <ProviderRow.Title>Claude Code</ProviderRow.Title>
             <ProviderRow.Detail>ada@example.com</ProviderRow.Detail>
-            <ProviderRow.Status>62% left</ProviderRow.Status>
+            <ProviderRow.Status />
           </ProviderRow.Trigger>
           <ProviderRow.Toggle aria-label="Use Claude Code" onCheckedChange={setOn} />
         </ProviderRow.Header>
@@ -26,7 +26,7 @@ const Statuses = () => (
     {(
       [
         ["codex", "Codex", "signed_out"],
-        ["gemini", "Gemini", "failed"],
+        ["antigravity", "Antigravity", "failed"],
         ["opencode", "OpenCode", "not_installed"],
         ["pi", "Pi", "off"],
       ] as const

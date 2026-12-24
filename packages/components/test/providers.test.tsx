@@ -22,7 +22,7 @@ const after = (...changes: ReadonlyArray<ProvidersChange>) =>
 const row = (status: "ready" | "signed_out" | "off", checking = false) =>
   html(
     <ProviderRow.Root provider="claude" status={status} checking={checking}>
-      <ProviderRow.Status>62% left</ProviderRow.Status>
+      <ProviderRow.Status>Asleep</ProviderRow.Status>
       <ProviderRow.Toggle aria-label="Use it" />
     </ProviderRow.Root>,
   );
@@ -34,7 +34,6 @@ describe("a page of providers while a change is made", () => {
       id: "claude",
       changes: {
         label: "Mine",
-        switchAt: null,
         hiddenModels: ["claude-opus-5-5"],
         customModels: [{ id: "claude-next" }],
         env: { TOKEN: { secretValue: "s3cr3t" }, REGION: "eu" },
@@ -42,7 +41,6 @@ describe("a page of providers while a change is made", () => {
     }).providers;
     expect(claude).toMatchObject({
       name: "Mine",
-      switchAt: undefined,
       env: { REGION: { value: "eu" } },
     });
     expect(JSON.stringify(claude)).not.toContain("s3cr3t");
@@ -52,6 +50,8 @@ describe("a page of providers while a change is made", () => {
       ["claude/claude-haiku-5-5", false, undefined],
       ["claude/claude-next", false, true],
     ]);
+    const cleared = after({ type: "update", id: "claude-work", changes: { home: null } });
+    expect(cleared.providers[1]?.home).toBeUndefined();
   });
 
   it("is off at once, in its new order, and without what was removed", () => {
@@ -104,9 +104,9 @@ describe("a new provider's id", () => {
 
 describe("the slots of a provider", () => {
   it("follow what the row's root was given", () => {
-    expect(row("ready")).toContain("62% left");
+    expect(row("ready")).toContain("Asleep");
     expect(row("signed_out")).toContain("Sign-in needed");
-    expect(row("signed_out")).not.toContain("62% left");
+    expect(row("signed_out")).not.toContain("Asleep");
     expect(row("ready", true)).toContain("Checking");
     expect(row("ready")).toContain('aria-checked="true"');
     expect(row("off")).toContain('aria-checked="false"');

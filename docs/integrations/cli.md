@@ -173,7 +173,7 @@ NAME=env:VARIABLE` (repeat: a variable of Nest's environment, or a reference of 
 
 ```sh
 nest provider add claude-work --kind claude --home ~/.claude-work --secret API_TOKEN=env:WORK_TOKEN
-nest provider add gemini --kind acp --command gemini --arg=--acp
+nest provider add opencode --kind acp --command opencode --arg=acp
 ```
 
 ### `nest serve`

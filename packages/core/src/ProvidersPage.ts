@@ -1,28 +1,15 @@
-// A settings page of providers, whole: every provider with how it is, its account, what is left of
-// its plan, its models and its sign-in, beside the lists of models and the favourites; and the
+// A settings page of providers, whole: every provider with how it is, its account, its
+// models and its sign-in, beside the lists of models and the favourites; and the
 // changes such a page makes, as data, so that a host has one read and one write to pass on. All of
-// it is there apart as well (`Nest.providers`, `catalog`, `usage.limits`, `auth`, `models`).
+// it is there apart as well (`Nest.providers`, `catalog`, `auth`, `models`).
 import * as Schema from "effect/Schema";
 
 import * as Auth from "./Auth.ts";
 import type * as Catalog from "./Catalog.ts";
 import { Cooldown } from "./Cooldowns.ts";
 import * as Harness from "./Harness.ts";
-import type * as Limits from "./Limits.ts";
 import type * as Models from "./Models.ts";
 import * as ProviderRecord from "./ProviderRecord.ts";
-
-/** One of a plan's windows, as a meter of it is drawn. */
-export const Window = Schema.Struct({
-  id: Schema.String,
-  /** `Session`, `Weekly`, `Weekly, Opus`. */
-  label: Schema.String,
-  usedPercent: Schema.Number,
-  resetsAt: Schema.optional(Schema.String),
-  /** How long it is, where its id says. */
-  lengthMs: Schema.optional(Schema.Number),
-});
-export type Window = typeof Window.Type;
 
 /** A model, as a picker has it. */
 export const Model = Schema.Struct({
@@ -58,8 +45,6 @@ export const Provider = Schema.Struct({
   message: Schema.optional(Schema.String),
   version: Schema.optional(Schema.String),
   account: Schema.optional(Harness.Account),
-  /** What is left of its plan, as it was last read. */
-  limits: Schema.Array(Window),
   models: Schema.Array(Model),
   /** Its sign-in; left out for one that is off. */
   signIn: Schema.optional(Auth.State),
@@ -120,33 +105,6 @@ export const Change = Schema.Union([
 ]);
 export type Change = typeof Change.Type;
 
-const HOUR = 3_600_000;
-const WINDOWS: Readonly<Record<string, { readonly label: string; readonly lengthMs?: number }>> = {
-  five_hour: { label: "Session", lengthMs: 5 * HOUR },
-  seven_day: { label: "Weekly", lengthMs: 7 * 24 * HOUR },
-  monthly: { label: "Monthly" },
-};
-const WEEKLY = "seven_day_";
-
-const words = (name: string) => {
-  const text = name.replaceAll("_", " ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-};
-
-/** A plan's window by a name for a person, and how long it is. */
-export const windowOf = (window: Harness.UsageWindow): Window => {
-  const { label, ...rest } = window;
-  if (window.id.startsWith(WEEKLY)) {
-    return {
-      ...rest,
-      label: `Weekly, ${label ?? words(window.id.slice(WEEKLY.length))}`,
-      lengthMs: 7 * 24 * HOUR,
-    };
-  }
-  const known = Object.hasOwn(WINDOWS, window.id) ? WINDOWS[window.id] : undefined;
-  return { ...rest, ...known, label: label ?? known?.label ?? words(window.id) };
-};
-
 const modelOf = (harness: string, model: Harness.ModelInfo): Model => {
   const levels = model.options.find(
     ({ id: name, role }) => role === "reasoning" || name === "effort",
@@ -170,7 +128,6 @@ export interface Parts {
   readonly providers: ReadonlyArray<ProviderRecord.Provider>;
   readonly kinds: ReadonlyArray<ProviderRecord.Kind>;
   readonly catalog: ReadonlyArray<Catalog.Entry>;
-  readonly limits: ReadonlyArray<Limits.Limits>;
   readonly signIns: ReadonlyArray<Auth.State>;
   readonly lineups: Readonly<Record<string, ReadonlyArray<Models.Entry>>>;
   readonly favorites: ReadonlyArray<string>;
@@ -207,7 +164,6 @@ export const pageOf = (parts: Parts): Page => ({
       ...rest
     } = provider;
     const entry = parts.catalog.find((each) => each.name === name);
-    const usage = parts.limits.find((each) => each.harness === name)?.usage;
     const signIn = parts.signIns.find((each) => each.harness === name);
     return {
       ...rest,
@@ -216,7 +172,6 @@ export const pageOf = (parts: Parts): Page => ({
       ...statusOf(provider, entry),
       ...(entry?.version === undefined ? {} : { version: entry.version }),
       ...(entry?.account === undefined ? {} : { account: entry.account }),
-      limits: usage?.available === true ? usage.windows.map(windowOf) : [],
       models: (entry?.models ?? []).map((model) => modelOf(name, model)),
       ...(signIn === undefined ? {} : { signIn }),
     };

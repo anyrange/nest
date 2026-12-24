@@ -977,7 +977,6 @@ const make = Effect.fnUntraced(function* (
   const limits: Limits.Service = {
     list: (listOptions) =>
       Effect.map(Effect.andThen(synced, plans.list(listOptions)), (all) => all.map(labelled)),
-    recent: Effect.map(Effect.andThen(synced, plans.recent), (all) => all.map(labelled)),
     read: (name, readOptions) =>
       Effect.map(Effect.andThen(synced, plans.read(name, readOptions)), labelled),
   };
@@ -1061,10 +1060,9 @@ const make = Effect.fnUntraced(function* (
   const page = Effect.gen(function* () {
     const all = yield* providers.list;
     const on = all.filter(({ enabled, problem }) => enabled && problem === undefined);
-    const [entries, plansNow, states] = yield* Effect.all(
+    const [entries, states] = yield* Effect.all(
       [
         catalog.list(),
-        limits.recent,
         Effect.forEach(on, ({ id }) => Effect.option(signIns.state(id)), {
           concurrency: "unbounded",
         }),
@@ -1075,7 +1073,6 @@ const make = Effect.fnUntraced(function* (
       providers: all,
       kinds: providers.kinds,
       catalog: entries,
-      limits: plansNow,
       signIns: states.flatMap(Option.toArray),
       lineups: yield* Lineups.all(store),
       favorites: yield* Lineups.favorites(store),

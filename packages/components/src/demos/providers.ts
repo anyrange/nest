@@ -19,11 +19,7 @@ export const samplePage: ProvidersPage = {
       enabled: true,
       status: "ready",
       version: "2.1.358",
-      account: { email: "ada@example.com", plan: "Max" },
-      limits: [
-        { id: "5h", label: "Session", usedPercent: 38, resetsAt: soon(2.2), lengthMs: 5 * HOUR },
-        { id: "7d", label: "Weekly", usedPercent: 61, resetsAt: soon(78), lengthMs: 168 * HOUR },
-      ],
+      account: { email: "ada@example.com" },
       models: [
         {
           id: "claude/claude-opus-5-5",
@@ -53,7 +49,6 @@ export const samplePage: ProvidersPage = {
       },
       fields: ["command", "home", "env"],
       env: {},
-      switchAt: 10,
     },
     {
       id: "claude-work",
@@ -62,7 +57,6 @@ export const samplePage: ProvidersPage = {
       source: "added",
       enabled: true,
       status: "signed_out",
-      limits: [],
       models: [],
       signIn: {
         phase: "waiting",
@@ -89,10 +83,7 @@ export const samplePage: ProvidersPage = {
       enabled: true,
       status: "ready",
       version: "0.179.0",
-      account: { email: "ada@example.com", plan: "Pro" },
-      limits: [
-        { id: "7d", label: "Weekly", usedPercent: 100, resetsAt: soon(9), lengthMs: 168 * HOUR },
-      ],
+      account: { email: "ada@example.com" },
       models: [
         {
           id: "codex/gpt-6.3-astra",
@@ -113,7 +104,6 @@ export const samplePage: ProvidersPage = {
       source: "built-in",
       enabled: false,
       status: "off",
-      limits: [],
       models: [],
       fields: ["command", "args", "home", "env"],
       env: {},
@@ -166,7 +156,6 @@ const answered = (page: ProvidersPage, change: ProvidersChange): ProvidersPage =
           source: "added",
           enabled: true,
           status: "signed_out",
-          limits: [],
           models: [],
           signIn: {
             phase: "idle",
@@ -214,13 +203,13 @@ const answered = (page: ProvidersPage, change: ProvidersChange): ProvidersPage =
           return {
             ...provider,
             status: "ready",
-            account: { email: "ada@work.example", plan: "Team" },
+            account: { email: "ada@work.example" },
             signIn: { ...idle, phase: "succeeded" },
           };
         case "cancel":
           return { ...provider, signIn: { ...idle, phase: "cancelled" } };
         case "sign-out":
-          return { ...rest, status: "signed_out", limits: [], signIn: { ...idle, phase: "idle" } };
+          return { ...rest, status: "signed_out", signIn: { ...idle, phase: "idle" } };
         default:
           return provider;
       }

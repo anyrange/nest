@@ -1,7 +1,7 @@
 "use client";
 
 // The settings page of an app that runs agents of several providers: which there are and in what
-// order, each one's account, plan, models and command, and the lists of models that work goes to.
+// order, each one's account, models and command, and the lists of models that work goes to.
 // It is given a page and tells each change as data, so a host has one read and one write. What a
 // change comes to shows at once; one that fails goes back, and says why.
 import { PlusIcon, RefreshCwIcon } from "lucide-react";
@@ -29,7 +29,6 @@ import { ProviderModels } from "@/components/nestcn/provider-models";
 import { ProviderRow } from "@/components/nestcn/provider-row";
 import { ProviderSignIn } from "@/components/nestcn/provider-sign-in";
 import { ReorderGrip } from "@/components/nestcn/reorder-grip";
-import { UsageLimit } from "@/components/nestcn/usage-limits";
 import { Button } from "@/components/ui/button";
 import { useReorder } from "@/hooks/use-reorder";
 import { applyChange, ownModelId } from "@/lib/providers-page";
@@ -227,48 +226,6 @@ const timeOf = (at: string) => {
   });
 };
 
-/** How much is left of the fullest window. */
-const leftOf = ({ limits }: ProviderInfo): number | undefined =>
-  limits.length === 0
-    ? undefined
-    : Math.max(0, Math.round(100 - Math.max(...limits.map(({ usedPercent }) => usedPercent))));
-
-const SWITCH_AT = [5, 10, 20, 30, 50];
-
-/** With how much of its plan left the next model of a list is taken. */
-function SwitchAt({
-  value,
-  onValueChange,
-}: {
-  readonly value: number | undefined;
-  readonly onValueChange: (value: number | null) => void;
-}) {
-  const id = useId();
-  const choices = [...new Set([...SWITCH_AT, ...(value === undefined ? [] : [value])])].toSorted(
-    (a, b) => a - b,
-  );
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-      <label htmlFor={id}>Switch to the next model</label>
-      <select
-        id={id}
-        value={value ?? ""}
-        onChange={(event) =>
-          onValueChange(event.target.value === "" ? null : Number(event.target.value))
-        }
-        className="h-8 rounded-lg border border-input bg-background px-2 text-[13px] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-      >
-        <option value="">At its limit</option>
-        {choices.map((percent) => (
-          <option key={percent} value={percent}>
-            At {percent}% left
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-}
-
 /** Removes a provider, asked twice. */
 function Remove({ name, onRemove }: { readonly name: string; readonly onRemove: () => void }) {
   const [asked, setAsked] = useState(false);
@@ -297,7 +254,7 @@ function Remove({ name, onRemove }: { readonly name: string; readonly onRemove: 
 /** All there is to set of one provider. */
 function ProviderSettings({ provider }: { readonly provider: ProviderInfo }) {
   const { page, send, checking } = usePage();
-  const { id, name, account, enabled, fields, limits, models, signIn, status } = provider;
+  const { id, name, account, enabled, fields, models, signIn, status } = provider;
   const update = (changes: ProviderChanges) => send({ type: "update", id, changes });
   const hide = (changed: ReadonlyArray<ProviderModel>, shown: boolean) => {
     const refs = new Set(changed.map((model) => model.id));
@@ -310,9 +267,7 @@ function ProviderSettings({ provider }: { readonly provider: ProviderInfo }) {
   const own = models
     .filter(({ custom }) => custom === true)
     .map((model) => ({ id: ownModelId(id, model.id), label: model.name }));
-  const who = [account?.email, account?.organization, account?.plan].filter(
-    (part) => part !== undefined,
-  );
+  const who = [account?.email, account?.organization].filter((part) => part !== undefined);
   return (
     <div className="flex min-w-0 flex-col gap-7">
       {provider.message === undefined || status === "signed_out" ? null : (
@@ -335,14 +290,6 @@ function ProviderSettings({ provider }: { readonly provider: ProviderInfo }) {
               <span className="text-foreground">{who.join(" · ")}</span>
             )}
           </ProviderSignIn>
-        </Group>
-      )}
-      {limits.length === 0 ? null : (
-        <Group title="Plan">
-          {limits.map((limit) => (
-            <UsageLimit key={limit.id} window={limit} />
-          ))}
-          <SwitchAt value={provider.switchAt} onValueChange={(switchAt) => update({ switchAt })} />
         </Group>
       )}
       {enabled ? (
@@ -420,10 +367,8 @@ function Provider({
   readonly grip?: ReactNode;
   readonly className?: string | undefined;
 }) {
-  const { page, send, checking } = usePage();
+  const { send, checking } = usePage();
   const { id, name, account, status } = provider;
-  const cooldown = page.cooldowns.find(({ ref }) => ref === id);
-  const left = leftOf(provider);
   return (
     <ProviderRow.Root
       provider={provider.kind ?? id}
@@ -437,13 +382,7 @@ function Provider({
           <ProviderRow.Icon />
           <ProviderRow.Title>{name}</ProviderRow.Title>
           <ProviderRow.Detail>{account?.email ?? account?.organization}</ProviderRow.Detail>
-          <ProviderRow.Status className={cn(cooldown !== undefined && "text-warning-foreground")}>
-            {cooldown === undefined
-              ? left === undefined
-                ? undefined
-                : `${left}% left`
-              : `Limit until ${timeOf(cooldown.until)}`}
-          </ProviderRow.Status>
+          <ProviderRow.Status />
         </ProviderRow.Trigger>
         <ProviderRow.Toggle
           aria-label={`Use ${name}`}

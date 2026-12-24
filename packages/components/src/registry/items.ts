@@ -318,7 +318,7 @@ export const items: ReadonlyArray<Item> = [
     name: "providers-settings",
     title: "Providers settings",
     description:
-      "Settings page of an app's agent providers: order, accounts, sign-in, plan limits, models, variables, and model fallback lists.",
+      "Settings page of an app's agent providers: order, accounts, sign-in, models, variables, and model fallback lists.",
     group: "Agents",
   },
   {
