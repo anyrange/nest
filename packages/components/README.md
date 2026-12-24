@@ -23,6 +23,14 @@ npx shadcn@latest list anyrange/nest   # everything there is
 `anyrange/nest` is the GitHub repository the registry is read from. For a coding agent, the items
 are listed in [`llms.txt`](https://raw.githubusercontent.com/anyrange/nest/main/packages/components/public/llms.txt).
 
+The site serves the same registry at `https://nestcn.anyranges.workers.dev/r/{name}.json`, for a
+project that prefers a namespace:
+
+```sh
+npx shadcn@latest registry add @nestcn=https://nestcn.anyranges.workers.dev/r/{name}.json
+npx shadcn@latest add @nestcn/tool-call
+```
+
 Files go to `components/nestcn/`, `lib/` and `hooks/`. An install also adds the CSS variables it
 draws with (`--message`, `--live`, `--success`, `--warning`, `--merged`; `--syntax-*` for code,
 `--series-*` for charts) and keyframes to your stylesheet. Dark values go under `.dark`; if your dark theme uses another
@@ -53,8 +61,12 @@ pnpm --filter @nest/components registry   # writes registry.json, agent.css and 
 - `src/components/ui/`: shadcn's own components, for the site. They are not in the registry.
 - `src/site/`: the site, on TanStack Start. `build:site` renders every page to `dist/client`, for
   any static host. `src/site/routeTree.gen.ts` is written by its plugin.
-- `alchemy.run.ts`: the deployment, on Cloudflare. It is run by hand, after a merge; it needs an
-  Alchemy profile named `anyranges`.
+- `scripts/hosted.ts`: the last step of `build:site`. It writes the registry the site serves to
+  `dist/client/r`: `registry.json`, and a file for each item with its source in it.
+- `alchemy.run.ts`: the deployment, on Cloudflare. CI deploys each push to `main` when the
+  repository has the variable `CLOUDFLARE_ACCOUNT_ID` and the secret `CLOUDFLARE_API_TOKEN`. By
+  hand, `run deploy` needs an Alchemy profile named `anyranges`; without the two above, run it
+  after every merge that changes a component, or the served registry falls behind.
 - `src/registry/llms.ts`: `public/llms.txt`, and the prompt the site copies.
 
 ## Add a component

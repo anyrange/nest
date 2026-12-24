@@ -1,7 +1,14 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
 
-import { dependenciesOf, fileOf, registryJson, tokensCss } from "../src/registry/build.ts";
+import {
+  dependenciesOf,
+  fileOf,
+  HOMEPAGE,
+  hostedFiles,
+  registryJson,
+  tokensCss,
+} from "../src/registry/build.ts";
 import { items } from "../src/registry/items.ts";
 import { llmsText } from "../src/registry/llms.ts";
 
@@ -47,6 +54,38 @@ describe("the registry", () => {
         expect(known, `${item.name} needs ${address}`).toBe(true);
       }
       expect(needs.packages.filter((name) => !installed.has(name))).toEqual([]);
+    }
+  });
+
+  it("is served whole by the site: an index with no content, and every item with its own", () => {
+    const files = hostedFiles(items, read);
+    const index = JSON.parse(files.get("registry.json") ?? "");
+    const { name, homepage } = JSON.parse(read("../../registry.json"));
+    expect({ name: index.name, homepage: index.homepage }).toEqual({ name, homepage });
+    expect(homepage).toBe(HOMEPAGE);
+    expect(files.get("registry.json")).not.toContain('"content"');
+    expect([...files.keys()]).toEqual([
+      "registry.json",
+      ...items.map((item) => `${item.name}.json`),
+    ]);
+    for (const item of items) {
+      const served: {
+        readonly name: string;
+        readonly files?: ReadonlyArray<{ readonly path: string; readonly content: string }>;
+        readonly registryDependencies?: ReadonlyArray<string>;
+      } = JSON.parse(files.get(`${item.name}.json`) ?? "");
+      expect(served.name).toBe(item.name);
+      for (const file of served.files ?? []) {
+        expect(file.content).toBe(read(file.path));
+      }
+      for (const address of served.registryDependencies ?? []) {
+        const [, own] = address.split(`${HOMEPAGE}/r/`);
+        const known =
+          own === undefined
+            ? existsSync(new URL(`src/components/ui/${address}.tsx`, root))
+            : files.has(own);
+        expect(known, `${item.name} needs ${address}`).toBe(true);
+      }
     }
   });
 

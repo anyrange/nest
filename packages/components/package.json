@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev --port 5199",
-    "build:site": "vp build",
+    "build:site": "vp build && node scripts/hosted.ts",
     "deploy": "alchemy deploy --stage prod --profile anyranges",
     "registry": "node scripts/registry.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.scripts.json"
