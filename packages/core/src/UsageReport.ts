@@ -5,6 +5,9 @@ import * as Schema from "effect/Schema";
 import type * as Events from "./Events.ts";
 import type * as Store from "./Store.ts";
 
+/** Where the prices set are among the settings, each by its model's ref. */
+export const PRICES = "prices/";
+
 const Rate = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
 
 /** What a model costs, in US dollars for a million tokens. */

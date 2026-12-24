@@ -329,6 +329,7 @@ export const DispatchProblem = Schema.Literals([
   "access_not_held",
   "invalid_toolkits",
   "invalid_notify",
+  "invalid_budget",
   "no_harness",
   "unknown_model",
   "invalid_model_options",
@@ -405,6 +406,8 @@ export class InvalidDispatch extends Schema.TaggedError<InvalidDispatch>()("Inva
         return `${agent}: ${this.issues ?? "the toolkits are not valid."}`;
       case "invalid_notify":
         return `${agent}: \`notify\` is not valid: ${this.issues ?? ""}`;
+      case "invalid_budget":
+        return `${agent}: \`budget\` is not valid: ${this.issues ?? ""}`;
       case "invalid_mcp_servers":
         return `The MCP servers are not valid: ${this.issues ?? "each needs a name of its own, and a command or a url."}`;
       case "not_an_agent":
@@ -478,6 +481,25 @@ export class RunCancelled extends Schema.TaggedError<RunCancelled>()("RunCancell
   }
 }
 
+/** The run started no other turn: it and all its tree led to have used their budget. */
+export class BudgetSpent extends Schema.TaggedError<BudgetSpent>()("BudgetSpent", {
+  /** The root of the tree, whose budget it is. */
+  rootRun: Schema.String,
+  budget: Events.Budget,
+  spent: Schema.Struct({ cost: Schema.Number, tokens: Schema.Number }),
+}) {
+  override get message(): string {
+    const { budget, spent } = this;
+    const of = [
+      ...(budget.cost === undefined
+        ? []
+        : [`$${spent.cost.toFixed(2)} of $${budget.cost.toFixed(2)}`]),
+      ...(budget.tokens === undefined ? [] : [`${spent.tokens} of ${budget.tokens} tokens`]),
+    ];
+    return `Its budget is used: ${of.join(", ")}, by run ${this.rootRun} and what it led to.`;
+  }
+}
+
 /** The worker running the run died, and its agent's `onInterrupted` reports that. */
 export class RunInterrupted extends Schema.TaggedError<RunInterrupted>()("RunInterrupted", {
   run: Schema.String,
@@ -530,6 +552,7 @@ export type RunError =
   | UnknownAgent
   | RunCancelled
   | RunInterrupted
+  | BudgetSpent
   | Harness.HarnessError
   | Models.ModelsExhausted
   | NoResult
@@ -551,6 +574,7 @@ export type CompactError =
 /** How a run's error is stored. */
 const StoredError = Schema.Union([
   UnknownAgent,
+  BudgetSpent,
   Harness.HarnessError,
   Models.ModelsExhausted,
   NoResult,

@@ -6,6 +6,7 @@ import * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
 
 import type { Enforce, Level, Permissions } from "./Access.ts";
+import type * as Events from "./Events.ts";
 import type { McpServerConfig } from "./Harness.ts";
 import type { Body } from "./Job.ts";
 import type * as Models from "./Models.ts";
@@ -161,6 +162,8 @@ export interface Spec extends Any {
    * the attempt fails (`idle`) and the next model is tried; 0 never. Default: Nest's.
    */
   readonly idleTimeout: number | undefined;
+  /** What a run of its own and all it leads to may use. */
+  readonly budget: Events.Budget | undefined;
   /** The toolkits switched on for its runs, by name, with their options. */
   readonly toolkits: ToolkitOptions;
   /** The host's MCP servers its harness's agent connects to, beside Nest's own. */
@@ -283,6 +286,11 @@ export interface Options<R, D, E = undefined> {
    * and the next model is tried; 0 never. Default: Nest's (10 minutes).
    */
   readonly idleTimeout?: Duration.Input;
+  /**
+   * What a run and all it leads to may use together: `cost` in US dollars, `tokens`, or both. With
+   * either used up, none of them starts another turn (`BudgetSpent`). A dispatch may lower it.
+   */
+  readonly budget?: Events.Budget;
   /**
    * Toolkits for its runs, by name: `orchestration` (start and wait for other agents' threads),
    * `schedules` (schedule runs), or a host's own, each with its options (or `true`).
@@ -458,6 +466,7 @@ const build = (
       options.idleTimeout === undefined
         ? undefined
         : Duration.toMillis(Duration.fromInputUnsafe(options.idleTimeout)),
+    budget: options.budget,
     toolkits: options.toolkits ?? {},
     mcpServers: options.mcpServers ?? [],
     mode: options.mode,

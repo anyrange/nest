@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import * as Commands from "./Commands.ts";
 import * as Delegation from "./Delegation.ts";
 import { withCauses } from "./errorText.ts";
+import * as Budget from "./Budget.ts";
 import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
 import * as Recurrence from "./Recurrence.ts";
@@ -129,12 +130,9 @@ const blockOf = Effect.fnUntraced(function* (tx: Store.Tx, schedule: Store.Sched
   const tree = schedule.tree;
   if (tree !== undefined) {
     // One that belongs to a run fires in that run's tree, and counts against it.
-    const runs = yield* tx.runs.count({ rootRun: tree.rootRun });
-    if (runs >= tree.limits.maxRuns) {
-      return {
-        reason: "limit" as const,
-        detail: `the tree of run ${tree.rootRun} has ${runs} runs, its limit (maxRuns ${tree.limits.maxRuns}).`,
-      };
+    const full = yield* Budget.full(tx, tree.rootRun, tree.limits);
+    if (full !== undefined) {
+      return { reason: "limit" as const, detail: full };
     }
   }
   return undefined;
@@ -584,13 +582,10 @@ export const notify = (rt: Runtime, item: Store.OutboxItem) =>
             return yield* drop("the run the schedule belongs to was cancelled.");
           }
           const tree = schedule.tree;
-          if (
-            tree !== undefined &&
-            (yield* tx.runs.count({ rootRun: tree.rootRun })) >= tree.limits.maxRuns
-          ) {
-            return yield* drop(
-              `the tree of run ${tree.rootRun} is at its limit (maxRuns ${tree.limits.maxRuns}).`,
-            );
+          const full =
+            tree === undefined ? undefined : yield* Budget.full(tx, tree.rootRun, tree.limits);
+          if (full !== undefined) {
+            return yield* drop(full);
           }
           yield* Commands.write(tx, plan.success, {
             origin: {

@@ -379,6 +379,12 @@ export interface SignInOptions {
   readonly browser?: "remote" | "local";
 }
 
+/** What a run and all it leads to may use together: `cost` in US dollars, `tokens`, or both. */
+export interface Budget {
+  readonly cost?: number;
+  readonly tokens?: number;
+}
+
 /** The saved default model (`nest.defaultModel`), in the shape a dispatch takes a model in. */
 export type DefaultModel = Lineups.DefaultModel;
 /** What the harness's own tools may do: a level, or it with the network and the shell. */
@@ -453,6 +459,8 @@ export type FailureReason =
   | "thread"
   /** For a job: its code threw, or a step of it failed. */
   | "job"
+  /** It and what it led to have used their budget. */
+  | "budget"
   /** The run's workspace could not be made or reached. */
   | "workspace"
   /** The store could not be read or written. */
@@ -562,6 +570,11 @@ export interface DispatchOptions<I = unknown, E = unknown> {
    * fails (`idle`) and the next model is tried, instead of the agent's or Nest's; 0 never.
    */
   readonly idleTimeout?: number;
+  /**
+   * What the run and all it leads to may use together: `cost` in US dollars, `tokens`, or both.
+   * With either used up, none of them starts another turn. The agent's own, where it is lower.
+   */
+  readonly budget?: Budget;
   /**
    * The model to run on, as `harness/model` (`claude/claude-opus-5-5`), or a harness's name alone for its
    * default model; with `options`. Default: the agent's models, else Nest's, else the saved
@@ -1338,7 +1351,7 @@ export interface StepContext {
 /** What a job starts an agent with: a dispatch's options, but for those that are the job's. */
 export type JobAgentOptions<I = unknown, E = unknown> = Omit<
   DispatchOptions<I, E>,
-  "actor" | "idempotency" | "idempotencyKey" | "signal" | "supersede" | "tools"
+  "actor" | "budget" | "idempotency" | "idempotencyKey" | "signal" | "supersede" | "tools"
 >;
 
 /** What an agent a job started came to: its `output`, `text`, `run`, `thread` and `worktree`. */
@@ -1496,6 +1509,7 @@ const REASONS: Readonly<Record<string, FailureReason>> = {
   ModelsExhausted: "models_exhausted",
   NoResult: "no_result",
   JobError: "job",
+  BudgetSpent: "budget",
   HarnessError: "harness",
   InvalidDispatch: "invalid_dispatch",
   UnknownAgent: "invalid_dispatch",

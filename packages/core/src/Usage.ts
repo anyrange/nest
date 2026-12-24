@@ -10,12 +10,10 @@ import * as Schema from "effect/Schema";
 import { InvalidOptions } from "./Errors.ts";
 import type { Runtime } from "./Runtime.ts";
 import * as Settings from "./Settings.ts";
-import { Price, sumOf } from "./UsageReport.ts";
+import { Price, PRICES, sumOf } from "./UsageReport.ts";
 import type { Grouping } from "./UsageReport.ts";
 
 export * from "./UsageReport.ts";
-
-const PRICES = "prices/";
 
 export interface TotalsOptions {
   /** What a row is of. Default `model`. */

@@ -24,6 +24,7 @@ import {
   UnknownRun,
 } from "./Errors.ts";
 import type { DispatchError } from "./Errors.ts";
+import * as Budget from "./Budget.ts";
 import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
 import * as Follows from "./Follows.ts";
@@ -91,6 +92,11 @@ export interface DispatchOptions<D = unknown, E = unknown> {
    * and the next model is tried, instead of the agent's or Nest's; 0 never.
    */
   readonly idleTimeout?: Duration.Input;
+  /**
+   * What the run and all it leads to may use together: `cost` in US dollars, `tokens`, or both.
+   * With either used up, none of them starts another turn. The agent's own, where it is lower.
+   */
+  readonly budget?: Events.Budget;
   /**
    * The model to run on, as `harness/model` (or a harness's name alone, for its default), with
    * `options`. Instead of the agent's models; give this or `models`.
@@ -579,6 +585,7 @@ const isJson = (value: unknown): boolean => {
 
 const isRunAccess = Schema.is(Events.RunAccess);
 const isLevel = Schema.is(Access.Level);
+const isBudget = Schema.is(Events.Budget);
 
 /** A dispatch's access, as recorded: a level alone is `{ level }`. */
 const runAccessOf = (
@@ -745,6 +752,13 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     if (!rt.local.isWorker()) {
       return yield* new InvalidDispatch({ reason: "tools_need_worker", agent: agent.name });
     }
+  }
+  if ([options.budget, agent.budget].some((each) => each !== undefined && !isBudget(each))) {
+    return yield* new InvalidDispatch({
+      reason: "invalid_budget",
+      agent: agent.name,
+      issues: "a budget is { cost?, tokens? }: US dollars and tokens, each more than 0.",
+    });
   }
   const attachments = yield* attachmentsOf(rt, agent.name, options.attachments);
   const runData = yield* Agents.runDataFor(agent, options.runData);
@@ -941,6 +955,9 @@ export const write = Effect.fnUntraced(function* (
       ? undefined
       : yield* Steers.lastRefOf(tx, thread));
   const previousRun = thread?.lastRun;
+  // A run another led to is under the budget of its tree's root.
+  const isRoot = !("rootRun" in origin) || origin.rootRun === undefined;
+  const budget = isRoot ? Budget.lower(agent.budget, options.budget) : undefined;
   yield* tx.append(Events.runStream(id), [
     Events.encode({
       type: "run.started",
@@ -967,6 +984,7 @@ export const write = Effect.fnUntraced(function* (
       ...(plan.idleTimeout === undefined ? {} : { idleTimeout: plan.idleTimeout }),
       ...(options.toolkits === undefined ? {} : { toolkits: options.toolkits }),
       ...(extra.limits === undefined ? {} : { limits: extra.limits }),
+      ...(budget === undefined ? {} : { budget }),
       ...(extra.notify === true ? { notify: true } : {}),
       ...(options.instructions === undefined || options.instructions.trim() === ""
         ? {}

@@ -19,6 +19,7 @@ import type * as Agent from "./Agent.ts";
 import * as Agents from "./Agents.ts";
 import * as Commands from "./Commands.ts";
 import { withCauses } from "./errorText.ts";
+import * as Budget from "./Budget.ts";
 import * as Events from "./Events.ts";
 import type * as Harness from "./Harness.ts";
 import * as Lineups from "./Lineups.ts";
@@ -780,11 +781,9 @@ export const startChild = (
             `Refused: this run has started ${children} children, its limit (maxChildren ${orchestration.maxChildren}).`,
           );
         }
-        const tree = yield* tx.runs.count({ rootRun: scope.rootRun });
-        if (tree >= scope.limits.maxRuns) {
-          return yield* Effect.fail(
-            `Refused: this run's tree has ${tree} runs, its limit (maxRuns ${scope.limits.maxRuns}).`,
-          );
+        const full = yield* Budget.full(tx, scope.rootRun, scope.limits);
+        if (full !== undefined) {
+          return yield* Effect.fail(`Refused: ${full}`);
         }
         const dispatched = yield* Commands.write(tx, plan, {
           origin: {
@@ -1105,10 +1104,10 @@ export const deliver = (rt: Runtime, item: Store.OutboxItem) =>
         ) {
           return "done" as const;
         }
-        const tree = yield* tx.runs.count({ rootRun: parent.rootRun });
-        if (tree >= cause.limits.maxRuns) {
+        const full = yield* Budget.full(tx, parent.rootRun, cause.limits);
+        if (full !== undefined) {
           yield* Effect.logWarning(
-            `Nest: ${children.length} notify outcome(s) for thread ${thread.id} were not delivered: the tree of run ${parent.rootRun} has ${tree} runs, its limit (maxRuns ${cause.limits.maxRuns}).`,
+            `Nest: ${children.length} notify outcome(s) for thread ${thread.id} were not delivered: ${full}`,
           );
           return "done" as const;
         }

@@ -111,6 +111,7 @@ the package manager.
 | `Executions.ts`                                       | What follows a scheduled run's end: its execution, a retry, the failures counted, a schedule's stop                        |
 | `Follows.ts`                                          | When runs, threads and signals a follow waits for have come: the rules, run in the transactions that make it so            |
 | `Following.ts`                                        | Follows and signals as any process asks for them, and the worker's part: telling a follow's thread                         |
+| `Budget.ts`                                           | Whether a tree of runs has used what it may, or has `maxRuns` of them: asked before a run joins it, and before each turn   |
 | `Http.ts`                                             | The HTTP routes and their helpers                                                                                          |
 
 ## The store

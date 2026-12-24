@@ -24,12 +24,13 @@ import type * as Storages from "./Storage.ts";
 import * as Tool from "./Tool.ts";
 import * as Toolkit from "./Toolkit.ts";
 import { jobBody } from "./adapter.ts";
-import type { JobContext, WorkspaceChoice, WorktreeOptions } from "./adapter.ts";
+import type { Budget, JobContext, WorkspaceChoice, WorktreeOptions } from "./adapter.ts";
 
 export { createNest, NestError } from "./adapter.ts";
 export { secret } from "./ProviderRecord.ts";
 export type {
   AccessChoice,
+  Budget,
   Actor,
   Attachment,
   AttachmentData,
@@ -356,6 +357,11 @@ export interface AgentOptions<
    * fails (`idle`) and the next model is tried; 0 never. Default: Nest's (10 minutes).
    */
   readonly idleTimeout?: number;
+  /**
+   * What a run and all it leads to may use together: `cost` in US dollars, `tokens`, or both. With
+   * either used up, none of them starts another turn (the failure `budget`). A dispatch may lower it.
+   */
+  readonly budget?: Budget;
   /**
    * The toolkits it has: `orchestration` (start, message and wait for other agents), `schedules`
    * (schedule its own runs), and the host's own by name, each with its options.

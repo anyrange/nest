@@ -219,6 +219,8 @@ export const Run = Schema.Struct({
   toolkits: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   /** For a child: the limits of its tree. */
   limits: Schema.optional(Events.TreeLimits),
+  /** What it and all it led to may use, for a run no other led to. */
+  budget: Schema.optional(Events.Budget),
   /** For a child started with `notify`: its end starts a run on its parent's thread. */
   notify: Schema.optional(Schema.Boolean),
   /** Instructions its dispatch gave, after its agent's own. */

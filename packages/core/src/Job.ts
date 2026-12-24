@@ -40,7 +40,7 @@ export interface StepOptions {
 /** What a job starts an agent with: a dispatch's options, but for those that are the job's. */
 export type AgentOptions<D = unknown, E = unknown> = Omit<
   DispatchOptions<D, E>,
-  "actor" | "idempotency" | "idempotencyKey" | "supersede" | "tools"
+  "actor" | "budget" | "idempotency" | "idempotencyKey" | "supersede" | "tools"
 >;
 
 /** What an agent a job started came to. */

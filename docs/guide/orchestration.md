@@ -89,6 +89,7 @@ None of them has more than its cause, on every path:
   its own are, and nothing a client gave that run beyond its agent's own.
 - Its tools work only while its run is `running`: a call after the run ended, or between runs,
   is refused.
+- What a tree may cost is its [budget](runs-and-threads.md#a-budget).
 - `maxChildren`, `maxRuns` and `maxDepth` are checked in the transaction that writes the child.
   A run at `maxDepth` is not offered `start_thread` or `send_message` at all. A child inherits the
   tree's `maxDepth` and `maxRuns`, lowered by its own agent's options.

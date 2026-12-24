@@ -145,6 +145,8 @@ export const DispatchBody = Schema.Struct({
   turnTimeout: Schema.optional(DurationInput),
   /** How long a turn may go without a word from its harness; 0 never. */
   idleTimeout: Schema.optional(DurationInput),
+  /** What the run and all it leads to may use; the agent's own, where it is lower. */
+  budget: Schema.optional(Events.Budget),
   /** What the harness's own tools may do: a level, or `{ level?, network?, shell?, enforce? }`. */
   access: Schema.optional(Events.AccessChoice),
   /** How permission requests are answered: `auto`, or `ask` for an approval. */
@@ -720,6 +722,8 @@ const STATUS: Readonly<Record<string, number>> = {
   NoResult: 502,
   // Someone stopped the run, or a later dispatch with its supersede key replaced it.
   RunCancelled: 409,
+  // It and what it led to used what they may.
+  BudgetSpent: 402,
   // Its worker stopped while it ran, and its agent does not resume.
   RunInterrupted: 503,
   UnknownAgent: 404,

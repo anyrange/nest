@@ -36,6 +36,7 @@ import {
   UnsupportedCapability,
 } from "./Errors.ts";
 import type { RunError } from "./Errors.ts";
+import * as Budget from "./Budget.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import type * as Harnesses from "./Harnesses.ts";
@@ -2074,6 +2075,11 @@ export const make = Effect.fnUntraced(function* (
             return yield* Deferred.succeed(stopping, interrupt);
           });
         const prompt = Effect.fnUntraced(function* (given: Events.TurnInput, prefix = "") {
+          // The turn its agent began by itself is under way already.
+          const spent = begun === undefined ? yield* Budget.spentBy(store, run.rootRun) : undefined;
+          if (spent !== undefined) {
+            return yield* spent;
+          }
           input = given;
           current = undefined;
           saying = undefined;

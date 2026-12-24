@@ -88,6 +88,7 @@ typed, or its name.
 | `permissions`      | `"auto" \| "ask"`                    | Instead of the agent's                                                                                                    |
 | `turnTimeout`      | `number` (ms)                        | Instead of Nest's (30 minutes)                                                                                            |
 | `idleTimeout`      | `number` (ms)                        | How long a turn may go without a harness event, instead of the agent's or Nest's (10 minutes); `0` never                  |
+| `budget`           | `{ cost?, tokens? }`                 | What the run and all it leads to may use ([below](#a-budget))                                                             |
 | `idempotencyKey`   | `string`                             | A second dispatch with the same key gets the first one's run ([below](#idempotency))                                      |
 | `idempotency`      | `"retry" \| "once"`                  | How long the key's run holds it. Default `retry`                                                                          |
 | `supersede`        | `string`                             | Cancels the thread's unfinished runs dispatched with the same key ([below](#supersede))                                   |
@@ -108,7 +109,8 @@ for a schedule's, `child` for a delivered `notify`), its `previousRun` on the th
 - `run.wait()` never throws for what the run came to. It returns `Settled`:
   - `succeeded`: `{ status, output, text, model, usage? }`
   - `failed`: `{ status, reason, message, attempts, error }`, with `reason` one of
-    `models_exhausted`, `no_result`, `harness`, `invalid_dispatch`, `thread`, `workspace`, `storage`
+    `models_exhausted`, `no_result`, `harness`, `invalid_dispatch`, `thread`, `workspace`, `storage`,
+    `job`, `budget`
   - `cancelled`: `{ status, by, reason, supersededBy }`
   - `interrupted`: `{ status }`: its worker stopped while it ran, and its agent reports that
     rather than resume
@@ -669,6 +671,25 @@ A host may also let it make schedules that stand on their own, which go on after
 
 A harness's agent may also go on by itself, once a command it left running ends: that is a run too
 ([harnesses.md](harnesses.md#work-an-agent-leaves-running)).
+
+## A budget
+
+```ts
+await nest.dispatch(lead, { message, budget: { cost: 5, tokens: 20_000_000 } }); // $5, or 20M tokens
+```
+
+A budget is for the run and every run it leads to, together: its children and theirs, the runs of its
+schedules and follows, a job's agents, whatever model each is on. An agent may have one too (`budget`), for each
+run of it no other led to, a schedule's say; a dispatch lowers it, and cannot raise it.
+
+- Once either limit is reached, none of them starts another turn, and nothing is added: an agent is refused
+  a child, and a run that needed one more turn (to be reminded of its result, to read what its children did) fails
+  with `budget`. What was answered by then is kept.
+- A turn is counted once it has ended, as harnesses tell what it used only then, so those under way go
+  past the budget. `turnTimeout` bounds how far one may go.
+- `cost` is what the harness says, or what [`nest.usage.setPrice`](models.md) makes of the tokens. **A
+  model with neither counts as nothing**: set a price for it, or give `tokens`.
+- `nest.usage.totals({ rootRun })` tells what was used so far.
 
 ## Being told when something is over
 
