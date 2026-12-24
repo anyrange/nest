@@ -40,6 +40,13 @@ export const AgentInfo = Schema.Struct({
   workspace: Schema.String,
 });
 
+const ModelChoice = Schema.Struct({
+  /** What `model` takes: `harness/model`. */
+  model: Schema.String,
+  label: Schema.String,
+  efforts: Schema.Array(Schema.String),
+});
+
 export const RunStatus = Schema.Struct({
   run: Schema.String,
   agent: Schema.String,
@@ -276,9 +283,23 @@ const ORCHESTRATION_INSTRUCTIONS = (scope: Toolkit.AgentCaller, options: unknown
   const orchestration = Delegation.orchestrationOf(options);
   const agents = [...orchestration.agents.keys()];
   const reads =
-    orchestration.read === "project"
-      ? " You can also read any thread of your project with list_threads and read_thread, when you need what it says."
-      : "";
+    orchestration.message === "project"
+      ? " You can also read any thread of your project with list_threads and read_thread, and message those of the agents above, whoever started them: send_message for a thread's next message, steer_run for a run that works now."
+      : orchestration.read === "project"
+        ? " You can also read any thread of your project with list_threads and read_thread, when you need what it says."
+        : "";
+  const chooses = [
+    ...(Delegation.choosesModels(orchestration)
+      ? [
+          "When a model is asked for, or suits the work better than your own, give it as `model` (and `effort`): list_agents has those you may choose.",
+        ]
+      : []),
+    ...(orchestration.worktrees
+      ? [
+          "Give an agent that edits files while others do `worktree: true`: a git worktree of its own at the commit you are at, without your uncommitted changes. Tell it to commit its work: its outcome names its branch and commits, for you to merge.",
+        ]
+      : []),
+  ];
   if (scope.depth >= scope.limits.maxDepth || agents.length === 0) {
     return `You have Nest's orchestration tools to read the runs and threads you started, to steer them (steer_run) and to cancel them. You cannot start more: this run is as deep as its tree goes.${reads}`;
   }
@@ -287,22 +308,55 @@ const ORCHESTRATION_INSTRUCTIONS = (scope: Toolkit.AgentCaller, options: unknown
     "start_thread starts one on a new thread and returns at once with its run; send_message gives a thread you started its next message.",
     "steer_run adds a message to a run that is working now, to correct or redirect it; send_message is heard only after that run ends.",
     "To use what they answer, call wait_children with their runs and then end your turn: Nest stops this turn, and your next turn starts with their outcomes as its message. Do not poll. While you wait you hear nothing, so where you must stay free to steer them or to be spoken to, and your answer is your last message, start them with notify instead.",
+    ...chooses,
     `Each run you start counts against your limits: at most ${orchestration.maxChildren} children, ${scope.limits.maxRuns} runs in the whole tree, ${scope.limits.maxDepth} levels deep.${reads}`,
   ].join(" ");
 };
 
+/** The models an agent may choose for a child that can run now, with the efforts each takes. */
+const modelsFrom = (
+  entries: ReadonlyArray<Catalog.Entry>,
+  orchestration: Delegation.Orchestration,
+): ReadonlyArray<typeof ModelChoice.Type> =>
+  entries.flatMap((entry) =>
+    !entry.available
+      ? []
+      : // A harness that lists none runs on its own default, by its name.
+        (entry.models.length === 0
+          ? [{ model: entry.name, label: entry.label, efforts: [] }]
+          : entry.models.map((info) => ({
+              model: `${entry.name}/${info.id}`,
+              label: info.label,
+              efforts: info.options.flatMap((option) =>
+                option.id === "effort" && option.kind !== "boolean"
+                  ? option.values.map(({ id }) => id)
+                  : [],
+              ),
+            }))
+        ).filter(({ model }) => Delegation.mayChoose(orchestration, model)),
+  );
+
 const listAgents = Toolkit.builtin({
   name: "list_agents",
   description:
-    "Lists the agents Nest can run: each one's name, description, the JSON Schema of its typed result, and of the creation data a new thread takes. Inside a run, the agents you may start.",
+    "Lists the agents Nest can run: each one's name, description, the JSON Schema of its typed result, and of the creation data a new thread takes. Inside a run, the agents you may start, and, where you may choose what they run on, the models that can run now, each with its efforts.",
   input: Schema.Struct({}),
-  output: Schema.Struct({ agents: Schema.Array(AgentInfo) }),
+  output: Schema.Struct({
+    agents: Schema.Array(AgentInfo),
+    models: Schema.optional(Schema.Array(ModelChoice)),
+  }),
   audience: "both",
   effect: "read",
   run: (_input, call, rt: Rt) => {
-    const allowed =
-      call.scope.kind === "agent" ? Delegation.orchestrationOf(call.options).agents : undefined;
-    return Effect.succeed({
+    const orchestration =
+      call.scope.kind === "agent" ? Delegation.orchestrationOf(call.options) : undefined;
+    const allowed = orchestration?.agents;
+    const models =
+      orchestration === undefined || !Delegation.choosesModels(orchestration)
+        ? Effect.succeed(undefined)
+        : Effect.map(rt.catalog.list(), (entries) => modelsFrom(entries, orchestration));
+    return Effect.map(models, (choices) => ({
+      ...(choices === undefined ? {} : { models: choices }),
       agents: [...rt.agents.entries()].flatMap(([name, agent]) =>
         allowed !== undefined && !allowed.has(name)
           ? []
@@ -316,7 +370,7 @@ const listAgents = Toolkit.builtin({
               },
             ],
       ),
-    });
+    }));
   },
 });
 
@@ -388,12 +442,16 @@ const startThreadClient = Toolkit.builtin({
 const startThreadAgent = Toolkit.builtin({
   name: "start_thread",
   description:
-    "Starts a thread of an agent you may start (see list_agents) with `message`, and returns at once with its run. To use its answer, call wait_children with the run and end your turn. With notify: true (only when your answer is your last message), you do not wait: when it ends, a new run of your thread starts with its outcome.",
+    "Starts a thread of an agent you may start (see list_agents) with `message`, and returns at once with its run. To use its answer, call wait_children with the run and end your turn. With notify: true (only when your answer is your last message), you do not wait: when it ends, a new run of your thread starts with its outcome. Where the host allows it: model (harness/model, from list_agents) and effort choose what it runs on, instead of its own or yours; worktree: true gives it a git worktree of its own, from the commit you are at or from `base` (a commit, branch or tag).",
   input: Schema.Struct({
     agent: Schema.String,
     message: NonEmpty,
     title: Schema.optional(Schema.String),
     notify: Schema.optional(Schema.Boolean),
+    model: Schema.optional(NonEmpty),
+    effort: Schema.optional(NonEmpty),
+    worktree: Schema.optional(Schema.Boolean),
+    base: Schema.optional(NonEmpty),
   }),
   output: Started,
   audience: "agent",
@@ -449,11 +507,13 @@ const sendMessageClient = Toolkit.builtin({
 const sendMessageAgent = Toolkit.builtin({
   name: "send_message",
   description:
-    "Sends the next message to a thread you started, and returns at once with its run. Wait for it with wait_children, as for start_thread; notify works the same way.",
+    "Sends the next message to a thread you started (or, where the host allows it, any thread of your project), and returns at once with its run. Wait for it with wait_children, as for start_thread; notify works the same way. It runs on what the thread ran on last, unless you may choose model and effort and give them.",
   input: Schema.Struct({
     thread: NonEmpty,
     message: NonEmpty,
     notify: Schema.optional(Schema.Boolean),
+    model: Schema.optional(NonEmpty),
+    effort: Schema.optional(NonEmpty),
   }),
   output: Started,
   audience: "agent",
@@ -535,7 +595,12 @@ const steerRunAgent = Toolkit.builtin({
       if (scope === undefined) {
         return yield* Effect.fail("Only an agent inside a run steers what it started.");
       }
-      const { id, status, reason } = yield* Delegation.steer(rt, scope, input);
+      const { id, status, reason } = yield* Delegation.steer(
+        rt,
+        scope,
+        Delegation.orchestrationOf(call.options),
+        input,
+      );
       if (status !== "accepted" && status !== "not_taken" && status !== "cancelled") {
         return { outcome: "uncertain" as const, steer: id };
       }

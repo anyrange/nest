@@ -413,6 +413,7 @@ export const outcomeOf = (run: Store.Run): Events.ChildOutcome => ({
   ...(run.state === "cancelled" && run.cancelReason !== undefined
     ? { error: `cancelled: ${run.cancelReason}` }
     : {}),
+  ...(run.worktree === undefined ? {} : { worktree: run.worktree }),
 });
 
 /**

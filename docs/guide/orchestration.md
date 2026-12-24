@@ -18,6 +18,9 @@ const lead = defineAgent({
       maxChildren: 8, // children per run (default 8)
       maxRuns: 32, // runs in the whole tree, the root among them (default 32)
       read: "started", // what read_thread and list_threads reach (default), or "project"
+      message: "started", // what send_message and steer_run reach (default), or "project"
+      models: ["claude/opus", "codex"], // models it may choose for a child, or true (default none)
+      worktrees: true, // whether it may give a child a git worktree of its own (default false)
     },
   },
 });
@@ -31,17 +34,17 @@ agent may start one, named here as any agent is.
 
 ## The tools an agent gets
 
-| Tool            | Input                                                                  | What it does                                                                                                  |
-| --------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `list_agents`   | `{}`                                                                   | The agents it may start, with their result and data schemas                                                   |
-| `start_thread`  | `agent`, `message`, optional `title`, `notify`                         | Starts a thread of the agent, and returns its `run` and `thread` at once                                      |
-| `send_message`  | `thread`, `message`, optional `notify`                                 | Gives a thread this run's thread started its next message                                                     |
-| `steer_run`     | `run`, `message`, optional `idempotencyKey`                            | Adds a message to the turn a run it started, or one of theirs, is in now ([below](#steering-what-it-started)) |
-| `wait_children` | `runs`, optional `mode`, `failFast`, `timeoutSeconds`, `inlineSeconds` | Waits for runs it started (below)                                                                             |
-| `read_run`      | `run`, optional `events`                                               | A run it started, or one of theirs: state, result, last events                                                |
-| `read_thread`   | `thread`                                                               | A thread it started, or one of theirs (any of its project with `read`)                                        |
-| `list_threads`  | optional `agent`, `archived`                                           | The threads it started, and theirs                                                                            |
-| `cancel_run`    | `run`, optional `reason`                                               | Cancels a run it started, or one of theirs, with the runs they started                                        |
+| Tool            | Input                                                                                 | What it does                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `list_agents`   | `{}`                                                                                  | The agents it may start, with their result and data schemas, and the models it may choose                     |
+| `start_thread`  | `agent`, `message`, optional `title`, `notify`, `model`, `effort`, `worktree`, `base` | Starts a thread of the agent, and returns its `run` and `thread` at once                                      |
+| `send_message`  | `thread`, `message`, optional `notify`, `model`, `effort`                             | Gives a thread this run's thread started its next message                                                     |
+| `steer_run`     | `run`, `message`, optional `idempotencyKey`                                           | Adds a message to the turn a run it started, or one of theirs, is in now ([below](#steering-what-it-started)) |
+| `wait_children` | `runs`, optional `mode`, `failFast`, `timeoutSeconds`, `inlineSeconds`                | Waits for runs it started (below)                                                                             |
+| `read_run`      | `run`, optional `events`                                                              | A run it started, or one of theirs: state, result, last events                                                |
+| `read_thread`   | `thread`                                                                              | A thread it started, or one of theirs (any of its project with `read`)                                        |
+| `list_threads`  | optional `agent`, `archived`                                                          | The threads it started, and theirs                                                                            |
+| `cancel_run`    | `run`, optional `reason`                                                              | Cancels a run it started, or one of theirs, with the runs they started                                        |
 
 Nest appends a paragraph to the agent's instructions on what they are for and its limits.
 
@@ -54,8 +57,10 @@ refused, as a tool error that says the limit, when it does not hold:
   sibling, or anything a client started. With `read: "project"`, `read_thread` and `list_threads`
   reach every thread of its project, as t3code's agents read any thread (a message that names
   another thread, and the model reads it); it still messages, waits for and cancels only what it
-  started, and reads nothing of another project.
-- It never chooses a child's `data`, `models`, `workspace`, `permissions`, `access` or `project`.
+  started, and reads nothing of another project. `message: "project"` is
+  [below](#messages-to-the-projects-other-threads).
+- It never chooses a child's `data`, `permissions`, `access` or `project`, and its model or a
+  worktree only where the host [lets it](#a-childs-model-and-worktree).
   The child thread's data is what the host's `data` function makes of the parent's; its
   permissions are `ask` when the parent's are; its project is the parent's.
 - A child never has more access than its parent.
@@ -86,6 +91,34 @@ None of them has more than its cause, on every path:
   A run at `maxDepth` is not offered `start_thread` or `send_message` at all. A child inherits the
   tree's `maxDepth` and `maxRuns`, lowered by its own agent's options.
 
+## A child's model and worktree
+
+By default a child runs on its agent's models, or, when its agent names none, on its parent's, and
+works where its agent's `workspace` says. Two options let the model choose, when a person says "do it
+on Opus" or two children would edit the same files:
+
+- `models`: the models `start_thread` and `send_message` take as `model`, each `harness/model`, or
+  a harness for all of its models; `true` for any. `list_agents` then lists those that can run now,
+  with their efforts. A chosen model runs alone, with no others to fall back to. `effort` alone keeps
+  the model and changes its effort. A thread goes on with what it ran on last: a child started on a
+  chosen model stays on it for its next message.
+- `worktrees: true`: `start_thread({ worktree: true })` gives the child a
+  [git worktree](workspaces.md) of its own, of the repository its parent works in, at the commit its
+  parent is at, or at `base` (a commit, branch or tag). The parent's uncommitted changes are not in
+  it. The child's outcome names its branch and commits, so the parent can merge them.
+
+A model costs what it costs: name the ones an agent may spend on, rather than `true`, where that
+matters.
+
+## Messages to the project's other threads
+
+With `message: "project"`, `send_message` and `steer_run` reach every thread of the agent's project,
+whoever started it, of the agents it may start (`agents`): "tell the thread that does the login page
+that the API changed". It may read them too. Such a message is a run like any child's: in the
+sender's tree, under its access, counted against its limits, waited for or notified of, and
+cancelled with it. It never cancels or waits for a run it did not start, and never reaches an
+archived thread, its own, or another project's.
+
 ## Steering what it started
 
 `send_message` is a thread's next message: a child that works hears it only when its run has ended.
@@ -111,7 +144,8 @@ reaches the same runs as `read_run` and `cancel_run`: its children, theirs, and 
   must stay free to steer, or to be spoken to, starts its children with [`notify`](#notify-for-a-conversation)
   and ends its turn; a later run of its thread reaches the same children.
 
-A run the host started is not the agent's, and is out of its reach. Where the host wants an agent
+A run the host started is not the agent's, and is out of its reach, unless its toolkit has
+`message: "project"`. Where the host wants an agent
 to steer one, it gives the agent a tool that does: [toolkits.md](toolkits.md#acting-on-runs-the-host-started).
 
 ## Waiting: the run suspends

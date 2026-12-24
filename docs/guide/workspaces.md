@@ -70,7 +70,8 @@ took the worktree (`sha` and `subject`, oldest first, the last 100 at most), the
 end event (`run.succeeded`, `run.failed`, `run.cancelled`) as `worktree`, and so on the run's
 record (`run.status()`, `nest.runs.get`), its result (`await`, `wait()`), `GET /runs/:id` and the
 dispatch route's answer, MCP's `read_run` and `wait_run`, and `nest run` (a line per commit on
-stderr; in `--json`):
+stderr; in `--json`). An agent that waited for the run, or started it with `notify`, reads it in the
+run's outcome:
 
 ```ts
 const result = await run.wait();

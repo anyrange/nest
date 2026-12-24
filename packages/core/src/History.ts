@@ -15,6 +15,28 @@ export const titleOf = (message: string): string => {
   return line.length <= TITLE_CHARS ? line : `${line.slice(0, TITLE_CHARS - 1)}…`;
 };
 
+/** The commits of a child's worktree its parent is told by name: the last ones. */
+const TOLD_COMMITS = 20;
+
+/** Where a child left its work, as a line of its outcome: none for one with no worktree. */
+const worktreeOf = ({ worktree }: Events.ChildOutcome): string => {
+  if (worktree === undefined) {
+    return "";
+  }
+  const { branch, commits, uncommitted } = worktree;
+  const told = commits
+    .slice(-TOLD_COMMITS)
+    .map(({ sha, subject }) => `${sha.slice(0, 12)} ${subject}`);
+  const more = commits.length - told.length;
+  return [
+    `\n  Its worktree: ${branch === undefined ? "detached" : `branch ${branch}`}`,
+    commits.length === 0
+      ? "no commits"
+      : `commits ${more === 0 ? "" : `(${more} earlier, then) `}${told.join("; ")}`,
+    ...(uncommitted ? ["with changes it did not commit"] : []),
+  ].join(", ");
+};
+
 /** A turn's input as text: its message, and its attachments as lines when `listAttachments`. */
 export const textOf = (input: Events.TurnInput, listAttachments = true): string => {
   switch (input.kind) {
@@ -37,7 +59,7 @@ export const textOf = (input: Events.TurnInput, listAttachments = true): string 
               ? `: ${child.text}`
               : "";
         const error = child.error === undefined ? "" : ` (${String(child.error)})`;
-        return `- ${child.agent} (run ${child.run}, thread ${child.thread}) ${child.state}${error}${said}`;
+        return `- ${child.agent} (run ${child.run}, thread ${child.thread}) ${child.state}${error}${said}${worktreeOf(child)}`;
       });
       return [
         input.wait === "notify"

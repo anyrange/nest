@@ -185,7 +185,8 @@ The agent's `start_thread` takes `agent` and a non-empty `message`: no idle thre
 effort, and the new thread is a child of the caller's run. T3's `create_threads` starts top-level
 threads, idle when there is no prompt.
 
-**Not changed.**
+**Fixed in Nest** for the model, effort and worktree, as options of the orchestration toolkit
+(`models`, `worktrees`); the rest is not changed.
 
 - _A child, not a top-level thread._ The run tree is what bounds and reaches what an agent
   started: `maxChildren`, `maxRuns`, `maxDepth`, the access ceiling, cancelling a parent cancels
@@ -195,14 +196,16 @@ threads, idle when there is no prompt.
 - _An idle thread._ A child is a run its parent may wait for, cancel and count. A thread with no
   run is something to show, not work, and a host makes it (`threads.create`); an agent's message
   saying the thread waits for the person is the same to the person.
-- _Model and effort._ A child whose agent names no models already runs on its parent's: the
-  parent's list, the model it runs on now first, with its effort, which is what T3 does by default.
-  Letting the model choose another would let it spend past what the person chose; the host's
-  agent definition decides that.
+- _Model and effort._ A child whose agent names no models runs on its parent's, which is what T3
+  does by default. People name another in the chat ("do it on Opus"), so a host may now let the
+  model choose, from the models it allows: what an agent may spend on stays the host's to say.
+- _A worktree._ `worktree: true` gives a child one at its parent's commit, and the child's outcome
+  names its branch and commits.
 - _The agent's name._ It is the address `start_thread` takes; `list_agents` gives a
   `description` beside it, which is where a host says what to call it (Perch does, in `context`).
 
-Perch: unchanged.
+Perch: `coder` has `models: true`, `worktrees: true` and `message: "project"`, so a thread can also
+pass a message on to another.
 
 ## 17. A model in the catalog has no context window
 
