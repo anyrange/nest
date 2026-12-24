@@ -147,7 +147,7 @@ const answerOf = <A>(ask: () => Effect.Effect<A, unknown> | Promise<A> | A) =>
   );
 
 /** A host's secret store in one shape: its own methods, called on it. */
-const secretsOf = (given: PlainSecrets | Secrets): Secrets => ({
+export const secretsOf = (given: PlainSecrets | Secrets): Secrets => ({
   get: (reference) => answerOf(() => given.get(reference)),
   ...(given.set === undefined
     ? {}
@@ -156,6 +156,17 @@ const secretsOf = (given: PlainSecrets | Secrets): Secrets => ({
     ? {}
     : { remove: (reference) => answerOf(() => given.remove?.(reference)) }),
 });
+
+/** The secret of a reference: a variable of this process (`env:NAME`), or the host's. */
+export const readSecret = (
+  secrets: Secrets | undefined,
+  reference: string,
+): Effect.Effect<string | undefined> =>
+  reference.startsWith("env:")
+    ? Effect.sync(() => process.env[reference.slice("env:".length)])
+    : (secrets?.get(reference) ?? Effect.succeed(undefined)).pipe(
+        Effect.catchCause(() => Effect.succeed(undefined)),
+      );
 
 export interface Service {
   /** The kinds there may be more of. */
@@ -311,13 +322,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     return kind !== undefined && Object.hasOwn(kinds, kind) ? kind : undefined;
   };
 
-  const readSecret = (reference: string): Effect.Effect<string | undefined> =>
-    reference.startsWith("env:")
-      ? Effect.sync(() => process.env[reference.slice("env:".length)])
-      : (secrets?.get(reference) ?? Effect.succeed(undefined)).pipe(
-          Effect.catchCause(() => Effect.succeed(undefined)),
-        );
-
   /** What the harness of `id` is to be made from; `undefined` for none. */
   const wantedOf = (id: string, record: Saved | undefined): Wanted | undefined => {
     if (record?.enabled === false) {
@@ -355,7 +359,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         env[name] = given.value;
         continue;
       }
-      const value = yield* readSecret(given.secret);
+      const value = yield* readSecret(secrets, given.secret);
       if (value === undefined) {
         problems.set(
           id,

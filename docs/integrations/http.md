@@ -20,6 +20,10 @@ alone answers without one, with no more than which Nest it is. The same checks g
   other. `connectNest` sends it.
 - `Host` and `Origin` come first, so a browser's request goes no further. The `Host` check stops
   a DNS rebinding page from reaching a server on loopback by another name.
+- A client's token may be made to do [less than all](remote.md#what-a-token-lets-its-holder-do):
+  one that only reads is refused (`403`) everything but a `GET`, and one that is not `full` all that
+  `manage` opens. What a client's token asks for is written down as its (`actor`), unless the body
+  names another.
 - A dispatch may lower an agent's access (`access: "read"`, `{ shell: false }`) and ask for
   approvals (`permissions: "ask"`). It is refused (`InvalidDispatch`, `access_raised`) when it
   asks for more: a higher level, the network or a shell the agent lacks, `permissions: "auto"`
@@ -163,6 +167,23 @@ checkpoint excluded is never deleted: one in the way is `409` even with `force`.
 | `PUT /prices`               | `{ model, price }`                                                                                      | `204`                                                                              |
 | `DELETE /prices?model`      |                                                                                                         | `204`                                                                              |
 | `GET /changes`              |                                                                                                         | Server-sent events (`change`, `{ kind }`): what of the above changed               |
+
+### Other machines
+
+The Nests this one [reaches for its clients](remote.md#one-nest-for-many-machines). A client's token
+sees those it was made for alone; another is `404`.
+
+| Method and path             | Body                                                                                | Response                                                                                                                                         |
+| --------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /machines`             |                                                                                     | The machines: `{ id, name, kind, addedAt }`, and with `manage` and `full` their `settings`                                                       |
+| `GET /machines/:id`         |                                                                                     | One, by its id or name                                                                                                                           |
+| `GET /machines/:id/status`  |                                                                                     | `{ state, detail? }`: `ready`, or why it cannot be asked                                                                                         |
+| `* /machines/:id/nest/*`    | What the route there takes                                                          | The routes of the Nest there. `502` (`MachineError`, `unreachable`) when it does not answer, `424` when it does not take this Nest or is another |
+| `* /machines/:id/app/*`     | What the route there takes                                                          | The app's own routes there, from its server's origin                                                                                             |
+| `GET /machine-kinds`        |                                                                                     | With `manage`: the ways to reach one, with the settings each takes                                                                               |
+| `POST /machines`            | `{ name, kind?, settings, token? }`; the token is `{ secretValue }` or `{ secret }` | With `manage`: `201` the machine, once its Nest has answered                                                                                     |
+| `DELETE /machines/:id`      |                                                                                     | With `manage`: `204`                                                                                                                             |
+| `POST /machines/:id/update` | `{ force? }`                                                                        | With `manage`: `204` once its server is of this version; `501` for a kind that only reaches it                                                   |
 
 ### Providers and sign-ins
 

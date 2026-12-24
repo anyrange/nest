@@ -40,6 +40,7 @@ import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import { Limits } from "./Limits.ts";
 import { DefaultModel } from "./Lineups.ts";
+import * as Machine from "./Machine.ts";
 import * as Models from "./Models.ts";
 import type * as Nest from "./Nest.ts";
 import * as ProviderRecord from "./ProviderRecord.ts";
@@ -65,6 +66,8 @@ import type * as Workspace from "./Workspace.ts";
  * - `incompatible`: what answers there is no Nest, or one whose routes this client does not speak.
  * - `history_lost`: its event log ends before the event the feed had come to: the store was put
  *   back to an earlier copy, or made anew. Read what you show again, and follow from there.
+ * - `machine_unreachable`: the Nest that reaches the machine for this client answers, and the
+ *   machine does not. As with `unreachable`, what changes something may have been done.
  * - `refused`: it answered with an error: `tag` is its kind (`UnknownRun`, `InvalidDispatch`, ...)
  *   and `problem` its reason, as the same call in its own process fails.
  */
@@ -75,6 +78,7 @@ export class RemoteError extends Schema.TaggedError<RemoteError>()("RemoteError"
     "wrong_environment",
     "incompatible",
     "history_lost",
+    "machine_unreachable",
     "refused",
   ]),
   detail: Schema.String,
@@ -121,6 +125,11 @@ export interface Options {
   readonly environment?: string | undefined;
   /** Headers for each request beside the token, as a proxy in front of the server may need. */
   readonly headers?: Readonly<Record<string, string>> | undefined;
+  /**
+   * Where the app's own routes are, when not at `url`'s origin: given for a machine reached through
+   * another Nest, which `machines.connect` does.
+   */
+  readonly app?: string | URL | undefined;
 }
 
 /** What a dispatch to a remote takes: `Nest.dispatch`'s options, but tools, which are code. */
@@ -166,6 +175,15 @@ export interface Run<A = unknown> extends Pick<Nest.Run, "id" | "agent" | "proje
 
 /** A Nest reached over HTTP. */
 export interface Remote extends Calls<RemoteError> {
+  readonly machines: Calls<RemoteError>["machines"] & {
+    /**
+     * A machine that Nest reaches, by its name or id, with this client's own token: it need not be
+     * reachable from here.
+     */
+    readonly connect: (machine: string) => Effect.Effect<Remote, RemoteError>;
+    /** The ways it has to reach one, with what each asks for. */
+    readonly kinds: Effect.Effect<ReadonlyArray<Machine.KindInfo>, RemoteError>;
+  };
   /** Which it is: keep `id`, to give as `Options.environment` the next time. */
   readonly environment: Environment;
   /** The project a dispatch is in when it names none, and the agents' names, as it connected. */
@@ -271,11 +289,14 @@ const SILENCE = Duration.seconds(60);
 const FIRST_PAUSE = 250;
 const LAST_PAUSE = 10_000;
 
+/** Whether no answer came, from the server or from the machine behind it. */
+const isLost = (error: RemoteError): boolean =>
+  error.reason === "unreachable" || error.reason === "machine_unreachable";
+
 /** Whether asking again may do: the server was not reached, or could not answer just now. */
 const isTransient = (error: unknown): boolean =>
   isRemoteError(error) &&
-  (error.reason === "unreachable" ||
-    (error.status !== undefined && (error.status >= 500 || error.status === 429)));
+  (isLost(error) || (error.status !== undefined && (error.status >= 500 || error.status === 429)));
 
 const isRemoteError = Schema.is(RemoteError);
 
@@ -388,6 +409,8 @@ const requestsTo = (
   answered: Effect.Effect<unknown>,
   /** Fails once the server is not there to answer: a call may take long, so none has a limit. */
   gone: Effect.Effect<never, RemoteError>,
+  /** Whether another Nest passes them on to a machine it reaches. */
+  through = false,
 ) => {
   const send = (method: Method, path: string, sent: Sent = {}, given = headers) =>
     http
@@ -433,9 +456,11 @@ const requestsTo = (
             ? "unauthorized"
             : status === 421
               ? "wrong_environment"
-              : said?.tag === undefined && (status === 502 || status === 503 || status === 504)
-                ? "unreachable"
-                : "refused";
+              : through && said?.tag === "MachineError" && said.reason === "unreachable"
+                ? "machine_unreachable"
+                : said?.tag === undefined && (status === 502 || status === 503 || status === 504)
+                  ? "unreachable"
+                  : "refused";
         return reason !== "refused"
           ? new RemoteError({ reason, detail, status })
           : new RemoteError({
@@ -607,584 +632,628 @@ const headersOf = (options: Options): Record<string, string> => ({
  * that it is one, the one meant, and that it lets this client in. There is nothing to close: a
  * feed holds its connection while it is read.
  */
-export const connect = Effect.fn("Nest.connect")(function* (options: Options) {
-  const init = Option.getOrUndefined(yield* Effect.serviceOption(FetchHttpClient.RequestInit));
-  // A trace's headers would be refused by a browser's preflight.
-  const http = HttpClient.transformResponse(yield* HttpClient.HttpClient, (response) =>
-    response.pipe(
-      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-      // Followed, a redirect would take the headers to another address, and may make a `GET` of
-      // a call that changes something.
-      Effect.provideService(FetchHttpClient.RequestInit, { ...init, redirect: "manual" }),
-    ),
-  );
-  const base = yield* baseOf(options.url);
-  const headers = headersOf(options);
-  const reconnects = yield* makeReconnects;
-  /** What finds out who answers, and opens feeds. */
-  const connecting = requestsTo(http, base, headers, Effect.void, Effect.never);
+export const connect: (
+  options: Options,
+) => Effect.Effect<Remote, RemoteError, HttpClient.HttpClient> = Effect.fn("Nest.connect")(
+  function* (options: Options) {
+    const init = Option.getOrUndefined(yield* Effect.serviceOption(FetchHttpClient.RequestInit));
+    // A trace's headers would be refused by a browser's preflight.
+    const given = yield* HttpClient.HttpClient;
+    const http = HttpClient.transformResponse(given, (response) =>
+      response.pipe(
+        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        // Followed, a redirect would take the headers to another address, and may make a `GET` of
+        // a call that changes something.
+        Effect.provideService(FetchHttpClient.RequestInit, { ...init, redirect: "manual" }),
+      ),
+    );
+    const base = yield* baseOf(options.url);
+    const headers = headersOf(options);
+    const reconnects = yield* makeReconnects;
+    /** What finds out who answers, and opens feeds. */
+    const app = options.app === undefined ? new URL("/", base) : yield* baseOf(options.app);
+    const through = options.app !== undefined;
+    const connecting = requestsTo(http, base, headers, Effect.void, Effect.never, through);
 
-  const unlessLate = <A>(effect: Effect.Effect<A, RemoteError>) =>
-    Effect.timeoutOrElse(effect, {
-      duration: ANSWER_TIMEOUT,
-      orElse: () => Effect.fail(unreachable(base)),
-    });
+    const unlessLate = <A>(effect: Effect.Effect<A, RemoteError>) =>
+      Effect.timeoutOrElse(effect, {
+        duration: ANSWER_TIMEOUT,
+        orElse: () => Effect.fail(unreachable(base)),
+      });
 
-  /** Fails unless who answers is `wanted`, and speaks this client's version. */
-  const check = (found: Environment, wanted: string | undefined) =>
-    wanted !== undefined && found.id !== wanted
-      ? Effect.fail(
-          new RemoteError({
-            reason: "wrong_environment",
-            detail: `Another Nest answers at ${base.origin}: ${found.id}, not ${wanted}.`,
-          }),
-        )
-      : found.protocol === PROTOCOL
-        ? Effect.void
-        : Effect.fail(
+    /** Fails unless who answers is `wanted`, and speaks this client's version. */
+    const check = (found: Environment, wanted: string | undefined) =>
+      wanted !== undefined && found.id !== wanted
+        ? Effect.fail(
+            new RemoteError({
+              reason: "wrong_environment",
+              detail: `Another Nest answers at ${base.origin}: ${found.id}, not ${wanted}.`,
+            }),
+          )
+        : found.protocol === PROTOCOL
+          ? Effect.void
+          : Effect.fail(
+              new RemoteError({
+                reason: "incompatible",
+                detail: `Nest at ${base.origin} speaks version ${found.protocol} of its routes, and this client version ${PROTOCOL}: update the older one.`,
+              }),
+            );
+
+    /** Who answers now, once it is known to be `wanted`. */
+    const describe = (wanted: string | undefined) =>
+      unlessLate(
+        Effect.gen(function* () {
+          if (wanted !== undefined && Object.keys(headers).length > 0) {
+            yield* check(
+              yield* connecting.askBare(Environments.Environment, "environment"),
+              wanted,
+            );
+          }
+          const found = yield* connecting.ask(Described, "GET", "environment");
+          yield* check(found, wanted);
+          // Without a token a server tells no more than which it is.
+          return "project" in found
+            ? found
+            : yield* new RemoteError({
+                reason: "unauthorized",
+                detail: `Nest at ${base.origin} needs a token: make one there with nest.tokens.`,
+              });
+        }),
+      );
+
+    const connected = yield* describe(options.environment);
+    const environment: Environment = { id: connected.id, protocol: connected.protocol };
+    const gone = Effect.sleep(ANSWER_TIMEOUT).pipe(
+      Effect.andThen(connecting.askBare(Environments.Environment, "environment")),
+      Effect.timeoutOrElse({
+        duration: Duration.sum(ANSWER_TIMEOUT, SILENCE),
+        orElse: () => Effect.fail(unreachable(base)),
+      }),
+      // Whoever it is that answers, the call may still.
+      Effect.catchIf(
+        (error) => !isLost(error),
+        () => Effect.void,
+      ),
+      Effect.forever,
+    );
+    // Each names the Nest it is for, so that another one that has come to the address refuses it.
+    const { ask, tell, send } = requestsTo(
+      http,
+      base,
+      { ...headers, [HEADER]: environment.id },
+      reconnects.answered,
+      gone,
+      through,
+    );
+
+    const readAs =
+      <A>(schema: Schema.ConstraintDecoder<A>) =>
+      (data: string) =>
+        Effect.mapError(
+          Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(data),
+          (cause) =>
             new RemoteError({
               reason: "incompatible",
-              detail: `Nest at ${base.origin} speaks version ${found.protocol} of its routes, and this client version ${PROTOCOL}: update the older one.`,
+              detail: `Nest at ${base.origin} sent an event this client cannot read.`,
+              cause,
             }),
-          );
+        );
+    const readEvent = readAs(Events.FeedEvent);
 
-  /** Who answers now, once it is known to be `wanted`. */
-  const describe = (wanted: string | undefined) =>
-    unlessLate(
-      Effect.gen(function* () {
-        if (wanted !== undefined && Object.keys(headers).length > 0) {
-          yield* check(yield* connecting.askBare(Environments.Environment, "environment"), wanted);
-        }
-        const found = yield* connecting.ask(Described, "GET", "environment");
-        yield* check(found, wanted);
-        // Without a token a server tells no more than which it is.
-        return "project" in found
-          ? found
-          : yield* new RemoteError({
-              reason: "unauthorized",
-              detail: `Nest at ${base.origin} needs a token: make one there with nest.tokens.`,
-            });
-      }),
-    );
+    /** Setting providers up and signing them in: routes that are there only where it says so. */
+    const managed = <A>(effect: Effect.Effect<A, RemoteError>) =>
+      Effect.mapError(effect, (error) =>
+        error.status === 404 && error.tag === undefined
+          ? new RemoteError({
+              reason: "refused",
+              status: 404,
+              detail: `Nest at ${base.origin} does not let a client set up its providers and machines: it is for the server to allow (http.manage).`,
+            })
+          : error,
+      );
 
-  const connected = yield* describe(options.environment);
-  const environment: Environment = { id: connected.id, protocol: connected.protocol };
-  const gone = Effect.sleep(ANSWER_TIMEOUT).pipe(
-    Effect.andThen(connecting.askBare(Environments.Environment, "environment")),
-    Effect.timeoutOrElse({
-      duration: Duration.sum(ANSWER_TIMEOUT, SILENCE),
-      orElse: () => Effect.fail(unreachable(base)),
-    }),
-    // Whoever it is that answers, the call may still.
-    Effect.catchIf(
-      (error) => error.reason !== "unreachable",
-      () => Effect.void,
-    ),
-    Effect.forever,
-  );
-  // Each names the Nest it is for, so that another one that has come to the address refuses it.
-  const { ask, tell, send } = requestsTo(
-    http,
-    base,
-    { ...headers, [HEADER]: environment.id },
-    reconnects.answered,
-    gone,
-  );
-
-  const readAs =
-    <A>(schema: Schema.ConstraintDecoder<A>) =>
-    (data: string) =>
-      Effect.mapError(
-        Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(data),
-        (cause) =>
-          new RemoteError({
-            reason: "incompatible",
-            detail: `Nest at ${base.origin} sent an event this client cannot read.`,
-            cause,
+    /**
+     * What the server sends for as long as it is read: `open` asks for it, each time it is connected
+     * anew until the server refuses, and `read` decodes an event. `first` goes before what comes.
+     */
+    const following = <A>(
+      open: Effect.Effect<
+        {
+          readonly response: HttpClientResponse.HttpClientResponse;
+          readonly first?: ReadonlyArray<A>;
+        },
+        RemoteError
+      >,
+      read: (data: string) => Effect.Effect<A, RemoteError>,
+    ): Stream.Stream<A, RemoteError> =>
+      Stream.suspend(() => {
+        const { pause, opened, connected: works } = reconnects.tries();
+        return Stream.unwrap(
+          Effect.gen(function* () {
+            yield* pause;
+            const { response, first = [] } = yield* open;
+            yield* opened;
+            const told = response.stream.pipe(
+              Stream.mapError((cause) => unreachable(base, cause)),
+              Stream.timeoutOrElse({
+                duration: SILENCE,
+                orElse: () => Stream.fail(unreachable(base)),
+              }),
+              Stream.decodeText,
+              Stream.pipeThroughChannel(Sse.decode<RemoteError, unknown>()),
+              Stream.mapEffect((event) =>
+                event.event === "error"
+                  ? Effect.fail(unreachable(base, new Error(event.data)))
+                  : read(event.data),
+              ),
+              Stream.mapError((error) => (isRemoteError(error) ? error : unreachable(base, error))),
+              Stream.onFirst(() => works),
+            );
+            return Stream.concat(Stream.fromIterable(first), told);
           }),
-      );
-  const readEvent = readAs(Events.FeedEvent);
-
-  /** Setting providers up and signing them in: routes that are there only where it says so. */
-  const managed = <A>(effect: Effect.Effect<A, RemoteError>) =>
-    Effect.mapError(effect, (error) =>
-      error.status === 404 && error.tag === undefined
-        ? new RemoteError({
-            reason: "refused",
-            status: 404,
-            detail: `Nest at ${base.origin} does not let a client set its providers up or sign them in: it is for the server to allow (http.manage).`,
-          })
-        : error,
-    );
-
-  /**
-   * What the server sends for as long as it is read: `open` asks for it, each time it is connected
-   * anew until the server refuses, and `read` decodes an event. `first` goes before what comes.
-   */
-  const following = <A>(
-    open: Effect.Effect<
-      {
-        readonly response: HttpClientResponse.HttpClientResponse;
-        readonly first?: ReadonlyArray<A>;
-      },
-      RemoteError
-    >,
-    read: (data: string) => Effect.Effect<A, RemoteError>,
-  ): Stream.Stream<A, RemoteError> =>
-    Stream.suspend(() => {
-      const { pause, opened, connected: works } = reconnects.tries();
-      return Stream.unwrap(
-        Effect.gen(function* () {
-          yield* pause;
-          const { response, first = [] } = yield* open;
-          yield* opened;
-          const told = response.stream.pipe(
-            Stream.mapError((cause) => unreachable(base, cause)),
-            Stream.timeoutOrElse({
-              duration: SILENCE,
-              orElse: () => Stream.fail(unreachable(base)),
-            }),
-            Stream.decodeText,
-            Stream.pipeThroughChannel(Sse.decode<RemoteError, unknown>()),
-            Stream.mapEffect((event) =>
-              event.event === "error"
-                ? Effect.fail(unreachable(base, new Error(event.data)))
-                : read(event.data),
-            ),
-            Stream.mapError((error) => (isRemoteError(error) ? error : unreachable(base, error))),
-            Stream.onFirst(() => works),
-          );
-          return Stream.concat(Stream.fromIterable(first), told);
-        }),
-      ).pipe(
-        // The server never ends one: it stopped, or something between did.
-        Stream.concat(Stream.fail(unreachable(base))),
-        Stream.retry(reconnect),
-      );
-    });
-
-  /**
-   * The events that match, from `after`: each connection goes on from the last event the one
-   * before it gave. A dropped one is made again until the server refuses it.
-   */
-  const feed = (filter: Queries.EventsFilter): Stream.Stream<Events.FeedEvent, RemoteError> =>
-    Stream.suspend(() => {
-      if (isEmpty(filter.types)) {
-        return Stream.never;
-      }
-      let cursor = filter.after ?? 0;
-      const open = Effect.gen(function* () {
-        const { head } = yield* describe(environment.id);
-        if (cursor === "now") {
-          cursor = head;
-        } else if (cursor > head) {
-          return yield* new RemoteError({
-            reason: "history_lost",
-            detail: `The events of Nest at ${base.origin} end at ${head}, before ${cursor}, where this feed was: its store was replaced.`,
-          });
-        }
-        const query = {
-          after: cursor,
-          project: filter.project,
-          thread: filter.thread,
-          run: filter.run,
-          types: list(filter.types),
-          live: filter.live === false ? false : undefined,
-        };
-        return { response: yield* unlessLate(connecting.send("GET", "events", { query })) };
+        ).pipe(
+          // The server never ends one: it stopped, or something between did.
+          Stream.concat(Stream.fail(unreachable(base))),
+          Stream.retry(reconnect),
+        );
       });
-      return Stream.tap(following(open, readEvent), (event) =>
-        Effect.sync(() => {
-          if (!Events.isLive(event)) {
-            cursor = event.gseq;
+
+    /**
+     * The events that match, from `after`: each connection goes on from the last event the one
+     * before it gave. A dropped one is made again until the server refuses it.
+     */
+    const feed = (filter: Queries.EventsFilter): Stream.Stream<Events.FeedEvent, RemoteError> =>
+      Stream.suspend(() => {
+        if (isEmpty(filter.types)) {
+          return Stream.never;
+        }
+        let cursor = filter.after ?? 0;
+        const open = Effect.gen(function* () {
+          const { head } = yield* describe(environment.id);
+          if (cursor === "now") {
+            cursor = head;
+          } else if (cursor > head) {
+            return yield* new RemoteError({
+              reason: "history_lost",
+              detail: `The events of Nest at ${base.origin} end at ${head}, before ${cursor}, where this feed was: its store was replaced.`,
+            });
           }
-        }),
-      );
-    });
+          const query = {
+            after: cursor,
+            project: filter.project,
+            thread: filter.thread,
+            run: filter.run,
+            types: list(filter.types),
+            live: filter.live === false ? false : undefined,
+          };
+          return { response: yield* unlessLate(connecting.send("GET", "events", { query })) };
+        });
+        return Stream.tap(following(open, readEvent), (event) =>
+          Effect.sync(() => {
+            if (!Events.isLive(event)) {
+              cursor = event.gseq;
+            }
+          }),
+        );
+      });
 
-  /** The changes as they come; and after a break every kind, since any may have changed in it. */
-  const changes = Stream.suspend(() => {
-    let before = false;
-    return following<Changes.Change>(
-      Effect.gen(function* () {
-        yield* describe(environment.id);
-        const response = yield* unlessLate(connecting.send("GET", "changes"));
-        const first = before ? Changes.Kind.literals.map((kind) => ({ kind })) : [];
-        before = true;
-        return { response, first };
-      }),
-      readAs(Changes.Change),
-    );
-  });
-
-  /** A sign-in's states: the one now, then each new one, until the harness is gone. */
-  const watchAuth = (harness: string) =>
-    Stream.suspend(() => {
-      let seen = false;
-      return following(
+    /** The changes as they come; and after a break every kind, since any may have changed in it. */
+    const changes = Stream.suspend(() => {
+      let before = false;
+      return following<Changes.Change>(
         Effect.gen(function* () {
           yield* describe(environment.id);
-          return {
-            response: yield* unlessLate(
-              managed(connecting.send("GET", `auth/${segment(harness)}/watch`)),
-            ),
-          };
+          const response = yield* unlessLate(connecting.send("GET", "changes"));
+          const first = before ? Changes.Kind.literals.map((kind) => ({ kind })) : [];
+          before = true;
+          return { response, first };
         }),
-        readAs(Auth.State),
-      ).pipe(
-        Stream.tap(() =>
-          Effect.sync(() => {
-            seen = true;
-          }),
-        ),
-        Stream.catchIf(
-          (error) => seen && error.tag === "UnknownHarness",
-          () => Stream.empty,
-        ),
+        readAs(Changes.Change),
       );
     });
 
-  /** Asks for something to read until there is an answer. */
-  const untilRead = <A>(effect: Effect.Effect<A, RemoteError>) =>
-    Effect.suspend(() =>
-      Effect.retry(Effect.andThen(reconnects.tries().pause, unlessLate(effect)), reconnect),
-    );
-
-  const record = (id: string) => ask(Store.Run, "GET", `runs/${segment(id)}/record`);
-  const runEvents = (id: string, page: { readonly after?: number; readonly limit?: number } = {}) =>
-    ask(Schema.Array(Events.Stored), "GET", `runs/${segment(id)}/events`, { query: { ...page } });
-
-  const follow = (id: string, given: { readonly after?: number } = {}) =>
-    Stream.unwrap(
-      Effect.gen(function* () {
-        const after = given.after ?? 0;
-        if (Events.isSettled((yield* untilRead(record(id))).state)) {
-          return Stream.fromIterable(
-            (yield* untilRead(runEvents(id))).filter(({ gseq }) => gseq > after),
-          );
-        }
-        return Stream.takeUntil(feed({ run: id, after }), isSettle);
-      }),
-    );
-
-  /** The run once it has settled, however often the connection drops meanwhile. */
-  const settled = (id: string) =>
-    Effect.gen(function* () {
-      const read = untilRead(record(id));
-      const now = yield* read;
-      if (Events.isSettled(now.state)) {
-        return now;
-      }
-      yield* Stream.runHead(feed({ run: id, types: Events.SETTLE_TYPES, live: false }));
-      return yield* read;
-    });
-
-  const answer: Remote["requests"]["answer"] = (request, given, by = {}) =>
-    tell("POST", `requests/${segment(request)}`, { body: { ...given, ...by } });
-
-  const pending = (filter: Query = {}) =>
-    ask(Schema.Array(Store.Request), "GET", "requests", { query: filter });
-
-  const handleOf = (
-    of: Pick<Run, "id" | "agent" | "project" | "thread">,
-    agent?: Agent.Any,
-  ): Run => {
-    const at = `runs/${segment(of.id)}`;
-    return {
-      id: of.id,
-      agent: of.agent,
-      project: of.project,
-      thread: of.thread,
-      steer: (text, steer = {}) =>
-        Effect.map(
-          ask(Steered, "POST", `${at}/steer`, { body: { ...steer, message: text } }),
-          (outcome): SteerOutcome =>
-            outcome.outcome === "queued"
-              ? // The thread's next message: the same agent's, in the same project.
-                { ...outcome, run: handleOf({ ...of, id: outcome.run }) }
-              : outcome,
-        ),
-      await: Effect.flatMap(settled(of.id), (run) => resultOf(run, agent)),
-      cancel: (by = {}) => tell("POST", `${at}/cancel`, { body: by }),
-      interrupt: (by = {}) =>
-        Effect.map(
-          ask(Schema.Struct({ interrupted: Schema.Boolean }), "POST", `${at}/interrupt`, {
-            body: by,
-          }),
-          ({ interrupted }) => interrupted,
-        ),
-      status: record(of.id),
-      events: (events) => follow(of.id, events),
-      requests: { pending: pending({ run: of.id }), answer },
-    };
-  };
-
-  const dispatch = (
-    first: Agent.Any | string | DispatchOptions,
-    second?: DispatchOptions,
-  ): Effect.Effect<Run, RemoteError> =>
-    Effect.gen(function* () {
-      const [agent, given] =
-        typeof first === "string" || !("message" in first)
-          ? ([first, second ?? { message: "" }] as const)
-          : ([undefined, first] as const);
-      const name = typeof agent === "string" ? agent : agent?.name;
-      const accepted = yield* ask(
-        Accepted,
-        "POST",
-        name === undefined ? "runs" : `agents/${segment(name)}/runs`,
-        { body: yield* dispatchBody(given) },
-      );
-      return handleOf(
-        { ...accepted, id: accepted.run },
-        typeof agent === "string" ? undefined : agent,
-      );
-    });
-
-  const diff = (path: string, query: Workspace.DiffOptions = {}) =>
-    ask(DiffResult, "GET", `${path}/diff`, { query: { ...query } });
-  const meta = (id: string) =>
-    orNone("AttachmentError")(ask(AttachmentMeta, "GET", attachment(id, "/meta")));
-  const readThread = (id: string) => orNone("ThreadError")(ask(ThreadDetail, "GET", thread(id)));
-
-  const updateProvider = (id: string, given: ProviderRecord.Changes) =>
-    managed(ask(ProviderRecord.Provider, "PATCH", provider(id), { body: given }));
-
-  const remote: Remote = {
-    environment,
-    project: connected.project,
-    agents: connected.agents,
-    role: Effect.map(describe(environment.id), ({ role }) => role),
-    dispatch: dispatch as Remote["dispatch"],
-    run: (id) =>
-      Effect.map(
-        orNone("UnknownRun")(record(id)),
-        Option.map((run) => handleOf(run)),
-      ),
-    runs: {
-      read: (id) => orNone("UnknownRun")(record(id)),
-      events: (id, page) =>
-        Effect.map(
-          orNone("UnknownRun")(runEvents(id, page)),
-          Option.getOrElse(() => []),
-        ),
-      follow,
-      list: ({ states, ...filter } = {}) =>
-        ask(Schema.Array(Store.Run), "GET", "runs", { query: { ...filter, states: list(states) } }),
-      // Children are read oldest first, and runs newest first.
-      children: (id) =>
-        Effect.map(
-          ask(Schema.Array(Store.Run), "GET", "runs", { query: { parentRun: id } }),
-          (runs) => runs.toReversed(),
-        ),
-      diff: (id, given) => diff(`runs/${segment(id)}`, given),
-    },
-    schedules: {
-      create: (given) => ask(Store.Schedule, "POST", "schedules", { body: given }),
-      list: (filter = {}) =>
-        ask(Schema.Array(Store.Schedule), "GET", "schedules", { query: { ...filter } }),
-      read: (id) => orNone("ScheduleError")(ask(Store.Schedule, "GET", schedule(id))),
-      update: (id, changes, by = {}) =>
-        ask(Store.Schedule, "PATCH", schedule(id), { body: { ...changes, ...by } }),
-      pause: (id) => ask(Store.Schedule, "POST", schedule(id, "/pause")),
-      resume: (id) => ask(Store.Schedule, "POST", schedule(id, "/resume")),
-      enable: (id) => ask(Store.Schedule, "POST", schedule(id, "/resume")),
-      disable: (id) => ask(Store.Schedule, "POST", schedule(id, "/pause")),
-      trigger: (id, by = {}) =>
-        ask(Store.ScheduleExecution, "POST", schedule(id, "/trigger"), { body: by }),
-      history: (id, page = {}) =>
-        ask(Schema.Array(Store.ScheduleExecution), "GET", schedule(id, "/history"), {
-          query: { ...page },
-        }),
-      remove: (id) => tell("DELETE", schedule(id)),
-    },
-    threads: {
-      list: (filter = {}) =>
-        ask(Schema.Array(Store.Thread), "GET", "threads", { query: { ...filter } }),
-      read: readThread,
-      timeline: (id, page = {}) =>
-        ask(ThreadTimeline, "GET", thread(id, "/timeline"), { query: { ...page } }),
-      fork: (id, given = {}) => ask(Store.Thread, "POST", thread(id, "/fork"), { body: given }),
-      compact: (id, given = {}) =>
-        ask(Harness.CompactionResult, "POST", thread(id, "/compact"), { body: given }),
-      rollback: (id, given = {}) =>
-        ask(RolledBack, "POST", thread(id, "/rollback"), { body: given }),
-      diff: (id, given) => diff(thread(id), given),
-      rename: (id, title, by = {}) => tell("PATCH", thread(id), { body: { title, ...by } }),
-      archive: (id, by = {}) => tell("PATCH", thread(id), { body: { archived: true, ...by } }),
-      unarchive: (id, by = {}) => tell("PATCH", thread(id), { body: { archived: false, ...by } }),
-      remove: (id, { force, ...by } = {}) =>
-        tell("DELETE", thread(id), { query: { force }, body: by }),
-    },
-    steers: {
-      read: (id) => orNone("UnknownSteer")(ask(Store.Steer, "GET", `steers/${segment(id)}`)),
-      list: ({ statuses, ...filter } = {}) =>
-        isEmpty(statuses)
-          ? Effect.succeed([])
-          : ask(Schema.Array(Store.Steer), "GET", "steers", {
-              query: { ...filter, statuses: list(statuses) },
-            }),
-    },
-    requests: { list: (filter = {}) => pending({ ...filter }), answer },
-    attachments: {
-      put: ({ bytes, encoding, ...about }) =>
-        ask(AttachmentMeta, "POST", "attachments", {
-          body: {
-            ...about,
-            ...(typeof bytes === "string" ? { bytes, encoding } : { data: Base64.encode(bytes) }),
-          },
-        }),
-      get: (id) =>
-        Effect.flatMap(meta(id), (found) =>
-          Option.isNone(found)
-            ? Effect.succeed(Option.none())
-            : orNone("AttachmentError")(
-                send("GET", attachment(id)).pipe(
-                  Effect.flatMap((response) =>
-                    Effect.mapError(response.arrayBuffer, (cause) => unreachable(base, cause)),
-                  ),
-                  Effect.map((bytes) => ({ meta: found.value, bytes: new Uint8Array(bytes) })),
-                  Effect.raceFirst(gone),
-                ),
+    /** A sign-in's states: the one now, then each new one, until the harness is gone. */
+    const watchAuth = (harness: string) =>
+      Stream.suspend(() => {
+        let seen = false;
+        return following(
+          Effect.gen(function* () {
+            yield* describe(environment.id);
+            return {
+              response: yield* unlessLate(
+                managed(connecting.send("GET", `auth/${segment(harness)}/watch`)),
               ),
-        ),
-      meta,
-      list: () => ask(Schema.Array(AttachmentMeta), "GET", "attachments"),
-      remove: (id) =>
-        Effect.map(orNone("AttachmentError")(tell("DELETE", attachment(id))), Option.isSome),
-    },
-    events: (filter = {}) => feed(filter),
-    eventsHead: Effect.map(
-      ask(Schema.Struct({ gseq: Schema.Int }), "GET", "events/head"),
-      ({ gseq }) => gseq,
-    ),
-    readEvents: ({ types, ...filter } = {}) =>
-      isEmpty(types)
-        ? Effect.succeed([])
-        : ask(Schema.Array(Events.Stored), "GET", "events/stored", {
-            query: { ...filter, types: list(types) },
+            };
           }),
-    export: (target) =>
-      "run" in target
-        ? runEvents(target.run)
-        : ask(Schema.Array(Events.Stored), "GET", thread(target.thread, "/events")),
-    workspaces: {
-      list: (filter = {}) =>
-        ask(Schema.Array(Store.WorkspaceRecord), "GET", "workspaces", { query: { ...filter } }),
-      remove: (id, { force } = {}) =>
-        tell("DELETE", `workspaces/${segment(id)}`, { query: { force } }),
-      diff: (id, given) => diff(`workspaces/${segment(id)}`, given),
-    },
-    planUsage: (harness) => ask(Harness.PlanUsage, "GET", `plan-usage/${segment(harness)}`),
-    catalog: ({ refresh } = {}) =>
-      ask(Schema.Array(Catalog.Entry), "GET", "catalog", { query: { refresh } }),
-    defaultModel: {
-      get: orNone("NoDefaultModel")(ask(DefaultModel, "GET", "default-model")),
-      set: (model, settings) =>
-        ask(DefaultModel, "PUT", "default-model", { body: { model, options: settings } }),
-      clear: tell("DELETE", "default-model"),
-    },
-    models: {
-      list: ask(SavedModels, "GET", "models"),
-      get: (name) =>
-        orNone("NoModels")(ask(Schema.Array(Models.EntrySchema), "GET", `models/${segment(name)}`)),
-      set: (name, models) =>
-        ask(Schema.Array(Models.EntrySchema), "PUT", `models/${segment(name)}`, {
-          body: { models },
-        }),
-      remove: (name) => tell("DELETE", `models/${segment(name)}`),
-      favorites: ask(Schema.Array(Schema.String), "GET", "favorite-models"),
-      setFavorites: (models) =>
-        ask(Schema.Array(Schema.String), "PUT", "favorite-models", { body: { models } }),
-    },
-    cooldowns: {
-      list: ask(Schema.Array(Cooldown), "GET", "cooldowns"),
-      clear: (ref) =>
-        Effect.map(
-          ask(Schema.Struct({ cleared: Schema.Int }), "DELETE", "cooldowns", { query: { ref } }),
-          ({ cleared }) => cleared,
-        ),
-    },
-    usage: {
-      // In process it never fails: what cannot be asked here is the server itself.
-      limits: ({ refresh } = {}) =>
-        ask(Schema.Array(Limits), "GET", "limits", { query: { refresh } }),
-      totals: ({ since, ...rest } = {}) =>
-        ask(UsageReport.Totals, "GET", "usage", {
-          query: {
-            ...rest,
-            since:
-              since === undefined || typeof since === "string"
-                ? since
-                : `${Duration.toMillis(Duration.fromInputUnsafe(since))} millis`,
-          },
-        }),
-      prices: ask(Schema.Record(Schema.String, UsageReport.Price), "GET", "prices"),
-      setPrice: (model, price) => tell("PUT", "prices", { body: { model, price } }),
-      clearPrice: (model) => tell("DELETE", "prices", { query: { model } }),
-    },
-    changes,
-    signal: (name, given = {}) =>
-      ask(Store.Signal, "POST", "signals", { body: { ...given, name } }),
-    follows: {
-      create: (given) => ask(Store.Follow, "POST", "follows", { body: given }),
-      list: ({ states, ...filter } = {}) =>
-        isEmpty(states)
-          ? Effect.succeed([])
-          : ask(Schema.Array(Store.Follow), "GET", "follows", {
-              query: { ...filter, states: list(states) },
+          readAs(Auth.State),
+        ).pipe(
+          Stream.tap(() =>
+            Effect.sync(() => {
+              seen = true;
             }),
-      read: (id) => orNone("FollowError")(ask(Store.Follow, "GET", `follows/${segment(id)}`)),
-      cancel: (id, why = {}) =>
-        ask(Store.Follow, "DELETE", `follows/${segment(id)}`, { body: why }),
-    },
-    providers: {
-      kinds: managed(ask(Schema.Array(ProviderRecord.Kind), "GET", "provider-kinds")),
-      list: managed(ask(Schema.Array(ProviderRecord.Provider), "GET", "providers")),
-      add: (id, settings) =>
-        managed(ask(ProviderRecord.Provider, "POST", "providers", { body: { ...settings, id } })),
-      update: updateProvider,
-      remove: (id) => managed(tell("DELETE", provider(id))),
-      enable: (id) => updateProvider(id, { enabled: true }),
-      disable: (id) => updateProvider(id, { enabled: false }),
-      reorder: (providers) => managed(tell("PUT", "provider-order", { body: { providers } })),
-      check: (id) =>
-        Effect.map(
-          managed(
-            ask(
-              Schema.Struct({ entry: Schema.NullOr(Catalog.Entry) }),
-              "POST",
-              provider(id, "/check"),
-            ),
           ),
-          ({ entry }) => Option.fromNullOr(entry),
+          Stream.catchIf(
+            (error) => seen && error.tag === "UnknownHarness",
+            () => Stream.empty,
+          ),
+        );
+      });
+
+    /** Asks for something to read until there is an answer. */
+    const untilRead = <A>(effect: Effect.Effect<A, RemoteError>) =>
+      Effect.suspend(() =>
+        Effect.retry(Effect.andThen(reconnects.tries().pause, unlessLate(effect)), reconnect),
+      );
+
+    const record = (id: string) => ask(Store.Run, "GET", `runs/${segment(id)}/record`);
+    const runEvents = (
+      id: string,
+      page: { readonly after?: number; readonly limit?: number } = {},
+    ) =>
+      ask(Schema.Array(Events.Stored), "GET", `runs/${segment(id)}/events`, { query: { ...page } });
+
+    const follow = (id: string, given: { readonly after?: number } = {}) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const after = given.after ?? 0;
+          if (Events.isSettled((yield* untilRead(record(id))).state)) {
+            return Stream.fromIterable(
+              (yield* untilRead(runEvents(id))).filter(({ gseq }) => gseq > after),
+            );
+          }
+          return Stream.takeUntil(feed({ run: id, after }), isSettle);
+        }),
+      );
+
+    /** The run once it has settled, however often the connection drops meanwhile. */
+    const settled = (id: string) =>
+      Effect.gen(function* () {
+        const read = untilRead(record(id));
+        const now = yield* read;
+        if (Events.isSettled(now.state)) {
+          return now;
+        }
+        yield* Stream.runHead(feed({ run: id, types: Events.SETTLE_TYPES, live: false }));
+        return yield* read;
+      });
+
+    const answer: Remote["requests"]["answer"] = (request, given, by = {}) =>
+      tell("POST", `requests/${segment(request)}`, { body: { ...given, ...by } });
+
+    const pending = (filter: Query = {}) =>
+      ask(Schema.Array(Store.Request), "GET", "requests", { query: filter });
+
+    const handleOf = (
+      of: Pick<Run, "id" | "agent" | "project" | "thread">,
+      agent?: Agent.Any,
+    ): Run => {
+      const at = `runs/${segment(of.id)}`;
+      return {
+        id: of.id,
+        agent: of.agent,
+        project: of.project,
+        thread: of.thread,
+        steer: (text, steer = {}) =>
+          Effect.map(
+            ask(Steered, "POST", `${at}/steer`, { body: { ...steer, message: text } }),
+            (outcome): SteerOutcome =>
+              outcome.outcome === "queued"
+                ? // The thread's next message: the same agent's, in the same project.
+                  { ...outcome, run: handleOf({ ...of, id: outcome.run }) }
+                : outcome,
+          ),
+        await: Effect.flatMap(settled(of.id), (run) => resultOf(run, agent)),
+        cancel: (by = {}) => tell("POST", `${at}/cancel`, { body: by }),
+        interrupt: (by = {}) =>
+          Effect.map(
+            ask(Schema.Struct({ interrupted: Schema.Boolean }), "POST", `${at}/interrupt`, {
+              body: by,
+            }),
+            ({ interrupted }) => interrupted,
+          ),
+        status: record(of.id),
+        events: (events) => follow(of.id, events),
+        requests: { pending: pending({ run: of.id }), answer },
+      };
+    };
+
+    const dispatch = (
+      first: Agent.Any | string | DispatchOptions,
+      second?: DispatchOptions,
+    ): Effect.Effect<Run, RemoteError> =>
+      Effect.gen(function* () {
+        const [agent, given] =
+          typeof first === "string" || !("message" in first)
+            ? ([first, second ?? { message: "" }] as const)
+            : ([undefined, first] as const);
+        const name = typeof agent === "string" ? agent : agent?.name;
+        const accepted = yield* ask(
+          Accepted,
+          "POST",
+          name === undefined ? "runs" : `agents/${segment(name)}/runs`,
+          { body: yield* dispatchBody(given) },
+        );
+        return handleOf(
+          { ...accepted, id: accepted.run },
+          typeof agent === "string" ? undefined : agent,
+        );
+      });
+
+    const diff = (path: string, query: Workspace.DiffOptions = {}) =>
+      ask(DiffResult, "GET", `${path}/diff`, { query: { ...query } });
+    const meta = (id: string) =>
+      orNone("AttachmentError")(ask(AttachmentMeta, "GET", attachment(id, "/meta")));
+    const readMachine = (id: string) =>
+      orNone("MachineError")(ask(Machine.Machine, "GET", `machines/${segment(id)}`));
+    const readThread = (id: string) => orNone("ThreadError")(ask(ThreadDetail, "GET", thread(id)));
+
+    const updateProvider = (id: string, given: ProviderRecord.Changes) =>
+      managed(ask(ProviderRecord.Provider, "PATCH", provider(id), { body: given }));
+
+    const remote: Remote = {
+      environment,
+      project: connected.project,
+      agents: connected.agents,
+      role: Effect.map(describe(environment.id), ({ role }) => role),
+      dispatch: dispatch as Remote["dispatch"],
+      run: (id) =>
+        Effect.map(
+          orNone("UnknownRun")(record(id)),
+          Option.map((run) => handleOf(run)),
         ),
-      install: (id) => managed(ask(ProviderRecord.Provider, "POST", provider(id, "/install"))),
-      registry: managed(ask(Schema.Array(ProviderRecord.ListedAgent), "GET", "provider-registry")),
-      addFromRegistry: (agent) =>
-        managed(ask(ProviderRecord.Provider, "POST", `provider-registry/${segment(agent)}`)),
-      page: managed(ask(ProvidersPage.Page, "GET", "providers-page")),
-      save: (change) =>
-        managed(ask(ProvidersPage.Page, "POST", "providers-page", { body: change })),
-    },
-    auth: {
-      state: (harness) => managed(ask(Auth.State, "GET", auth(harness))),
-      watch: watchAuth,
-      signIn: (harness, given = {}) =>
-        managed(ask(Auth.State, "POST", auth(harness, "/sign-in"), { body: given })),
-      respond: (harness, given) =>
-        managed(ask(Auth.State, "POST", auth(harness, "/respond"), { body: given })),
-      cancel: (harness, given = {}) =>
-        managed(ask(Auth.State, "POST", auth(harness, "/cancel"), { body: given })),
-      signOut: (harness) => managed(ask(Auth.State, "POST", auth(harness, "/sign-out"))),
-    },
-    harnesses: { names: ask(Schema.Array(Schema.String), "GET", "harnesses") },
-    http: HttpClient.mapRequest(http, (request) =>
-      request.pipe(
-        HttpClientRequest.prependUrl(base.origin),
-        HttpClientRequest.setHeaders({ ...headers, ...request.headers }),
+      runs: {
+        read: (id) => orNone("UnknownRun")(record(id)),
+        events: (id, page) =>
+          Effect.map(
+            orNone("UnknownRun")(runEvents(id, page)),
+            Option.getOrElse(() => []),
+          ),
+        follow,
+        list: ({ states, ...filter } = {}) =>
+          ask(Schema.Array(Store.Run), "GET", "runs", {
+            query: { ...filter, states: list(states) },
+          }),
+        // Children are read oldest first, and runs newest first.
+        children: (id) =>
+          Effect.map(
+            ask(Schema.Array(Store.Run), "GET", "runs", { query: { parentRun: id } }),
+            (runs) => runs.toReversed(),
+          ),
+        diff: (id, given) => diff(`runs/${segment(id)}`, given),
+      },
+      schedules: {
+        create: (given) => ask(Store.Schedule, "POST", "schedules", { body: given }),
+        list: (filter = {}) =>
+          ask(Schema.Array(Store.Schedule), "GET", "schedules", { query: { ...filter } }),
+        read: (id) => orNone("ScheduleError")(ask(Store.Schedule, "GET", schedule(id))),
+        update: (id, changes, by = {}) =>
+          ask(Store.Schedule, "PATCH", schedule(id), { body: { ...changes, ...by } }),
+        pause: (id) => ask(Store.Schedule, "POST", schedule(id, "/pause")),
+        resume: (id) => ask(Store.Schedule, "POST", schedule(id, "/resume")),
+        enable: (id) => ask(Store.Schedule, "POST", schedule(id, "/resume")),
+        disable: (id) => ask(Store.Schedule, "POST", schedule(id, "/pause")),
+        trigger: (id, by = {}) =>
+          ask(Store.ScheduleExecution, "POST", schedule(id, "/trigger"), { body: by }),
+        history: (id, page = {}) =>
+          ask(Schema.Array(Store.ScheduleExecution), "GET", schedule(id, "/history"), {
+            query: { ...page },
+          }),
+        remove: (id) => tell("DELETE", schedule(id)),
+      },
+      threads: {
+        list: (filter = {}) =>
+          ask(Schema.Array(Store.Thread), "GET", "threads", { query: { ...filter } }),
+        read: readThread,
+        timeline: (id, page = {}) =>
+          ask(ThreadTimeline, "GET", thread(id, "/timeline"), { query: { ...page } }),
+        fork: (id, given = {}) => ask(Store.Thread, "POST", thread(id, "/fork"), { body: given }),
+        compact: (id, given = {}) =>
+          ask(Harness.CompactionResult, "POST", thread(id, "/compact"), { body: given }),
+        rollback: (id, given = {}) =>
+          ask(RolledBack, "POST", thread(id, "/rollback"), { body: given }),
+        diff: (id, given) => diff(thread(id), given),
+        rename: (id, title, by = {}) => tell("PATCH", thread(id), { body: { title, ...by } }),
+        archive: (id, by = {}) => tell("PATCH", thread(id), { body: { archived: true, ...by } }),
+        unarchive: (id, by = {}) => tell("PATCH", thread(id), { body: { archived: false, ...by } }),
+        remove: (id, { force, ...by } = {}) =>
+          tell("DELETE", thread(id), { query: { force }, body: by }),
+      },
+      steers: {
+        read: (id) => orNone("UnknownSteer")(ask(Store.Steer, "GET", `steers/${segment(id)}`)),
+        list: ({ statuses, ...filter } = {}) =>
+          isEmpty(statuses)
+            ? Effect.succeed([])
+            : ask(Schema.Array(Store.Steer), "GET", "steers", {
+                query: { ...filter, statuses: list(statuses) },
+              }),
+      },
+      requests: { list: (filter = {}) => pending({ ...filter }), answer },
+      attachments: {
+        put: ({ bytes, encoding, ...about }) =>
+          ask(AttachmentMeta, "POST", "attachments", {
+            body: {
+              ...about,
+              ...(typeof bytes === "string" ? { bytes, encoding } : { data: Base64.encode(bytes) }),
+            },
+          }),
+        get: (id) =>
+          Effect.flatMap(meta(id), (found) =>
+            Option.isNone(found)
+              ? Effect.succeed(Option.none())
+              : orNone("AttachmentError")(
+                  send("GET", attachment(id)).pipe(
+                    Effect.flatMap((response) =>
+                      Effect.mapError(response.arrayBuffer, (cause) => unreachable(base, cause)),
+                    ),
+                    Effect.map((bytes) => ({ meta: found.value, bytes: new Uint8Array(bytes) })),
+                    Effect.raceFirst(gone),
+                  ),
+                ),
+          ),
+        meta,
+        list: () => ask(Schema.Array(AttachmentMeta), "GET", "attachments"),
+        remove: (id) =>
+          Effect.map(orNone("AttachmentError")(tell("DELETE", attachment(id))), Option.isSome),
+      },
+      events: (filter = {}) => feed(filter),
+      eventsHead: Effect.map(
+        ask(Schema.Struct({ gseq: Schema.Int }), "GET", "events/head"),
+        ({ gseq }) => gseq,
       ),
-    ),
-  };
-  return remote;
-});
+      readEvents: ({ types, ...filter } = {}) =>
+        isEmpty(types)
+          ? Effect.succeed([])
+          : ask(Schema.Array(Events.Stored), "GET", "events/stored", {
+              query: { ...filter, types: list(types) },
+            }),
+      export: (target) =>
+        "run" in target
+          ? runEvents(target.run)
+          : ask(Schema.Array(Events.Stored), "GET", thread(target.thread, "/events")),
+      workspaces: {
+        list: (filter = {}) =>
+          ask(Schema.Array(Store.WorkspaceRecord), "GET", "workspaces", { query: { ...filter } }),
+        remove: (id, { force } = {}) =>
+          tell("DELETE", `workspaces/${segment(id)}`, { query: { force } }),
+        diff: (id, given) => diff(`workspaces/${segment(id)}`, given),
+      },
+      planUsage: (harness) => ask(Harness.PlanUsage, "GET", `plan-usage/${segment(harness)}`),
+      catalog: ({ refresh } = {}) =>
+        ask(Schema.Array(Catalog.Entry), "GET", "catalog", { query: { refresh } }),
+      defaultModel: {
+        get: orNone("NoDefaultModel")(ask(DefaultModel, "GET", "default-model")),
+        set: (model, settings) =>
+          ask(DefaultModel, "PUT", "default-model", { body: { model, options: settings } }),
+        clear: tell("DELETE", "default-model"),
+      },
+      models: {
+        list: ask(SavedModels, "GET", "models"),
+        get: (name) =>
+          orNone("NoModels")(
+            ask(Schema.Array(Models.EntrySchema), "GET", `models/${segment(name)}`),
+          ),
+        set: (name, models) =>
+          ask(Schema.Array(Models.EntrySchema), "PUT", `models/${segment(name)}`, {
+            body: { models },
+          }),
+        remove: (name) => tell("DELETE", `models/${segment(name)}`),
+        favorites: ask(Schema.Array(Schema.String), "GET", "favorite-models"),
+        setFavorites: (models) =>
+          ask(Schema.Array(Schema.String), "PUT", "favorite-models", { body: { models } }),
+      },
+      cooldowns: {
+        list: ask(Schema.Array(Cooldown), "GET", "cooldowns"),
+        clear: (ref) =>
+          Effect.map(
+            ask(Schema.Struct({ cleared: Schema.Int }), "DELETE", "cooldowns", { query: { ref } }),
+            ({ cleared }) => cleared,
+          ),
+      },
+      usage: {
+        // In process it never fails: what cannot be asked here is the server itself.
+        limits: ({ refresh } = {}) =>
+          ask(Schema.Array(Limits), "GET", "limits", { query: { refresh } }),
+        totals: ({ since, ...rest } = {}) =>
+          ask(UsageReport.Totals, "GET", "usage", {
+            query: {
+              ...rest,
+              since:
+                since === undefined || typeof since === "string"
+                  ? since
+                  : `${Duration.toMillis(Duration.fromInputUnsafe(since))} millis`,
+            },
+          }),
+        prices: ask(Schema.Record(Schema.String, UsageReport.Price), "GET", "prices"),
+        setPrice: (model, price) => tell("PUT", "prices", { body: { model, price } }),
+        clearPrice: (model) => tell("DELETE", "prices", { query: { model } }),
+      },
+      changes,
+      signal: (name, given = {}) =>
+        ask(Store.Signal, "POST", "signals", { body: { ...given, name } }),
+      follows: {
+        create: (given) => ask(Store.Follow, "POST", "follows", { body: given }),
+        list: ({ states, ...filter } = {}) =>
+          isEmpty(states)
+            ? Effect.succeed([])
+            : ask(Schema.Array(Store.Follow), "GET", "follows", {
+                query: { ...filter, states: list(states) },
+              }),
+        read: (id) => orNone("FollowError")(ask(Store.Follow, "GET", `follows/${segment(id)}`)),
+        cancel: (id, why = {}) =>
+          ask(Store.Follow, "DELETE", `follows/${segment(id)}`, { body: why }),
+      },
+      providers: {
+        kinds: managed(ask(Schema.Array(ProviderRecord.Kind), "GET", "provider-kinds")),
+        list: managed(ask(Schema.Array(ProviderRecord.Provider), "GET", "providers")),
+        add: (id, settings) =>
+          managed(ask(ProviderRecord.Provider, "POST", "providers", { body: { ...settings, id } })),
+        update: updateProvider,
+        remove: (id) => managed(tell("DELETE", provider(id))),
+        enable: (id) => updateProvider(id, { enabled: true }),
+        disable: (id) => updateProvider(id, { enabled: false }),
+        reorder: (providers) => managed(tell("PUT", "provider-order", { body: { providers } })),
+        check: (id) =>
+          Effect.map(
+            managed(
+              ask(
+                Schema.Struct({ entry: Schema.NullOr(Catalog.Entry) }),
+                "POST",
+                provider(id, "/check"),
+              ),
+            ),
+            ({ entry }) => Option.fromNullOr(entry),
+          ),
+        install: (id) => managed(ask(ProviderRecord.Provider, "POST", provider(id, "/install"))),
+        registry: managed(
+          ask(Schema.Array(ProviderRecord.ListedAgent), "GET", "provider-registry"),
+        ),
+        addFromRegistry: (agent) =>
+          managed(ask(ProviderRecord.Provider, "POST", `provider-registry/${segment(agent)}`)),
+        page: managed(ask(ProvidersPage.Page, "GET", "providers-page")),
+        save: (change) =>
+          managed(ask(ProvidersPage.Page, "POST", "providers-page", { body: change })),
+      },
+      auth: {
+        state: (harness) => managed(ask(Auth.State, "GET", auth(harness))),
+        watch: watchAuth,
+        signIn: (harness, given = {}) =>
+          managed(ask(Auth.State, "POST", auth(harness, "/sign-in"), { body: given })),
+        respond: (harness, given) =>
+          managed(ask(Auth.State, "POST", auth(harness, "/respond"), { body: given })),
+        cancel: (harness, given = {}) =>
+          managed(ask(Auth.State, "POST", auth(harness, "/cancel"), { body: given })),
+        signOut: (harness) => managed(ask(Auth.State, "POST", auth(harness, "/sign-out"))),
+      },
+      harnesses: { names: ask(Schema.Array(Schema.String), "GET", "harnesses") },
+      machines: {
+        kinds: managed(ask(Schema.Array(Machine.KindInfo), "GET", "machine-kinds")),
+        list: ask(Schema.Array(Machine.Machine), "GET", "machines"),
+        read: readMachine,
+        add: (name, input) =>
+          managed(ask(Machine.Machine, "POST", "machines", { body: { ...input, name } })),
+        remove: (id) => managed(tell("DELETE", `machines/${segment(id)}`)),
+        status: (id) => ask(Machine.MachineStatus, "GET", `machines/${segment(id)}/status`),
+        update: (id, { force } = {}) =>
+          managed(tell("POST", `machines/${segment(id)}/update`, { body: { force } })),
+        connect: (id) =>
+          Effect.gen(function* () {
+            const { id: found } = yield* ask(Machine.Machine, "GET", `machines/${segment(id)}`);
+            const paths = Machine.pathsOf(found);
+            return yield* connect({
+              ...options,
+              url: new URL(paths.nest, base),
+              app: new URL(paths.app, base),
+              environment: found,
+            });
+          }).pipe(Effect.provideService(HttpClient.HttpClient, given)),
+      },
+      http: HttpClient.mapRequest(http, (request) =>
+        request.pipe(
+          HttpClientRequest.prependUrl(app.href.replace(/\/$/, "")),
+          HttpClientRequest.setHeaders({ ...headers, ...request.headers }),
+        ),
+      ),
+    };
+    return remote;
+  },
+);

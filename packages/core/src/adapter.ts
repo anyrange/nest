@@ -14,6 +14,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Redacted from "effect/Redacted";
 
 import type * as Agent from "./Agent.ts";
@@ -22,6 +23,8 @@ import type * as Attachments from "./Attachments.ts";
 import type * as Auth from "./Auth.ts";
 import type * as Catalog from "./Catalog.ts";
 import type * as Changes from "./Changes.ts";
+import { connectNest, found } from "./connect.ts";
+import type { RemoteNest } from "./connect.ts";
 import type * as Cooldowns from "./Cooldowns.ts";
 import type * as Environment from "./Environment.ts";
 import * as Errors from "./Errors.ts";
@@ -32,6 +35,8 @@ import * as Http from "./Http.ts";
 import type * as Job from "./Job.ts";
 import type * as Limits from "./Limits.ts";
 import type * as Lineups from "./Lineups.ts";
+import type * as MachineSchemas from "./Machine.ts";
+import * as Machines from "./Machines.ts";
 import type * as Models from "./Models.ts";
 import * as NestCore from "./Nest.ts";
 import type * as ProviderRecord from "./ProviderRecord.ts";
@@ -296,6 +301,22 @@ export type ProvidersPageChange = Page.Change;
 /** A variable as it is given: its value, `secret(value)`, or `{ secret: "env:NAME" }`. */
 export type ProviderEnvInput = ProviderRecord.EnvInput;
 export type CustomModel = ProviderRecord.CustomModel;
+
+/** What `nest.tokens.create` takes. */
+export type TokenOptions = Tokens.CreateOptions;
+/** Who makes a request (`nest.tokens.caller`). */
+export type Caller = MachineSchemas.Caller;
+/** Another machine this Nest reaches (`nest.machines`). */
+export type Machine = MachineSchemas.Machine;
+export type MachineInput = MachineSchemas.MachineInput;
+export type MachineStatus = MachineSchemas.MachineStatus;
+export type MachineKindInfo = MachineSchemas.KindInfo;
+/** A way to reach machines, for `machineKinds`. */
+export type MachineKind = Machines.MachineKind;
+export type MachineField = Machines.MachineField;
+export type MachineLink = Machines.MachineLink;
+export type MachineRequest = Machines.MachineRequest;
+export type MachineAddOptions = Machines.AddOptions;
 
 /** Where your app keeps secrets: the system's keychain, a secret manager. */
 export type Secrets = Providers.PlainSecrets;
@@ -760,8 +781,12 @@ export interface Nest {
    * can be revoked and the others go on. The store keeps their hashes alone.
    */
   readonly tokens: {
-    /** Makes one: `token` is given this once. `label` says whose it is. */
-    create(options: { readonly label: string }): Promise<CreatedToken>;
+    /**
+     * Makes one: `token` is given this once. `label` says whose it is; `access` what it lets its
+     * holder do (`read`, `use`, or `full`, the default); and `machines` which other machines it
+     * reaches through this Nest, by name, or `"all"` (default: none).
+     */
+    create(options: TokenOptions): Promise<CreatedToken>;
     /** Those not revoked, oldest first, without the tokens. */
     list(): Promise<ReadonlyArray<TokenInfo>>;
     /**
@@ -771,6 +796,45 @@ export interface Nest {
     revoke(id: string): Promise<boolean>;
     /** Whose token it is, for your own routes; `undefined` for one revoked or never made. */
     verify(token: string): Promise<TokenInfo | undefined>;
+    /**
+     * Who makes a request, for your own routes beside Nest's: what it may do (`access`), and whose
+     * token it has. `undefined` for one to refuse. It takes what Nest's routes take: `http.token`,
+     * a client's, and a request another Nest passed on for a client of its own. It does not hold
+     * the request to `access`: your route does.
+     */
+    caller(request: Request): Promise<Caller | undefined>;
+  };
+  /**
+   * The other machines this Nest reaches, each with a Nest of its own, so that a phone or a laptop
+   * need reach this one alone, and hold no token but this one's. How each is reached is in the
+   * store, and never a secret.
+   */
+  readonly machines: {
+    /** The ways there are to reach one, with what each asks for. */
+    kinds(): ReadonlyArray<MachineKindInfo>;
+    /** Those kept, by name. */
+    list(): Promise<ReadonlyArray<Machine>>;
+    /** One by its name or id. */
+    read(machine: string): Promise<Machine | undefined>;
+    /**
+     * Reaches a machine, and keeps it under a name once its Nest has answered. Throws a
+     * `NestError` (`MachineError`) that says why not.
+     */
+    add(name: string, input: MachineInput, options?: MachineAddOptions): Promise<Machine>;
+    /** Forgets one. What runs there goes on. */
+    remove(machine: string): Promise<void>;
+    /** Asks one now whether it is there: `ready`, or why not. */
+    status(machine: string): Promise<MachineStatus>;
+    /**
+     * Brings the server there to the version this one ships, where its kind can (`ssh`). With runs
+     * at work there it is refused, unless `force`.
+     */
+    update(
+      machine: string,
+      options?: MachineAddOptions & { readonly force?: boolean },
+    ): Promise<void>;
+    /** Its Nest, with the calls of this one. A way there that drops is opened anew under it. */
+    connect(machine: string): Promise<RemoteNest>;
   };
   /**
    * Sends an agent a message, on a thread (by `thread` or `key`) or a new one, and returns the
@@ -1245,6 +1309,11 @@ export interface NestOptions extends Omit<
    * variable of Nest's own environment (`{ secret: "env:NAME" }`).
    */
   readonly secrets?: Secrets;
+  /**
+   * More ways to reach other machines (`nest.machines`), by name, beside `url`. `nest` has `ssh`:
+   * give your own `ssh({ server })` to have it install your app's server.
+   */
+  readonly machineKinds?: Readonly<Record<string, MachineKind>>;
   /** How long one turn may take, in milliseconds. Default 30 minutes. */
   readonly turnTimeout?: number;
   /**
@@ -1643,6 +1712,7 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
       await runtime.dispose();
     })());
 
+  let passing: ((request: Request) => Promise<Response>) | undefined;
   let routes: ((request: Request) => Promise<Response>) | undefined;
   const run = <A, E>(effect: Effect.Effect<A, E, Provided>) => runOn(nest, effect);
   const shared = plainCalls(
@@ -1702,6 +1772,22 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
       list: () => run(service.tokens.list),
       revoke: (id) => run(service.tokens.revoke(id)),
       verify: async (token) => Option.getOrUndefined(await run(service.tokens.verify(token))),
+      caller: async (request) =>
+        run(Http.callerOf(HttpServerRequest.fromWeb(request), httpOptionsOf(options.http))),
+    },
+    machines: {
+      ...shared.machines,
+      kinds: () => service.machines.kinds,
+      connect: async (machine) => {
+        const { id } = await found(machine, shared.machines.read(machine));
+        // Over the routes a client's request takes, in this process.
+        passing ??= handler(Http.machineRoutes({ token: false, allowedHosts: "all" }));
+        const pass = passing;
+        return connectNest({
+          ...Machines.addressOf(id),
+          fetch: (input, init) => pass(new Request(input, init)),
+        });
+      },
     },
     environment: () => run(service.environment),
     harnesses: {

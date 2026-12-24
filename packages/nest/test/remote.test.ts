@@ -5,18 +5,15 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { IncomingHttpHeaders, Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
 
 import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { createNest, defineAgent, NestError } from "@nest/core";
 import type { FeedEvent, Nest } from "@nest/core";
+import { errorOf, pause, serve, until } from "./serving.ts";
 import { connectNest } from "../src/remote.ts";
 import type { RemoteNest } from "../src/remote.ts";
 import { HarnessFailure, scripted } from "../src/testing.ts";
@@ -76,94 +73,6 @@ const script = async (turn: Turn) => {
   return command;
 };
 
-/**
- * Serves `handle` on a port of this machine. `cut` breaks every connection, `stop` and `start` are
- * the server's, and `seen` has each request it got.
- */
-const serve = async (handle: (request: Request) => Promise<Response>) => {
-  const seen: Array<{ method: string; path: string; headers: IncomingHttpHeaders }> = [];
-  const server: Server = createServer((incoming, outgoing) => {
-    seen.push({
-      method: incoming.method ?? "",
-      path: incoming.url ?? "",
-      headers: incoming.headers,
-    });
-    const gone = new AbortController();
-    outgoing.on("close", () => gone.abort());
-    const hasBody = incoming.method !== "GET" && incoming.method !== "HEAD";
-    const request = new Request(`http://${incoming.headers.host}${incoming.url}`, {
-      method: incoming.method ?? "GET",
-      headers: new Headers(
-        Object.entries(incoming.headers).flatMap(([name, value]) =>
-          typeof value === "string" ? [[name, value] as [string, string]] : [],
-        ),
-      ),
-      ...(hasBody ? { body: Readable.toWeb(incoming) as ReadableStream, duplex: "half" } : {}),
-      signal: gone.signal,
-    });
-    void handle(request).then(
-      (response) => {
-        outgoing.writeHead(response.status, Object.fromEntries(response.headers));
-        if (response.body === null) {
-          outgoing.end();
-          return;
-        }
-        const body = Readable.fromWeb(response.body as never);
-        body.on("error", () => outgoing.destroy());
-        outgoing.on("close", () => body.destroy());
-        body.pipe(outgoing);
-      },
-      () => outgoing.destroy(),
-    );
-  });
-  const listen = (port: number) =>
-    new Promise<number>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(port, "127.0.0.1", () => resolve((server.address() as AddressInfo).port));
-    });
-  const port = await listen(0);
-  const stop = () =>
-    new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      server.closeAllConnections();
-    });
-  return {
-    url: `http://127.0.0.1:${port}`,
-    seen,
-    cut: () => server.closeAllConnections(),
-    stop,
-    start: () => listen(port),
-  };
-};
-
-const pause = (millis: number) =>
-  new Promise((resolve) => {
-    setTimeout(resolve, millis);
-  });
-
-const until = async (done: () => boolean | Promise<boolean>) => {
-  for (let tries = 0; tries < 500; tries++) {
-    if (await done()) {
-      return;
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 10);
-    });
-  }
-  throw new Error("Timed out waiting.");
-};
-
-/** The error a call throws, as its tag and reason. */
-const errorOf = async (promise: Promise<unknown>) => {
-  try {
-    await promise;
-  } catch (error) {
-    assert.instanceOf(error, NestError);
-    return [error.tag, error.reason, error.message];
-  }
-  throw new Error("It did not throw.");
-};
-
 const isDelta = (feed: FeedEvent) => feed.event.type.endsWith(".delta");
 
 let nest: Nest;
@@ -204,7 +113,8 @@ afterAll(async () => {
 
 describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where) => {
   // Typed as the calls they share: a remote is used where a Nest is.
-  type Shared = Omit<RemoteNest, "environment" | "fetch" | "providers"> & {
+  type Shared = Omit<RemoteNest, "environment" | "fetch" | "machines" | "providers"> & {
+    readonly machines: Omit<RemoteNest["machines"], "kinds">;
     readonly providers: Omit<RemoteNest["providers"], "kinds">;
   };
   const the = (): Shared => (where === "over HTTP" ? box : nest);

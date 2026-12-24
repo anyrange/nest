@@ -16,6 +16,8 @@ export * as Http from "./Http.ts";
 export * as Job from "./Job.ts";
 export * as Limits from "./Limits.ts";
 export * as Lineups from "./Lineups.ts";
+export * as Machine from "./Machine.ts";
+export * as Machines from "./Machines.ts";
 export * as Models from "./Models.ts";
 export * as ProviderRecord from "./ProviderRecord.ts";
 export * as Providers from "./Providers.ts";

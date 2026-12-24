@@ -538,6 +538,24 @@ describe("cli with no config", () => {
     assert.strictEqual(nest("token", "ls", "--json").trim(), "[]");
   }, 60_000);
 
+  it("says what a client's token lets it do, and which machines it reaches", () => {
+    nest("token", "add", "phone", "--access", "read", "--machine", "all");
+    const [made] = JSON.parse(nest("token", "ls", "--json")) as Array<{
+      id: string;
+      access?: string;
+      machines?: string;
+    }>;
+    assert.deepInclude(made, { access: "read", machines: "all" });
+    assert.match(nest("token", "ls"), /read {2}phone {2}machines: all/);
+    nest("token", "rm", made?.id ?? "");
+    assert.throws(() => nest("token", "add", "x", "--machine", "nowhere"), /no machine nowhere/);
+    assert.throws(
+      () => nest("machine", "add", "box", "--url", "http://127.0.0.1:1"),
+      /box: .*127\.0\.0\.1:1/,
+    );
+    assert.strictEqual(nest("machine", "ls", "--json").trim(), "[]");
+  }, 60_000);
+
   it("refuses nest serve with an empty --token", () => {
     let failed = false;
     try {

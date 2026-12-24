@@ -68,6 +68,7 @@ const heavy = (module: string) =>
   OPTIONAL.has(module) ||
   module === "node:sqlite" ||
   module.startsWith("provider-") ||
+  module.startsWith("machine-ssh/") ||
   module.startsWith("nest/project/") ||
   module.startsWith("pkg:@agentclientprotocol/");
 

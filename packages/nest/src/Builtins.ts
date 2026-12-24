@@ -15,6 +15,7 @@ import type { InvalidOptions, WorkerUnavailable } from "@nest/core/Errors";
 import * as Harness from "@nest/core/Harness";
 import * as Harnesses from "@nest/core/Harnesses";
 import * as Nest from "@nest/core/Nest";
+import * as Machines from "@nest/core/Machines";
 import type * as Providers from "@nest/core/Providers";
 import type * as Store from "@nest/core/Store";
 import type * as Tools from "./Programs.ts";
@@ -298,12 +299,22 @@ export const providerKinds: Readonly<Record<string, Providers.KindDefinition>> =
   },
 };
 
+/** The ways to reach other machines beside `url`, whose code loads when one is first reached. */
+export const machineKinds: Readonly<Record<string, Machines.MachineKind>> = {
+  ssh: {
+    ...Machines.SSH_FORM,
+    open: async (request) => (await import("./ssh.ts")).ssh().open(request),
+    update: async (request) => (await import("./ssh.ts")).ssh().update?.(request),
+  },
+};
+
 /** The options with the built-in harnesses, and the kinds there may be more of. */
 export const withDefaults = <
   O extends {
     readonly harnesses?: Harnesses.Given | undefined;
     readonly providerKinds?: Readonly<Record<string, Providers.KindDefinition>> | undefined;
     readonly providerRegistry?: Providers.Registry | false | undefined;
+    readonly machineKinds?: Readonly<Record<string, Machines.MachineKind>> | undefined;
   },
 >(
   options: O,
@@ -311,11 +322,13 @@ export const withDefaults = <
   readonly harnesses: Harnesses.Given;
   readonly providerKinds: Readonly<Record<string, Providers.KindDefinition>>;
   readonly providerRegistry: Providers.Registry | false;
+  readonly machineKinds: Readonly<Record<string, Machines.MachineKind>>;
 } => ({
   ...options,
   harnesses: withBuiltins(options.harnesses),
   providerKinds: { ...providerKinds, ...options.providerKinds },
   providerRegistry: options.providerRegistry ?? registry(),
+  machineKinds: { ...machineKinds, ...options.machineKinds },
 });
 
 /**

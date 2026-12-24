@@ -52,6 +52,7 @@ import * as Limits from "./Limits.ts";
 import type * as Models from "./Models.ts";
 import { accessOf } from "./Policy.ts";
 import type * as ProviderRecord from "./ProviderRecord.ts";
+import * as Machines from "./Machines.ts";
 import * as Providers from "./Providers.ts";
 import * as ProvidersPage from "./ProvidersPage.ts";
 import * as Queries from "./Queries.ts";
@@ -129,6 +130,11 @@ export interface Options {
    * environment (`{ secret: "env:NAME" }`).
    */
   readonly secrets?: Providers.PlainSecrets | Providers.Secrets;
+  /**
+   * More ways to reach other machines (`nest.machines`), by name, beside `url`: `ssh` of
+   * `nest/ssh` is one.
+   */
+  readonly machineKinds?: Readonly<Record<string, Machines.MachineKind>> | undefined;
   /** Where a person may add agents from (`Nest.providers.registry`). `false` for nowhere. */
   readonly providerRegistry?: Providers.Registry | false;
   /**
@@ -520,10 +526,13 @@ export class Nest extends Context.Service<
      * for each, so that one can be revoked and the others go on. The store keeps their hashes.
      */
     readonly tokens: {
-      /** Makes one: `token` is given this once. `label` says whose it is. */
-      readonly create: (options: {
-        readonly label: string;
-      }) => Effect.Effect<Tokens.CreatedToken, Store.StoreError>;
+      /**
+       * Makes one: `token` is given this once. `label` says whose it is, `access` what it lets its
+       * holder do, and `machines` which other machines it reaches through this Nest.
+       */
+      readonly create: (
+        options: Tokens.CreateOptions,
+      ) => Effect.Effect<Tokens.CreatedToken, Store.StoreError | Machines.MachineError>;
       /** Those not revoked, oldest first, without the tokens. */
       readonly list: Effect.Effect<ReadonlyArray<Tokens.TokenInfo>, Store.StoreError>;
       /**
@@ -536,6 +545,11 @@ export class Nest extends Context.Service<
         token: string,
       ) => Effect.Effect<Option.Option<Tokens.TokenInfo>, Store.StoreError>;
     };
+    /**
+     * The other machines this Nest reaches, each with a Nest of its own, so that a client need
+     * reach this one alone. The store keeps how, and never a secret.
+     */
+    readonly machines: Machines.Internal;
     /** Whether this process is the store's worker now, or a client of it. */
     readonly role: Effect.Effect<"worker" | "client">;
     /**
@@ -1271,6 +1285,13 @@ const make = Effect.fnUntraced(function* (
     );
   });
 
+  const machines = yield* Machines.make({
+    store,
+    secrets: options.secrets,
+    kinds: options.machineKinds,
+    identity,
+  });
+
   return Nest.of({
     cwd: root,
     project: rt.config.project,
@@ -1341,11 +1362,32 @@ const make = Effect.fnUntraced(function* (
       } satisfies EnvironmentDetails;
     }),
     tokens: {
-      create: (tokenOptions) => Tokens.create(store, tokenOptions),
+      create: Effect.fnUntraced(function* (tokenOptions: Tokens.CreateOptions) {
+        const named = tokenOptions.machines;
+        if (named === undefined || named === "all") {
+          return yield* Tokens.create(store, tokenOptions);
+        }
+        // By id, so that another machine that gets the name is not reached with it.
+        const ids = yield* Effect.forEach(named, (name) =>
+          Effect.flatMap(machines.read(name), (found) =>
+            Option.isSome(found)
+              ? Effect.succeed(found.value.id)
+              : Effect.fail(
+                  new Machines.MachineError({
+                    reason: "not_found",
+                    machine: name,
+                    detail: `There is no machine ${name}.`,
+                  }),
+                ),
+          ),
+        );
+        return yield* Tokens.create(store, { ...tokenOptions, machines: ids });
+      }),
       list: Tokens.list(store),
       revoke: (id) => Tokens.revoke(store, id),
       verify: (token) => Tokens.verify(store, token),
     },
+    machines,
     role,
     dispatch: dispatchWith as Nest["Service"]["dispatch"],
     run: (id) => Effect.map(store.runs.get(id), Option.map(handle)),
