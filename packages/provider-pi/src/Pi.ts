@@ -185,6 +185,11 @@ const requestTimeout = Config.Duration("NEST_PI_REQUEST_TIMEOUT").pipe(
   Config.withDefault(Duration.seconds(30)),
   Effect.orElseSucceed(() => Duration.seconds(30)),
 );
+/**
+ * How long Pi's first answer may take: it answers once its extensions have loaded (Nest's MCP
+ * extension and, at `full`, the machine's), which can be slower than any later command.
+ */
+const STARTUP_TIMEOUT = Duration.minutes(1);
 /** How often a wait that a dialog pauses looks whether one is open. */
 const PAUSE_STEP = Duration.millis(50);
 /** A compaction is a model's summary of the whole session. */
@@ -761,7 +766,11 @@ const make: (options?: PiOptions) => Build = Effect.fnUntraced(function* (option
     });
     const request = (record: Command, timeout?: Duration.Duration, paused?: () => boolean) =>
       Effect.map(exchange(record, timeout, paused), (answer) => answer.data);
-    const state = request({ type: "get_state" }).pipe(
+    // Only asked first, right after the process starts.
+    const state = request(
+      { type: "get_state" },
+      Duration.max(REQUEST_TIMEOUT, STARTUP_TIMEOUT),
+    ).pipe(
       Effect.flatMap((data) => decodeState(data).pipe(Effect.mapError(unreadable("get_state")))),
     );
 
