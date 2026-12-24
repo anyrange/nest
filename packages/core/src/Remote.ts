@@ -262,7 +262,8 @@ const RolledBack = Schema.Struct({
 const ANSWER_TIMEOUT = Duration.seconds(20);
 /**
  * How long a feed may be silent before its connection is taken for dead and made anew. The server
- * says something every 15 seconds unless it was told otherwise.
+ * says something every 15 seconds unless it was told otherwise. Also how long it has to say it is
+ * there while it is slow to answer a call, whose own upload may fill the line.
  */
 const SILENCE = Duration.seconds(60);
 
@@ -385,6 +386,8 @@ const requestsTo = (
   base: URL,
   headers: Readonly<Record<string, string>>,
   answered: Effect.Effect<unknown>,
+  /** Fails once the server is not there to answer: a call may take long, so none has a limit. */
+  gone: Effect.Effect<never, RemoteError>,
 ) => {
   const send = (method: Method, path: string, sent: Sent = {}, given = headers) =>
     http
@@ -470,9 +473,10 @@ const requestsTo = (
     send,
     /** Asks, and decodes what comes. */
     ask: <A>(schema: Schema.ConstraintDecoder<A>, method: Method, path: string, sent?: Sent) =>
-      decoded(schema, send(method, path, sent)),
+      Effect.raceFirst(decoded(schema, send(method, path, sent)), gone),
     /** Asks for something to be done that has nothing to say. */
-    tell: (method: Method, path: string, sent?: Sent) => Effect.asVoid(send(method, path, sent)),
+    tell: (method: Method, path: string, sent?: Sent) =>
+      Effect.raceFirst(Effect.asVoid(send(method, path, sent)), gone),
     /** Asks without the token or the headers. */
     askBare: <A>(schema: Schema.ConstraintDecoder<A>, path: string) =>
       decoded(schema, send("GET", path, {}, {})),
@@ -618,7 +622,7 @@ export const connect = Effect.fn("Nest.connect")(function* (options: Options) {
   const headers = headersOf(options);
   const reconnects = yield* makeReconnects;
   /** What finds out who answers, and opens feeds. */
-  const connecting = requestsTo(http, base, headers, Effect.void);
+  const connecting = requestsTo(http, base, headers, Effect.void, Effect.never);
 
   const unlessLate = <A>(effect: Effect.Effect<A, RemoteError>) =>
     Effect.timeoutOrElse(effect, {
@@ -665,12 +669,26 @@ export const connect = Effect.fn("Nest.connect")(function* (options: Options) {
 
   const connected = yield* describe(options.environment);
   const environment: Environment = { id: connected.id, protocol: connected.protocol };
+  const gone = Effect.sleep(ANSWER_TIMEOUT).pipe(
+    Effect.andThen(connecting.askBare(Environments.Environment, "environment")),
+    Effect.timeoutOrElse({
+      duration: Duration.sum(ANSWER_TIMEOUT, SILENCE),
+      orElse: () => Effect.fail(unreachable(base)),
+    }),
+    // Whoever it is that answers, the call may still.
+    Effect.catchIf(
+      (error) => error.reason !== "unreachable",
+      () => Effect.void,
+    ),
+    Effect.forever,
+  );
   // Each names the Nest it is for, so that another one that has come to the address refuses it.
   const { ask, tell, send } = requestsTo(
     http,
     base,
     { ...headers, [HEADER]: environment.id },
     reconnects.answered,
+    gone,
   );
 
   const readAs =
@@ -1026,6 +1044,7 @@ export const connect = Effect.fn("Nest.connect")(function* (options: Options) {
                     Effect.mapError(response.arrayBuffer, (cause) => unreachable(base, cause)),
                   ),
                   Effect.map((bytes) => ({ meta: found.value, bytes: new Uint8Array(bytes) })),
+                  Effect.raceFirst(gone),
                 ),
               ),
         ),

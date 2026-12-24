@@ -115,6 +115,8 @@ origin in the server's `allowedOrigins`.
 - **A call that changes something is sent once.** It fails with `unreachable` when no answer came,
   which leaves open whether it was done. To send a dispatch or a steer again safely, give it an
   `idempotencyKey`.
+- **A call may take long.** While one has no answer the client asks every 20 seconds whether the
+  server is there, and the call fails with `unreachable` if that is not answered within a minute.
 
 Failures of the connection are a `NestError` with the `tag` `RemoteError` and one of these as
 its `reason`. An error of Nest's own (`UnknownRun`, `InvalidDispatch`, ...) has the tag and reason
