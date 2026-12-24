@@ -82,6 +82,26 @@ export type Answer =
   /** Nobody answered within `timeout`. */
   | { readonly status: "timed_out" };
 
+/** What `wait` waits for. */
+export interface Wait {
+  /** The signal's name, as `nest.signal` is given it. */
+  readonly signal: string;
+  /** How long to wait for it. Default: as long as it takes. */
+  readonly timeout?: Duration.Input;
+}
+
+/** What came of a wait for a signal. */
+export type Received =
+  | {
+      readonly status: "received";
+      readonly payload?: unknown;
+      readonly id: string;
+      /** When it was sent (ISO). */
+      readonly at: string;
+    }
+  /** None came within `timeout`. */
+  | { readonly status: "timed_out" };
+
 /**
  * What a job's code is given. Each step has a name, its own in the job, by which what it came to
  * is found when the code is started again from its top: a step in a loop has its index in it.
@@ -128,6 +148,11 @@ export interface JobContext<D = unknown, E = unknown> {
   readonly ask: (name: string, ask: Ask) => Effect.Effect<Answer, JobError>;
   /** Waits so long from now, or until a time. */
   readonly sleep: (name: string, until: Duration.Input | Date) => Effect.Effect<void, JobError>;
+  /**
+   * Waits for a signal of the run's project (`nest.signal`): the first of its name sent since the
+   * run was dispatched, or since the last one the job took.
+   */
+  readonly wait: (name: string, wait: Wait) => Effect.Effect<Received, JobError>;
 }
 
 /** A job's code: what it gives is the run's result. */

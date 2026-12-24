@@ -204,6 +204,28 @@ export class ScheduleError extends Schema.TaggedError<ScheduleError>()("Schedule
   }
 }
 
+/** Why a follow cannot be made or cancelled: `not_found`, or `invalid` (`issues` says how). */
+export class FollowError extends Schema.TaggedError<FollowError>()("FollowError", {
+  reason: Schema.Literals(["not_found", "invalid"]),
+  follow: Schema.optional(Schema.String),
+  issues: Schema.optional(Schema.String),
+}) {
+  override get message(): string {
+    return this.reason === "not_found"
+      ? `There is no follow ${this.follow ?? ""}.`
+      : `The follow is not valid: ${this.issues ?? ""}`;
+  }
+}
+
+/** Why a signal was not taken: its name, id or payload is not one. */
+export class SignalError extends Schema.TaggedError<SignalError>()("SignalError", {
+  issues: Schema.String,
+}) {
+  override get message(): string {
+    return `The signal is not valid: ${this.issues}`;
+  }
+}
+
 /** No run by that id. */
 export class UnknownRun extends Schema.TaggedError<UnknownRun>()("UnknownRun", {
   run: Schema.String,
@@ -282,6 +304,7 @@ export class WorkerUnavailable extends Schema.TaggedError<WorkerUnavailable>()(
  * - `invalid_mode`: a mode the harness does not have, or one for a harness that has none.
  * - `access_not_held`: under `enforce: "strict"`, no harness of the models can hold the agent's
  *   access (`issues` says why for each).
+ * - `invalid_notify`: the thread to tell when the run ends is not there, or is the run's own.
  * - `invalid_toolkits`: a toolkit the dispatch names that Nest does not have, or its options.
  * - `not_an_agent`: something only an agent takes (a model, tools, a steer), for a job (`issues`).
  */
@@ -305,6 +328,7 @@ export const DispatchProblem = Schema.Literals([
   "invalid_attachments",
   "access_not_held",
   "invalid_toolkits",
+  "invalid_notify",
   "no_harness",
   "unknown_model",
   "invalid_model_options",
@@ -379,6 +403,8 @@ export class InvalidDispatch extends Schema.TaggedError<InvalidDispatch>()("Inva
         return `The attachments are not valid:\n${this.issues ?? ""}`;
       case "invalid_toolkits":
         return `${agent}: ${this.issues ?? "the toolkits are not valid."}`;
+      case "invalid_notify":
+        return `${agent}: \`notify\` is not valid: ${this.issues ?? ""}`;
       case "invalid_mcp_servers":
         return `The MCP servers are not valid: ${this.issues ?? "each needs a name of its own, and a command or a url."}`;
       case "not_an_agent":

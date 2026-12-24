@@ -88,6 +88,22 @@ describe("cli", () => {
         }),
       );
 
+      it.effect("signal sends one, once for an id", () =>
+        Effect.gen(function* () {
+          const send = (payload: string) =>
+            Effect.andThen(
+              run(["signal", "deployed", payload, "--id", "d1", "--root", PROJECT, "--json"]),
+              Effect.map(TestConsole.logLines, (lines) => {
+                const signal: Partial<Store.Signal> = JSON.parse(String(lines.at(-1)));
+                return signal;
+              }),
+            );
+          const first = yield* send(`{"ok":true}`);
+          assert.deepStrictEqual([first.name, first.payload], ["deployed", { ok: true }]);
+          assert.deepStrictEqual(yield* send(`{"ok":false}`), first);
+        }),
+      );
+
       it.effect("schedule add, update, pause, trigger, history, resume and rm", () =>
         Effect.gen(function* () {
           const root = ["--root", PROJECT];

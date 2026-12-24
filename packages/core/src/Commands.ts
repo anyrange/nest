@@ -26,6 +26,7 @@ import {
 import type { DispatchError } from "./Errors.ts";
 import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
+import * as Follows from "./Follows.ts";
 import * as Harness from "./Harness.ts";
 import * as History from "./History.ts";
 import * as Lineups from "./Lineups.ts";
@@ -161,6 +162,11 @@ export interface DispatchOptions<D = unknown, E = unknown> {
    * over the agent's own.
    */
   readonly toolkits?: Agent.ToolkitOptions;
+  /**
+   * A thread to tell once this run has ended, however it does: its next message says what came of
+   * it, after `message`. It is a follow (`nest.follows`) made with the run.
+   */
+  readonly notify?: { readonly thread: string; readonly message?: string | undefined };
 }
 
 /** What a dispatch wrote: the run, new or the idempotency key's. */
@@ -330,20 +336,8 @@ export const cancelIn = Effect.fnUntraced(function* (
   return false;
 });
 
-/** The run that caused a run: its parent, the run whose schedule fired it, or whose child's notify. */
-export const causeOf = (run: Store.Run): string | undefined => {
-  const origin = run.origin;
-  switch (origin.kind) {
-    case "agent":
-      return origin.parentRun;
-    case "schedule":
-      return origin.ownerRun;
-    case "child":
-      return origin.parentRun;
-    case "caller":
-      return undefined;
-  }
-};
+/** The run that caused a run (`Events.causeOf`). */
+export const causeOf = (run: Store.Run): string | undefined => Events.causeOf(run.origin);
 
 /**
  * The runs a run caused, and those they caused, whatever their state: its children, the runs
@@ -389,6 +383,7 @@ const cascade = (tx: Store.Tx, id: string) =>
         );
       }
     }
+    yield* Follows.onRunsCancelled(tx, owners);
     for (const each of below) {
       if (!Events.isSettled(each.state)) {
         const now = Option.getOrUndefined(yield* tx.runs.get(each.id));
@@ -460,6 +455,7 @@ export const runsIn = (tx: Store.Tx, ids: ReadonlyArray<string>) =>
  * What follows a run's end, in the transaction that ended it: its own wait and resume rows go;
  * a cancel cascades to its descendants; a run waiting on it whose wait is now met is resumed (an
  * outbox row for the worker); a child started with `notify` is delivered to its parent's thread;
+ * a thread that follows it is told (`Follows`);
  * the steers no harness was asked to take are queued, or cancelled with it (`Steers`); the execution
  * of a schedule it is the run of ends, or is to be tried again (`Executions`); and its toolkits'
  * `release` is a row for the worker, whichever process ended it.
@@ -522,6 +518,8 @@ export const afterSettle = Effect.fnUntraced(function* (
   }
   // A scheduled run: what came of its execution, or the execution's next run.
   yield* Executions.onRunEnd(tx, run);
+  // Those who wait for it, or for its thread, to be over.
+  yield* Follows.look(tx);
   // Its toolkits' cleanup, by whichever process is the worker, however the run ended.
   yield* tx.outbox.add({
     kind: "run.release",
@@ -991,6 +989,24 @@ export const write = Effect.fnUntraced(function* (
   if (Option.isNone(run)) {
     return yield* Effect.die(new Error(`run ${id} was not folded`));
   }
+  if (options.notify !== undefined) {
+    yield* Follows.make(tx, {
+      runs: [id],
+      thread: options.notify.thread,
+      message: options.notify.message,
+      createdBy: actor,
+    }).pipe(
+      Effect.catchTag("FollowError", (error) =>
+        Effect.fail(
+          new InvalidDispatch({
+            reason: "invalid_notify",
+            agent: agent.name,
+            issues: error.issues ?? error.message,
+          }),
+        ),
+      ),
+    );
+  }
   return { run: run.value, created: true } satisfies Dispatched;
 });
 
@@ -1390,16 +1406,17 @@ export const answer = Effect.fn("Nest.answer")(function* (
   );
 });
 
-/** Disables the schedules of a thread, in the transaction that archives or deletes it. */
-export const disableSchedules = (tx: Store.Tx, thread: string) =>
-  Effect.flatMap(tx.schedules.list({ thread, enabled: true }), (schedules) =>
-    Effect.forEach(
-      schedules,
-      (schedule) =>
-        Executions.stop(tx, schedule, "thread", `thread ${thread} was archived or deleted.`),
-      { discard: true },
-    ),
-  );
+/**
+ * Disables the schedules of a thread, and drops the follows that would tell it, in the transaction
+ * that archives or deletes it.
+ */
+const onThreadGone = (tx: Store.Tx, thread: string) =>
+  Effect.gen(function* () {
+    for (const schedule of yield* tx.schedules.list({ thread, enabled: true })) {
+      yield* Executions.stop(tx, schedule, "thread", `thread ${thread} was archived or deleted.`);
+    }
+    yield* Follows.onThreadGone(tx, thread);
+  });
 
 /** A thread in a transaction; fails for no such thread, or a deleted one. */
 export const threadIn = Effect.fnUntraced(function* (tx: Store.Tx, thread: string) {
@@ -1457,7 +1474,7 @@ export const setArchived = Effect.fn("Nest.archive")(function* (
           }),
         ]);
         if (archived) {
-          yield* disableSchedules(tx, thread);
+          yield* onThreadGone(tx, thread);
         }
       }),
     ),
@@ -1560,7 +1577,7 @@ export const removeThread = Effect.fn("Nest.removeThread")(function* (
         yield* tx.append(Events.threadStream(thread), [
           Events.encode({ type: "thread.deleted", by }),
         ]);
-        yield* disableSchedules(tx, thread);
+        yield* onThreadGone(tx, thread);
         return unsettled;
       }),
     ),

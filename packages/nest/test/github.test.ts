@@ -214,4 +214,51 @@ describe("GitHub channel", () => {
       GitHub.issueOf(delivery({ repository: { name: "nest" }, issue: { number: 3 } })),
     );
   });
+
+  it("gives a delivery as signals, named by the issue's key", () => {
+    const repository = { name: "nest", owner: { login: "acme" } };
+    const namesOf = (event: string, rest: Readonly<{ [field: string]: unknown }>) => {
+      const payload: unknown = { repository, sender: { login: "ann" }, ...rest };
+      return GitHub.signalsOf({ event, payload, delivery: "d1" } as GitHub.Delivery);
+    };
+    const pull_request = { number: 4, merged: true, html_url: "u", head: { sha: "abc" } };
+    const merged = namesOf("pull_request", { action: "closed", pull_request });
+    assert.deepStrictEqual(merged[0], {
+      name: "github:acme/nest#4:merged",
+      id: "d1:github:acme/nest#4:merged",
+      payload: { url: "u", sha: "abc", by: "ann" },
+    });
+    assert.strictEqual(merged[1]?.name, "github:acme/nest#4:closed");
+    assert.deepStrictEqual(
+      namesOf("check_suite", {
+        action: "completed",
+        check_suite: {
+          conclusion: "success",
+          head_sha: "abc",
+          pull_requests: [{ number: 4 }, { number: 5 }],
+          app: { name: "CI" },
+        },
+      }).map(({ name, payload }) => [name, payload]),
+      [4, 5].map((number) => [
+        `github:acme/nest#${number}:checks`,
+        { conclusion: "success", sha: "abc", app: "CI" },
+      ]),
+    );
+    const review = { state: "approved", body: null, html_url: "r", user: { login: "bob" } };
+    assert.deepStrictEqual(
+      namesOf("pull_request_review", { action: "submitted", pull_request, review })[0]?.payload,
+      { state: "approved", body: "", url: "r", by: "bob" },
+    );
+    assert.deepStrictEqual(
+      namesOf("deployment_status", {
+        deployment_status: { state: "success", environment: "staging", target_url: null },
+      }).map(({ name }) => name),
+      ["github:acme/nest:deployed"],
+    );
+    assert.deepStrictEqual(
+      namesOf("deployment_status", { deployment_status: { state: "pending" } }),
+      [],
+    );
+    assert.deepStrictEqual(namesOf("pull_request", { action: "opened", pull_request }), []);
+  });
 });

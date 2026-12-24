@@ -288,6 +288,36 @@ describe("HTTP", () => {
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );
 
+  it.live("takes signals and follows, and a dispatch that tells a thread", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const me = yield* readJson(yield* send(post("/dispatch", { message: "hello" })));
+      const made = yield* send(
+        post("/follows", { thread: me.thread, signals: ["paid"], timeout: "1 hour" }),
+      );
+      assert.strictEqual(made.status, 201);
+      const follow = yield* readJson(made);
+      const waiting = `/follows?thread=${me.thread}&states=waiting,met`;
+      assert.strictEqual((yield* readJson(yield* send(get(waiting)))).length, 1);
+      const sent = yield* send(post("/signals", { name: "paid", payload: { sum: 5 }, id: "p1" }));
+      assert.strictEqual(sent.status, 201);
+      assert.notStrictEqual(
+        (yield* readJson(yield* send(get(`/follows/${follow.id}`)))).state,
+        "waiting",
+      );
+      const other = yield* readJson(
+        yield* send(post("/follows", { thread: me.thread, signals: ["never"] })),
+      );
+      const ended = yield* readJson(yield* send(remove(`/follows/${other.id}`)));
+      assert.strictEqual(ended.state, "cancelled");
+      const notify = { thread: "thr_none" };
+      assert.strictEqual((yield* send(post("/runs", { message: "x", notify }))).status, 400);
+      assert.strictEqual((yield* send(get("/follows/flw_none"))).status, 404);
+      assert.strictEqual((yield* send(post("/follows", { thread: me.thread }))).status, 400);
+      assert.strictEqual((yield* send(post("/signals", { name: "" }))).status, 400);
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
   it.live("changes, pauses, triggers and tells the history of a schedule", () =>
     Effect.gen(function* () {
       const send = yield* serveApp(app);

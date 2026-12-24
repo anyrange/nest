@@ -207,6 +207,12 @@ export const faulty = (inner: Storage.Storage): Faulty => {
         get schedules() {
           return reads().schedules;
         },
+        get follows() {
+          return reads().follows;
+        },
+        get signals() {
+          return reads().signals;
+        },
         get workspaces() {
           return reads().workspaces;
         },

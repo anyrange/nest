@@ -29,7 +29,9 @@ import type {
   DispatchError,
   InvalidAnswer,
   InvalidDispatch,
+  FollowError,
   ScheduleError,
+  SignalError,
   RunError,
   ThreadError,
   UnknownHarness,
@@ -47,6 +49,7 @@ import { accessOf } from "./Policy.ts";
 import * as Queries from "./Queries.ts";
 import type { Runtime, Services } from "./Runtime.ts";
 import * as Schedules from "./Schedules.ts";
+import * as Following from "./Following.ts";
 import * as SignIns from "./SignIns.ts";
 import * as Storage from "./Storage.ts";
 import * as Store from "./Store.ts";
@@ -76,6 +79,7 @@ export type {
   ListOptions as SchedulesListOptions,
 } from "./Schedules.ts";
 export type { CompactOptions, ForkOptions, RollbackOptions, RolledBack } from "./Threads.ts";
+export type { CreateOptions as FollowOptions, SignalOptions } from "./Following.ts";
 export type { Services } from "./Runtime.ts";
 
 /** Why what a thread or a run changed cannot be told. */
@@ -447,6 +451,32 @@ export class Nest extends Context.Service<
         id: string,
         options?: Workspace.DiffOptions,
       ) => Effect.Effect<Workspace.DiffResult, DiffError | UnknownRun>;
+    };
+    /**
+     * Says that something happened outside Nest (a pull request was merged, a deploy ended): the
+     * jobs of the project that wait for a signal of this name (`job.wait`) go on, and the follows
+     * that wait for it hear it. Any process may send one.
+     */
+    readonly signal: (
+      name: string,
+      options?: Following.SignalOptions,
+    ) => Effect.Effect<Store.Signal, SignalError | Store.StoreError>;
+    /** "When this is over, tell that thread": once, by a message of its own. */
+    readonly follows: {
+      /** Waits for runs to end, threads to go quiet and signals to come, and tells a thread. */
+      readonly create: (
+        options: Following.CreateOptions,
+      ) => Effect.Effect<Store.Follow, FollowError | Store.StoreError>;
+      /** The follows, oldest first; one that ended is kept a week. */
+      readonly list: (
+        options?: Store.FollowFilter,
+      ) => Effect.Effect<ReadonlyArray<Store.Follow>, Store.StoreError>;
+      readonly read: (id: string) => Effect.Effect<Option.Option<Store.Follow>, Store.StoreError>;
+      /** Ends one that has not told its thread: it tells nobody. */
+      readonly cancel: (
+        id: string,
+        options?: { readonly reason?: string | undefined },
+      ) => Effect.Effect<Store.Follow, FollowError | Store.StoreError>;
     };
     readonly schedules: {
       /**
@@ -977,6 +1007,13 @@ const make = Effect.fnUntraced(function* (
       list: (listOptions) => Queries.listRuns(rt, listOptions),
       children: (id) => store.runs.list({ parentRun: id }),
       diff: (id, diffOptions) => Threads.diffRun(rt, id, diffOptions),
+    },
+    signal: (name, signalOptions) => Following.signal(rt, name, signalOptions),
+    follows: {
+      create: (followOptions) => Following.create(rt, followOptions),
+      list: (listOptions) => store.follows.list(listOptions),
+      read: (id) => store.follows.get(id),
+      cancel: (id, cancelOptions) => Following.cancel(rt, id, cancelOptions),
     },
     schedules: {
       create: (scheduleOptions) => Schedules.create(rt, scheduleOptions),

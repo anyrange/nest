@@ -23,7 +23,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { withCauses } from "./errorText.ts";
-import { InvalidDispatch, ScheduleError, ThreadError, UnknownRun } from "./Errors.ts";
+import { FollowError, InvalidDispatch, ScheduleError, ThreadError, UnknownRun } from "./Errors.ts";
 import * as Access from "./Access.ts";
 import * as Agents from "./Agents.ts";
 import * as Attachments from "./Attachments.ts";
@@ -35,6 +35,7 @@ import * as Models from "./Models.ts";
 import { Nest } from "./Nest.ts";
 import type { Run, RunResult } from "./Nest.ts";
 import * as Schedules from "./Schedules.ts";
+import * as Following from "./Following.ts";
 import * as Store from "./Store.ts";
 import * as Usage from "./Usage.ts";
 import * as Workspace from "./Workspace.ts";
@@ -114,6 +115,10 @@ export const DispatchBody = Schema.Struct({
   supersede: Schema.optional(Schema.String),
   /** Who dispatches it. */
   actor: Schema.optional(Events.Actor),
+  /** A thread to tell once the run has ended, and what to say to it first. */
+  notify: Schema.optional(
+    Schema.Struct({ thread: Schema.String, message: Schema.optional(Schema.String) }),
+  ),
   /** The model, as `harness/model`, with `options`: `GET /catalog` lists them. */
   model: Schema.optional(Schema.String),
   /** The model's settings, as the catalog lists them: `{ effort, mode, fastMode, ... }`. */
@@ -146,6 +151,38 @@ export const DispatchBody = Schema.Struct({
 const Time = Schema.Union([Schema.String, Schema.Number]);
 /** A duration in JSON: milliseconds, or its words, such as `"1 hour"`. */
 const Span = Schema.Union([Schema.Number, Schema.String]);
+
+/** What `POST /signals` takes. */
+export const SignalBody = Schema.Struct({
+  name: Schema.String,
+  /** JSON. */
+  payload: Schema.optional(Schema.Unknown),
+  project: Schema.optional(Schema.String),
+  /** The sender's name for this one: sent again with it, it is the same signal. */
+  id: Schema.optional(Schema.String),
+});
+
+/** What `POST /follows` takes: what `nest.follows.create` does. */
+export const FollowBody = Schema.Struct({
+  runs: Schema.optional(Schema.Array(Schema.String)),
+  threads: Schema.optional(Schema.Array(Schema.String)),
+  signals: Schema.optional(Schema.Array(Schema.String)),
+  mode: Schema.optional(Schema.Literals(["all", "any"])),
+  /** The thread that is told. */
+  thread: Schema.String,
+  message: Schema.optional(Schema.String),
+  /** Milliseconds, or a duration (`"2 hours"`). */
+  timeout: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
+  actor: Schema.optional(Events.Actor),
+});
+
+/** What `GET /follows` reads from its query. */
+export const FollowsQuery = Schema.Struct({
+  project: Schema.optional(Schema.String),
+  thread: Schema.optional(Schema.String),
+  /** Some of `waiting`, `met`, `told`, `cancelled` and `dropped`, apart by commas. */
+  states: Schema.optional(Schema.String),
+});
 
 /** A schedule's settings: what `nest.schedules.create` takes, as JSON. */
 const scheduleSettings = {
@@ -667,6 +704,7 @@ const STATUS: Readonly<Record<string, number>> = {
   // Its worker stopped while it ran, and its agent does not resume.
   RunInterrupted: 503,
   UnknownAgent: 404,
+  SignalError: 400,
   UnknownRequest: 404,
   UnknownRun: 404,
   InvalidDispatch: 400,
@@ -694,6 +732,7 @@ const SAFE = new Set([
   "WorkspaceError",
   "StoreError",
   "ScheduleError",
+  "FollowError",
   "AuthError",
   "CheckpointError",
   "AttachmentError",
@@ -764,6 +803,8 @@ const isCheckpointError = Schema.is(Checkpoints.CheckpointError);
 const isAttachmentError = Schema.is(Attachments.AttachmentError);
 const isWorkspaceError = Schema.is(Workspace.WorkspaceError);
 const isScheduleError = Schema.is(ScheduleError);
+const isFollowError = Schema.is(FollowError);
+const isFollowState = Schema.is(Store.FollowState);
 const isAuthError = Schema.is(Auth.AuthError);
 const isHarnessError = Schema.is(Harness.HarnessError);
 
@@ -782,7 +823,7 @@ export const errorResponse = (error: unknown): HttpServerResponse.HttpServerResp
   if (isThreadError(error)) {
     status = error.reason === "not_found" ? 404 : 409;
   }
-  if (isScheduleError(error)) {
+  if (isScheduleError(error) || isFollowError(error)) {
     status = error.reason === "not_found" ? 404 : 400;
   }
   if (isAuthError(error)) {
@@ -1699,6 +1740,9 @@ const attachmentRoutes = Layer.mergeAll(
  *   agent?, ... }` (`ScheduleBody`), `GET`, `PATCH` (`ScheduleChanges`) and `DELETE
  *   /schedules/:id`, `GET /schedules/:id/history?limit`, and `POST /schedules/:id/pause`,
  *   `/resume` and `/trigger` (`/disable` and `/enable` are the first two, by their first names).
+ * - `POST /signals` `{ name, payload?, project?, id? }`: something that happened outside Nest.
+ *   `GET /follows?project&thread&states`, `POST /follows` `{ runs?, threads?, signals?, mode?,
+ *   thread, message?, timeout? }`, `GET` and `DELETE /follows/:id`, which cancels it.
  * - `GET /runs/:id`: `202 { run, thread, state }` until the run ends, then its result or error.
  * - `POST /runs/:id/steer` `{ message, attachments?, idempotencyKey?, queue? }`: `{ outcome, steer }`,
  *   and `run` for `queued`; refused (`400`), unless `raiseAccess`, for a run dispatched with more
@@ -1757,6 +1801,71 @@ export const routes = (options: Options = {}) => {
           const query = yield* HttpServerRequest.schemaSearchParams(CatalogQuery);
           const refresh = query.refresh === "true" || query.refresh === "1";
           return HttpServerResponse.jsonUnsafe(yield* nest.catalog({ refresh }));
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "POST",
+      "/signals",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const { name, ...signal } = yield* bodyOf(SignalBody);
+          return HttpServerResponse.jsonUnsafe(yield* nest.signal(name, signal), { status: 201 });
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/follows",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const { states, project, thread } =
+            yield* HttpServerRequest.schemaSearchParams(FollowsQuery);
+          return HttpServerResponse.jsonUnsafe(
+            yield* nest.follows.list(
+              definedOf({ project, thread, states: states?.split(",").filter(isFollowState) }),
+            ),
+          );
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "POST",
+      "/follows",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const body = yield* bodyOf(FollowBody);
+          return HttpServerResponse.jsonUnsafe(
+            yield* nest.follows.create(Following.fromPlain(body)),
+            { status: 201 },
+          );
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/follows/:id",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const id = yield* param("id");
+          const found = yield* nest.follows.read(id);
+          return Option.isSome(found)
+            ? HttpServerResponse.jsonUnsafe(found.value)
+            : yield* new FollowError({ reason: "not_found", follow: id });
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "DELETE",
+      "/follows/:id",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          return HttpServerResponse.jsonUnsafe(yield* nest.follows.cancel(yield* param("id")));
         }),
       ),
     ),

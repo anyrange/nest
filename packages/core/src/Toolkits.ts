@@ -22,6 +22,8 @@ import * as Queries from "./Queries.ts";
 import * as Recurrence from "./Recurrence.ts";
 import type { Runtime } from "./Runtime.ts";
 import * as Schedules from "./Schedules.ts";
+import * as Following from "./Following.ts";
+import * as Follows from "./Follows.ts";
 import * as Store from "./Store.ts";
 import * as Toolkit from "./Toolkit.ts";
 
@@ -308,6 +310,7 @@ const ORCHESTRATION_INSTRUCTIONS = (scope: Toolkit.AgentCaller, options: unknown
     "start_thread starts one on a new thread and returns at once with its run; send_message gives a thread you started its next message.",
     "steer_run adds a message to a run that is working now, to correct or redirect it; send_message is heard only after that run ends.",
     "To use what they answer, call wait_children with their runs and then end your turn: Nest stops this turn, and your next turn starts with their outcomes as its message. Do not poll. While you wait you hear nothing, so where you must stay free to steer them or to be spoken to, and your answer is your last message, start them with notify instead.",
+    "To be told once something is over that you did not start with notify, or that you did not start at all (a run, a thread, a signal of the application), call notify_when and end your turn.",
     ...chooses,
     `Each run you start counts against your limits: at most ${orchestration.maxChildren} children, ${scope.limits.maxRuns} runs in the whole tree, ${scope.limits.maxDepth} levels deep.${reads}`,
   ].join(" ");
@@ -876,6 +879,191 @@ const listEvents = Toolkit.builtin({
     }),
 });
 
+// --- follows and signals -------------------------------------------------------------------------
+
+/** What a follow waits for, as `notify_when` takes it. */
+const Followed = {
+  runs: Schema.optional(
+    Schema.Array(NonEmpty).annotate({ description: "Runs, to end: with success or not." }),
+  ),
+  threads: Schema.optional(
+    Schema.Array(NonEmpty).annotate({
+      description: "Threads, to have nothing left to do, what they started included.",
+    }),
+  ),
+  signals: Schema.optional(
+    Schema.Array(NonEmpty).annotate({
+      description: "Signals the application sends, by name, such as a pull request's merge.",
+    }),
+  ),
+  mode: Schema.optional(
+    Schema.Literals(["all", "any"]).annotate({
+      description: "Whether it waits for all of them (the default) or for the first.",
+    }),
+  ),
+  message: Schema.optional(
+    NonEmpty.annotate({ description: "What to do then: the message begins with it." }),
+  ),
+  timeoutSeconds: Schema.optional(
+    Schema.Finite.check(Schema.isGreaterThanOrEqualTo(1)).annotate({
+      description: "How long to wait at most: then the message says what has come so far.",
+    }),
+  ),
+};
+
+const FollowStatus = Schema.Struct({
+  follow: Schema.String,
+  state: Store.FollowState,
+  thread: Schema.String,
+});
+
+const followStatus = ({ id, state, thread }: Store.Follow) => ({ follow: id, state, thread });
+
+const notifyWhenClient = Toolkit.builtin({
+  name: "notify_when",
+  description:
+    "Tells a thread once runs have ended, other threads have nothing left to do, or signals have come: by a message on `thread` that says what came of each. Answers at once with the follow.",
+  input: Schema.Struct({ ...Followed, thread: NonEmpty }),
+  output: FollowStatus,
+  audience: "client",
+  effect: "write",
+  run: ({ timeoutSeconds, ...input }, call, rt: Rt) =>
+    Effect.gen(function* () {
+      yield* threadOf(rt, call, input.thread);
+      for (const thread of input.threads ?? []) {
+        yield* threadOf(rt, call, thread);
+      }
+      for (const run of input.runs ?? []) {
+        yield* runOf(rt, call, run);
+      }
+      const follow = yield* Following.create(rt, {
+        ...input,
+        timeout: timeoutSeconds === undefined ? undefined : Duration.seconds(timeoutSeconds),
+        actor: call.scope.kind === "client" ? call.scope.actor : undefined,
+      });
+      return followStatus(follow);
+    }),
+});
+
+/** How many follows an agent's thread has at most that have not told it yet. */
+const MAX_FOLLOWS = 16;
+
+const notifyWhenAgent = Toolkit.builtin({
+  name: "notify_when",
+  description:
+    "Starts a new run of your thread once runs have ended, threads have nothing left to do, or signals of the application have come, whoever started them, with what came of each. Answers at once: go on, or end your turn; do not poll. Something that is over already counts. Only when your answer is your last message.",
+  input: Schema.Struct(Followed),
+  output: FollowStatus,
+  audience: "agent",
+  effect: "write",
+  run: ({ timeoutSeconds, ...input }, call, rt: Rt) =>
+    Effect.gen(function* () {
+      const scope = agentOf(call);
+      const run =
+        scope === undefined
+          ? undefined
+          : Option.getOrUndefined(yield* rt.store.runs.get(scope.run));
+      const cause = run === undefined ? undefined : Delegation.causeOf(rt, run);
+      if (scope === undefined || run === undefined || cause === undefined) {
+        return yield* Effect.fail("Only an agent inside a run is told on its thread.");
+      }
+      if (rt.agents.get(scope.agent)?.result !== undefined) {
+        return yield* Effect.fail(
+          "Refused: notify_when is for an agent whose answer is its last message. You submit a result: wait for what you started with wait_children.",
+        );
+      }
+      const options = Delegation.orchestrationOf(call.options);
+      for (const thread of input.threads ?? []) {
+        yield* Delegation.readableThread(rt, scope, options, thread);
+      }
+      for (const id of input.runs ?? []) {
+        const followed = Option.getOrUndefined(yield* rt.store.runs.get(id));
+        if (followed === undefined) {
+          return yield* Effect.fail(`There is no run ${id}.`);
+        }
+        yield* Delegation.readableThread(rt, scope, options, followed.thread);
+      }
+      const follow = yield* rt.store.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* checkLive(rt, tx, scope.run);
+          const open = yield* tx.follows.list({
+            thread: scope.thread,
+            states: ["waiting", "met"],
+          });
+          if (open.length >= MAX_FOLLOWS) {
+            return yield* Effect.fail(
+              `Refused: your thread waits to be told of ${open.length} things, the most there may be. Cancel one with cancel_notify.`,
+            );
+          }
+          // A signal that came while the run worked is news to it too.
+          const sent = yield* Effect.forEach(input.signals ?? [], (name) =>
+            tx.signals.list({ project: scope.project, name }),
+          );
+          const before = sent.flat().filter(({ at }) => at < run.createdAt);
+          return yield* Follows.make(tx, {
+            ...input,
+            thread: scope.thread,
+            until: timeoutSeconds === undefined ? undefined : tx.now + timeoutSeconds * 1000,
+            after: before.reduce((last, { seq }) => Math.max(last, seq), 0),
+            owner: {
+              run: run.id,
+              ceiling: cause.ceiling,
+              tree: { rootRun: run.rootRun, depth: run.depth, limits: cause.limits },
+            },
+            createdBy: scope.actor,
+          });
+        }),
+      );
+      rt.local.wake();
+      return followStatus(follow);
+    }),
+});
+
+const cancelNotify = Toolkit.builtin({
+  name: "cancel_notify",
+  description:
+    "Ends a notify_when that has not told its thread yet, by its follow's id. Inside a run, one your thread made.",
+  input: Schema.Struct({ follow: NonEmpty }),
+  output: FollowStatus,
+  audience: "both",
+  effect: "write",
+  run: (input, call, rt: Rt) =>
+    Effect.gen(function* () {
+      const found = Option.getOrUndefined(yield* rt.store.follows.get(input.follow));
+      const { scope } = call;
+      const reached =
+        found !== undefined &&
+        (scope.kind === "agent"
+          ? found.thread === scope.thread && found.ownerRun !== undefined
+          : scope.project === undefined || scope.project === found.project);
+      if (!reached) {
+        return yield* Effect.fail(`There is no follow ${input.follow}.`);
+      }
+      return followStatus(yield* Following.cancel(rt, input.follow));
+    }),
+});
+
+const sendSignal = Toolkit.builtin({
+  name: "send_signal",
+  description:
+    "Says that something happened outside Nest, by a name the application uses: jobs that wait for it go on, and threads that follow it are told. `payload` is JSON; the same `id` again is the same signal.",
+  input: Schema.Struct({
+    name: NonEmpty,
+    payload: Schema.optional(Schema.Unknown),
+    project: Schema.optional(Schema.String),
+    id: Schema.optional(NonEmpty),
+  }),
+  output: Schema.Struct({ signal: Schema.String, name: Schema.String, at: Schema.String }),
+  audience: "client",
+  effect: "write",
+  run: ({ name, ...input }, call, rt: Rt) =>
+    Effect.gen(function* () {
+      const project = yield* projectFor(call.scope, input.project);
+      const sent = yield* Following.signal(rt, name, { ...input, project });
+      return { signal: sent.id, name: sent.name, at: sent.at };
+    }),
+});
+
 /** The orchestration toolkit: for a client, the tools `nest/mcp` serves. */
 export const orchestration: Toolkit.Kit<Rt> = {
   name: Delegation.ORCHESTRATION,
@@ -899,6 +1087,10 @@ export const orchestration: Toolkit.Kit<Rt> = {
     listThreads,
     readThread,
     listEvents,
+    notifyWhenClient,
+    notifyWhenAgent,
+    cancelNotify,
+    sendSignal,
   ],
 };
 

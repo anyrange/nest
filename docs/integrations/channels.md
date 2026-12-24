@@ -70,12 +70,13 @@ Mount it in `app.ts` with `Layer.mergeAll(routes, github)`.
 
 ### Helpers
 
-| Export                     | Behavior                                                                     |
-| -------------------------- | ---------------------------------------------------------------------------- |
-| `GitHub.IssueRef`          | Effect Schema `{ owner: string, repo: string, number: number }`              |
-| `GitHub.issueOf(delivery)` | Extracts an `IssueRef` for issue or pull request deliveries, or `undefined`  |
-| `GitHub.key(ref)`          | Formats `github:<owner>/<repo>#<number>`, a thread key: one thread per issue |
-| `GitHub.parseKey(key)`     | Parses a key back into an `IssueRef`, or `undefined`                         |
+| Export                       | Behavior                                                                                                       |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `GitHub.IssueRef`            | Effect Schema `{ owner: string, repo: string, number: number }`                                                |
+| `GitHub.issueOf(delivery)`   | Extracts an `IssueRef` for issue or pull request deliveries, or `undefined`                                    |
+| `GitHub.key(ref)`            | Formats `github:<owner>/<repo>#<number>`, a thread key: one thread per issue                                   |
+| `GitHub.parseKey(key)`       | Parses a key back into an `IssueRef`, or `undefined`                                                           |
+| `GitHub.signalsOf(delivery)` | What happened, as [signals](../guide/follows.md#from-github) for `nest.signal`: merged, closed, checks, review |
 
 ### Verification and responses
 

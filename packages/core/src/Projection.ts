@@ -532,6 +532,7 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
         mode: event.mode,
         targets: event.targets,
         ...(event.requests === undefined ? {} : { requests: event.requests }),
+        ...(event.signals === undefined ? {} : { signals: event.signals }),
         ...(event.until === undefined ? {} : { until: event.until }),
       };
       break;
