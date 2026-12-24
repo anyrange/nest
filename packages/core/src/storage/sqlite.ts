@@ -31,7 +31,7 @@ export interface Options extends Store.Options {
 }
 
 /** The schema version this Nest writes; a store at a later one is refused. */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 const MIGRATIONS: ReadonlyArray<string> = [
   `
@@ -216,6 +216,25 @@ const MIGRATIONS: ReadonlyArray<string> = [
   CREATE INDEX runs_created ON runs (created_at, gseq);
   CREATE INDEX runs_key ON runs (idempotency_key, gseq) WHERE idempotency_key IS NOT NULL;
   `,
+  // 6: what people set, by key. The one saved default model becomes the list of models of that name
+  // (`Lineups.ts`); and which of a plan's windows a cooldown is for.
+  `
+  CREATE TABLE settings (
+    key TEXT PRIMARY KEY,
+    doc TEXT NOT NULL
+  );
+  INSERT INTO settings (key, doc)
+    SELECT 'models/default', CASE
+      WHEN json_type(doc, '$.options') IS NULL
+        THEN json_object('models', json_array(json_extract(doc, '$.model')))
+      ELSE json_object(
+        'models', json_array(json_extract(doc, '$.model')),
+        'options', json_extract(doc, '$.options')
+      )
+    END FROM default_model;
+  DROP TABLE default_model;
+  ALTER TABLE model_cooldowns ADD COLUMN window TEXT;
+  `,
 ];
 
 const BUSY_MILLIS = 5000;
@@ -231,6 +250,7 @@ const CooldownRow = Schema.Struct({
   model: Schema.String,
   until: Schema.Number,
   reason: Schema.NullOr(Schema.String),
+  window: Schema.NullOr(Schema.String),
 });
 const WorkerRow = Schema.Struct({
   owner: Schema.String,
@@ -318,10 +338,15 @@ const workspaceDocs = docReader(
   "workspace",
 );
 
-const defaultModelDocs = docReader(
-  Schema.Struct({ doc: Schema.fromJsonString(Store.DefaultModel) }),
-  "default model",
-);
+const SettingRow = Schema.Struct({
+  key: Schema.String,
+  doc: Schema.fromJsonString(Schema.Unknown),
+});
+const readSetting = Store.rowDecoder(SettingRow, "setting");
+const settingOf = (row: Row): Store.Setting => {
+  const { key, doc } = readSetting(row);
+  return { key, value: doc };
+};
 
 const json = (value: unknown): string => JSON.stringify(value) ?? "null";
 
@@ -870,32 +895,51 @@ const opsOf = (c: Connection): Store.Ops => ({
 
   cooldowns: (now) =>
     c.all("SELECT * FROM model_cooldowns WHERE until > ? ORDER BY model", now).map((row) => {
-      const { model, until, reason } = readCooldown(row);
-      return { model, until, ...(reason === null ? {} : { reason }) };
+      const { model, until, reason, window } = readCooldown(row);
+      return {
+        model,
+        until,
+        ...(reason === null ? {} : { reason }),
+        ...(window === null ? {} : { window }),
+      };
     }),
   putCooldown: (cooldown) => {
     c.run(
-      `INSERT INTO model_cooldowns (model, until, reason) VALUES (?, ?, ?)
-       ON CONFLICT (model) DO UPDATE SET until = excluded.until, reason = excluded.reason`,
+      `INSERT INTO model_cooldowns (model, until, reason, window) VALUES (?, ?, ?, ?)
+       ON CONFLICT (model) DO UPDATE SET until = excluded.until, reason = excluded.reason,
+         window = excluded.window`,
       cooldown.model,
       cooldown.until,
       cooldown.reason ?? null,
+      cooldown.window ?? null,
     );
   },
   deleteCooldown: (model) => {
     c.run("DELETE FROM model_cooldowns WHERE model = ?", model);
   },
 
-  defaultModel: () => defaultModelDocs.one(c.get("SELECT doc FROM default_model WHERE id = 1")),
-  putDefaultModel: (model) => {
+  setting: (key) => {
+    const row = c.get("SELECT key, doc FROM settings WHERE key = ?", key);
+    return row === undefined ? undefined : settingOf(row);
+  },
+  settings: (prefix) =>
+    c
+      .all(
+        "SELECT key, doc FROM settings WHERE key >= ? AND key < ? ORDER BY key",
+        prefix,
+        `${prefix}\u{10FFFF}`,
+      )
+      .map(settingOf),
+  putSetting: ({ key, value }) => {
     c.run(
-      `INSERT INTO default_model (id, doc) VALUES (1, ?)
-       ON CONFLICT (id) DO UPDATE SET doc = excluded.doc`,
-      json(model),
+      `INSERT INTO settings (key, doc) VALUES (?, ?)
+       ON CONFLICT (key) DO UPDATE SET doc = excluded.doc`,
+      key,
+      json(value),
     );
   },
-  deleteDefaultModel: () => {
-    c.run("DELETE FROM default_model WHERE id = 1");
+  deleteSetting: (key) => {
+    c.run("DELETE FROM settings WHERE key = ?", key);
   },
 
   worker: () => {

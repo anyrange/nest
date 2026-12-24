@@ -125,21 +125,35 @@ checkpoint excluded is never deleted: one in the way is `409` even with `force`.
 
 ### Workspaces, attachments, models
 
-| Method and path            | Body                                                                                                    | Response                                                                   |
-| -------------------------- | ------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `GET /workspaces`          | Query: `project`, `thread`                                                                              | The worktrees Nest made and has not removed                                |
-| `DELETE /workspaces/:id`   | Query: `force`                                                                                          | `204`; `409` while in use or with uncommitted changes, unless `force`      |
-| `GET /workspaces/:id/diff` | Query: as `GET /runs/:id/diff`                                                                          | What is not committed in it, by default                                    |
-| `POST /attachments`        | JSON `{ data \| bytes, encoding?, mediaType?, name? }`, or the bytes themselves ([below](#attachments)) | `201` its meta: `{ id, name?, mediaType, size, sha256, createdAt }`        |
-| `GET /attachments`         |                                                                                                         | Every one's meta, oldest first                                             |
-| `GET /attachments/:id`     |                                                                                                         | Its bytes, with its type                                                   |
-| `DELETE /attachments/:id`  |                                                                                                         | `204`; `404` for none                                                      |
-| `GET /catalog`             | Query: `refresh` (`1` or `true`)                                                                        | The catalog: each harness, its models and their settings, its access table |
-| `GET /harnesses`           |                                                                                                         | The names of Nest's harnesses, in order                                    |
-| `GET /plan-usage/:harness` |                                                                                                         | Its plan's usage ([plan usage](../guide/harnesses.md#plan-usage))          |
-| `GET /default-model`       |                                                                                                         | The saved default `{ model, options? }`, or `404` for none                 |
-| `PUT /default-model`       | `{ model, options? }`                                                                                   | What was saved, by the catalog's id                                        |
-| `DELETE /default-model`    |                                                                                                         | `204`                                                                      |
+| Method and path            | Body                                                                                                    | Response                                                                           |
+| -------------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `GET /workspaces`          | Query: `project`, `thread`                                                                              | The worktrees Nest made and has not removed                                        |
+| `DELETE /workspaces/:id`   | Query: `force`                                                                                          | `204`; `409` while in use or with uncommitted changes, unless `force`              |
+| `GET /workspaces/:id/diff` | Query: as `GET /runs/:id/diff`                                                                          | What is not committed in it, by default                                            |
+| `POST /attachments`        | JSON `{ data \| bytes, encoding?, mediaType?, name? }`, or the bytes themselves ([below](#attachments)) | `201` its meta: `{ id, name?, mediaType, size, sha256, createdAt }`                |
+| `GET /attachments`         |                                                                                                         | Every one's meta, oldest first                                                     |
+| `GET /attachments/:id`     |                                                                                                         | Its bytes, with its type                                                           |
+| `DELETE /attachments/:id`  |                                                                                                         | `204`; `404` for none                                                              |
+| `GET /catalog`             | Query: `refresh` (`1` or `true`)                                                                        | The catalog: each harness, its models and their settings, its access table         |
+| `GET /harnesses`           |                                                                                                         | The names of Nest's harnesses, in order                                            |
+| `GET /plan-usage/:harness` |                                                                                                         | Its plan's usage ([plan usage](../guide/harnesses.md#plan-usage))                  |
+| `GET /default-model`       |                                                                                                         | The saved default `{ model, options? }`, or `404` for none                         |
+| `PUT /default-model`       | `{ model, options? }`                                                                                   | What was saved, by the catalog's id                                                |
+| `DELETE /default-model`    |                                                                                                         | `204`                                                                              |
+| `GET /models`              |                                                                                                         | The saved lists of models, by name ([saved lists](../guide/models.md#saved-lists)) |
+| `GET /models/:name`        |                                                                                                         | One list; `404` (`NoModels`) when none is saved                                    |
+| `PUT /models/:name`        | `{ models }`                                                                                            | What was saved, by the catalog's ids                                               |
+| `DELETE /models/:name`     |                                                                                                         | `204`                                                                              |
+| `GET /favorite-models`     |                                                                                                         | The models a person marked                                                         |
+| `PUT /favorite-models`     | `{ models }`                                                                                            | What was saved                                                                     |
+| `GET /cooldowns`           |                                                                                                         | What is passed over after a usage limit                                            |
+| `DELETE /cooldowns?ref`    |                                                                                                         | Ends a model's, a harness's or every cooldown: `{ cleared }`                       |
+| `GET /limits?refresh`      |                                                                                                         | Every harness's plan usage: `[{ harness, label, usage }]`                          |
+| `GET /usage`               | `?by&since&until&project&agent&thread&rootRun&timeZone`                                                 | What the runs used ([usage](../guide/models.md#usage-tracking))                    |
+| `GET /prices`              |                                                                                                         | The prices set, by model                                                           |
+| `PUT /prices`              | `{ model, price }`                                                                                      | `204`                                                                              |
+| `DELETE /prices?model`     |                                                                                                         | `204`                                                                              |
+| `GET /changes`             |                                                                                                         | Server-sent events (`change`, `{ kind }`): what of the above changed               |
 
 ### Schedules
 

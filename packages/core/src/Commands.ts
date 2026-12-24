@@ -28,6 +28,7 @@ import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
 import * as Harness from "./Harness.ts";
 import * as History from "./History.ts";
+import * as Lineups from "./Lineups.ts";
 import * as Models from "./Models.ts";
 import { accessOf } from "./Policy.ts";
 import type { Cancel, Runtime } from "./Runtime.ts";
@@ -99,8 +100,11 @@ export interface DispatchOptions<D = unknown, E = unknown> {
    * `model`, for whichever model the run takes.
    */
   readonly options?: Models.Options;
-  /** A failover list, tried in order, instead of the agent's models. */
-  readonly models?: ReadonlyArray<Models.Entry>;
+  /**
+   * A failover list, tried in order, instead of the agent's models; or the name of a saved one
+   * (`Nest.models`). While no one has saved that one, it is as if it was left out.
+   */
+  readonly models?: Models.List | undefined;
   /** Instructions for this run, after the agent's own (the default agent has none). */
   readonly instructions?: string;
   /**
@@ -608,8 +612,39 @@ export const setDefaultModel = Effect.fn("Nest.setDefaultModel")(function* (
   options: Models.Options = {},
 ) {
   const checked = yield* Agents.checkDefault(rt.harnesses, rt.catalog, model, options);
-  yield* rt.store.transaction((tx) => tx.defaultModel.set(checked));
+  const { model: ref, options: settings } = checked;
+  yield* rt.store.transaction((tx) =>
+    Lineups.set(tx, Lineups.DEFAULT, {
+      models: [ref],
+      ...(settings === undefined ? {} : { options: settings }),
+    }),
+  );
   return checked;
+});
+
+/** Saves the models a person marked, in order; gives them as they were saved. */
+export const setFavorites = Effect.fn("Nest.models.setFavorites")(function* (
+  rt: Runtime,
+  refs: ReadonlyArray<string>,
+) {
+  // Only that each is one: a favourite stays while its harness is away.
+  if (refs.length > 0) {
+    yield* Agents.parseModels(Agents.DEFAULT, refs);
+  }
+  return yield* rt.store.transaction((tx) =>
+    Effect.andThen(Lineups.setFavorites(tx, refs), Lineups.favorites(tx)),
+  );
+});
+
+/** Saves a list of models by a name; gives it as it was saved. */
+export const setModels = Effect.fn("Nest.models.set")(function* (
+  rt: Runtime,
+  name: string,
+  entries: ReadonlyArray<Models.Entry>,
+) {
+  const models = yield* Agents.checkLineup(rt.harnesses, rt.catalog, name, entries);
+  yield* rt.store.transaction((tx) => Lineups.set(tx, name, { models }));
+  return models;
 });
 
 /**
@@ -670,7 +705,7 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
         agent,
         { model: options.model, options: options.options, models: options.models },
         rt.config.models,
-        rt.store.defaultModel.get,
+        (name) => Lineups.get(rt.store, name),
       );
   const mode = yield* modeOf(agent.name, options.mode, modelOptions, options.options);
   const servers = Agents.mcpServersProblem(options.mcpServers ?? []);

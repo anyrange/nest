@@ -169,6 +169,37 @@ describe("models", () => {
     }).pipe(Effect.scoped, Effect.provide(Store.layerMemory())),
   );
 
+  it.effect("a limit of the whole account passes over every model of its harness", () =>
+    Effect.gen(function* () {
+      const failover = yield* Models.Failover;
+      const store = yield* Store.Store;
+      const models = yield* refs("a/1", "a/2", "b/3");
+      const limited = (window: string) =>
+        new HarnessError({ kind: "usage_limit", harness: "test", reason: "failed", window });
+      const tried: Array<string> = [];
+      const switched: Array<string> = [];
+      const attempt = (window: string) => (model: Models.ModelRef) => {
+        tried.push(model.ref);
+        return model.harness === "a" ? Effect.fail(limited(window)) : Effect.succeed(model.ref);
+      };
+      const note = (from: string, to: string) => switched.push(`${from}->${to}`);
+      // Its second model shares the window that ran out: it is not asked in vain.
+      assert.strictEqual(yield* failover.run(models, attempt("five_hour"), note), "b/3");
+      assert.deepStrictEqual(tried, ["a/1", "b/3"]);
+      assert.deepStrictEqual(switched, ["a/1->b/3"]);
+      assert.deepStrictEqual(
+        (yield* store.cooldowns.list).map(({ model, window }) => [model, window]),
+        [["a/*", "five_hour"]],
+      );
+      assert.strictEqual(yield* failover.cooling(models.slice(0, 2)), 5 * 60_000);
+      yield* store.transaction((tx) => tx.cooldowns.clear("a/*"));
+      // A model's own week is that model's alone.
+      tried.length = 0;
+      assert.strictEqual(yield* failover.run(models, attempt("seven_day_opus")), "b/3");
+      assert.deepStrictEqual(tried, ["a/1", "a/2", "b/3"]);
+    }).pipe(Effect.provide(Failover.layer().pipe(Layer.provideMerge(Store.layerMemory())))),
+  );
+
   it("cools a model until the reset its limit names, within bounds", () => {
     const now = Date.parse("2026-12-10T09:00:00Z");
     const fiveMinutes = 5 * 60_000;

@@ -195,8 +195,11 @@ export interface ScriptedOptions {
    * `false`, the run says that it has none. The script reports them with `emit`.
    */
   readonly subagents?: boolean;
-  /** What `nest.planUsage` answers for it. Default: none to tell (`unsupported`). */
-  readonly planUsage?: PlanUsage;
+  /**
+   * What `nest.planUsage` answers for it. Default: none to tell (`unsupported`). A function is
+   * called each time it is asked.
+   */
+  readonly planUsage?: PlanUsage | (() => PlanUsage);
   /**
    * What it says of itself to the catalog: installed, signed in, its models. Default: it says
    * nothing, and is taken as there. A function is called each time it is asked, for a harness
@@ -359,6 +362,7 @@ export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): S
   let next = 0;
   const steering = options.steer ?? true;
   const discovery = options.discovery;
+  const planUsage = options.planUsage;
   const compaction = options.compaction ?? false;
   const forking = options.fork ?? false;
   const modes = options.modes ?? false;
@@ -383,7 +387,11 @@ export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): S
       questions,
       externalMcp,
     },
-    ...(options.planUsage === undefined ? {} : { planUsage: Effect.succeed(options.planUsage) }),
+    ...(planUsage === undefined
+      ? {}
+      : {
+          planUsage: Effect.sync(() => (typeof planUsage === "function" ? planUsage() : planUsage)),
+        }),
     ...(discovery === undefined
       ? {}
       : {

@@ -14,6 +14,7 @@ import type { CompactError } from "./Errors.ts";
 import type * as Events from "./Events.ts";
 import type * as Harness from "./Harness.ts";
 import type * as Harnesses from "./Harnesses.ts";
+import type * as Limits from "./Limits.ts";
 import type * as Models from "./Models.ts";
 import type * as Store from "./Store.ts";
 import type * as Timeline from "./Timeline.ts";
@@ -31,7 +32,7 @@ export interface Config {
   readonly project: string;
   /** Who this Nest acts as, where a call names no one. */
   readonly actor: Events.Actor;
-  readonly models: ReadonlyArray<Models.Entry> | undefined;
+  readonly models: Models.List | undefined;
   readonly turnTimeoutMillis: number;
   /** How long a turn may go without a harness event; 0 never. */
   readonly idleTimeoutMillis: number;
@@ -136,6 +137,8 @@ export interface Runtime {
   readonly harnesses: Harnesses.Harnesses;
   /** What the harnesses are and run: asked when something needs it, and kept a while. */
   readonly catalog: Catalog.Catalog["Service"];
+  /** How much of their plans is used: asked when something needs it, and kept a minute. */
+  readonly limits: Limits.Service;
   /**
    * Tools dispatches in this process gave their runs, by run: they live here, and only a run
    * this process works has them.

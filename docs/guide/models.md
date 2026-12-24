@@ -10,12 +10,12 @@ A dispatch may name one model, with its options:
 await nest.dispatch({ message, model: "claude/claude-opus-5-5", options: { effort: "high" } });
 ```
 
-or a failover list, each entry with its own effort (`models: ["claude/claude-opus-5-5", { model: "codex", effort: "low" }]`), or nothing. The first of these that says something is the run's list:
+or a failover list, each entry with its own effort (`models: ["claude/claude-opus-5-5", { model: "codex", effort: "low" }]`), or the name of a [saved list](#saved-lists) (`models: "router"`), or nothing. The first of these that says something is the run's list:
 
 1. the dispatch's (`model` with `options`, or `models`; `nest run --model ... --effort ...`);
 2. the agent's (`defineAgent({ models })`);
 3. Nest's (`createNest({ models })`, `defineConfig({ models })`);
-4. the saved default (`nest.defaultModel`, `nest model set`), with the dispatch's effort in place of the saved one if it gave one;
+4. the saved list `default` (`nest.models`, or its first alone through `nest.defaultModel` and `nest model set`), with the dispatch's effort in place of the saved one if it gave one;
 5. else the default model of the first harness the catalog finds available, in Nest's order (yours, then `claude`, `codex`, `pi`), with the dispatch's effort if it gave one.
 
 `model` and `models` together are refused; so are `options` beside `models`. Each named model is checked against the catalog when the run is dispatched:
@@ -46,6 +46,35 @@ nest model clear
 - A run takes its model when it is dispatched: a change applies to the next dispatch, and to a schedule's next firing.
 - A project or an agent that names models goes before it.
 
+## Saved lists
+
+Lists of models kept in the store by names of your own, for a settings screen that says which models route, review or write titles:
+
+```ts
+await nest.models.set("router", [
+  { model: "claude/claude-haiku-5-5", effort: "low" },
+  { model: "codex", effort: "low" },
+]);
+await nest.dispatch({ message, models: "router" });
+
+await nest.models.get("router"); // the list, by the catalog's ids, or undefined
+await nest.models.list(); // { router: [...], default: [...] }
+await nest.models.remove("router");
+```
+
+```sh
+nest models set router claude/claude-haiku-5-5@low codex@low
+nest models list
+nest models clear router
+```
+
+- Whatever takes `models` takes a name: a dispatch, `defineAgent`, `createNest`, a schedule, `POST /dispatch`. The list is read when a run is dispatched, so a change applies to the next one.
+- A name no one has saved says nothing: the next level is asked (the agent's, Nest's, `default`, the first available harness). So an agent may name a list before anyone has chosen its models.
+- `set` checks every model as a dispatch's is. One whose harness or model goes later is passed over while another of the list is left; with none left, the dispatch fails as it would have for the first.
+- The dispatch's `options` go before the list's own efforts.
+- `default` is the list of a dispatch that names no model. `nest.defaultModel` is its first model, and `defaultModel.set` makes the list of that model alone.
+- `nest.models.setFavorites(["claude/claude-opus-5-5"])` and `favorites()` keep the models a person marked, for a picker to put first. Nest itself does nothing with them.
+
 ## Failover
 
 Nest tries models in order. Failover triggers on these `HarnessError` kinds:
@@ -69,14 +98,25 @@ Nest tries models in order. Failover triggers on these `HarnessError` kinds:
 
 When a model fails with `usage_limit`:
 
-1. It cools down until `resetsAt` (from `HarnessError.resetsAt` or the turn's `usage.limit.resetsAt`, capped at 7 days), or for `cooldownMillis` (default 5 minutes) if no reset time is reported.
-2. Subsequent runs skip cooling models.
-3. If **all** models in a run's list are cooling, the run pauses instead of failing:
+1. A limit of the whole account (`five_hour`, `seven_day`, `monthly`) rests every model of its harness, and one of a model's own week (`seven_day_opus`) that model alone. Which it was is the harness's word (`HarnessError.window`, or the turn's `usage.limit.window`), else what its [plan usage](harnesses.md#plan-usage) says at that moment; not known, it is the model alone.
+2. It cools down until `resetsAt` (from `HarnessError.resetsAt` or the turn's `usage.limit.resetsAt`, capped at 7 days), or for `cooldownMillis` (default 5 minutes) if no reset time is reported.
+3. Subsequent runs skip cooling models.
+4. If **all** models in a run's list are cooling, the run pauses instead of failing:
    - Emits `run.paused` (`{ reason: "usage_limit", until }`), and both the run and thread report status `paused`.
    - At the earliest reset time, emits `run.resumed` and retries the model list.
    - `maxPause` caps total pause time per run (default 6 hours; set `0` to disable pausing). If the earliest reset exceeds the remaining `maxPause`, the run fails with `models_exhausted`.
    - A paused run holds no process: the store has its resume, which whichever process is the worker at `until` works.
    - Which models are cooling is kept in the store (`model_cooldowns`): a new worker, or another process's, skips them too.
+
+What is passed over, and taking it back (a limit was raised, or bought out of):
+
+```ts
+await nest.cooldowns.list();
+// [{ ref: "claude", harness: "claude", scope: "account", until: "2026-12-24T18:00:00.000Z", window: "five_hour" }]
+await nest.cooldowns.clear("claude"); // every model of the harness; "claude/opus": that one; nothing: all
+```
+
+`clear` has the runs that were paused for those models go on at once. A harness that is signed in or out through `nest.auth` starts with none. `nest limits` prints them, and `nest limits --clear claude` ends them.
 
 ### Timing options on `createNest` / `Nest.layer`
 
@@ -159,4 +199,36 @@ type ModelSetting = {
 
 Harnesses emit `usage` events during a turn with tokens, context size, cost, and rate-limit status. When a run succeeds, `settled.usage` (and `run.status().usage`) contains the summed token counts and cost across all turns.
 
-A plan's windows (each one's share used and reset time) are read outside a run with `nest.planUsage(harness)`: see [Plan usage](harnesses.md#plan-usage).
+`run.status().usageByModel` has what each model of the run used, a failed attempt's too, in whatever state the run is.
+
+`nest.usage.totals` sums them over the runs in the store:
+
+```ts
+const week = await nest.usage.totals({ by: "model", since: "7 days" });
+week.total; // { runs, inputTokens, outputTokens, ..., totalTokens, cost?, partialCost }
+week.rows; // the same for each key, the most tokens first: [{ key: "claude/claude-opus-5-5", ... }]
+```
+
+- `by` is `model` (the default), `harness`, `agent`, `project`, `thread` or `day` (on the clock of `timeZone`, by default this machine's).
+- `since` is a time or a length of time (`"7 days"`), `until` a time; `project`, `agent`, `thread` and `rootRun` (a run and all it led to) narrow it.
+- `cost` is what the harnesses told, in US dollars. `partialCost` says that some usage is in no cost, because its harness told none. Say what a model costs, in dollars for a million tokens, and Nest works it out, for the runs before too, and in place of what the harness tells:
+
+```ts
+await nest.usage.setPrice("codex/gpt-6.1-sol", { input: 5, output: 25, cachedRead: 0.5 });
+await nest.usage.prices();
+await nest.usage.clearPrice("codex/gpt-6.1-sol");
+```
+
+A plan's windows (each one's share used and reset time) are read outside a run with `nest.usage.limits()`, for every harness, or `nest.planUsage(harness)`: see [Plan usage](harnesses.md#plan-usage). `nest usage` and `nest limits` print both.
+
+## Keeping a settings page current
+
+`nest.changes()` is a feed of what changed of the things such a page shows: `{ kind }`, one of `models`, `favorites`, `cooldowns`, `prices`, `catalog` and `limits`. It says what to read again, not what it is now:
+
+```ts
+for await (const { kind } of nest.changes({ signal })) {
+  if (kind === "cooldowns") show(await nest.cooldowns.list());
+}
+```
+
+What is in the store is seen whichever process changed it, within half a second; the catalog and the limits are this process's own. Over HTTP it is `GET /changes`.

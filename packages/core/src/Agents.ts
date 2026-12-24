@@ -17,6 +17,7 @@ import { defaultRef, findModel, knowsModels } from "./Catalog.ts";
 import { InvalidDispatch, InvalidOptions, UnknownAgent } from "./Errors.ts";
 import type * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
+import * as Lineups from "./Lineups.ts";
 import type * as Harnesses from "./Harnesses.ts";
 import * as Models from "./Models.ts";
 import { accessOf, holdingOf } from "./Policy.ts";
@@ -220,7 +221,7 @@ const modelsOn = (
 export interface ModelChoice {
   readonly model?: string | undefined;
   readonly options?: Models.Options | undefined;
-  readonly models?: ReadonlyArray<Models.Entry> | undefined;
+  readonly models?: Models.List | undefined;
 }
 
 /** The models a run is tried on, and their settings beside the effort each has. */
@@ -231,18 +232,18 @@ export interface Chosen {
 
 /**
  * The models a dispatch runs on, in order: its own (`model` with its `options`, or `models`),
- * else its agent's, else Nest's, else the `saved` default, else the default model of the first
- * harness the catalog finds available, in Nest's order. Each named model, with its settings, is
- * checked against the catalog where it lists its harness's models; where it lists none, the model
- * is passed through.
+ * else its agent's, else Nest's, else the saved list `default`, else the default model of the first
+ * harness the catalog finds available, in Nest's order. A list by its name that no one has saved
+ * says nothing: the next of these is asked. Each named model, with its settings, is checked against
+ * the catalog where it lists its harness's models; where it lists none, the model is passed through.
  */
 export const modelsFor = Effect.fnUntraced(function* (
   harnesses: Harnesses.Harnesses,
   catalog: Catalog.Catalog["Service"],
   agent: Named,
   choice: ModelChoice,
-  nestModels: ReadonlyArray<Models.Entry> | undefined,
-  saved: Effect.Effect<Option.Option<Store.DefaultModel>, Store.StoreError>,
+  nestModels: Models.List | undefined,
+  saved: (name: string) => Effect.Effect<Option.Option<Lineups.Lineup>, Store.StoreError>,
 ): Effect.fn.Return<Chosen, InvalidDispatch | Store.StoreError> {
   if (choice.model !== undefined && choice.models !== undefined) {
     return yield* new InvalidDispatch({ reason: "model_and_models", agent: agent.name });
@@ -264,29 +265,28 @@ export const modelsFor = Effect.fnUntraced(function* (
       ? { model: entry, effort }
       : { model: entry.model, effort: entry.effort ?? effort };
   };
-  const named =
+  const lists: ReadonlyArray<Models.List | undefined> =
     choice.model !== undefined
-      ? [choice.model]
-      : [choice.models, agent.models, nestModels].find(
-          (list) => list !== undefined && list.length > 0,
-        );
-  if (named !== undefined) {
-    const models = yield* modelsOn(harnesses, agent.name, named.map(withEffort));
-    return {
-      models: yield* Effect.forEach(models, (model) =>
-        checkModel(catalog, agent.name, model, options),
-      ),
-      options,
-    };
-  }
-  const kept = yield* saved;
-  if (Option.isSome(kept)) {
-    // The dispatch's settings go before the saved ones: the dispatch is the nearer word.
-    const both = mergeOptions(kept.value.options, options);
-    return {
-      models: [yield* checkNamed(harnesses, catalog, agent.name, kept.value.model, both)],
-      options: both,
-    };
+      ? [[choice.model]]
+      : [choice.models, agent.models, nestModels, Lineups.DEFAULT];
+  for (const list of lists) {
+    if (list === undefined || list.length === 0) {
+      continue;
+    }
+    if (typeof list !== "string") {
+      const models = yield* modelsOn(harnesses, agent.name, list.map(withEffort));
+      return {
+        models: yield* Effect.forEach(models, (model) =>
+          checkModel(catalog, agent.name, model, options),
+        ),
+        options,
+      };
+    }
+    yield* checkListName(agent.name, list);
+    const kept = yield* saved(list);
+    if (Option.isSome(kept) && kept.value.models.length > 0) {
+      return yield* fromSaved(harnesses, catalog, agent.name, kept.value, options);
+    }
   }
   const unavailable: Array<string> = [];
   for (const name of harnesses.names()) {
@@ -312,6 +312,41 @@ export const modelsFor = Effect.fnUntraced(function* (
     agent: agent.name,
     issues: unavailable.length === 0 ? "  Nest has no harness." : unavailable.join("\n"),
   });
+});
+
+/** The name of a list of models, where it is one. */
+export const checkListName = (agent: string, name: string): Effect.Effect<void, InvalidDispatch> =>
+  Lineups.isName(name)
+    ? Effect.void
+    : Effect.fail(new InvalidDispatch({ reason: "invalid_models_name", agent, model: name }));
+
+/**
+ * The models of a saved list that can run now: one whose harness or model has gone since it was
+ * saved, or that does not take the dispatch's settings, is passed over while another is left. The
+ * dispatch's settings go before the saved ones: the dispatch is the nearer word.
+ */
+const fromSaved = Effect.fnUntraced(function* (
+  harnesses: Harnesses.Harnesses,
+  catalog: Catalog.Catalog["Service"],
+  agent: string,
+  saved: Lineups.Lineup,
+  given: Models.Options | undefined,
+): Effect.fn.Return<Chosen, InvalidDispatch> {
+  const options = mergeOptions(saved.options, given);
+  const tried = yield* Effect.forEach(saved.models, (entry) => {
+    const { model, effort } = typeof entry === "string" ? { model: entry } : entry;
+    return Effect.result(
+      checkNamed(harnesses, catalog, agent, model, {
+        ...options,
+        effort: given?.effort ?? effort ?? options?.effort,
+      }),
+    );
+  });
+  const models = tried.flatMap((each) => (each._tag === "Success" ? [each.success] : []));
+  const failed = tried.find((each) => each._tag === "Failure");
+  return models.length === 0 && failed !== undefined
+    ? yield* Effect.fail(failed.failure)
+    : { models, options };
 });
 
 /** Settings over others: each one `over` has is its own. */
@@ -421,7 +456,7 @@ export const checkDefault = Effect.fnUntraced(function* (
   catalog: Catalog.Catalog["Service"],
   model: string,
   options: Models.Options,
-): Effect.fn.Return<Store.DefaultModel, InvalidDispatch> {
+): Effect.fn.Return<Lineups.DefaultModel, InvalidDispatch> {
   const checked = yield* checkNamed(harnesses, catalog, DEFAULT, model, options);
   const kept = {
     ...(checked.effort === undefined ? {} : { effort: checked.effort }),
@@ -435,6 +470,20 @@ export const checkDefault = Effect.fnUntraced(function* (
     model: checked.ref,
     ...(Object.keys(kept).length === 0 ? {} : { options: kept }),
   };
+});
+
+/** A list of models to save by a name, each checked as a dispatch's is, by the catalog's ids. */
+export const checkLineup = Effect.fnUntraced(function* (
+  harnesses: Harnesses.Harnesses,
+  catalog: Catalog.Catalog["Service"],
+  name: string,
+  entries: ReadonlyArray<Models.Entry>,
+): Effect.fn.Return<ReadonlyArray<Models.Entry>, InvalidDispatch> {
+  yield* checkListName(DEFAULT, name);
+  const models = yield* modelsOn(harnesses, `The list ${name}`, entries);
+  return yield* Effect.forEach(models, (model) =>
+    Effect.map(checkModel(catalog, DEFAULT, model, undefined), Models.entryOf),
+  );
 });
 
 /** What Nest gives every run's session, beneath its agent's and its dispatch's. */

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -965,6 +966,62 @@ describe("HTTP", () => {
       assert.strictEqual(wrong.status, 400);
       assert.strictEqual((yield* send(remove("/default-model"))).status, 204);
       assert.strictEqual((yield* send(get("/default-model"))).status, 404);
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("keeps lists of models, favourites and prices, and tells cooldowns and usage", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const body = (path: string) => Effect.flatMap(send(get(path)), readJson);
+      assert.strictEqual((yield* send(get("/models/router"))).status, 404);
+      const set = yield* send(withBody("PUT", "/models/router", { models: ["s"] }));
+      assert.strictEqual(set.status, 200);
+      assert.deepStrictEqual(yield* body("/models"), { router: ["s"] });
+      const wrong = yield* send(withBody("PUT", "/models/router", { models: ["nope/m"] }));
+      assert.strictEqual(wrong.status, 400);
+      assert.strictEqual(
+        (yield* send(post("/dispatch", { message: "hi", models: "router" }))).status,
+        200,
+      );
+      assert.strictEqual(
+        (yield* send(post("/dispatch", { message: "hi", models: "s/x" }))).status,
+        400,
+      );
+      assert.strictEqual((yield* send(remove("/models/router"))).status, 204);
+      assert.deepStrictEqual(yield* body("/models"), {});
+
+      yield* send(withBody("PUT", "/favorite-models", { models: ["s/a", "s/a", "s/b"] }));
+      assert.deepStrictEqual(yield* body("/favorite-models"), ["s/a", "s/b"]);
+
+      const price = { input: 1, output: 2 };
+      yield* send(withBody("PUT", "/prices", { model: "s/a", price }));
+      assert.deepStrictEqual(yield* body("/prices"), { "s/a": price });
+      const negative = { model: "s/a", price: { input: -1, output: 2 } };
+      assert.strictEqual((yield* send(withBody("PUT", "/prices", negative))).status, 400);
+      assert.strictEqual((yield* send(remove("/prices?model=s%2Fa"))).status, 204);
+      assert.deepStrictEqual(yield* body("/prices"), {});
+
+      assert.deepStrictEqual(yield* body("/cooldowns"), []);
+      assert.deepStrictEqual(yield* readJson(yield* send(remove("/cooldowns?ref=s"))), {
+        cleared: 0,
+      });
+      const [limits] = yield* body("/limits");
+      assert.deepInclude(limits, { harness: "s", label: "Scripted" });
+      assert.strictEqual((yield* body("/usage?by=day&since=7%20days")).by, "day");
+      assert.strictEqual((yield* send(get("/usage?since=whenever"))).status, 400);
+      assert.strictEqual((yield* send(get("/usage?by=mood"))).status, 400);
+
+      const feed = yield* send(get("/changes"));
+      assert.strictEqual(feed.headers.get("content-type"), "text/event-stream");
+      const reader = feed.body!.getReader();
+      const first = Effect.promise(async () =>
+        new TextDecoder().decode((await reader.read()).value),
+      );
+      const reading = yield* Effect.forkScoped(first);
+      yield* Effect.sleep("50 millis");
+      yield* send(withBody("PUT", "/models/default", { models: ["s"] }));
+      assert.strictEqual(yield* Fiber.join(reading), 'event: change\ndata: {"kind":"models"}\n\n');
+      yield* Effect.promise(() => reader.cancel());
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );
 

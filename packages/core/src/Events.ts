@@ -234,6 +234,48 @@ export const UsageTotals = Schema.Struct({
 });
 export type UsageTotals = typeof UsageTotals.Type;
 
+const TOKEN_KEYS = [
+  "inputTokens",
+  "outputTokens",
+  "cachedReadTokens",
+  "cachedWriteTokens",
+  "reasoningTokens",
+  "totalTokens",
+] as const;
+
+/**
+ * Totals with more added: tokens and cost are summed (a cost in another currency than the one
+ * there is left out), and the context window is as the later one left it.
+ */
+export const addUsage = (totals: UsageTotals | undefined, more: UsageTotals): UsageTotals => {
+  const next: { -readonly [K in keyof UsageTotals]: UsageTotals[K] } = {};
+  for (const key of TOKEN_KEYS) {
+    const before = totals?.[key];
+    const value = before === undefined ? more[key] : before + (more[key] ?? 0);
+    if (value !== undefined) {
+      next[key] = value;
+    }
+  }
+  const { cost } = more;
+  const before = totals?.cost;
+  const total =
+    cost === undefined || (before !== undefined && before.currency !== cost.currency)
+      ? before
+      : { amount: (before?.amount ?? 0) + cost.amount, currency: cost.currency };
+  if (total !== undefined) {
+    next.cost = total;
+  }
+  const contextUsed = more.contextUsed ?? totals?.contextUsed;
+  const contextSize = more.contextSize ?? totals?.contextSize;
+  if (contextUsed !== undefined) {
+    next.contextUsed = contextUsed;
+  }
+  if (contextSize !== undefined) {
+    next.contextSize = contextSize;
+  }
+  return next;
+};
+
 /** What a session runs on, as its harness says in `session.updated`. */
 export const SessionSettings = Schema.Struct({
   model: Schema.optional(Schema.String),

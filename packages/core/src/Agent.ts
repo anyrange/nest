@@ -113,8 +113,8 @@ export type WorkspaceChoice<D> = Workspace.Choice | ((data: D) => Workspace.Choi
 export interface Spec extends Any {
   /** The system prompt. */
   readonly instructions: string | undefined;
-  /** The models to run on, in the order they are tried. Default: Nest's. */
-  readonly models: ReadonlyArray<Models.Entry> | undefined;
+  /** The models to run on, in order, or a saved list's name. Default: Nest's. */
+  readonly models: Models.List | undefined;
   /** The tools, given the thread's creation data. */
   readonly tools: (data: unknown) => ReadonlyArray<Tool>;
   /** The result the agent must answer with. Left out, the result is its last message. */
@@ -205,9 +205,10 @@ export interface Options<R, D, E = undefined> {
   readonly instructions?: string;
   /**
    * The models to run on, as `harness/model` or `{ model, effort }`, in the order they are
-   * tried. Default: Nest's.
+   * tried; or the name of a saved list (`Nest.models`), read as each run is dispatched. Default:
+   * Nest's.
    */
-  readonly models?: ReadonlyArray<Models.Entry>;
+  readonly models?: Models.List;
   /** The result the agent must answer with. Left out, the result is its last message. */
   readonly result?: R;
   /**

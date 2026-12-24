@@ -89,7 +89,7 @@ export interface Settings {
   /** The model its runs are on, with `options`; or `models`, a failover list. As a dispatch's. */
   readonly model?: string | undefined;
   readonly options?: Models.Options | undefined;
-  readonly models?: ReadonlyArray<Models.Entry> | undefined;
+  readonly models?: Models.List | undefined;
   /** Instructions for its runs, after the agent's own. */
   readonly instructions?: string | undefined;
   /** Where its runs work, instead of the thread's or the agent's; and a worktree's ref. */
@@ -426,10 +426,15 @@ const fieldsOf = Effect.fnUntraced(function* (
     }
   }
   if (given(changes.models)) {
-    yield* Agents.parseModels(agent, changes.models);
-    fields.models = changes.models.map((entry) =>
-      typeof entry === "string" ? entry : present({ model: entry.model, effort: entry.effort }),
-    );
+    if (typeof changes.models === "string") {
+      yield* Agents.checkListName(agent, changes.models);
+      fields.models = changes.models;
+    } else {
+      yield* Agents.parseModels(agent, changes.models);
+      fields.models = changes.models.map((entry) =>
+        typeof entry === "string" ? entry : present({ model: entry.model, effort: entry.effort }),
+      );
+    }
     if (before !== undefined) {
       fields.model = given(changes.model) ? changes.model : undefined;
       fields.options = undefined;

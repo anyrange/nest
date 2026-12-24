@@ -95,6 +95,10 @@ the package manager.
 | `Auth.ts`, `SignIns.ts`                               | The sign-in contract (`Harness.auth`) and its schemas; the sign-ins under way, one for each harness                        |
 | `Harness.ts`, `Harnesses.ts`                          | The harness contract; Nest's harnesses by name, each built on first use, changed live                                      |
 | `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts` | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds                  |
+| `Lineups.ts`, `Settings.ts`                           | The lists of models saved by a name, and favourites; what people set, read from the store through a schema                 |
+| `Cooldowns.ts`, `Limits.ts`                           | What is passed over after a usage limit, and ending it; every plan's usage, kept a minute                                  |
+| `UsageReport.ts`, `Usage.ts`                          | What the runs used, summed (pure, and no Node); reading it from the store, and the prices of models                        |
+| `Changes.ts`                                          | Which of the things a settings page shows changed                                                                          |
 | `Agent.ts`, `Tool.ts`, `ToolHost.ts`, `Skills.ts`     | Agents, tools, serving tools to a session, skills                                                                          |
 | `Toolkit.ts`, `Toolkits.ts`                           | The toolkit contract and the caller's scope; the built-in `orchestration` and `schedules` toolkits                         |
 | `Delegation.ts`                                       | What an agent inside a run may reach and start, its tree's limits, suspending a run that waits, notify                     |
@@ -121,8 +125,8 @@ The `Store` service is the record of everything: there is no other state on disk
   worker, a cancel from another process, or the next worker after one that died.
 - **Operational state** is written in the same transaction as the events that cause it and is not
   rebuilt: the worker's lease and each run's, the outbox (a cancel for the worker, a paused run's
-  resume at its reset), workspace records, idempotency and key lookups. The saved default model is
-  kept beside it: a setting, with no event.
+  resume at its reset), workspace records, idempotency and key lookups. What people set (`settings`: the saved
+  lists of models, favourites, prices) is kept beside it by key, with no event.
 - Deltas (`message.delta`, `reasoning.delta`, `tool.output.delta`, `tool.updated`) are never stored. The worker's
   process publishes them on its live feed; `nest.events()` merges them into the stored feed, after
   the stored event they followed. It also keeps, in memory, those of each item the store has not
@@ -419,7 +423,18 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
   process holds, so a dispatch with tools is refused outside the store's worker, and a run whose
   tools its worker lost (a restart) fails rather than running without them.
 - **Cooldowns are in the store** (`model_cooldowns`), so every worker, and the next one, skips a
-  model that hit its limit.
+  model that hit its limit. A limit of the whole account is one row, `harness/*`, which covers every
+  model of the harness. Which window ran out is asked of the harness's plan where its error does not
+  say.
+- **A saved list no one has saved is not an error**: the next level is asked. An agent may name a
+  role (`router`) before a person has chosen its models, and forgetting a list breaks nothing. A name
+  with a `/` is refused, as a model given where a list goes.
+- **Usage is kept by model on the run** (`usageByModel`), folded from the same `usage` events: a run's
+  own `usage` is only what a run that succeeded says of itself, so failed attempts would go
+  uncounted. Totals are summed when asked for; there is no table of them to keep right.
+- **The change feed names a kind, not a value**: a listener reads again what it shows. It compares
+  what the store has twice a second while someone listens, so there is no event to write for a
+  setting, and another process's change is seen.
 - **A model named loosely is recorded by the catalog's id**: `claude/sonnet` runs, and is
   recorded, as `claude/claude-sonnet-5-5`: by an alias the harness lists, or as the one model with
   a name that has every word of it, as often (`claude-opus-5-5` is not `claude-opus-5`).

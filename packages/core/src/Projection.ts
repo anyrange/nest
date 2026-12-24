@@ -2,7 +2,9 @@
 // as it appends, and again by a rebuild. It reads only the event and what was folded before it,
 // never a clock, so a rebuild from the same events gives the same rows. A rule an event breaks is
 // a problem the backend turns into an error, and its transaction rolls back.
+import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
 
 import * as Events from "./Events.ts";
 import type { Request, Run, Steer, Thread, ThreadStatus } from "./Store.ts";
@@ -678,12 +680,34 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
   return undefined;
 };
 
+const decodeUsage = Schema.decodeUnknownOption(Events.UsageTotals);
+
+/** What a turn used, to the account of the model that was trying: a failed attempt's counts too. */
+const applyUsage = (view: View, stored: Events.Stored): void => {
+  const run = stored.run === undefined ? undefined : view.run(stored.run);
+  const usage = decodeUsage(stored.event);
+  if (run?.model === undefined || Option.isNone(usage)) {
+    return;
+  }
+  view.putRun({
+    ...run,
+    usageByModel: {
+      ...run.usageByModel,
+      [run.model]: Events.addUsage(run.usageByModel?.[run.model], usage.value),
+    },
+  });
+};
+
 /** Folds one stored event into the projections; an event of a type not folded changes nothing. */
 export const apply = (
   view: View,
   stored: Events.Stored,
   event: Events.Event | undefined,
 ): Problem | undefined => {
+  if (stored.event.type === "usage") {
+    applyUsage(view, stored);
+    return undefined;
+  }
   if (event === undefined) {
     return undefined;
   }

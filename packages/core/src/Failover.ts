@@ -11,6 +11,13 @@ import * as Store from "./Store.ts";
 
 const isHarnessError = Schema.is(HarnessError);
 
+/** A model passed over: it, or its account, still cools. */
+const skippedOf = ({ ref }: Models.ModelRef): Models.Attempt => ({
+  model: ref,
+  kind: "cooling",
+  reason: "skipped after a usage limit",
+});
+
 /**
  * Failover over the store's cooldowns: a model that hit its usage limit is recorded there until
  * it resets, so whichever process is the worker next skips it too.
@@ -18,13 +25,20 @@ const isHarnessError = Schema.is(HarnessError);
 const make = (cooldownMillis: number) =>
   Effect.gen(function* () {
     const store = yield* Store.Store;
-    /** Until when each model cools, by its ref; a store that cannot be read cools nothing. */
+    /**
+     * Until when a model cools, by itself or with its whole account; a store that cannot be read
+     * cools nothing.
+     */
     const coolingNow = store.cooldowns.list.pipe(
       Effect.map((rows) => new Map(rows.map((row) => [row.model, row.until]))),
       Effect.orElseSucceed(() => new Map<string, number>()),
+      Effect.map(
+        (until) => (model: Models.ModelRef) =>
+          Math.max(until.get(model.ref) ?? 0, until.get(Models.accountRef(model.harness)) ?? 0),
+      ),
     );
-    const cool = (model: string, until: number, reason: string) =>
-      store.transaction((tx) => tx.cooldowns.set({ model, until, reason })).pipe(Effect.ignore);
+    const cool = (cooldown: Store.Cooldown) =>
+      store.transaction((tx) => tx.cooldowns.set(cooldown)).pipe(Effect.ignore);
 
     const run = Effect.fn("Failover.run")(function* <M extends Models.ModelRef, A, E, R>(
       models: ReadonlyArray<M>,
@@ -33,20 +47,22 @@ const make = (cooldownMillis: number) =>
     ): Effect.fn.Return<A, E | HarnessError | Models.ModelsExhausted, R> {
       const now = yield* Clock.currentTimeMillis;
       const coolingUntil = yield* coolingNow;
-      const ready = models.filter(({ ref }) => (coolingUntil.get(ref) ?? 0) <= now);
+      const ready = models.filter((model) => coolingUntil(model) <= now);
       // With every model cooling, waiting is worse than asking again.
       const order = ready.length === 0 ? models : ready;
       const attempts: Array<Models.Attempt> = models
         .values()
         .filter((model) => !order.includes(model))
-        .map(({ ref }): Models.Attempt => ({
-          model: ref,
-          kind: "cooling",
-          reason: "skipped after a usage limit",
-        }))
+        .map(skippedOf)
         .toArray();
+      /** The harnesses whose account hit its limit in this run: their other models wait too. */
+      const spent = new Set<string>();
 
       for (const [index, model] of order.entries()) {
+        if (spent.has(model.harness)) {
+          attempts.push(skippedOf(model));
+          continue;
+        }
         const outcome = yield* Effect.result(attempt(model));
         if (outcome._tag === "Success") {
           return outcome.success;
@@ -57,14 +73,20 @@ const make = (cooldownMillis: number) =>
         }
         if (error.kind === "usage_limit") {
           const at = yield* Clock.currentTimeMillis;
-          yield* cool(
-            model.ref,
-            Models.coolUntil(at, error.resetsAt, cooldownMillis),
-            error.message,
-          );
+          const { window } = error;
+          const account = window !== undefined && Models.isAccountWindow(window);
+          if (account) {
+            spent.add(model.harness);
+          }
+          yield* cool({
+            model: account ? Models.accountRef(model.harness) : model.ref,
+            until: Models.coolUntil(at, error.resetsAt, cooldownMillis),
+            reason: error.message,
+            ...(window === undefined ? {} : { window }),
+          });
         }
         attempts.push({ model: model.ref, kind: error.kind, reason: error.message, cause: error });
-        const next = order[index + 1];
+        const next = order.slice(index + 1).find(({ harness }) => !spent.has(harness));
         if (next !== undefined) {
           onFailover?.(model.ref, next.ref, error.message);
         }
@@ -76,7 +98,7 @@ const make = (cooldownMillis: number) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const coolingUntil = yield* coolingNow;
-        const until = models.map(({ ref }) => coolingUntil.get(ref) ?? 0);
+        const until = models.map(coolingUntil);
         return until.length > 0 && until.every((time) => time > now)
           ? Math.min(...until)
           : undefined;

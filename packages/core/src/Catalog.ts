@@ -76,6 +76,8 @@ export interface Options {
   readonly maxAge?: Duration.Input | undefined;
   /** How long a harness has to answer. Default 30 seconds. */
   readonly timeout?: Duration.Input | undefined;
+  /** Runs each time a harness was asked. */
+  readonly onRead?: (() => void) | undefined;
 }
 
 const DEFAULT_MAX_AGE = Duration.minutes(5);
@@ -161,6 +163,7 @@ export const make = (harnesses: Harnesses.Harnesses, options: Options = {}) => {
       const { harness } = yield* slot.use;
       const discovery = yield* discover(harness, timeout);
       const now = yield* Clock.currentTimeMillis;
+      options.onRead?.();
       return entryOf(name, harness, discovery, new Date(now).toISOString());
     }).pipe(Effect.scoped);
     const known = cached.get(slot);

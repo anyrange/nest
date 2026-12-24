@@ -69,7 +69,7 @@ it("checks the pantry and returns a typed result", async () => {
   - `questions` (default `true`): with `permissions: "ask"`, `turn.question(request)` opens a request of kind `question` and waits for its answer.
   - `externalMcp` (default `false`): the session takes the host's `mcpServers` (`turn.options.mcpServers`).
   - `interrupt` (default `true`): `run.interrupt()` ends the turn with what it said so far; `turn.interrupted()` waits for it.
-  - `planUsage` is what `nest.planUsage` answers for it, `unsupported` without it.
+  - `planUsage` is what `nest.planUsage` answers for it (or a function, called each time), `unsupported` without it.
   - `discovery` is what it tells the catalog: installed, signed in, its models with their efforts, its default model. Without it the script is taken as there, with no models listed, and takes any model as given. A function is called each time it is asked, for a harness whose sign-in changes.
   - `auth` is how `nest.auth` signs it in and out: `{ methods?, signIn?, signOut? }`. `signIn(flow)` shows or asks with `flow.show(...)` and `await flow.ask(...)`, and fails with what it throws; `signOut: false` cannot. With `{}` it has one method, `account`, and is signed in at once. Without it Nest cannot sign it in.
   - `access` says whether, and by what, it holds each access (`(settings) => ({ held, by, note? })`); by default it holds every one by its tool list.

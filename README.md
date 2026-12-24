@@ -101,6 +101,17 @@ await nest.defaultModel.get(); // { model: "claude/claude-opus-5-5", options: { 
 await nest.defaultModel.clear();
 ```
 
+### `nest.models`, `nest.cooldowns` and `nest.usage`
+
+What a settings screen is made of: failover lists saved by a name (`models: "router"` on a dispatch or an agent), what is passed over after a usage limit, how much of each plan is used, and what the runs used and cost. `nest.changes()` says when to read them again. ([docs/guide/models.md](docs/guide/models.md#saved-lists))
+
+```ts
+await nest.models.set("router", ["claude/claude-haiku-5-5", { model: "codex", effort: "low" }]);
+await nest.cooldowns.clear("claude");
+await nest.usage.limits(); // every harness's plan
+await nest.usage.totals({ by: "agent", since: "7 days" });
+```
+
 ### `nest.dispatch([agent,] options)`
 
 Queues a run on Nest's `default` agent or a registered `agent` and returns a `Run` handle. Pass `message` and optionally `thread` or `key` for a conversation, `model` (with `options: { effort }`), or `access`. All options: [docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md).

@@ -20,6 +20,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as Events from "@nest/core/Events";
+import * as Lineups from "@nest/core/Lineups";
 import * as Store from "@nest/core/Store";
 import * as Sqlite from "@nest/core/storage/sqlite";
 
@@ -1012,17 +1013,61 @@ const contract = (name: string, open: Open) =>
       }).pipe(Effect.scoped),
     );
 
-    it.live("keeps one default model, until it is cleared", () =>
+    it.live("keeps settings by key, until each is cleared", () =>
       Effect.gen(function* () {
         const store = yield* open();
-        assert.isTrue(Option.isNone(yield* store.defaultModel.get));
-        yield* store.transaction((tx) => tx.defaultModel.set({ model: "claude/opus" }));
-        const saved = { model: "codex/gpt", options: { effort: "high" } };
-        yield* store.transaction((tx) => tx.defaultModel.set(saved));
-        assert.deepStrictEqual(Option.getOrThrow(yield* store.defaultModel.get), saved);
-        yield* store.transaction((tx) => tx.defaultModel.clear);
-        assert.isTrue(Option.isNone(yield* store.defaultModel.get));
+        assert.isTrue(Option.isNone(yield* store.settings.get("models/default")));
+        const saved = { models: ["codex/gpt"], options: { effort: "high" } };
+        yield* store.transaction((tx) =>
+          Effect.all([
+            tx.settings.set("models/router", { models: ["claude/haiku"] }),
+            tx.settings.set("models/default", { models: ["claude/opus"] }),
+            tx.settings.set("models/default", saved),
+            tx.settings.set("modelsish", null),
+          ]),
+        );
+        assert.deepStrictEqual(Option.getOrThrow(yield* store.settings.get("models/default")), {
+          key: "models/default",
+          value: saved,
+        });
+        assert.deepStrictEqual(yield* store.settings.list("models/"), [
+          { key: "models/default", value: saved },
+          { key: "models/router", value: { models: ["claude/haiku"] } },
+        ]);
+        yield* store.transaction((tx) => tx.settings.clear("models/default"));
+        assert.isTrue(Option.isNone(yield* store.settings.get("models/default")));
       }).pipe(Effect.scoped),
+    );
+
+    it.live(
+      "keeps what each model used, a failed attempt's too, and the same after a rebuild",
+      () =>
+        Effect.gen(function* () {
+          const store = yield* open();
+          yield* seed(store, "thr_1", "run_1");
+          const used = (model: string, inputTokens: number) => [
+            { type: "attempt.started", model, session: "s", resumed: false, preamble: "none" },
+            { type: "usage", inputTokens, cost: { amount: 0.5, currency: "USD" } },
+          ];
+          yield* store.transaction((tx) =>
+            tx.append(R("run_1"), [
+              ...used("a/1", 10),
+              { type: "usage", inputTokens: 5 },
+              ...used("b/2", 7),
+            ]),
+          );
+          const byModel = Effect.map(
+            store.runs.get("run_1"),
+            (run) => Option.getOrThrow(run).usageByModel,
+          );
+          const expected = {
+            "a/1": { inputTokens: 15, cost: { amount: 0.5, currency: "USD" } },
+            "b/2": { inputTokens: 7, cost: { amount: 0.5, currency: "USD" } },
+          };
+          assert.deepStrictEqual(yield* byModel, expected);
+          yield* store.rebuild;
+          assert.deepStrictEqual(yield* byModel, expected);
+        }).pipe(Effect.scoped),
     );
 
     it.live("keeps schedules, workspace records and cooldowns", () =>
@@ -1290,13 +1335,38 @@ describe("the store in a SQLite file two processes share", () => {
       // As version 1 left it: no steers, executions of schedules, nor default model.
       const db = new DatabaseSync(filename);
       db.exec(
-        "DROP TABLE steers; DROP TABLE schedule_executions; DROP TABLE default_model; DROP INDEX runs_gseq; DROP INDEX runs_created; DROP INDEX runs_key; PRAGMA user_version = 1",
+        "DROP TABLE steers; DROP TABLE schedule_executions; DROP TABLE settings; ALTER TABLE model_cooldowns DROP COLUMN window; DROP INDEX runs_gseq; DROP INDEX runs_created; DROP INDEX runs_key; PRAGMA user_version = 1",
       );
       db.close();
       const store = yield* sqlite(filename)();
       yield* store.transaction((tx) => tx.append(T("thr_1"), [asked("str_1", "run_1")]));
       assert.strictEqual(Option.getOrThrow(yield* store.runs.get("run_1")).state, "queued");
       assert.strictEqual(Option.getOrThrow(yield* store.steers.get("str_1")).status, "pending");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("makes the default model saved by schema version 5 the first of the list `default`", () =>
+    Effect.gen(function* () {
+      const filename = tempFile();
+      yield* Effect.scoped(sqlite(filename)());
+      const db = new DatabaseSync(filename);
+      db.exec(
+        `DROP TABLE settings; ALTER TABLE model_cooldowns DROP COLUMN window;
+         CREATE TABLE default_model (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL);
+         INSERT INTO default_model VALUES (1, '{"model":"codex/gpt","options":{"effort":"high"}}');
+         INSERT INTO model_cooldowns VALUES ('codex/gpt', 9999999999999, 'limit');
+         PRAGMA user_version = 5`,
+      );
+      db.close();
+      const store = yield* sqlite(filename)();
+      const saved = { model: "codex/gpt", options: { effort: "high" } };
+      assert.deepStrictEqual(Option.getOrThrow(yield* Lineups.defaultModel(store)), saved);
+      assert.deepStrictEqual(yield* Lineups.all(store), {
+        default: [{ model: "codex/gpt", effort: "high" }],
+      });
+      assert.deepStrictEqual(yield* store.cooldowns.list, [
+        { model: "codex/gpt", until: 9_999_999_999_999, reason: "limit" },
+      ]);
     }).pipe(Effect.scoped),
   );
 
