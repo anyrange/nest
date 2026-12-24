@@ -10,7 +10,7 @@ New to Nest? Start with [Getting started](./guide/getting-started.md).
 
 ## Integrations
 
-- [Projects and CLI](./integrations/cli.md) · [HTTP routes](./integrations/http.md) · [MCP server](./integrations/mcp.md) · [Channels](./integrations/channels.md)
+- [Projects and CLI](./integrations/cli.md) · [HTTP routes](./integrations/http.md) · [Nest on another machine](./integrations/remote.md) · [MCP server](./integrations/mcp.md) · [Channels](./integrations/channels.md)
 - [Effect API](./integrations/effect.md) · [Testing](./integrations/testing.md)
 
 ## Examples
@@ -40,3 +40,4 @@ Importing `@anyrange/nest` loads the core and lazy built-in harness definitions;
 | `@anyrange/nest/project`        | `defineConfig()`, `loadProject()`, `load()`, `loadApp()`, `loadAgents()`, `loadConfig()`                                       |
 | `@anyrange/nest/testing`        | `scripted()`, `HarnessFailure`, `scriptedEffect()`, `layer()`, `projectLayer()`                                                |
 | `@anyrange/nest/schemas`        | `Run`, `Thread`, `Request`, `Steer`, `FeedEvent`, `ThreadTimeline`, ..., and `applyEvent` (browser-safe, no Node)              |
+| `@anyrange/nest/remote`         | `connectNest()`, `Remote`, `PROTOCOL`: a Nest on another machine (browser-safe, no Node)                                       |

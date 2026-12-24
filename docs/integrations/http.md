@@ -5,17 +5,19 @@ Nest serves its own routes as a Web handler (`nest.fetch`) and as `effect/http` 
 
 ## Who may call them
 
-Every route needs a token, unless the host turns authentication off by name. The same checks
-guard `/mcp` ([mcp.md](mcp.md#over-http)), with the same token.
+Every route needs a token, unless the host turns authentication off by name; `GET /environment`
+alone answers without one, with no more than which Nest it is. The same checks guard `/mcp` ([mcp.md](mcp.md#over-http)), with the same token.
 
-| Check         | Refused with | What passes                                                                                                                                                 |
-| ------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Host`        | `403`        | A loopback name (`localhost`, `127.0.0.1`, `[::1]`), or one of `allowedHosts` (`example.com` for any port, `example.com:8443` for one); `"all"` checks none |
-| `Origin`      | `403`        | No `Origin` (a client that is not a browser), or one of `allowedOrigins`, exactly. A web page cannot drive Nest unless the host names its origin            |
-| Token         | `401`        | `Authorization: Bearer <token>`, compared in constant time. With no token given, every request is refused with what to set; `token: false` turns it off     |
-| A body's type | `415`        | `application/json` for a request with a body: a form or `text/plain` (what a page may send without asking) is refused. `POST /attachments` takes any type   |
-| Raised access | `400`        | A dispatch's `access`, `permissions` and reach at most the agent's own, and a steer only to a run within them, unless `raiseAccess`                         |
+| Check         | Refused with | What passes                                                                                                                                                                          |
+| ------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Host`        | `403`        | A loopback name (`localhost`, `127.0.0.1`, `[::1]`), or one of `allowedHosts` (`example.com` for any port, `example.com:8443` for one); `"all"` checks none                          |
+| `Origin`      | `403`        | No `Origin` (a client that is not a browser), or one of `allowedOrigins`, exactly. A web page cannot drive Nest unless the host names its origin                                     |
+| Token         | `401`        | `Authorization: Bearer <token>`: the host's own (`http.token`), compared in constant time, or one of [`nest.tokens`](remote.md#a-token-for-each-client). `token: false` turns it off |
+| A body's type | `415`        | `application/json` for a request with a body: a form or `text/plain` (what a page may send without asking) is refused. `POST /attachments` takes any type                            |
+| Raised access | `400`        | A dispatch's `access`, `permissions` and reach at most the agent's own, and a steer only to a run within them, unless `raiseAccess`                                                  |
 
+- A request with a `Nest-Environment` header, the `id` of the Nest it is for, is refused (`421`) by any
+  other. `connectNest` sends it.
 - `Host` and `Origin` come first, so a browser's request goes no further. The `Host` check stops
   a DNS rebinding page from reaching a server on loopback by another name.
 - A dispatch may lower an agent's access (`access: "read"`, `{ shell: false }`) and ask for
@@ -43,7 +45,7 @@ A web app on an origin in `allowedOrigins` calls the routes from the browser:
 - Its preflight (`OPTIONS`) is answered `204` once `Host` and `Origin` pass, before the token is
   looked at, since a browser sends none with it: `Access-Control-Allow-Methods` `GET, POST, PUT,
   PATCH, DELETE, OPTIONS`, `Access-Control-Allow-Headers` `Authorization, Content-Type,
-  Last-Event-ID, X-Attachment-Name, Idempotency-Key`, and `Access-Control-Max-Age` a day.
+  Last-Event-ID, X-Attachment-Name, Idempotency-Key, Nest-Environment`, and `Access-Control-Max-Age` a day.
 - Any other origin is `403`, preflight or not. The token is still needed for every other request.
 
 The options, the same in each form:
@@ -76,25 +78,30 @@ A host that mounts `nest.fetch` (or `Http.routes`) in its own server must:
 
 ## Nest's routes
 
+`connectNest` ([remote.md](remote.md)) is a client of all of them, for an app of yours.
+
 ### Runs
 
-| Method and path                           | Body                                                                                                                                | Response                                                                                                                                                                   |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /agents/:agent/dispatch`            | What `nest.dispatch` takes, as JSON ([below](#what-a-dispatch-takes))                                                               | Waits for the answer: `200 { run, thread, output, text, model, usage? }`                                                                                                   |
-| `POST /agents/:agent/runs`                | The same                                                                                                                            | At once: `202 { run, thread }`                                                                                                                                             |
-| `POST /dispatch`, `POST /runs`            | The same, to Nest's own agent (`default`)                                                                                           | As the two above                                                                                                                                                           |
-| `GET /runs`                               | Query: `project`, `agent`, `thread`, `parentRun`, `rootRun`, `states` (comma-separated), `since` (ISO), `limit`                     | The runs, newest first                                                                                                                                                     |
-| `GET /runs/:id`                           |                                                                                                                                     | `202 { run, thread, state }` until it ends, then its result or its error                                                                                                   |
-| `GET /runs/:id/events`                    | Query: `after` (a `seq` of the run's), `limit`                                                                                      | Its stored events                                                                                                                                                          |
-| `GET /runs/:id/diff`                      | Query: `fromRef`, `toRef`, `ignoreWhitespace`, `maxPatchBytes`, `includeUntracked`                                                  | What it changed in its files ([workspaces.md](../guide/workspaces.md#what-changed))                                                                                        |
-| `POST /runs/:id/steer`                    | `{ message, attachments?, idempotencyKey?, queue? }`                                                                                | `200 { outcome, steer, run?, reason? }`, once it has settled ([outcomes](../guide/runs-and-threads.md#steering)); `400` for a run with raised access, unless `raiseAccess` |
-| `GET /steers/:id`, `GET /runs/:id/steers` |                                                                                                                                     | The steer as stored, or the run's steers                                                                                                                                   |
-| `POST /runs/:id/interrupt`                | `{ reason?, actor? }`, or none                                                                                                      | `{ interrupted }`: whether there was a turn to end ([interrupting](../guide/runs-and-threads.md#interrupting-a-turn))                                                      |
-| `POST /runs/:id/cancel`                   | `{ reason? }`                                                                                                                       | `204` once it is cancelled                                                                                                                                                 |
-| `GET /requests`                           | Query: `project`, `thread`, `run`                                                                                                   | The open requests                                                                                                                                                          |
-| `POST /requests/:id`                      | A `Decision` (`{ outcome: "allow_once" \| "allow_always" \| "reject", reason? }`) or a `QuestionAnswer` (`{ answers, cancelled? }`) | `204`; `400` (`InvalidAnswer`) for one its request does not take                                                                                                           |
-| `GET /events`                             | Query: `after` (a `gseq`, or `now`), `project`, `thread`, `run`, `types` (comma-separated), `coalesceMs` (0 to 1000)                | The event feed as server-sent events ([below](#the-event-feed))                                                                                                            |
-| `GET /events/head`                        |                                                                                                                                     | `{ gseq }`: the store's last event's, 0 for none                                                                                                                           |
+| Method and path                                  | Body                                                                                                                                                               | Response                                                                                                                                                                   |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /agents/:agent/dispatch`                   | What `nest.dispatch` takes, as JSON ([below](#what-a-dispatch-takes))                                                                                              | Waits for the answer: `200 { run, thread, output, text, model, usage? }`                                                                                                   |
+| `POST /agents/:agent/runs`                       | The same                                                                                                                                                           | At once: `202 { run, thread, agent, project }`                                                                                                                             |
+| `POST /dispatch`, `POST /runs`                   | The same, to Nest's own agent (`default`)                                                                                                                          | As the two above                                                                                                                                                           |
+| `GET /runs`                                      | Query: `project`, `agent`, `thread`, `parentRun`, `rootRun`, `states` (comma-separated), `since` (ISO), `limit`                                                    | The runs, newest first                                                                                                                                                     |
+| `GET /runs/:id`                                  |                                                                                                                                                                    | `202 { run, thread, state }` until it ends, then its result or its error                                                                                                   |
+| `GET /runs/:id/record`                           |                                                                                                                                                                    | The run as the store has it, whatever its state                                                                                                                            |
+| `GET /runs/:id/events`                           | Query: `after` (a `seq` of the run's), `limit`                                                                                                                     | Its stored events                                                                                                                                                          |
+| `GET /runs/:id/diff`                             | Query: `fromRef`, `toRef`, `ignoreWhitespace`, `maxPatchBytes`, `includeUntracked`, `excludePaths` (again for each)                                                | What it changed in its files ([workspaces.md](../guide/workspaces.md#what-changed))                                                                                        |
+| `POST /runs/:id/steer`                           | `{ message, attachments?, idempotencyKey?, queue?, actor? }`                                                                                                       | `200 { outcome, steer, run?, reason? }`, once it has settled ([outcomes](../guide/runs-and-threads.md#steering)); `400` for a run with raised access, unless `raiseAccess` |
+| `GET /steers`, `/steers/:id`, `/runs/:id/steers` | Query of the first: `project`, `thread`, `run`, `statuses` (comma-separated)                                                                                       | The steers as stored, or the one                                                                                                                                           |
+| `POST /runs/:id/interrupt`                       | `{ reason?, actor? }`, or none                                                                                                                                     | `{ interrupted }`: whether there was a turn to end ([interrupting](../guide/runs-and-threads.md#interrupting-a-turn))                                                      |
+| `POST /runs/:id/cancel`                          | `{ reason?, actor? }`                                                                                                                                              | `204` once it is cancelled                                                                                                                                                 |
+| `GET /requests`                                  | Query: `project`, `thread`, `run`                                                                                                                                  | The open requests                                                                                                                                                          |
+| `POST /requests/:id`                             | A `Decision` (`{ outcome: "allow_once" \| "allow_always" \| "reject", reason? }`) or a `QuestionAnswer` (`{ answers, cancelled? }`), each with `actor?`            | `204`; `400` (`InvalidAnswer`) for one its request does not take                                                                                                           |
+| `GET /events`                                    | Query: `after` (a `gseq`, or `now`), `project`, `thread`, `run`, `types` (comma-separated), `live` (`false` for the stored events alone), `coalesceMs` (0 to 1000) | The event feed as server-sent events ([below](#the-event-feed))                                                                                                            |
+| `GET /events/head`                               |                                                                                                                                                                    | `{ gseq }`: the store's last event's, 0 for none                                                                                                                           |
+| `GET /events/stored`                             | Query: `after`, `project`, `thread`, `run`, `types`, `limit` (100, at most 1000)                                                                                   | A page of the stored events, as JSON                                                                                                                                       |
+| `GET /environment`                               |                                                                                                                                                                    | Which Nest it is: `{ id, protocol }`, and with a token `project`, `agents`, `role` and `head` too                                                                          |
 
 ### Threads
 
@@ -103,12 +110,13 @@ A host that mounts `nest.fetch` (or `Http.routes`) in its own server must:
 | `GET /threads`               | Query: `project`, `agent`, `archived` (`1` or `true`), `limit` | The threads, most recently changed first                                                                     |
 | `GET /threads/:id`           |                                                                | `{ thread, runs, transcript }`                                                                               |
 | `PATCH /threads/:id`         | `{ title?, archived?, actor? }`                                | The thread, renamed, archived or unarchived                                                                  |
-| `DELETE /threads/:id`        | Query: `force`                                                 | `204`; `409` while it runs, or for uncommitted changes, unless `force`                                       |
+| `DELETE /threads/:id`        | Query: `force`. Body: `{ actor? }`, or none                    | `204`; `409` while it runs, or for uncommitted changes, unless `force`                                       |
 | `GET /threads/:id/timeline`  | Query: `limit`, `beforeRun`, `includeSubagentItems`            | The thread as a chat shows it ([timeline](../guide/runs-and-threads.md#the-timeline))                        |
 | `POST /threads/:id/fork`     | `{ fromRun?, title?, actor? }`, or none                        | `201` the new thread ([forking](../guide/runs-and-threads.md#forking-a-thread))                              |
 | `POST /threads/:id/compact`  | `{ instructions? }`, or none                                   | `{ beforeTokens?, afterTokens?, summary? }`; `501` where its harness cannot                                  |
 | `POST /threads/:id/rollback` | `{ toRun?, checkpoint?, force?, actor? }`, or none             | `{ thread, runs, run?, checkpoint? }`; `409` while it runs, or for files in the way ([below](#rolling-back)) |
 | `GET /threads/:id/diff`      | Query: as `GET /runs/:id/diff`                                 | What the thread changed since it began                                                                       |
+| `GET /threads/:id/events`    |                                                                | Every stored event of the thread and its runs, oldest first                                                  |
 
 #### Rolling back
 
@@ -125,35 +133,36 @@ checkpoint excluded is never deleted: one in the way is `409` even with `force`.
 
 ### Workspaces, attachments, models
 
-| Method and path            | Body                                                                                                    | Response                                                                           |
-| -------------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `GET /workspaces`          | Query: `project`, `thread`                                                                              | The worktrees Nest made and has not removed                                        |
-| `DELETE /workspaces/:id`   | Query: `force`                                                                                          | `204`; `409` while in use or with uncommitted changes, unless `force`              |
-| `GET /workspaces/:id/diff` | Query: as `GET /runs/:id/diff`                                                                          | What is not committed in it, by default                                            |
-| `POST /attachments`        | JSON `{ data \| bytes, encoding?, mediaType?, name? }`, or the bytes themselves ([below](#attachments)) | `201` its meta: `{ id, name?, mediaType, size, sha256, createdAt }`                |
-| `GET /attachments`         |                                                                                                         | Every one's meta, oldest first                                                     |
-| `GET /attachments/:id`     |                                                                                                         | Its bytes, with its type                                                           |
-| `DELETE /attachments/:id`  |                                                                                                         | `204`; `404` for none                                                              |
-| `GET /catalog`             | Query: `refresh` (`1` or `true`)                                                                        | The catalog: each harness, its models and their settings, its access table         |
-| `GET /harnesses`           |                                                                                                         | The names of Nest's harnesses, in order                                            |
-| `GET /plan-usage/:harness` |                                                                                                         | Its plan's usage ([plan usage](../guide/harnesses.md#plan-usage))                  |
-| `GET /default-model`       |                                                                                                         | The saved default `{ model, options? }`, or `404` for none                         |
-| `PUT /default-model`       | `{ model, options? }`                                                                                   | What was saved, by the catalog's id                                                |
-| `DELETE /default-model`    |                                                                                                         | `204`                                                                              |
-| `GET /models`              |                                                                                                         | The saved lists of models, by name ([saved lists](../guide/models.md#saved-lists)) |
-| `GET /models/:name`        |                                                                                                         | One list; `404` (`NoModels`) when none is saved                                    |
-| `PUT /models/:name`        | `{ models }`                                                                                            | What was saved, by the catalog's ids                                               |
-| `DELETE /models/:name`     |                                                                                                         | `204`                                                                              |
-| `GET /favorite-models`     |                                                                                                         | The models a person marked                                                         |
-| `PUT /favorite-models`     | `{ models }`                                                                                            | What was saved                                                                     |
-| `GET /cooldowns`           |                                                                                                         | What is passed over after a usage limit                                            |
-| `DELETE /cooldowns?ref`    |                                                                                                         | Ends a model's, a harness's or every cooldown: `{ cleared }`                       |
-| `GET /limits?refresh`      |                                                                                                         | Every harness's plan usage: `[{ harness, label, usage }]`                          |
-| `GET /usage`               | `?by&since&until&project&agent&thread&rootRun&timeZone`                                                 | What the runs used ([usage](../guide/models.md#usage-tracking))                    |
-| `GET /prices`              |                                                                                                         | The prices set, by model                                                           |
-| `PUT /prices`              | `{ model, price }`                                                                                      | `204`                                                                              |
-| `DELETE /prices?model`     |                                                                                                         | `204`                                                                              |
-| `GET /changes`             |                                                                                                         | Server-sent events (`change`, `{ kind }`): what of the above changed               |
+| Method and path             | Body                                                                                                    | Response                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `GET /workspaces`           | Query: `project`, `thread`                                                                              | The worktrees Nest made and has not removed                                        |
+| `DELETE /workspaces/:id`    | Query: `force`                                                                                          | `204`; `409` while in use or with uncommitted changes, unless `force`              |
+| `GET /workspaces/:id/diff`  | Query: as `GET /runs/:id/diff`                                                                          | What is not committed in it, by default                                            |
+| `POST /attachments`         | JSON `{ data \| bytes, encoding?, mediaType?, name? }`, or the bytes themselves ([below](#attachments)) | `201` its meta: `{ id, name?, mediaType, size, sha256, createdAt }`                |
+| `GET /attachments`          |                                                                                                         | Every one's meta, oldest first                                                     |
+| `GET /attachments/:id`      |                                                                                                         | Its bytes, with its type                                                           |
+| `GET /attachments/:id/meta` |                                                                                                         | Its meta                                                                           |
+| `DELETE /attachments/:id`   |                                                                                                         | `204`; `404` for none                                                              |
+| `GET /catalog`              | Query: `refresh` (`1` or `true`)                                                                        | The catalog: each harness, its models and their settings, its access table         |
+| `GET /harnesses`            |                                                                                                         | The names of Nest's harnesses, in order                                            |
+| `GET /plan-usage/:harness`  |                                                                                                         | Its plan's usage ([plan usage](../guide/harnesses.md#plan-usage))                  |
+| `GET /default-model`        |                                                                                                         | The saved default `{ model, options? }`, or `404` for none                         |
+| `PUT /default-model`        | `{ model, options? }`                                                                                   | What was saved, by the catalog's id                                                |
+| `DELETE /default-model`     |                                                                                                         | `204`                                                                              |
+| `GET /models`               |                                                                                                         | The saved lists of models, by name ([saved lists](../guide/models.md#saved-lists)) |
+| `GET /models/:name`         |                                                                                                         | One list; `404` (`NoModels`) when none is saved                                    |
+| `PUT /models/:name`         | `{ models }`                                                                                            | What was saved, by the catalog's ids                                               |
+| `DELETE /models/:name`      |                                                                                                         | `204`                                                                              |
+| `GET /favorite-models`      |                                                                                                         | The models a person marked                                                         |
+| `PUT /favorite-models`      | `{ models }`                                                                                            | What was saved                                                                     |
+| `GET /cooldowns`            |                                                                                                         | What is passed over after a usage limit                                            |
+| `DELETE /cooldowns?ref`     |                                                                                                         | Ends a model's, a harness's or every cooldown: `{ cleared }`                       |
+| `GET /limits?refresh`       |                                                                                                         | Every harness's plan usage: `[{ harness, label, usage }]`                          |
+| `GET /usage`                | `?by&since&until&project&agent&thread&rootRun&timeZone`                                                 | What the runs used ([usage](../guide/models.md#usage-tracking))                    |
+| `GET /prices`               |                                                                                                         | The prices set, by model                                                           |
+| `PUT /prices`               | `{ model, price }`                                                                                      | `204`                                                                              |
+| `DELETE /prices?model`      |                                                                                                         | `204`                                                                              |
+| `GET /changes`              |                                                                                                         | Server-sent events (`change`, `{ kind }`): what of the above changed               |
 
 ### Providers and sign-ins
 
@@ -187,14 +196,14 @@ A body that is not what its route takes is refused in words that quote none of i
 | `GET /follows`                           | Query: `project`, `thread`, `states` (apart by commas)                                                                                                 | The follows                                              |
 | `POST /follows`                          | `{ thread, runs?, threads?, signals?, mode?, message?, timeout? }`: what `nest.follows.create` takes ([follows](../guide/follows.md))                  | `201` the follow                                         |
 | `GET /follows/:id`                       |                                                                                                                                                        | The follow                                               |
-| `DELETE /follows/:id`                    |                                                                                                                                                        | The follow, cancelled                                    |
-| `GET /schedules`                         | Query: `project`, `thread`, `name`                                                                                                                     | The schedules                                            |
+| `DELETE /follows/:id`                    | `{ reason? }`, or none                                                                                                                                 | The follow, cancelled                                    |
+| `GET /schedules`                         | Query: `project`, `thread`, `name`, `enabled`                                                                                                          | The schedules                                            |
 | `POST /schedules`                        | `{ message, at? \| every? \| cron?, agent?, project?, ... }`: what `nest.schedules.create` takes ([schedules](../guide/runs-and-threads.md#schedules)) | `201` the schedule                                       |
 | `GET /schedules/:id`                     |                                                                                                                                                        | The schedule                                             |
 | `PATCH /schedules/:id`                   | What changes of those, but `agent` and `project`; `null` takes a setting away                                                                          | The schedule                                             |
 | `GET /schedules/:id/history`             | Query: `limit` (50)                                                                                                                                    | Its executions, the latest first                         |
 | `POST /schedules/:id/pause`, `/resume`   |                                                                                                                                                        | The schedule                                             |
-| `POST /schedules/:id/trigger`            |                                                                                                                                                        | The execution, which the worker starts                   |
+| `POST /schedules/:id/trigger`            | `{ actor? }`, or none                                                                                                                                  | The execution, which the worker starts                   |
 | `DELETE /schedules/:id`                  |                                                                                                                                                        | `204`                                                    |
 | `POST /schedules/:id/enable`, `/disable` |                                                                                                                                                        | The schedule: `resume` and `pause`, by their first names |
 
@@ -289,7 +298,8 @@ const nest = await createNest({ agents: [triage], http: { token: process.env.NES
 const response = await nest.fetch(request);
 ```
 
-Without `http.token`, every request is refused (`401`) with what to set.
+Without `http.token`, a request needs a token of `nest.tokens`; any other is refused (`401`) with
+what to set.
 
 ## An app's own routes (`@anyrange/nest/effect`)
 
@@ -331,15 +341,15 @@ export default Layer.mergeAll(
 
 ### `Http` helpers
 
-| Helper                     | What it does                                                                       |
-| -------------------------- | ---------------------------------------------------------------------------------- |
-| `Http.routes(options)`     | Nest's routes, above, behind `Http.guard(options)`                                 |
-| `Http.guard(options, ...)` | The checks above as route middleware; `"boundary"` checks `Host` and `Origin` only |
-| `Http.respond(effect)`     | Answers an error with `{ error, tag }` and its status; logs a 5xx with its causes  |
-| `Http.awaitRun(run)`       | Waits for the run: `{ run, thread, output, text, model }`                          |
-| `Http.accepted(run)`       | `202 { run, thread }` at once                                                      |
-| `Http.runState(run)`       | `202 { run, thread, state }` until it ends, then its result or its error           |
-| `Http.serve(routes, opts)` | Node's HTTP server as a layer (`{ port, host }`), needing `Nest`                   |
+| Helper                     | What it does                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------ |
+| `Http.routes(options)`     | Nest's routes, above, behind `Http.guard(options)`                                         |
+| `Http.guard(options, ...)` | The checks above as route middleware; `"boundary"` checks `Host` and `Origin` only         |
+| `Http.respond(effect)`     | Answers an error with `{ error, tag, reason? }` and its status; logs a 5xx with its causes |
+| `Http.awaitRun(run)`       | Waits for the run: `{ run, thread, output, text, model }`                                  |
+| `Http.accepted(run)`       | `202 { run, thread, agent, project }` at once                                              |
+| `Http.runState(run)`       | `202 { run, thread, state }` until it ends, then its result or its error                   |
+| `Http.serve(routes, opts)` | Node's HTTP server as a layer (`{ port, host }`), needing `Nest`                           |
 
 ### Statuses (`Http.respond`)
 
@@ -360,6 +370,9 @@ export default Layer.mergeAll(
 | `ModelsExhausted`, `RunInterrupted`, `HarnessError` (`cancelled`)           | `503`                                                                                                                    |
 | `HarnessError` (`timeout`, `idle`)                                          | `504`                                                                                                                    |
 | Anything else                                                               | `500`                                                                                                                    |
+
+An error's body is `{ error, tag, reason? }`: its message, its kind and, where it has one, its
+reason (`not_found`, `access_raised`), for a client to act on.
 
 A client reads the message of Nest's own errors, built from their fields; any other error is
 answered as `Internal error`, so an agent's stderr or a path never reaches it. A

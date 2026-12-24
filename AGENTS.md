@@ -8,7 +8,7 @@ first.
 A Vite+ workspace (pnpm). Run commands from the root.
 
 - `packages/nest` is the one published package: the entries users import (`nest`, `nest/effect`,
-  `nest/core`, `nest/core/effect`, `nest/acp`, `nest/pi`, `nest/storage/memory`,
+  `nest/core`, `nest/core/effect`, `nest/remote`, `nest/acp`, `nest/pi`, `nest/storage/memory`,
   `nest/storage/sqlite`, `nest/github`, `nest/mcp`, `nest/project`, `nest/testing`,
   `nest/schemas`, mapped in its `package.json`) and what composes the rest: the built-in
   harnesses (`src/Builtins.ts`), the CLI (`src/cli.ts`, `src/bin.ts`), the MCP server, the project
@@ -82,8 +82,9 @@ anything in `.repos/`.
   where a span would not help.
 - Resources live in scopes: a process, a session and a mounted tool set end when their scope
   closes.
-- Effects are run (`runPromise`, `runFork`, a `ManagedRuntime`) only in `core/src/adapter.ts`,
-  which makes the plain API, and `nest/src/bin.ts`. The one exception is `Tool.plainWorkspace`
+- Effects are run (`runPromise`, `runFork`, a `ManagedRuntime`) only in `core/src/adapter.ts`
+  and `core/src/connect.ts`, which make the plain API (of a Nest here, and of one on another
+  machine), and `nest/src/bin.ts`. The one exception is `Tool.plainWorkspace`
   (`core/src/Tool.ts`), which runs a workspace's own `exec` (a closed Effect that needs no
   service) for an async tool's or check's context. Effect tests run effects with
   `@effect/vitest`; the plain API's tests import nothing from Effect.
@@ -109,7 +110,7 @@ anything in `.repos/`.
 - Two shapes over one implementation: `nest` (`nest/src/index.ts` over `core/src/index.ts`) has
   no Effect type in any signature; `nest/effect` (`nest/src/effect.ts` over `core/src/effect.ts`)
   is complete for Effect users. A subpath that offers both shapes (`nest/github`, `nest/mcp`,
-  `nest/testing`) exports both from one module.
+  `nest/remote`, `nest/testing`) exports both from one module.
 - Nest works with nothing said: `createNest()` and `layer()` from `nest` and `nest/effect` have
   Claude Code, Codex and Pi built in, by those names, and a dispatch needs no agent and no model.
   An option overrides a default; it is never needed to start.
@@ -125,6 +126,9 @@ anything in `.repos/`.
   and projections in the `Store`, written in its transactions, never a file of its own. Only the
   store's worker runs runs; any process may write a command (`Commands.ts`) or read
   (`Queries.ts`).
+- `nest/schemas` and `nest/remote` run in a browser: what they import loads nothing of Node. A
+  method added to `Nest` that can cross the wire gets its route (`Http.ts`) and its call in
+  `Remote.ts`, whose `calls` tests run on both.
 - On macOS's case-insensitive disk `Workspace.ts` and `workspace.ts` are one file: an entry whose
   name a module already has lives in a directory (`nest/src/<entry>/index.ts`).
 - Keep the public API in the entry modules small, and document what changes in `docs/`.

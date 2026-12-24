@@ -15,8 +15,8 @@ are the whole thing: they add the built-in harnesses (`nest/src/Builtins.ts`) to
 `layer`. `@anyrange/nest/core` and `@anyrange/nest/core/effect` are the core alone, for a host that names every
 harness itself.
 
-`core/src/adapter.ts` and `nest/src/bin.ts` are the only modules that run Effects, with one
-exception: `Tool.plainWorkspace` runs a workspace's own `exec` (a closed Effect that needs no
+`core/src/adapter.ts`, `core/src/connect.ts` (the plain API of a Nest on another machine) and
+`nest/src/bin.ts` are the only modules that run Effects, with one exception: `Tool.plainWorkspace` runs a workspace's own `exec` (a closed Effect that needs no
 service) for an async tool or check. Agents, tools, harnesses and storages made from either shape
 are the same values.
 
@@ -51,6 +51,7 @@ load modules of `packages/core` and `Builtins.ts`, and no harness package, `node
 - Project convention and CLI: `@anyrange/nest/project`, `src/cli.ts`
 - Testing: `@anyrange/nest/testing`
 - Schemas for clients, and the timeline's fold: `@anyrange/nest/schemas` (no Node)
+- A Nest on another machine: `@anyrange/nest/remote` (no Node)
 
 ### Packages
 
@@ -59,7 +60,7 @@ The code is in private workspace packages, after t3code's `provider-*` layout. O
 
 | Package                   | Public subpath                                                                                                                                                                    | Depends on  |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| `packages/core`           | `@anyrange/nest/core`, `@anyrange/nest/core/effect`, `@anyrange/nest/storage/*`, `@anyrange/nest/schemas`                                                                         | (none)      |
+| `packages/core`           | `@anyrange/nest/core`, `@anyrange/nest/core/effect`, `@anyrange/nest/storage/*`, `@anyrange/nest/schemas`, `@anyrange/nest/remote`                                                | (none)      |
 | `packages/provider-acp`   | `@anyrange/nest/acp`                                                                                                                                                              | `core`      |
 | `packages/provider-pi`    | `@anyrange/nest/pi`                                                                                                                                                               | `core`      |
 | `packages/channel-github` | `@anyrange/nest/github`                                                                                                                                                           | `core`      |
@@ -114,6 +115,9 @@ the package manager.
 | `Following.ts`                                        | Follows and signals as any process asks for them, and the worker's part: telling a follow's thread                         |
 | `Budget.ts`                                           | Whether a tree of runs has used what it may, or has `maxRuns` of them: asked before a run joins it, and before each turn   |
 | `Http.ts`                                             | The HTTP routes and their helpers                                                                                          |
+| `Remote.ts`, `connect.ts`                             | The client of those routes: a Nest on another machine, in Effect and in Promises                                           |
+| `Environment.ts`, `Tokens.ts`                         | Which Nest a store is, and the routes' version; the tokens of clients, kept as hashes                                      |
+| `plain.ts`                                            | What the two plain APIs share: `NestError`, and an Effect as a Promise. No Node                                            |
 
 ## The store
 
@@ -131,7 +135,8 @@ The `Store` service is the record of everything: there is no other state on disk
 - **Operational state** is written in the same transaction as the events that cause it and is not
   rebuilt: the worker's lease and each run's, the outbox (a cancel for the worker, a paused run's
   resume at its reset), workspace records, idempotency and key lookups. What people set (`settings`: the
-  providers, the saved lists of models, favourites, prices) is kept beside it by key, with no event.
+  providers, the saved lists of models, favourites, prices) is kept beside it by key, with no event. So are
+  the environment's id, which says whose store it is, and the hashes of the clients' tokens.
 - Deltas (`message.delta`, `reasoning.delta`, `tool.output.delta`, `tool.updated`) are never stored. The worker's
   process publishes them on its live feed; `nest.events()` merges them into the stored feed, after
   the stored event they followed. It also keeps, in memory, those of each item the store has not
@@ -144,6 +149,27 @@ The `Store` service is the record of everything: there is no other state on disk
 lock), a schema version with migrations. A reader in another process sees a commit through
 `PRAGMA data_version`, polled every 200 ms while any feed waits. `nest export` writes a thread's or a
 run's events as JSON lines, to read and grep.
+
+## A Nest on another machine
+
+`Remote.ts` is a client of the HTTP routes with the calls of the `Nest` service. The unit that is
+elsewhere is a whole Nest (its store, worker, harnesses, sign-ins and worktrees), not a process a
+local Nest drives: a run goes on with no client, and no two stores hold one thread.
+
+- **The routes are the protocol.** They hold the access policy already, so a client's calls are held
+  to it like any other's, and there is one surface to keep. `PROTOCOL` (`Environment.ts`) goes up
+  when an older client can no longer read them.
+- **An environment is a store.** Its id is made the first time it is asked for and kept in the
+  store, so it outlives the process and its address. A client that names one asks who answers
+  before it sends its token, and at each reconnection.
+- **Only reads are repeated.** A feed goes on from its last `gseq`; a store whose head is before that
+  was replaced (`history_lost`). A call that changes something is sent once. The callers of one
+  remote share what they learn: an answer to any ends the others' pauses.
+- **Tokens are looked up at each request**, and every two seconds under an open feed, so a
+  revocation needs no word between the processes on one store.
+
+`plain.ts` is what `createNest` and `connectNest` share: the errors, and each call as a Promise.
+It and `Remote.ts` load nothing of Node, which `scripts/check-dist.ts` checks.
 
 ## Process model
 

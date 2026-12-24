@@ -30,7 +30,8 @@
     "./mcp": "./src/mcp.ts",
     "./project": "./src/project/index.ts",
     "./testing": "./src/testing.ts",
-    "./schemas": "./src/schemas.ts"
+    "./schemas": "./src/schemas.ts",
+    "./remote": "./src/remote.ts"
   },
   "publishConfig": {
     "bin": {
@@ -88,6 +89,10 @@
       "./schemas": {
         "types": "./dist/schemas.d.ts",
         "default": "./dist/schemas.js"
+      },
+      "./remote": {
+        "types": "./dist/remote.d.ts",
+        "default": "./dist/remote.js"
       }
     },
     "access": "public",

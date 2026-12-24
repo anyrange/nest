@@ -7,13 +7,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Predicate from "effect/Predicate";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as Redacted from "effect/Redacted";
@@ -25,6 +23,7 @@ import type * as Auth from "./Auth.ts";
 import type * as Catalog from "./Catalog.ts";
 import type * as Changes from "./Changes.ts";
 import type * as Cooldowns from "./Cooldowns.ts";
+import type * as Environment from "./Environment.ts";
 import * as Errors from "./Errors.ts";
 import type * as Events from "./Events.ts";
 import type * as Harness from "./Harness.ts";
@@ -42,55 +41,26 @@ import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
 import type * as Store from "./Store.ts";
 import type * as Timeline from "./Timeline.ts";
+import type * as Tokens from "./Tokens.ts";
 import type * as Tool from "./Tool.ts";
 import type * as Usage from "./Usage.ts";
 import type * as Workspace from "./Workspace.ts";
+import {
+  abortable,
+  attemptsOf,
+  errorOf,
+  iterate,
+  NestError,
+  plainCalls,
+  REASONS,
+  settle,
+  tagOf,
+  toNestError,
+} from "./plain.ts";
 
 // --- errors ------------------------------------------------------------------------------------
 
-/**
- * What the plain API throws, for misuse only: an unknown agent, options that are not valid, a
- * thread that does not exist. What a run comes to (an answer, a failure, a cancel) is a value of
- * `wait()`, never thrown. `tag` is the kind of error (`UnknownAgent`, `InvalidDispatch`,
- * `InvalidOptions`, `ThreadError`, ...), `reason` its reason where it has one, and `cause` the
- * error itself.
- */
-export class NestError extends Error {
-  override readonly name = "NestError";
-  readonly tag: string;
-  readonly reason: string | undefined;
-  constructor(tag: string, message: string, options: { reason?: string; cause?: unknown } = {}) {
-    super(message, { cause: options.cause });
-    this.tag = tag;
-    this.reason = options.reason;
-  }
-}
-
-const fieldOf = (value: unknown, field: string): string | undefined =>
-  Predicate.hasProperty(value, field) ? String(value[field]) : undefined;
-
-/** An error of the implementation as a `NestError`. */
-export const toNestError = (error: unknown): NestError => {
-  if (error instanceof NestError) {
-    return error;
-  }
-  const tag = fieldOf(error, "_tag") ?? (error instanceof Error ? error.name : "Error");
-  const message = error instanceof Error ? error.message : String(error);
-  const reason = fieldOf(error, "reason");
-  return new NestError(tag, message, { ...(reason === undefined ? {} : { reason }), cause: error });
-};
-
-const errorOf = <E>(cause: Cause.Cause<E>): NestError =>
-  Cause.hasInterruptsOnly(cause)
-    ? new NestError("Interrupted", "Nest was closed while this ran.")
-    : toNestError(Option.getOrElse(Cause.findErrorOption(cause), () => Cause.squash(cause)));
-
-const settle = <A, E>(exit: Exit.Exit<A, E>): A => {
-  if (Exit.isSuccess(exit)) {
-    return exit.value;
-  }
-  throw errorOf(exit.cause);
-};
+export { NestError, toNestError } from "./plain.ts";
 
 /** Runs an Effect that needs no services, as a Promise that rejects with a `NestError`. */
 export const runStandalone = <A, E>(
@@ -361,6 +331,15 @@ export type ModelOptions = Models.Options;
  * holds it and by what.
  */
 export type CatalogEntry = Catalog.Entry;
+
+/** Which Nest a client reached, and what it may dispatch to there. */
+export type EnvironmentDetails = Environment.EnvironmentDetails;
+/** A client's token as it is listed: its id, label and when it was made. */
+export type TokenInfo = Tokens.TokenInfo;
+/** A token just made, with the token itself. */
+export interface CreatedToken extends TokenInfo {
+  readonly token: string;
+}
 
 /** A harness's sign-in as `nest.auth` gives it: its phase, its methods, what is asked now. */
 export type AuthState = Auth.State;
@@ -769,6 +748,28 @@ export interface Nest {
   readonly project: string;
   /** Whether this process is the store's worker now (it runs runs), or a client of it. */
   role(): Promise<"worker" | "client">;
+  /**
+   * What a client over HTTP (`nest/remote`) is told of this Nest: its `id`, which the store keeps
+   * and a client tells it from others by, its agents and project, its role and its last event.
+   */
+  environment(): Promise<EnvironmentDetails>;
+  /**
+   * The bearer tokens of clients of `fetch`, beside `http.token`: one for each client, so that one
+   * can be revoked and the others go on. The store keeps their hashes alone.
+   */
+  readonly tokens: {
+    /** Makes one: `token` is given this once. `label` says whose it is. */
+    create(options: { readonly label: string }): Promise<CreatedToken>;
+    /** Those not revoked, oldest first, without the tokens. */
+    list(): Promise<ReadonlyArray<TokenInfo>>;
+    /**
+     * Revokes one by its id: its next request is refused, and its event feeds end within seconds.
+     * Whether there was one.
+     */
+    revoke(id: string): Promise<boolean>;
+    /** Whose token it is, for your own routes; `undefined` for one revoked or never made. */
+    verify(token: string): Promise<TokenInfo | undefined>;
+  };
   /**
    * Sends an agent a message, on a thread (by `thread` or `key`) or a new one, and returns the
    * queued run at once. Throws a `NestError` when it cannot run as asked: an unknown agent or
@@ -1265,7 +1266,7 @@ export interface NestOptions extends Omit<
   readonly attachments?: string;
   /**
    * Who may call `fetch`, Nest's HTTP routes. Every request needs `Authorization: Bearer
-   * <token>`; without a token every request is refused (`401`) until one is given, or `false`
+   * <token>`: this one, or one made with `nest.tokens`. Any other is refused (`401`). `false`
    * for a host whose own server authenticates each request before it reaches Nest.
    */
   readonly http?: HttpOptions;
@@ -1277,7 +1278,10 @@ export interface NestOptions extends Omit<
  * is refused; a body that is not `application/json` is refused (`415`).
  */
 export interface HttpOptions {
-  /** The bearer token every request must carry, or `false` for none (your server checks). */
+  /**
+   * Your own bearer token. A request must carry it, or one made with `nest.tokens`; `false` for
+   * neither (your server checks).
+   */
   readonly token?: string | false;
   /**
    * The hosts a `Host` may name besides `localhost`, `127.0.0.1` and `[::1]`: `example.com`
@@ -1519,26 +1523,6 @@ export const jobBody =
 const isRunCancelled = Schema.is(Errors.RunCancelled);
 const isRunInterrupted = Schema.is(Errors.RunInterrupted);
 
-const REASONS: Readonly<Record<string, FailureReason>> = {
-  ModelsExhausted: "models_exhausted",
-  NoResult: "no_result",
-  JobError: "job",
-  BudgetSpent: "budget",
-  HarnessError: "harness",
-  InvalidDispatch: "invalid_dispatch",
-  UnknownAgent: "invalid_dispatch",
-  ThreadError: "thread",
-  WorkspaceError: "workspace",
-  StoreError: "storage",
-};
-
-const AttemptsOf = Schema.Struct({
-  attempts: Schema.Array(
-    Schema.Struct({ model: Schema.String, kind: Schema.String, reason: Schema.String }),
-  ),
-});
-const attemptsOf = Schema.is(AttemptsOf);
-
 /** What a run came to, from its `await`: never fails. */
 const settledOf = <A>(run: NestCore.Run<A>): Effect.Effect<Settled<A>> =>
   Effect.gen(function* () {
@@ -1562,63 +1546,14 @@ const settledOf = <A>(run: NestCore.Run<A>): Effect.Effect<Settled<A>> =>
     if (isRunInterrupted(error)) {
       return { status: "interrupted" } as const;
     }
-    const attempts = attemptsOf(error) ? error.attempts : [];
     return {
       status: "failed",
-      reason: REASONS[fieldOf(error, "_tag") ?? ""] ?? "harness",
+      reason: REASONS[tagOf(error) ?? ""] ?? "harness",
       message: error instanceof Error ? error.message : String(error),
-      attempts: attempts.map(({ model, kind, reason }) => ({ model, kind, message: reason })),
+      attempts: attemptsOf(error),
       error: toNestError(error),
     } as const;
   });
-
-/** `promise`, or the signal's reason once it is aborted. */
-const abortable = <A>(promise: Promise<A>, signal: AbortSignal | undefined): Promise<A> => {
-  if (signal === undefined) {
-    return promise;
-  }
-  if (signal.aborted) {
-    return Promise.reject(signal.reason);
-  }
-  return new Promise<A>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
-};
-
-/** A stream on a plain Nest's runtime, as an async iterator that `signal` stops. */
-async function* iterate<A, E>(
-  nest: Nest,
-  stream: Stream.Stream<A, E, Provided>,
-  signal: AbortSignal | undefined,
-): AsyncGenerator<A> {
-  signal?.throwIfAborted();
-  const iterator = Stream.toAsyncIterableWith(
-    Stream.mapError(stream, toNestError),
-    internalsOf(nest).context,
-  )[Symbol.asyncIterator]();
-  try {
-    while (true) {
-      const next = await abortable(iterator.next(), signal);
-      if (next.done === true) {
-        return;
-      }
-      yield next.value;
-    }
-  } finally {
-    await iterator.return?.();
-  }
-}
 
 /** A plain run over an Effect run. */
 const plainRun = <A>(nest: Nest, run: NestCore.Run<A>): Run<A> => {
@@ -1637,7 +1572,7 @@ const plainRun = <A>(nest: Nest, run: NestCore.Run<A>): Run<A> => {
     wait: (options = {}) => abortable(settledPromise(), options.signal),
     events: (options = {}) => {
       const { signal, ...rest } = options;
-      return iterate(nest, run.events(rest), signal);
+      return iterate(internals.context, run.events(rest), signal);
     },
     steer: async (text, options = {}) => {
       const outcome = await runOn(nest, run.steer(text, options));
@@ -1698,11 +1633,27 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
 
   let routes: ((request: Request) => Promise<Response>) | undefined;
   const run = <A, E>(effect: Effect.Effect<A, E, Provided>) => runOn(nest, effect);
+  const shared = plainCalls(
+    {
+      ...service,
+      schedules: {
+        ...service.schedules,
+        create: (scheduleOptions) => service.schedules.create(Schedules.fromPlain(scheduleOptions)),
+        update: (id, changes, updateOptions) =>
+          service.schedules.update(id, Schedules.fromPlain(changes), updateOptions),
+      },
+      follows: {
+        ...service.follows,
+        create: (followOptions) => service.follows.create(Following.fromPlain(followOptions)),
+      },
+    },
+    run,
+    (stream, signal) => iterate(context, stream, signal),
+  );
 
   const nest: Nest = {
     agents: [...service.agents.keys()],
     project: service.project,
-    role: () => run(service.role),
     dispatch: async (first: Agent.Any | string | DispatchOptions, second?: DispatchOptions) => {
       const [agent, dispatchOptions]: readonly [Agent.Any | string | undefined, DispatchOptions] =
         typeof first === "string" || isAgent(first)
@@ -1729,134 +1680,22 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
       const found = await run(service.run(id));
       return Option.isSome(found) ? plainRun(nest, found.value) : undefined;
     },
-    runs: {
-      read: async (id) => Option.getOrUndefined(await run(service.runs.read(id))),
-      events: (id, eventsOptions = {}) => run(service.runs.events(id, eventsOptions)),
-      follow: (id, followOptions = {}) => {
-        const { signal, ...rest } = followOptions;
-        return iterate(nest, service.runs.follow(id, rest), signal);
+    ...shared,
+    providers: { ...shared.providers, kinds: () => service.providers.kinds },
+    tokens: {
+      create: async (tokenOptions) => {
+        const made = await run(service.tokens.create(tokenOptions));
+        return { ...made, token: String(Redacted.value(made.token)) };
       },
-      list: (listOptions = {}) => run(service.runs.list(listOptions)),
-      children: (id) => run(service.runs.children(id)),
-      diff: (id, diffOptions = {}) => run(service.runs.diff(id, diffOptions)),
+      list: () => run(service.tokens.list),
+      revoke: (id) => run(service.tokens.revoke(id)),
+      verify: async (token) => Option.getOrUndefined(await run(service.tokens.verify(token))),
     },
-    signal: (name, signalOptions = {}) => run(service.signal(name, signalOptions)),
-    follows: {
-      create: (followOptions) => run(service.follows.create(Following.fromPlain(followOptions))),
-      list: (listOptions = {}) => run(service.follows.list(listOptions)),
-      read: async (id) => Option.getOrUndefined(await run(service.follows.read(id))),
-      cancel: (id, cancelOptions = {}) => run(service.follows.cancel(id, cancelOptions)),
-    },
-    schedules: {
-      create: (scheduleOptions) =>
-        run(service.schedules.create(Schedules.fromPlain(scheduleOptions))),
-      list: (listOptions = {}) => run(service.schedules.list(listOptions)),
-      read: async (id) => Option.getOrUndefined(await run(service.schedules.read(id))),
-      update: (id, changes, updateOptions = {}) =>
-        run(service.schedules.update(id, Schedules.fromPlain(changes), updateOptions)),
-      pause: (id) => run(service.schedules.pause(id)),
-      resume: (id) => run(service.schedules.resume(id)),
-      trigger: (id, triggerOptions = {}) => run(service.schedules.trigger(id, triggerOptions)),
-      history: (id, historyOptions = {}) => run(service.schedules.history(id, historyOptions)),
-      remove: (id) => run(service.schedules.remove(id)),
-      enable: (id) => run(service.schedules.enable(id)),
-      disable: (id) => run(service.schedules.disable(id)),
-    },
-    threads: {
-      list: (listOptions = {}) => run(service.threads.list(listOptions)),
-      read: async (id) => Option.getOrUndefined(await run(service.threads.read(id))),
-      timeline: (id, timelineOptions = {}) => run(service.threads.timeline(id, timelineOptions)),
-      fork: (id, forkOptions = {}) => run(service.threads.fork(id, forkOptions)),
-      compact: (id, compactOptions = {}) => run(service.threads.compact(id, compactOptions)),
-      rollback: (id, rollbackOptions = {}) => run(service.threads.rollback(id, rollbackOptions)),
-      diff: (id, diffOptions = {}) => run(service.threads.diff(id, diffOptions)),
-      rename: (id, title, renameOptions = {}) =>
-        run(service.threads.rename(id, title, renameOptions)),
-      archive: (id, archiveOptions = {}) => run(service.threads.archive(id, archiveOptions)),
-      unarchive: (id, archiveOptions = {}) => run(service.threads.unarchive(id, archiveOptions)),
-      remove: (id, removeOptions = {}) => run(service.threads.remove(id, removeOptions)),
-    },
-    steers: {
-      read: async (id) => Option.getOrUndefined(await run(service.steers.read(id))),
-      list: (filter = {}) => run(service.steers.list(filter)),
-    },
-    requests: {
-      list: (filter = {}) => run(service.requests.list(filter)),
-      answer: (request, answer, answerOptions = {}) =>
-        run(service.requests.answer(request, answer, answerOptions)),
-    },
-    attachments: {
-      put: (input) => run(service.attachments.put(input)),
-      get: async (id) => Option.getOrUndefined(await run(service.attachments.get(id))),
-      meta: async (id) => Option.getOrUndefined(await run(service.attachments.meta(id))),
-      list: () => run(service.attachments.list()),
-      remove: (id) => run(service.attachments.remove(id)),
-    },
-    events: (eventsOptions = {}) => {
-      const { signal, ...filter } = eventsOptions;
-      return iterate(nest, service.events(filter), signal);
-    },
-    eventsHead: () => run(service.eventsHead),
-    readEvents: (readOptions = {}) => run(service.readEvents(readOptions)),
-    export: (target) => run(service.export(target)),
-    workspaces: {
-      list: (filter = {}) => run(service.workspaces.list(filter)),
-      remove: (id, removeOptions = {}) => run(service.workspaces.remove(id, removeOptions)),
-      diff: (id, diffOptions = {}) => run(service.workspaces.diff(id, diffOptions)),
-    },
-    planUsage: (harness) => run(service.planUsage(harness)),
-    catalog: (catalogOptions = {}) => run(service.catalog(catalogOptions)),
-    defaultModel: {
-      get: async () => Option.getOrUndefined(await run(service.defaultModel.get)),
-      set: (model, modelOptions = {}) => run(service.defaultModel.set(model, modelOptions)),
-      clear: () => run(service.defaultModel.clear),
-    },
-    models: {
-      list: () => run(service.models.list),
-      get: async (name) => Option.getOrUndefined(await run(service.models.get(name))),
-      set: (name, models) => run(service.models.set(name, models)),
-      remove: (name) => run(service.models.remove(name)),
-      favorites: () => run(service.models.favorites),
-      setFavorites: (models) => run(service.models.setFavorites(models)),
-    },
-    cooldowns: {
-      list: () => run(service.cooldowns.list),
-      clear: (ref) => run(service.cooldowns.clear(ref)),
-    },
-    usage: {
-      limits: (limitsOptions = {}) => run(service.usage.limits(limitsOptions)),
-      totals: (totalsOptions = {}) => run(service.usage.totals(totalsOptions)),
-      prices: () => run(service.usage.prices),
-      setPrice: (model, price) => run(service.usage.setPrice(model, price)),
-      clearPrice: (model) => run(service.usage.clearPrice(model)),
-    },
-    changes: (changesOptions = {}) => iterate(nest, service.changes, changesOptions.signal),
+    environment: () => run(service.environment),
     harnesses: {
       names: () => run(service.harnesses.names),
       set: (name, definition) => run(service.harnesses.set(name, definition)),
       remove: (name) => run(service.harnesses.remove(name)),
-    },
-    providers: {
-      kinds: () => service.providers.kinds,
-      list: () => run(service.providers.list),
-      add: (id, settings) => run(service.providers.add(id, settings)),
-      update: (id, changes) => run(service.providers.update(id, changes)),
-      remove: (id) => run(service.providers.remove(id)),
-      enable: (id) => run(service.providers.enable(id)),
-      disable: (id) => run(service.providers.disable(id)),
-      reorder: (ids) => run(service.providers.reorder(ids)),
-      check: async (id) => Option.getOrUndefined(await run(service.providers.check(id))),
-      page: () => run(service.providers.page),
-      save: (change) => run(service.providers.save(change)),
-    },
-    auth: {
-      state: (harness) => run(service.auth.state(harness)),
-      watch: (harness, watchOptions = {}) =>
-        iterate(nest, service.auth.watch(harness), watchOptions.signal),
-      signIn: (harness, signInOptions = {}) => run(service.auth.signIn(harness, signInOptions)),
-      respond: (harness, answer) => run(service.auth.respond(harness, answer)),
-      cancel: (harness, cancelOptions = {}) => run(service.auth.cancel(harness, cancelOptions)),
-      signOut: (harness) => run(service.auth.signOut(harness)),
     },
     fetch: (request) => {
       routes ??= handler(Http.routes(httpOptionsOf(options.http)));
