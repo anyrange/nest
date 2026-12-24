@@ -108,6 +108,8 @@ the package manager.
 | `Recurrence.ts`                                       | When one fires: intervals, cron on a zone's clock, and what missed times come to. Pure                                     |
 | `Firing.ts`                                           | The worker's part: firing a due one, starting what waited, telling its `notify` thread                                     |
 | `Executions.ts`                                       | What follows a scheduled run's end: its execution, a retry, the failures counted, a schedule's stop                        |
+| `Follows.ts`                                          | When runs, threads and signals a follow waits for have come: the rules, run in the transactions that make it so            |
+| `Following.ts`                                        | Follows and signals as any process asks for them, and the worker's part: telling a follow's thread                         |
 | `Http.ts`                                             | The HTTP routes and their helpers                                                                                          |
 
 ## The store
@@ -204,7 +206,12 @@ transaction that ends a scheduled run ends its execution, or leaves it `retrying
 with a `timeout` has a row due at its end, added as the run starts. Every run's end adds a
 `run.release` row, so its toolkits' `release` runs in whichever process is the worker, however
 the run ended. The outbox kinds are `run.cancel`, `run.resume`, `run.wake`, `child.notify`,
-`run.release`, `schedule.timeout` and `schedule.notify`.
+`run.release`, `schedule.timeout`, `schedule.notify`, `follow.tell` and `follow.expire`.
+
+A follow is operational state, as a schedule is: what it waits for is looked at in the transaction
+that ends a run or records a signal, so it is met once, with no window in between. A thread it follows
+is over when no open run, and no word still to be told, leads up to it. A signal is no event, since it
+is of no thread: it has a number of its own, by which a job that waits takes each once.
 
 A job (`Jobs.ts`) is an agent whose spec has code (`Spec.job`), so a dispatch, a schedule, a cancel and
 a parent's wait know nothing of it; the worker gives its run to `Jobs` where it gives another's to

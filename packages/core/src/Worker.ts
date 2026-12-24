@@ -32,6 +32,8 @@ import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
 import * as Jobs from "./Jobs.ts";
 import * as Firing from "./Firing.ts";
+import * as Following from "./Following.ts";
+import * as Follows from "./Follows.ts";
 import type { Cancel, Local, Runtime } from "./Runtime.ts";
 import { accessOf } from "./Policy.ts";
 import * as Steers from "./Steers.ts";
@@ -105,10 +107,14 @@ const KINDS: ReadonlyArray<string> = [
   "run.resume",
   "run.wake",
   "child.notify",
+  Follows.TELL,
+  Follows.EXPIRE,
   "run.release",
   Executions.TIMEOUT,
   Executions.NOTIFY,
 ];
+/** Those that tell a thread something, once it is free. */
+const TOLD: ReadonlySet<string> = new Set(["child.notify", Follows.TELL]);
 /** Those that take a run up again, which needs a place under `maxConcurrentRuns`. */
 const RESUMES: ReadonlySet<string> = new Set(["run.resume", "run.wake"]);
 
@@ -901,6 +907,13 @@ export const make = Effect.fnUntraced(function* (
       if (item.kind === "child.notify") {
         return (yield* Delegation.deliver(full(), item)) === "busy" ? "retry" : "done";
       }
+      if (item.kind === Follows.TELL) {
+        return (yield* Following.tell(full(), item)) === "busy" ? "retry" : "done";
+      }
+      if (item.kind === Follows.EXPIRE) {
+        yield* Following.expire(full(), item);
+        return "done";
+      }
       if (item.kind === Executions.NOTIFY) {
         yield* Firing.notify(full(), item);
         return "done";
@@ -995,7 +1008,12 @@ export const make = Effect.fnUntraced(function* (
           return;
         }
         return yield* came === "done"
-          ? write((tx) => tx.outbox.complete({ id: item.id, owner }))
+          ? write((tx) =>
+              Effect.tap(tx.outbox.complete({ id: item.id, owner }), () =>
+                // A thread with word still to be told was not over; it may be, if none came of it.
+                TOLD.has(item.kind) ? Follows.look(tx) : Effect.void,
+              ),
+            )
           : write((tx) =>
               tx.outbox.fail({
                 id: item.id,
@@ -1005,7 +1023,7 @@ export const make = Effect.fnUntraced(function* (
                 retryAt:
                   came === "no_place"
                     ? item.runAt
-                    : Date.now() + (item.kind === "child.notify" ? RETRY_BUSY : RETRY_SOON),
+                    : Date.now() + (TOLD.has(item.kind) ? RETRY_BUSY : RETRY_SOON),
                 failure: false,
               }),
             );

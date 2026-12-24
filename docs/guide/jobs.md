@@ -79,17 +79,18 @@ at once. So:
 - While the run waits, the code is let go of where it is: what it awaits never comes, and neither
   its `catch` nor its `finally` runs. Clean up inside the step that made the mess.
 
-Steps may run side by side (`Promise.all`). Do not call `job.step`, `job.agent`, `job.ask` or
-`job.sleep` inside a step's work.
+Steps may run side by side (`Promise.all`). Do not call `job.step`, `job.agent`, `job.ask`,
+`job.sleep` or `job.wait` inside a step's work.
 
 ## The steps
 
-| Call                              | What it does                                                                                        |
-| --------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `job.step(name, work, options?)`  | Does something once, and gives what it gave. `work` gets `{ signal, attempt, progress }`            |
-| `job.agent(name, agent, options)` | Starts an agent or another job as a child run, and gives `{ output, text, run, thread, worktree? }` |
-| `job.ask(name, { questions, … })` | Asks a person, and gives `{ status: "answered", answers, by? }`, `"declined"` or `"timed_out"`      |
-| `job.sleep(name, until)`          | Waits so many milliseconds, or until a `Date`                                                       |
+| Call                              | What it does                                                                                                    |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `job.step(name, work, options?)`  | Does something once, and gives what it gave. `work` gets `{ signal, attempt, progress }`                        |
+| `job.agent(name, agent, options)` | Starts an agent or another job as a child run, and gives `{ output, text, run, thread, worktree? }`             |
+| `job.ask(name, { questions, … })` | Asks a person, and gives `{ status: "answered", answers, by? }`, `"declined"` or `"timed_out"`                  |
+| `job.sleep(name, until)`          | Waits so many milliseconds, or until a `Date`                                                                   |
+| `job.wait(name, { signal, … })`   | Waits for a [signal](follows.md#signals), and gives `{ status: "received", payload?, id, at }` or `"timed_out"` |
 
 Beside them, `job` has `message`, `data` (the thread's), `runData` (this run's), `actor`, `project`,
 `thread`, `run` and `name`.
@@ -102,6 +103,9 @@ Beside them, `job` has `message`, `data` (the thread's), `runData` (this run's),
   `nest.requests.list()` and answered with `nest.requests.answer(id, { answers })`, from any process or
   over HTTP. The payload's `id` is the step's name. With `timeout` (milliseconds), it comes to
   `timed_out` when nobody answered by then.
+- **`job.wait`** takes the first signal of that name sent since the job was dispatched, and the next wait
+  for the same name a later one: a loop hears each once. With `timeout` (milliseconds), it comes to
+  `timed_out` when none came by then.
 
 ## When a step fails
 
@@ -127,7 +131,7 @@ fails with the reason `interrupted` instead, and the job can ask a person whethe
 
 ## Waiting
 
-When every step still open is a wait, the run is suspended: `waiting` for a person or a time,
+When every step still open is a wait, the run is suspended: `waiting` for a person, a signal or a time,
 `waiting_children` for agents alone. It has no process and no place under `maxConcurrentRuns`, and
 its thread's next message waits behind it. An answer, a child's end or the time takes it up again, in
 whichever process is the worker then.

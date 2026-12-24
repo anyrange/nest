@@ -258,13 +258,14 @@ export const Run = Schema.Struct({
   supersededBy: Schema.optional(Schema.String),
   /** While it is paused: until when (ISO). */
   pausedUntil: Schema.optional(Schema.String),
-  /** While it waits (for children, answers, a time): what `run.waiting` said. */
+  /** While it waits (for children, answers, signals, a time): what `run.waiting` said. */
   waiting: Schema.optional(
     Schema.Struct({
       wait: Schema.String,
       mode: Schema.Literals(["all", "any"]),
       targets: Schema.Array(Schema.String),
       requests: Schema.optional(Schema.Array(Schema.String)),
+      signals: Schema.optional(Schema.Array(Schema.String)),
       until: Schema.optional(Schema.String),
     }),
   ),
@@ -582,6 +583,72 @@ export const Schedule = Schema.Struct({
 });
 export type Schedule = typeof Schedule.Type;
 
+/**
+ * Something that happened outside Nest, as its host said (`nest.signal`): a name of the host's own
+ * and what it carries, kept a while for whoever waits for it.
+ */
+export const Signal = Schema.Struct({
+  /** Given by the sender, or made: sending one again with the same id is the same signal. */
+  id: Schema.String,
+  /** Its place among the store's signals: a later one has a higher number. */
+  seq: Schema.Int,
+  project: Schema.String,
+  name: Schema.String,
+  payload: Schema.optional(Schema.Unknown),
+  at: Schema.String,
+});
+export type Signal = typeof Signal.Type;
+
+/**
+ * - `waiting`: not everything it follows has come.
+ * - `met`: it has, or its time is up, and its thread is told once it is free.
+ * - `told`: the thread was told, by `run`.
+ * - `cancelled`, `dropped`: it tells nobody; `reason` says why.
+ */
+export const FollowState = Schema.Literals(["waiting", "met", "told", "cancelled", "dropped"]);
+export type FollowState = typeof FollowState.Type;
+
+/** What a follow has heard of a signal: the first that came. */
+export const Heard = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  payload: Schema.optional(Schema.Unknown),
+  at: Schema.String,
+});
+export type Heard = typeof Heard.Type;
+
+/** When runs end, threads go quiet or signals come, tell a thread: once. */
+export const Follow = Schema.Struct({
+  id: Schema.String,
+  project: Schema.String,
+  /** What it waits for: runs to end, threads to have nothing left to do, signals to come. */
+  runs: Schema.Array(Schema.String),
+  threads: Schema.Array(Schema.String),
+  signals: Schema.Array(Schema.String),
+  mode: Schema.Literals(["all", "any"]),
+  /** The thread it tells, and what it says before what came of what it follows. */
+  thread: Schema.String,
+  message: Schema.optional(Schema.String),
+  state: FollowState,
+  reason: Schema.optional(Schema.String),
+  heard: Schema.Array(Heard),
+  /** When it stops waiting (ISO) and tells what has come so far. */
+  until: Schema.optional(Schema.String),
+  /** Set on one whose time was up first. */
+  timedOut: Schema.optional(Schema.Boolean),
+  /** For one an agent's run made: the run, its tree, and the most what it starts may do. */
+  ownerRun: Schema.optional(Schema.String),
+  tree: Schema.optional(Events.Tree),
+  ceiling: Schema.optional(Events.Ceiling),
+  /** The run that told the thread. */
+  run: Schema.optional(Schema.String),
+  createdBy: Schema.optional(Events.Actor),
+  createdAt: Schema.String,
+  /** When it was met, cancelled or dropped. */
+  endedAt: Schema.optional(Schema.String),
+});
+export type Follow = typeof Follow.Type;
+
 /** What Nest knows of a workspace it made for a thread: a worktree. */
 export const WorkspaceRecord = Schema.Struct({
   id: Schema.String,
@@ -666,6 +733,21 @@ export interface SteerFilter {
   readonly thread?: string;
   readonly run?: string;
   readonly statuses?: ReadonlyArray<Steer["status"]>;
+}
+
+export interface FollowFilter {
+  readonly project?: string;
+  /** The thread it tells. */
+  readonly thread?: string;
+  readonly states?: ReadonlyArray<FollowState>;
+}
+
+export interface SignalFilter {
+  readonly project: string;
+  readonly name?: string;
+  /** Those after this `seq`. */
+  readonly after?: number;
+  readonly limit?: number;
 }
 
 export interface ScheduleFilter {
@@ -830,6 +912,35 @@ export interface ScheduleWrites {
   readonly putExecution: (execution: ScheduleExecution) => Read<void>;
 }
 
+export interface FollowReads {
+  readonly get: (id: string) => Read<Option.Option<Follow>>;
+  /** The oldest first. */
+  readonly list: (filter?: FollowFilter) => Read<ReadonlyArray<Follow>>;
+}
+
+export interface FollowWrites {
+  readonly put: (follow: Follow) => Read<void>;
+  /** Removes those that ended before a time (ISO). */
+  readonly prune: (before: string) => Read<void>;
+}
+
+export interface SignalReads {
+  readonly byId: (signal: {
+    readonly project: string;
+    readonly id: string;
+  }) => Read<Option.Option<Signal>>;
+  /** In the order they came. */
+  readonly list: (filter: SignalFilter) => Read<ReadonlyArray<Signal>>;
+  /** The `seq` of the last one that came; 0 before the first. */
+  readonly last: Read<number>;
+}
+
+export interface SignalWrites {
+  readonly add: (signal: Omit<Signal, "seq">) => Read<Signal>;
+  /** Removes those that came before a time (ISO). */
+  readonly prune: (before: string) => Read<void>;
+}
+
 export interface WorkspaceReads {
   readonly get: (id: string) => Read<Option.Option<WorkspaceRecord>>;
   readonly list: (filter?: {
@@ -893,6 +1004,8 @@ export interface Reads {
   readonly steers: SteerReads;
   readonly outbox: OutboxReads;
   readonly schedules: ScheduleReads;
+  readonly follows: FollowReads;
+  readonly signals: SignalReads;
   readonly workspaces: WorkspaceReads;
   readonly cooldowns: CooldownReads;
   readonly settings: SettingReads;
@@ -919,7 +1032,16 @@ export interface Reads {
  */
 export interface Tx extends Omit<
   Reads,
-  "runs" | "waits" | "outbox" | "schedules" | "workspaces" | "cooldowns" | "settings" | "worker"
+  | "runs"
+  | "waits"
+  | "outbox"
+  | "schedules"
+  | "follows"
+  | "signals"
+  | "workspaces"
+  | "cooldowns"
+  | "settings"
+  | "worker"
 > {
   /** The transaction's time, epoch milliseconds: every event it appends is at it. */
   readonly now: number;
@@ -935,6 +1057,8 @@ export interface Tx extends Omit<
   readonly waits: WaitReads & WaitWrites;
   readonly outbox: OutboxReads & OutboxWrites;
   readonly schedules: ScheduleReads & ScheduleWrites;
+  readonly follows: FollowReads & FollowWrites;
+  readonly signals: SignalReads & SignalWrites;
   readonly workspaces: WorkspaceReads & WorkspaceWrites;
   readonly cooldowns: CooldownReads & CooldownWrites;
   readonly settings: SettingReads & SettingWrites;
@@ -1105,6 +1229,17 @@ export interface Ops {
   readonly execution: (id: string) => ScheduleExecution | undefined;
   readonly executions: (filter: ExecutionFilter) => ReadonlyArray<ScheduleExecution>;
   readonly putExecution: (execution: ScheduleExecution) => void;
+
+  readonly follow: (id: string) => Follow | undefined;
+  readonly follows: (filter: FollowFilter) => ReadonlyArray<Follow>;
+  readonly putFollow: (follow: Follow) => void;
+  readonly pruneFollows: (before: string) => void;
+
+  readonly signalById: (project: string, id: string) => Signal | undefined;
+  readonly signals: (filter: SignalFilter) => ReadonlyArray<Signal>;
+  readonly lastSignal: () => number;
+  readonly insertSignal: (signal: Omit<Signal, "seq">) => number;
+  readonly pruneSignals: (before: string) => void;
 
   readonly workspace: (id: string) => WorkspaceRecord | undefined;
   readonly workspaces: (filter: {
@@ -1397,6 +1532,16 @@ const readsOver = (
         sync("schedules.execution", () => Option.fromUndefinedOr(ops().execution(id))),
       executions: (filter = {}) => sync("schedules.executions", () => ops().executions(filter)),
     },
+    follows: {
+      get: (id) => sync("follows.get", () => Option.fromUndefinedOr(ops().follow(id))),
+      list: (filter = {}) => sync("follows.list", () => ops().follows(filter)),
+    },
+    signals: {
+      byId: ({ project, id }) =>
+        sync("signals.byId", () => Option.fromUndefinedOr(ops().signalById(project, id))),
+      list: (filter) => sync("signals.list", () => ops().signals(filter)),
+      last: sync("signals.last", () => ops().lastSignal()),
+    },
     workspaces: {
       get: (id) => sync("workspaces.get", () => Option.fromUndefinedOr(ops().workspace(id))),
       list: (filter = {}) => sync("workspaces.list", () => ops().workspaces(filter)),
@@ -1588,6 +1733,16 @@ const txOver = (
         }),
       putExecution: (execution) =>
         sync("schedules.putExecution", () => ops.putExecution(execution)),
+    },
+    follows: {
+      ...reads.follows,
+      put: (follow) => sync("follows.put", () => ops.putFollow(follow)),
+      prune: (before) => sync("follows.prune", () => ops.pruneFollows(before)),
+    },
+    signals: {
+      ...reads.signals,
+      add: (signal) => sync("signals.add", () => ({ ...signal, seq: ops.insertSignal(signal) })),
+      prune: (before) => sync("signals.prune", () => ops.pruneSignals(before)),
     },
     workspaces: {
       ...reads.workspaces,
@@ -2047,6 +2202,8 @@ const firstAfter = (events: ReadonlyArray<Events.Stored>, after: number) => {
 const dueAt = (item: OutboxItem) =>
   item.lease === undefined ? item.runAt : Math.max(item.runAt, item.lease.expiresAt);
 
+const signalKey = (project: string, id: string) => JSON.stringify([project, id]);
+
 const makeMemoryDriver = (): Driver => {
   const events: Array<Events.Stored> = [];
   let pending: Array<Events.Stored> | undefined;
@@ -2060,6 +2217,10 @@ const makeMemoryDriver = (): Driver => {
   const outbox = new Table<OutboxItem>();
   const schedules = new Table<Schedule>();
   const executions = new Table<ScheduleExecution>();
+  const follows = new Table<Follow>();
+  const signals = new Table<Signal>();
+  /** The last signal's `seq`, which outlives the signals. */
+  const signalSeqs = new Table<number>();
   const workspaces = new Table<WorkspaceRecord>();
   const cooldowns = new Table<Cooldown>();
   const settings = new Table<Setting>();
@@ -2075,6 +2236,9 @@ const makeMemoryDriver = (): Driver => {
     outbox,
     schedules,
     executions,
+    follows,
+    signals,
+    signalSeqs,
     workspaces,
     cooldowns,
     settings,
@@ -2285,6 +2449,49 @@ const makeMemoryDriver = (): Driver => {
         return limited(filter.order === "desc" ? found.toReversed() : found, filter.limit);
       },
       putExecution: (execution) => executions.set(execution.id, copy(execution)),
+
+      follow: (id) => view(follows).get(id),
+      follows: (filter) =>
+        sorted(follows, (a, b) => a.createdAt.localeCompare(b.createdAt)).filter(
+          (follow) =>
+            (filter.project === undefined || follow.project === filter.project) &&
+            (filter.thread === undefined || follow.thread === filter.thread) &&
+            (filter.states === undefined || filter.states.includes(follow.state)),
+        ),
+      putFollow: (follow) => follows.set(follow.id, copy(follow)),
+      pruneFollows: (before) => {
+        for (const follow of Array.from(view(follows).values())) {
+          if (follow.endedAt !== undefined && follow.endedAt < before) {
+            follows.delete(follow.id);
+          }
+        }
+      },
+
+      signalById: (project, id) => view(signals).get(signalKey(project, id)),
+      signals: (filter) =>
+        limited(
+          sorted(signals, (a, b) => a.seq - b.seq).filter(
+            (signal) =>
+              signal.project === filter.project &&
+              (filter.name === undefined || signal.name === filter.name) &&
+              signal.seq > (filter.after ?? 0),
+          ),
+          filter.limit,
+        ),
+      lastSignal: () => view(signalSeqs).get("last") ?? 0,
+      insertSignal: (signal) => {
+        const seq = (view(signalSeqs).get("last") ?? 0) + 1;
+        signalSeqs.set("last", seq);
+        signals.set(signalKey(signal.project, signal.id), copy({ ...signal, seq }));
+        return seq;
+      },
+      pruneSignals: (before) => {
+        for (const signal of Array.from(view(signals).values())) {
+          if (signal.at < before) {
+            signals.delete(signalKey(signal.project, signal.id));
+          }
+        }
+      },
 
       workspace: (id) => view(workspaces).get(id),
       workspaces: (filter) =>

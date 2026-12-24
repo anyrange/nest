@@ -41,6 +41,9 @@ export const MAX_ATTEMPTS = 5;
 /** How long the code has, once nothing of it works, to begin another step before it is let go of. */
 const SETTLE = Duration.millis(5);
 
+/** How often a job that waits for a signal, and works on something else, looks whether it came. */
+const SIGNAL_POLL = Duration.seconds(1);
+
 /** The longest one timer sleeps: a longer wait is the store's, once the run is suspended. */
 const MAX_TIMER = 2 ** 31 - 1;
 
@@ -60,6 +63,8 @@ interface Entry {
   readonly starts: number;
   readonly run?: string | undefined;
   readonly request?: string | undefined;
+  readonly signal?: string | undefined;
+  readonly after?: number | undefined;
   readonly until?: number | undefined;
   readonly end?: End | undefined;
 }
@@ -82,12 +87,14 @@ const journalOf = (events: ReadonlyArray<Events.Stored>): Map<string, Entry> => 
       case "step.started": {
         const started = Option.getOrUndefined(decodeStarted(event));
         if (started !== undefined) {
-          const { step, kind, run, request, until } = started;
+          const { step, kind, run, request, signal, after, until } = started;
           journal.set(step, {
             kind,
             starts: (journal.get(step)?.starts ?? 0) + 1,
             run,
             request,
+            signal,
+            after,
             until: until === undefined ? undefined : Date.parse(until),
           });
         }
@@ -145,6 +152,10 @@ interface Wait {
   readonly step: string;
   readonly run?: string | undefined;
   readonly request?: string | undefined;
+  /** The first signal of a name in the run's project, after this `seq`. */
+  readonly signal?:
+    | { readonly project: string; readonly name: string; readonly after: number }
+    | undefined;
   /** Epoch milliseconds. */
   readonly until?: number | undefined;
   readonly ended: Deferred.Deferred<unknown, JobError>;
@@ -221,8 +232,32 @@ const lookAt = Effect.fnUntraced(function* (tx: Store.Tx, wait: Wait) {
         )
       : undefined;
   }
+  if (wait.signal !== undefined) {
+    const [came] = yield* tx.signals.list({ ...wait.signal, limit: 1 });
+    if (came !== undefined) {
+      const { id, seq, at, payload } = came;
+      return done({
+        ok: true,
+        value: { status: "received", id, at, seq, ...(payload === undefined ? {} : { payload }) },
+      });
+    }
+    return due ? done({ ok: true, value: { status: "timed_out" } }) : undefined;
+  }
   return due ? done({ ok: true, value: undefined }) : undefined;
 });
+
+/** What a wait for a signal came to, as its step keeps it: with where it was among the signals. */
+const Received = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("received"),
+    id: Schema.String,
+    at: Schema.String,
+    seq: Schema.Int,
+    payload: Schema.optional(Schema.Unknown),
+  }),
+  Schema.Struct({ status: Schema.Literal("timed_out") }),
+]);
+const decodeReceived = Schema.decodeUnknownOption(Received);
 
 /**
  * Suspends a run until the first of what its steps wait for: `run.waiting`, its children's wait and
@@ -238,6 +273,7 @@ const suspend = Effect.fnUntraced(function* (
   const wait = Events.makeId("wait");
   const targets = waits.flatMap((each) => (each.run === undefined ? [] : [each.run]));
   const requests = waits.flatMap((each) => (each.request === undefined ? [] : [each.request]));
+  const signals = waits.flatMap((each) => (each.signal === undefined ? [] : [each.signal.name]));
   const times = waits.flatMap((each) => (each.until === undefined ? [] : [each.until]));
   const until = times.length === 0 ? undefined : Math.min(...times);
   yield* tx.append(Events.runStream(run), [
@@ -247,6 +283,7 @@ const suspend = Effect.fnUntraced(function* (
       mode: "any",
       targets,
       ...(requests.length === 0 ? {} : { requests }),
+      ...(signals.length === 0 ? {} : { signals }),
       ...(until === undefined ? {} : { until: isoOf(until) }),
     }),
   ]);
@@ -494,17 +531,35 @@ export const make = (
       );
 
     /** Waits for a step that began: no longer at work, unless something else of the job is. */
-    const waitFor = (step: string, entry: Pick<Entry, "run" | "request" | "until">) =>
+    const waitFor = (
+      step: string,
+      entry: Pick<Entry, "run" | "request" | "signal" | "after" | "until">,
+    ) =>
       Effect.gen(function* () {
         const { run: child, request, until } = entry;
+        const signal =
+          entry.signal === undefined
+            ? undefined
+            : { project: run.project, name: entry.signal, after: entry.after ?? 0 };
         const ended = Deferred.makeUnsafe<unknown, JobError>();
-        waits.set(step, { step, run: child, request, until, ended });
+        waits.set(step, { step, run: child, request, signal, until, ended });
         // It may have ended before anything here waited for it.
         yield* lookSoon;
         if (until !== undefined) {
           // For while something else of the job is at work, which keeps it from being suspended.
           const left = until - (yield* Clock.currentTimeMillis);
           yield* lookIn(Duration.millis(Math.min(MAX_TIMER, Math.max(0, left))));
+        }
+        if (signal !== undefined) {
+          // A signal is no event of the feed: while something else of the job is at work, which
+          // keeps it from being suspended, it is looked for.
+          yield* Effect.forkIn(
+            Effect.sleep(SIGNAL_POLL).pipe(
+              Effect.andThen(look),
+              Effect.repeat({ while: () => waits.has(step) && !closed }),
+            ),
+            scope,
+          );
         }
         return Deferred.await(ended).pipe(
           Effect.onInterrupt(() => Effect.sync(() => waits.delete(step))),
@@ -742,6 +797,74 @@ export const make = (
         ),
       );
 
+    /** The `seq` of the last signal of each name the job took: the next wait for it takes a later. */
+    const taken = new Map<string, number>();
+    const take = (name: string, value: unknown) => {
+      const received = Option.getOrUndefined(decodeReceived(value));
+      if (received?.status === "received") {
+        taken.set(name, Math.max(taken.get(name) ?? 0, received.seq));
+      }
+      return received;
+    };
+
+    const wait = (name: string, asked: Job.Wait): Effect.Effect<Job.Received, JobError> =>
+      Effect.flatMap(
+        stepOf<unknown>(name, "wait", (entry) =>
+          Effect.gen(function* () {
+            if (entry?.end !== undefined) {
+              return endOf(name, entry.end);
+            }
+            if (entry !== undefined) {
+              return yield* waitFor(name, entry);
+            }
+            const { signal } = asked;
+            const now = yield* Clock.currentTimeMillis;
+            const until = asked.timeout === undefined ? undefined : untilOf(now, asked.timeout);
+            const started = { type: "step.started", step: name, kind: "wait" } as const;
+            if (signal === "" || (until !== undefined && !Number.isFinite(until))) {
+              const message =
+                signal === "" ? "a signal has a name." : "its timeout is no length of time.";
+              return yield* failStep(name, { reason: "failed", message }, [Events.encode(started)]);
+            }
+            // One that came before the job got here counts, from when its run was dispatched.
+            const after = taken.get(signal) ?? (yield* sentBefore(signal));
+            yield* write([
+              Events.encode({
+                ...started,
+                signal,
+                after,
+                ...(until === undefined ? {} : { until: isoOf(until) }),
+              }),
+            ]);
+            return yield* waitFor(name, { signal, after, until });
+          }),
+        ),
+        (value) => {
+          const received = take(asked.signal, value);
+          if (received === undefined) {
+            return Effect.fail(
+              new JobError({
+                reason: "failed",
+                step: name,
+                detail: "what was kept of its signal cannot be read.",
+              }),
+            );
+          }
+          if (received.status === "timed_out") {
+            return Effect.succeed<Job.Received>(received);
+          }
+          const { seq: _seq, ...rest } = received;
+          return Effect.succeed<Job.Received>(rest);
+        },
+      );
+
+    /** The `seq` of the last signal of a name sent before the run was dispatched. */
+    const sentBefore = (name: string) =>
+      Effect.map(
+        store.signals.list({ project: run.project, name }),
+        (sent) => sent.findLast(({ at }) => at < run.createdAt)?.seq ?? 0,
+      );
+
     const context: Job.JobContext = {
       name: agent.name,
       project: run.project,
@@ -756,6 +879,7 @@ export const make = (
       agent: agentStep as Job.JobContext["agent"],
       ask,
       sleep,
+      wait,
     };
 
     yield* Effect.acquireRelease(
@@ -817,6 +941,7 @@ const describe = (kind: Events.StepKind): string =>
     agent: "an agent (`agent`)",
     ask: "a question (`ask`)",
     sleep: "a wait (`sleep`)",
+    wait: "a wait for a signal (`wait`)",
   })[kind];
 
 /** A value `Job.jsonProblem` found nothing wrong with, as the JSON that is kept of it. */

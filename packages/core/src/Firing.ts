@@ -39,7 +39,7 @@ const TRANSIENT_DISPATCH = new Set([
  * or deleted, what it asks is not valid), which disables it; any other (the store, a harness
  * removed, or whose discovery failed, for now) passes, and the worker tries it again.
  */
-const isPermanent = (error: { readonly _tag: string }) =>
+export const isPermanent = (error: { readonly _tag: string }) =>
   error._tag === "UnknownAgent" ||
   error._tag === "ThreadError" ||
   (Predicate.isTagged(error, "InvalidDispatch") &&

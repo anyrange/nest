@@ -103,6 +103,150 @@ export const issueOf = (delivery: Delivery): IssueRef | undefined => {
   return { owner: repository.owner.login, repo: repository.name, number };
 };
 
+/** A delivery as a signal: what `nest.signal(name, { id, payload })` takes. */
+export interface DeliverySignal {
+  readonly name: string;
+  readonly id: string;
+  readonly payload: unknown;
+}
+
+const Person = Schema.optional(Schema.NullOr(Schema.Struct({ login: Schema.String })));
+
+/** What `signalsOf` reads of a delivery's payload. */
+const SignalPayload = Schema.Struct({
+  action: Schema.optional(Schema.String),
+  repository: Schema.optional(
+    Schema.Struct({ name: Schema.String, owner: Schema.Struct({ login: Schema.String }) }),
+  ),
+  sender: Person,
+  pull_request: Schema.optional(
+    Schema.Struct({
+      merged: Schema.optional(Schema.NullOr(Schema.Boolean)),
+      html_url: Schema.optional(Schema.String),
+      head: Schema.optional(Schema.Struct({ sha: Schema.String })),
+    }),
+  ),
+  issue: Schema.optional(Schema.Struct({ html_url: Schema.optional(Schema.String) })),
+  comment: Schema.optional(
+    Schema.Struct({ body: Schema.String, html_url: Schema.String, user: Person }),
+  ),
+  review: Schema.optional(
+    Schema.Struct({
+      state: Schema.String,
+      body: Schema.NullOr(Schema.String),
+      html_url: Schema.String,
+      user: Person,
+    }),
+  ),
+  check_suite: Schema.optional(
+    Schema.Struct({
+      conclusion: Schema.NullOr(Schema.String),
+      head_sha: Schema.String,
+      pull_requests: Schema.Array(Schema.Struct({ number: Schema.Number })),
+      app: Schema.optional(Schema.Struct({ name: Schema.String })),
+    }),
+  ),
+  deployment_status: Schema.optional(
+    Schema.Struct({
+      state: Schema.String,
+      environment: Schema.optional(Schema.String),
+      target_url: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
+  ),
+});
+const decodeSignalPayload = Schema.decodeUnknownOption(SignalPayload);
+
+/** How a deployment ended; its other states are on the way there. */
+const DEPLOYED = new Set(["success", "failure", "error"]);
+
+/**
+ * What a delivery says happened, as signals to send (`nest.signal`), for a job that waits for one
+ * (`job.wait`) or a thread that follows it. Each has the key of its issue or pull request (`key`)
+ * and what happened to it:
+ *
+ * - `github:owner/repo#12:merged` and `:closed` (a merged pull request sends both), `:pushed` (new
+ *   commits on a pull request), `:review`, `:comment`, and `:checks`, when an app's checks of a
+ *   pull request ended (`conclusion`, `sha`, `app`).
+ * - `github:owner/repo:deployed`, when a deployment ended (`state`, `environment`).
+ *
+ * None for any other delivery. What a comment or a review says is anyone's words.
+ */
+export const signalsOf = (delivery: Delivery): ReadonlyArray<DeliverySignal> => {
+  const read = Option.getOrUndefined(decodeSignalPayload(delivery.payload));
+  if (read?.repository === undefined) {
+    return [];
+  }
+  const { action, repository, sender, check_suite: suite, deployment_status: deployed } = read;
+  const owner = repository.owner.login;
+  const repo = repository.name;
+  const issue = issueOf(delivery);
+  const made = (subject: string, what: string, payload: DeliverySignal["payload"]) => {
+    const name = `${subject}:${what}`;
+    return { name, id: `${delivery.delivery}:${name}`, payload };
+  };
+  const about = (what: string, payload: DeliverySignal["payload"]) =>
+    issue === undefined ? [] : [made(key(issue), what, payload)];
+  const by = sender?.login;
+  const url = read.pull_request?.html_url ?? read.issue?.html_url;
+  switch (delivery.event) {
+    case "pull_request":
+    case "issues": {
+      const sha = read.pull_request?.head?.sha;
+      if (action === "synchronize") {
+        return about("pushed", { url, sha, by });
+      }
+      if (action !== "closed") {
+        return [];
+      }
+      const merged = read.pull_request?.merged === true;
+      return [
+        ...(merged ? about("merged", { url, sha, by }) : []),
+        ...about("closed", { url, by, merged }),
+      ];
+    }
+    case "pull_request_review":
+      return action === "submitted" && read.review !== undefined
+        ? about("review", {
+            state: read.review.state,
+            body: read.review.body ?? "",
+            url: read.review.html_url,
+            by: read.review.user?.login,
+          })
+        : [];
+    case "issue_comment":
+    case "pull_request_review_comment":
+      return action === "created" && read.comment !== undefined
+        ? about("comment", {
+            body: read.comment.body,
+            url: read.comment.html_url,
+            by: read.comment.user?.login,
+          })
+        : [];
+    case "check_suite":
+      return action === "completed" && suite !== undefined
+        ? suite.pull_requests.map(({ number }) =>
+            made(key({ owner, repo, number }), "checks", {
+              conclusion: suite.conclusion,
+              sha: suite.head_sha,
+              app: suite.app?.name,
+            }),
+          )
+        : [];
+    case "deployment_status":
+      return deployed !== undefined && DEPLOYED.has(deployed.state)
+        ? [
+            made(`github:${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, "deployed", {
+              state: deployed.state,
+              environment: deployed.environment,
+              url: deployed.target_url ?? undefined,
+            }),
+          ]
+        : [];
+    default:
+      return [];
+  }
+};
+
 const parseSignature = (header: string | undefined): Uint8Array | undefined => {
   const hex = /^sha256=([0-9a-fA-F]{64})$/.exec(header ?? "")?.[1];
   if (hex === undefined) {

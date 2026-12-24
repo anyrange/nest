@@ -27,6 +27,7 @@ export * as Usage from "./Usage.ts";
 export * as Workspace from "./Workspace.ts";
 
 export {
+  FollowError,
   InvalidAnswer,
   InvalidDispatch,
   InvalidOptions,
@@ -35,6 +36,7 @@ export {
   RunCancelled,
   RunInterrupted,
   ScheduleError,
+  SignalError,
   ThreadError,
   UnknownAgent,
   UnknownHarness,
@@ -55,6 +57,7 @@ export {
   type DiffError,
   type DispatchOptions,
   type EventsFilter,
+  type FollowOptions,
   type ForkOptions,
   type Options,
   type Role,
@@ -66,6 +69,7 @@ export {
   type ScheduleChanges,
   type ScheduleOptions,
   type SchedulesListOptions,
+  type SignalOptions,
   type SteerOptions,
   type SteerOutcome,
   type ThreadDetail,

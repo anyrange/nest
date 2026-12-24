@@ -84,8 +84,36 @@ export const Origin = Schema.Union([
     rootRun: Schema.optional(Schema.String),
     depth: Schema.optional(Schema.Int),
   }),
+  /**
+   * What a follow waited for has come (`nest.follows`), and this run tells its thread. One an
+   * agent's run made (`ownerRun`) is in that run's tree (`rootRun`, `depth`).
+   */
+  Schema.Struct({
+    kind: Schema.Literal("follow"),
+    follow: Schema.String,
+    ownerRun: Schema.optional(Schema.String),
+    rootRun: Schema.optional(Schema.String),
+    depth: Schema.optional(Schema.Int),
+  }),
 ]);
 export type Origin = typeof Origin.Type;
+
+/**
+ * The run that caused one of this origin: its parent, the run whose schedule fired it or whose
+ * follow it tells of, or whose child's notify it is.
+ */
+export const causeOf = (origin: Origin): string | undefined => {
+  switch (origin.kind) {
+    case "agent":
+    case "child":
+      return origin.parentRun;
+    case "schedule":
+    case "follow":
+      return origin.ownerRun;
+    case "caller":
+      return undefined;
+  }
+};
 
 /**
  * What a message carries or refers to: a file, a page, the bytes themselves in base64, or bytes
@@ -121,7 +149,7 @@ export type Attachment = typeof Attachment.Type;
  * - `queued`: dispatched, not yet taken by the worker.
  * - `running`: the worker runs a turn of it.
  * - `waiting_children`: it waits for runs it started; it holds no session.
- * - `waiting`: a job that waits for a person's answer or for a time (and for runs it started, when
+ * - `waiting`: a job that waits for a person's answer, a signal or a time (and for runs it started, when
  *   it waits for those too); nothing of it runs.
  * - `paused`: it waits for a model's limit to reset; it holds no session.
  * - `succeeded`, `failed`, `cancelled`, `interrupted`: it ended.
@@ -630,15 +658,19 @@ export const RunWaiting = Schema.Struct({
   targets: Schema.Array(Schema.String),
   /** The requests a job waits to have answered. */
   requests: Schema.optional(Schema.Array(Schema.String)),
+  /** The signals a job waits for, by name. */
+  signals: Schema.optional(Schema.Array(Schema.String)),
   /** When a job goes on at the latest (ISO). */
   until: Schema.optional(Schema.String),
 });
 
 /** The state a wait leaves its run in: only one for its own children is `waiting_children`. */
 export const waitingState = (
-  event: Pick<typeof RunWaiting.Type, "requests" | "until">,
+  event: Pick<typeof RunWaiting.Type, "requests" | "signals" | "until">,
 ): "waiting" | "waiting_children" =>
-  event.requests === undefined && event.until === undefined ? "waiting_children" : "waiting";
+  event.requests === undefined && event.signals === undefined && event.until === undefined
+    ? "waiting_children"
+    : "waiting";
 
 /** A wait accepted by the tool, before the parent ends its turn and can suspend. */
 export const WaitArmed = Schema.Struct({
@@ -755,9 +787,9 @@ export const JobStarted = Schema.Struct({ type: Schema.Literal("job.started") })
 
 /**
  * What a step is: the host's own work (`step`), a run the job started (`agent`), a question to a
- * person (`ask`), or a wait for a time (`sleep`).
+ * person (`ask`), a wait for a time (`sleep`), or for a signal (`wait`).
  */
-export const StepKind = Schema.Literals(["step", "agent", "ask", "sleep"]);
+export const StepKind = Schema.Literals(["step", "agent", "ask", "sleep", "wait"]);
 export type StepKind = typeof StepKind.Type;
 
 /**
@@ -772,7 +804,10 @@ export const StepStarted = Schema.Struct({
   run: Schema.optional(Schema.String),
   /** For `ask`: the request a person answers. */
   request: Schema.optional(Schema.String),
-  /** For `sleep`, and an `ask` with a timeout: until when (ISO). */
+  /** For `wait`: the signal's name, and the `seq` of the store's signals it comes after. */
+  signal: Schema.optional(Schema.String),
+  after: Schema.optional(Schema.Int),
+  /** For `sleep`, and an `ask` or a `wait` with a timeout: until when (ISO). */
   until: Schema.optional(Schema.String),
 });
 

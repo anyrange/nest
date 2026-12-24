@@ -37,6 +37,18 @@ const worktreeOf = ({ worktree }: Events.ChildOutcome): string => {
   ].join(", ");
 };
 
+/** What a run came to, as a line for the thread that is told of it. */
+export const outcomeLine = (child: Events.ChildOutcome): string => {
+  const said =
+    child.output !== undefined
+      ? `: ${JSON.stringify(child.output)}`
+      : child.text !== undefined && child.text !== ""
+        ? `: ${child.text}`
+        : "";
+  const error = child.error === undefined ? "" : ` (${String(child.error)})`;
+  return `- ${child.agent} (run ${child.run}, thread ${child.thread}) ${child.state}${error}${said}${worktreeOf(child)}`;
+};
+
 /** A turn's input as text: its message, and its attachments as lines when `listAttachments`. */
 export const textOf = (input: Events.TurnInput, listAttachments = true): string => {
   switch (input.kind) {
@@ -51,16 +63,7 @@ export const textOf = (input: Events.TurnInput, listAttachments = true): string 
     case "system":
       return input.text;
     default: {
-      const settled = input.settled.map((child) => {
-        const said =
-          child.output !== undefined
-            ? `: ${JSON.stringify(child.output)}`
-            : child.text !== undefined && child.text !== ""
-              ? `: ${child.text}`
-              : "";
-        const error = child.error === undefined ? "" : ` (${String(child.error)})`;
-        return `- ${child.agent} (run ${child.run}, thread ${child.thread}) ${child.state}${error}${said}${worktreeOf(child)}`;
-      });
+      const settled = input.settled.map(outcomeLine);
       return [
         input.wait === "notify"
           ? "Runs you started with notify have ended:"

@@ -31,7 +31,7 @@ export interface Options extends Store.Options {
 }
 
 /** The schema version this Nest writes; a store at a later one is refused. */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 const MIGRATIONS: ReadonlyArray<string> = [
   `
@@ -235,6 +235,31 @@ const MIGRATIONS: ReadonlyArray<string> = [
   DROP TABLE default_model;
   ALTER TABLE model_cooldowns ADD COLUMN window TEXT;
   `,
+  // 7: who is told once something is over, and what the host said happened outside Nest. A
+  // signal's number is never used again, though the signal goes.
+  `
+  CREATE TABLE follows (
+    id TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    ended_at TEXT,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX follows_state ON follows (state);
+  CREATE INDEX follows_ended ON follows (ended_at) WHERE ended_at IS NOT NULL;
+  CREATE TABLE signals (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL,
+    project TEXT NOT NULL,
+    name TEXT NOT NULL,
+    payload TEXT,
+    at TEXT NOT NULL,
+    UNIQUE (project, id)
+  );
+  CREATE INDEX signals_name ON signals (project, name, seq);
+  CREATE INDEX signals_at ON signals (at);
+  `,
 ];
 
 const BUSY_MILLIS = 5000;
@@ -257,10 +282,19 @@ const WorkerRow = Schema.Struct({
   expires_at: Schema.Number,
   since: Schema.String,
 });
+const SignalRow = Schema.Struct({
+  seq: Schema.Number,
+  id: Schema.String,
+  project: Schema.String,
+  name: Schema.String,
+  payload: Schema.NullOr(Schema.fromJsonString(Schema.Unknown)),
+  at: Schema.String,
+});
 const NumberRow = Schema.Struct({ value: Schema.NullOr(Schema.Number) });
 
 const readLease = Store.rowDecoder(LeaseRow, "run lease");
 const readCooldown = Store.rowDecoder(CooldownRow, "cooldown");
+const readSignal = Store.rowDecoder(SignalRow, "signal");
 const readWorker = Store.rowDecoder(WorkerRow, "worker lease");
 const readNumber = Store.rowDecoder(NumberRow, "number");
 
@@ -333,6 +367,7 @@ const executionDocs = docReader(
   Schema.Struct({ doc: Schema.fromJsonString(Store.ScheduleExecution) }),
   "schedule execution",
 );
+const followDocs = docReader(Schema.Struct({ doc: Schema.fromJsonString(Store.Follow) }), "follow");
 const workspaceDocs = docReader(
   Schema.Struct({ doc: Schema.fromJsonString(Store.WorkspaceRecord) }),
   "workspace",
@@ -871,6 +906,73 @@ const opsOf = (c: Connection): Store.Ops => ({
     );
   },
 
+  follow: (id) => followDocs.one(c.get("SELECT doc FROM follows WHERE id = ?", id)),
+  follows: (filter) => {
+    const clauses = where([
+      eq("project", filter.project),
+      eq("thread_id", filter.thread),
+      filter.states === undefined
+        ? undefined
+        : [`state IN (${placeholders(filter.states)})`, filter.states],
+    ]);
+    return followDocs.all(
+      c.all(`SELECT doc FROM follows ${clauses.sql} ORDER BY rowid`, ...clauses.values),
+    );
+  },
+  putFollow: (follow) => {
+    c.run(
+      `INSERT INTO follows (id, project, thread_id, state, ended_at, doc) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET state = excluded.state, ended_at = excluded.ended_at,
+         doc = excluded.doc`,
+      follow.id,
+      follow.project,
+      follow.thread,
+      follow.state,
+      follow.endedAt ?? null,
+      json(follow),
+    );
+  },
+  pruneFollows: (before) => {
+    c.run("DELETE FROM follows WHERE ended_at IS NOT NULL AND ended_at < ?", before);
+  },
+
+  signalById: (project, id) =>
+    signalOf(c.get("SELECT * FROM signals WHERE project = ? AND id = ?", project, id)),
+  signals: (filter) => {
+    const clauses = where([
+      eq("project", filter.project),
+      eq("name", filter.name),
+      filter.after === undefined ? undefined : ["seq > ?", [filter.after]],
+    ]);
+    return c
+      .all(
+        `SELECT * FROM signals ${clauses.sql} ORDER BY seq LIMIT ?`,
+        ...clauses.values,
+        filter.limit ?? -1,
+      )
+      .flatMap((row) => signalOf(row) ?? []);
+  },
+  lastSignal: () =>
+    readNumber(
+      c.get("SELECT max(seq) AS value FROM sqlite_sequence WHERE name = 'signals'") ?? {
+        value: null,
+      },
+    ).value ?? 0,
+  insertSignal: (signal) => {
+    c.run(
+      "INSERT INTO signals (id, project, name, payload, at) VALUES (?, ?, ?, ?, ?)",
+      signal.id,
+      signal.project,
+      signal.name,
+      signal.payload === undefined ? null : json(signal.payload),
+      signal.at,
+    );
+    return readNumber(c.get("SELECT last_insert_rowid() AS value") ?? { value: null }).value ?? 0;
+  },
+  pruneSignals: (before) => {
+    c.run("DELETE FROM signals WHERE at < ?", before);
+  },
+
   workspace: (id) => workspaceDocs.one(c.get("SELECT doc FROM workspaces WHERE id = ?", id)),
   workspaces: (filter) => {
     const clauses = where([eq("thread_id", filter.thread), eq("project", filter.project)]);
@@ -1008,6 +1110,14 @@ const payloadOf = (text: string): Events.Fields => {
     throw Store.corrupt("event");
   }
   return read;
+};
+
+const signalOf = (row: Row | undefined): Store.Signal | undefined => {
+  if (row === undefined) {
+    return undefined;
+  }
+  const { payload, ...signal } = readSignal(row);
+  return { ...signal, ...(row["payload"] === null ? {} : { payload }) };
 };
 
 const leaseOf = (row: unknown): Store.RunLease => {

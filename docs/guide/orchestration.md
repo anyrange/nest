@@ -45,6 +45,8 @@ agent may start one, named here as any agent is.
 | `read_thread`   | `thread`                                                                              | A thread it started, or one of theirs (any of its project with `read`)                                        |
 | `list_threads`  | optional `agent`, `archived`                                                          | The threads it started, and theirs                                                                            |
 | `cancel_run`    | `run`, optional `reason`                                                              | Cancels a run it started, or one of theirs, with the runs they started                                        |
+| `notify_when`   | optional `runs`, `threads`, `signals`, `mode`, `message`, `timeoutSeconds`            | Starts a run of its own thread once those are over, whoever started them ([follows](follows.md#for-an-agent)) |
+| `cancel_notify` | `follow`                                                                              | Takes a `notify_when` back                                                                                    |
 
 Nest appends a paragraph to the agent's instructions on what they are for and its limits.
 
@@ -199,6 +201,9 @@ parent's thread is busy are delivered in one run. Nothing is delivered when the
 parent run was cancelled or superseded, or its thread archived or deleted. A child started with
 `notify` cannot be waited for. A steer of it that is queued (a host's or a client's) runs with
 `notify` too, so the parent is told of both ends.
+
+For the end of something it did not start with `notify`, or did not start at all, an agent has
+[`notify_when`](follows.md#for-an-agent).
 
 ## Examples of a run's log
 

@@ -36,6 +36,7 @@ import type * as Lineups from "./Lineups.ts";
 import type * as Models from "./Models.ts";
 import * as NestCore from "./Nest.ts";
 import * as Schedules from "./Schedules.ts";
+import * as Following from "./Following.ts";
 import type * as Store from "./Store.ts";
 import type * as Timeline from "./Timeline.ts";
 import type * as Tool from "./Tool.ts";
@@ -134,6 +135,10 @@ export type SteerInfo = Store.Steer;
 export type WorkspaceInfo = Store.WorkspaceRecord;
 /** A schedule, as the store has it: times are epoch milliseconds. */
 export type ScheduleInfo = Store.Schedule;
+/** "When this is over, tell that thread", as `nest.follows` has it. */
+export type FollowInfo = Store.Follow;
+/** Something that happened outside Nest, as `nest.signal` was told it. */
+export type SignalInfo = Store.Signal;
 
 /** One time a schedule was due, or was triggered by hand, and what came of it. */
 export type ScheduleExecutionInfo = Store.ScheduleExecution;
@@ -202,6 +207,41 @@ export interface ScheduleSettings {
    * One that takes longer is stopped, and failed.
    */
   readonly timeout?: number | string;
+}
+
+/** What `nest.signal` takes beside the signal's name. */
+export interface SignalOptions {
+  /** What it carries: JSON. */
+  readonly payload?: unknown;
+  /** The project whose jobs and threads hear it. Default: Nest's. */
+  readonly project?: string;
+  /**
+   * The sender's name for this one, such as a webhook delivery's id: sent again with it, it is the
+   * same signal, and nobody hears it twice.
+   */
+  readonly id?: string;
+}
+
+/** What `nest.follows.create` takes: what is waited for, and the thread that is told. */
+export interface FollowOptions {
+  /** Runs, to end: with success or not. */
+  readonly runs?: ReadonlyArray<string>;
+  /** Threads, to have nothing left to do: no run of theirs, nor one a run of theirs caused. */
+  readonly threads?: ReadonlyArray<string>;
+  /** Signals of the thread's project, by name, sent from now on. */
+  readonly signals?: ReadonlyArray<string>;
+  /** `all` (the default) waits for each of them, `any` for the first. */
+  readonly mode?: "all" | "any";
+  /** The thread that is told, by a message of its own, once it is free. */
+  readonly thread: string;
+  /** What the message says before what came: what to do then. */
+  readonly message?: string;
+  /**
+   * How long it waits at most, in milliseconds or as a duration (`"2 hours"`): the thread is then
+   * told what has come so far.
+   */
+  readonly timeout?: number | string;
+  readonly actor?: Actor;
 }
 
 /** What `nest.schedules.create` takes. */
@@ -571,6 +611,11 @@ export interface DispatchOptions<I = unknown, E = unknown> {
    * JSON options only (a function goes on the agent).
    */
   readonly toolkits?: Agent.ToolkitOptions;
+  /**
+   * A thread to tell once this run has ended, however it does: its next message says what came of
+   * it, after `message`. It is a follow (`nest.follows`) made with the run.
+   */
+  readonly notify?: { readonly thread: string; readonly message?: string };
   /** Aborting it cancels the run: it settles `cancelled`. */
   readonly signal?: AbortSignal;
 }
@@ -865,6 +910,28 @@ export interface Nest {
      * or to now; and in no worktree, what is not committed now.
      */
     diff(id: string, options?: DiffOptions): Promise<DiffResult>;
+  };
+  /**
+   * Says that something happened outside Nest (a pull request was merged, a deploy ended): the
+   * jobs of the project that wait for a signal of this name (`job.wait`) go on, and the follows
+   * that wait for it hear it. Any process may send one.
+   */
+  signal(name: string, options?: SignalOptions): Promise<SignalInfo>;
+  /** "When this is over, tell that thread": once, by a message of its own. */
+  readonly follows: {
+    /** Waits for runs to end, threads to go quiet and signals to come, and tells a thread. */
+    create(options: FollowOptions): Promise<FollowInfo>;
+    /** The follows, oldest first; one that ended is kept a week. */
+    list(options?: {
+      readonly project?: string;
+      /** The thread it tells. */
+      readonly thread?: string;
+      readonly states?: ReadonlyArray<FollowInfo["state"]>;
+    }): Promise<ReadonlyArray<FollowInfo>>;
+    /** A follow by its id; `undefined` when there is none. */
+    read(id: string): Promise<FollowInfo | undefined>;
+    /** Ends one that has not told its thread: it tells nobody. */
+    cancel(id: string, options?: { readonly reason?: string }): Promise<FollowInfo>;
   };
   /**
    * Messages dispatched at a time (`at`), every so long (`every`) or by a cron expression
@@ -1229,6 +1296,17 @@ export interface JobAsk {
 /** What came of a job's question: `answered`, `declined` or `timed_out`. */
 export type JobAnswer = Job.Answer;
 
+/** What `job.wait` waits for. */
+export interface JobWait {
+  /** The signal's name, as `nest.signal` is given it. */
+  readonly signal: string;
+  /** How long to wait for it, in milliseconds. Default: as long as it takes. */
+  readonly timeout?: number;
+}
+
+/** What came of `job.wait`: the signal's payload, or that none came in time. */
+export type JobReceived = Job.Received;
+
 export type StepOptions = Job.StepOptions;
 
 /**
@@ -1280,6 +1358,11 @@ export interface JobContext<D = unknown, E = unknown> {
   readonly ask: (name: string, ask: JobAsk) => Promise<JobAnswer>;
   /** Waits so many milliseconds from now, or until a time. */
   readonly sleep: (name: string, until: number | Date) => Promise<void>;
+  /**
+   * Waits for a signal of the run's project (`nest.signal`): the first of its name sent since the
+   * run was dispatched, or since the last one the job took.
+   */
+  readonly wait: (name: string, wait: JobWait) => Promise<JobReceived>;
 }
 
 const isJobError = Schema.is(Errors.JobError);
@@ -1307,7 +1390,7 @@ export const jobBody =
                   }
                 });
               });
-            const { step, agent, ask, sleep, ...rest } = job;
+            const { step, agent, ask, sleep, wait, ...rest } = job;
             return run({
               ...rest,
               step: (name, work, options) =>
@@ -1335,6 +1418,7 @@ export const jobBody =
                 ),
               ask: (name, asked) => promised(ask(name, asked)),
               sleep: (name, until) => promised(sleep(name, until)),
+              wait: (name, asked) => promised(wait(name, asked)),
             });
           },
           // A step's failure the code did not catch is the run's.
@@ -1567,6 +1651,13 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
       list: (listOptions = {}) => run(service.runs.list(listOptions)),
       children: (id) => run(service.runs.children(id)),
       diff: (id, diffOptions = {}) => run(service.runs.diff(id, diffOptions)),
+    },
+    signal: (name, signalOptions = {}) => run(service.signal(name, signalOptions)),
+    follows: {
+      create: (followOptions) => run(service.follows.create(Following.fromPlain(followOptions))),
+      list: (listOptions = {}) => run(service.follows.list(listOptions)),
+      read: async (id) => Option.getOrUndefined(await run(service.follows.read(id))),
+      cancel: (id, cancelOptions = {}) => run(service.follows.cancel(id, cancelOptions)),
     },
     schedules: {
       create: (scheduleOptions) =>

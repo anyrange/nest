@@ -242,6 +242,16 @@ nest workspace rm [--force] <id...>
 
 See [workspaces.md](../guide/workspaces.md#listing-and-removing-worktrees).
 
+### `nest signal`
+
+Say that something happened outside Nest ([signals](../guide/follows.md#signals)): jobs that wait for it go on, and
+threads that follow it are told, by the worker.
+
+```sh
+nest signal <name> [json] [--project <p>] [--id <id>] [--json]
+nest signal deploy:staging '{"ok":true}' --id "$GITHUB_RUN_ID"
+```
+
 ### `nest schedule`
 
 List, add, change, run and remove [schedules](../guide/runs-and-threads.md#schedules), as a client of the store: the

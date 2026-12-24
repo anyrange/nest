@@ -667,6 +667,11 @@ may not choose the model, workspace or access.
 A host may also let it make schedules that stand on their own, which go on after that run:
 [toolkits.md](toolkits.md#schedules).
 
+## Being told when something is over
+
+`notify: { thread, message }` on a dispatch tells a thread when its run has ended, and
+`nest.follows` when any runs, threads or outside events are over: [follows.md](follows.md).
+
 ## Runs started by runs
 
 With the `orchestration` toolkit an agent starts threads of other agents, waits for them (its run

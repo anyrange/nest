@@ -5,7 +5,7 @@ New to Nest? Start with [Getting started](./guide/getting-started.md).
 ## Guide
 
 - [Agents](./guide/agents.md) · [Tools](./guide/tools.md) · [Toolkits](./guide/toolkits.md)
-- [Runs and threads](./guide/runs-and-threads.md) · [Orchestration](./guide/orchestration.md) · [Jobs](./guide/jobs.md)
+- [Runs and threads](./guide/runs-and-threads.md) · [Orchestration](./guide/orchestration.md) · [Jobs](./guide/jobs.md) · [Follows and signals](./guide/follows.md)
 - [Harnesses](./guide/harnesses.md) · [Models and failover](./guide/models.md) · [Workspaces](./guide/workspaces.md)
 
 ## Integrations

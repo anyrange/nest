@@ -1513,6 +1513,54 @@ const scheduleCommand = Command.make("schedule").pipe(
   ]),
 );
 
+// --- signals -----------------------------------------------------------------------------------
+
+const signalCommand = Command.make(
+  "signal",
+  {
+    name: Argument.String("name").pipe(
+      Argument.withDescription("The signal's name, as the jobs and follows that wait for it use."),
+    ),
+    payload: Argument.String("payload").pipe(
+      Argument.withDescription("What it carries, as JSON."),
+      Argument.optional,
+    ),
+    project: Flag.String("project").pipe(
+      Flag.withDescription("The project whose jobs and threads hear it. Default: this one."),
+      Flag.optional,
+    ),
+    id: Flag.String("id").pipe(
+      Flag.withDescription("Your name for this one: sent again with it, it is the same signal."),
+      Flag.optional,
+    ),
+    json,
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const payload = Option.isNone(input.payload)
+        ? undefined
+        : yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(
+            input.payload.value,
+          );
+      const sent = yield* nest.signal(input.name, {
+        ...(payload === undefined ? {} : { payload }),
+        project: Option.getOrUndefined(input.project),
+        id: Option.getOrUndefined(input.id),
+      });
+      return yield* input.json
+        ? Console.log(JSON.stringify(sent, null, 2))
+        : Console.error(`[nest] sent ${sent.name} (${sent.id})`);
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(
+  Command.withDescription(
+    "Say that something happened outside Nest: jobs that wait for it go on, threads that follow it are told.",
+  ),
+);
+
 // --- the catalog -------------------------------------------------------------------------------
 
 /** A catalog entry in a few lines, for a person: availability, models, efforts, access. */
@@ -1854,5 +1902,6 @@ export const cli = Command.make("nest").pipe(
     exportCommand,
     workspaceCommand,
     scheduleCommand,
+    signalCommand,
   ]),
 );

@@ -1335,7 +1335,7 @@ describe("the store in a SQLite file two processes share", () => {
       // As version 1 left it: no steers, executions of schedules, nor default model.
       const db = new DatabaseSync(filename);
       db.exec(
-        "DROP TABLE steers; DROP TABLE schedule_executions; DROP TABLE settings; ALTER TABLE model_cooldowns DROP COLUMN window; DROP INDEX runs_gseq; DROP INDEX runs_created; DROP INDEX runs_key; PRAGMA user_version = 1",
+        "DROP TABLE steers; DROP TABLE schedule_executions; DROP TABLE settings; DROP TABLE follows; DROP TABLE signals; ALTER TABLE model_cooldowns DROP COLUMN window; DROP INDEX runs_gseq; DROP INDEX runs_created; DROP INDEX runs_key; PRAGMA user_version = 1",
       );
       db.close();
       const store = yield* sqlite(filename)();
@@ -1351,7 +1351,7 @@ describe("the store in a SQLite file two processes share", () => {
       yield* Effect.scoped(sqlite(filename)());
       const db = new DatabaseSync(filename);
       db.exec(
-        `DROP TABLE settings; ALTER TABLE model_cooldowns DROP COLUMN window;
+        `DROP TABLE follows; DROP TABLE signals;DROP TABLE settings; ALTER TABLE model_cooldowns DROP COLUMN window;
          CREATE TABLE default_model (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL);
          INSERT INTO default_model VALUES (1, '{"model":"codex/gpt","options":{"effort":"high"}}');
          INSERT INTO model_cooldowns VALUES ('codex/gpt', 9999999999999, 'limit');

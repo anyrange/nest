@@ -3,7 +3,7 @@
 A toolkit is a named set of tools Nest serves, switched on per agent or per dispatch. Two ship
 with Nest:
 
-- `orchestration`: start, message, steer, wait for, read and cancel other agents' threads
+- `orchestration`: start, message, steer, wait for, read and cancel other agents' threads, and be told when something is over
   ([orchestration](orchestration.md)). For a client (an MCP client), the same toolkit is the
   tools [`@anyrange/nest/mcp`](../integrations/mcp.md) serves.
 - `schedules`: schedule runs of an agent's own thread or of threads it started, and, where the
