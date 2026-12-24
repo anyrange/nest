@@ -39,6 +39,8 @@ import type { Run, RunResult } from "./Nest.ts";
 import * as ProviderRecord from "./ProviderRecord.ts";
 import * as ProvidersPage from "./ProvidersPage.ts";
 import * as Providers from "./Providers.ts";
+import type { TokenInfo } from "./Tokens.ts";
+import { HEADER } from "./Environment.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
 import * as Store from "./Store.ts";
@@ -183,6 +185,9 @@ export const FollowBody = Schema.Struct({
   actor: Schema.optional(Events.Actor),
 });
 
+/** What `DELETE /follows/:id` may take. */
+export const ReasonBody = Schema.Struct({ reason: Schema.optional(Schema.String) });
+
 /** What `GET /follows` reads from its query. */
 export const FollowsQuery = Schema.Struct({
   project: Schema.optional(Schema.String),
@@ -232,18 +237,30 @@ export const ScheduleBody = Schema.Struct({
   /** Default: Nest's own agent. */
   agent: Schema.optional(Schema.String),
   project: Schema.optional(Schema.String),
+  actor: Schema.optional(Events.Actor),
+  raiseAccess: Schema.optional(Schema.Boolean),
 });
+
+/** Of both: `false` refuses more than the agent's own access where the server would allow it. */
+const ScheduleCaller = Schema.Struct({ raiseAccess: Schema.optional(Schema.Boolean) });
 
 /** What `PATCH /schedules/:id` takes: what changes, `null` taking a setting away. */
 export const ScheduleChanges = Schema.Struct(
   Struct.map(Struct.map(scheduleSettings, Schema.NullOr), Schema.optional),
 );
 
+/** A switch in a query: `true` or `1`, `false` or `0`. */
+const Flag = Schema.Literals(["true", "false", "1", "0"]);
+const flag = (value: typeof Flag.Type | undefined): boolean | undefined =>
+  value === undefined ? undefined : value === "true" || value === "1";
+
 /** What `GET /schedules` reads from its query. */
 export const SchedulesQuery = Schema.Struct({
   project: Schema.optional(Schema.String),
   thread: Schema.optional(Schema.String),
   name: Schema.optional(Schema.String),
+  /** Only those that fire (`true`), or are stopped (`false`). */
+  enabled: Schema.optional(Flag),
 });
 
 /** What `GET /schedules/:id/history` reads from its query. */
@@ -266,10 +283,20 @@ export const SteerBody = Schema.Struct({
   idempotencyKey: Schema.optional(Schema.String),
   /** `false`: when no turn takes it, it is `not_taken` instead of the thread's next message. */
   queue: Schema.optional(Schema.Boolean),
+  actor: Schema.optional(Events.Actor),
 });
 
 /** What `POST /runs/:id/cancel` takes. */
-export const CancelBody = Schema.Struct({ reason: Schema.optional(Schema.String) });
+export const CancelBody = Schema.Struct({
+  reason: Schema.optional(Schema.String),
+  actor: Schema.optional(Events.Actor),
+});
+
+/**
+ * Who does it, where that is all a body says, or beside what else it says: `DELETE /threads/:id`,
+ * `POST /schedules/:id/trigger` and `POST /requests/:id`.
+ */
+export const ActorBody = Schema.Struct({ actor: Schema.optional(Events.Actor) });
 
 /**
  * What `POST /requests/:id` takes: the answer, a decision (`{ outcome, reason? }`) to an approval,
@@ -294,6 +321,8 @@ export const EventsQuery = Schema.Struct({
   run: Schema.optional(Schema.String),
   /** Event types, separated by commas. */
   types: Schema.optional(Schema.String),
+  /** `false`: the stored events alone, without the live deltas. */
+  live: Schema.optional(Flag),
   /**
    * Joins the deltas of a message, of reasoning or of a tool's output that come within so many
    * milliseconds, one after another, of one item of a run: 0 (the default) to 1000.
@@ -305,11 +334,6 @@ export const EventsQuery = Schema.Struct({
     ),
   ),
 });
-
-/** A switch in a query: `true` or `1`, `false` or `0`. */
-const Flag = Schema.Literals(["true", "false", "1", "0"]);
-const flag = (value: typeof Flag.Type | undefined): boolean | undefined =>
-  value === undefined ? undefined : value === "true" || value === "1";
 
 /** How many, in a query: a whole number, 1 or more. */
 const Count = Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(1));
@@ -365,6 +389,8 @@ export const DiffQuery = Schema.Struct({
   ignoreWhitespace: Schema.optional(Flag),
   maxPatchBytes: Schema.optional(Count),
   includeUntracked: Schema.optional(Flag),
+  /** A path to leave out; given again for each. */
+  excludePaths: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
 });
 
 /** What `GET /runs` reads from its query. */
@@ -390,6 +416,21 @@ export const RunEventsQuery = Schema.Struct({
   limit: Schema.optional(Count),
 });
 
+/** What `GET /events/stored` reads from its query. */
+export const StoredEventsQuery = Schema.Struct({
+  /** After this `gseq`. */
+  after: Schema.optional(
+    Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  ),
+  project: Schema.optional(Schema.String),
+  thread: Schema.optional(Schema.String),
+  run: Schema.optional(Schema.String),
+  /** Event types, separated by commas. */
+  types: Schema.optional(Schema.String),
+  /** At most so many: 100 unless said, and 1000 at most. */
+  limit: Schema.optional(Count),
+});
+
 /** What `POST /runs/:id/interrupt` takes. */
 export const InterruptBody = Schema.Struct({
   actor: Schema.optional(Events.Actor),
@@ -401,6 +442,13 @@ export const RequestsQuery = Schema.Struct({
   project: Schema.optional(Schema.String),
   thread: Schema.optional(Schema.String),
   run: Schema.optional(Schema.String),
+});
+
+/** What `GET /steers` reads from its query. */
+export const SteersQuery = Schema.Struct({
+  ...RequestsQuery.fields,
+  /** Steer statuses, separated by commas. */
+  statuses: Schema.optional(Schema.String),
 });
 
 /** What `GET /workspaces` reads from its query. */
@@ -466,10 +514,10 @@ export const AttachmentBody = Schema.Struct({
  */
 export interface Options {
   /**
-   * The bearer token every request must carry (`Authorization: Bearer <token>`), compared in
-   * constant time. `false` turns authentication off: only for a host whose own server
-   * authenticates every request before it reaches Nest. Not given, every request is refused
-   * (`401`) with what to set.
+   * The host's own bearer token (`Authorization: Bearer <token>`), compared in constant time. A
+   * request must carry it, or one made with `Nest.tokens`. `false` turns authentication off: only for a host whose own server
+   * authenticates every request before it reaches Nest. Not given, only
+   * those of `Nest.tokens` are taken, and any other request is refused (`401`).
    */
   readonly token?: Redacted.Redacted | false | undefined;
   /**
@@ -567,18 +615,37 @@ const hostAllowed = (host: string | undefined, allowed: Options["allowedHosts"])
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
+/** The bearer token a request carries; empty for none. */
+const bearerOf = (request: HttpServerRequest.HttpServerRequest): string =>
+  /^Bearer\s+(\S+)\s*$/i.exec(request.headers["authorization"] ?? "")?.[1] ?? "";
+
 /** Whether a request carries the token, compared in constant time. */
 export const carriesToken = (
   request: HttpServerRequest.HttpServerRequest,
   token: Redacted.Redacted,
 ): boolean => {
   const expected = String(Redacted.value(token));
-  const given = /^Bearer\s+(\S+)\s*$/i.exec(request.headers["authorization"] ?? "")?.[1] ?? "";
+  const given = bearerOf(request);
   if (expected === "" || given === "") {
     return false;
   }
   return timingSafeEqual(digest(given), digest(expected));
 };
+
+/**
+ * The token of `Nest.tokens` a request is let in by: none where the host's own lets it in, or
+ * nothing does. The `Nest` is the one its handler gets; without one there are no such tokens.
+ */
+const clientOf = (request: HttpServerRequest.HttpServerRequest, options: Options) =>
+  options.token === false || (options.token !== undefined && carriesToken(request, options.token))
+    ? Effect.succeed(Option.none<TokenInfo>())
+    : Effect.flatMap(
+        Effect.serviceOption(Nest),
+        Option.match({
+          onNone: () => Effect.succeed(Option.none<TokenInfo>()),
+          onSome: (nest) => nest.tokens.verify(bearerOf(request)),
+        }),
+      );
 
 const refuse = (status: number, error: string, headers: Record<string, string> = {}) =>
   HttpServerResponse.jsonUnsafe(
@@ -613,6 +680,8 @@ const jsonBody = (request: HttpServerRequest.HttpServerRequest): boolean => {
 export interface Allowances {
   /** A body of any type: the bytes `POST /attachments` keeps. */
   readonly rawBody?: boolean | undefined;
+  /** The request carries a client's token (`Nest.tokens`), looked up before. */
+  readonly client?: boolean | undefined;
 }
 
 /**
@@ -637,20 +706,22 @@ export const refusal = (
   if (checks === "boundary") {
     return undefined;
   }
-  if (
-    options.token === undefined ||
-    (options.token !== false && String(Redacted.value(options.token)) === "")
-  ) {
-    return refuse(
-      401,
-      "Nest's HTTP routes need a token: give one (http: { token }), or token: false when your own server authenticates every request.",
-      { "www-authenticate": 'Bearer realm="nest"' },
-    );
-  }
-  if (options.token !== false && !carriesToken(request, options.token)) {
-    return refuse(401, "A bearer token is needed.", {
-      "www-authenticate": 'Bearer realm="nest"',
-    });
+  if (allowances.client !== true) {
+    if (
+      options.token === undefined ||
+      (options.token !== false && String(Redacted.value(options.token)) === "")
+    ) {
+      return refuse(
+        401,
+        "Nest's HTTP routes need a token: give one (http: { token }), or token: false when your own server authenticates every request.",
+        { "www-authenticate": 'Bearer realm="nest"' },
+      );
+    }
+    if (options.token !== false && !carriesToken(request, options.token)) {
+      return refuse(401, "A bearer token is needed.", {
+        "www-authenticate": 'Bearer realm="nest"',
+      });
+    }
   }
   if (allowances.rawBody !== true && BODY_METHODS.has(request.method) && !jsonBody(request)) {
     return refuse(415, "The body must be application/json.");
@@ -658,10 +729,29 @@ export const refusal = (
   return undefined;
 };
 
+/** `refusal` of a request, once its token has been looked for among those of `Nest.tokens`. */
+const refusalOf = (
+  request: HttpServerRequest.HttpServerRequest,
+  options: Options,
+  allowances: Allowances = {},
+) =>
+  Effect.gen(function* () {
+    const meant = request.headers[HEADER];
+    const nest = yield* Effect.serviceOption(Nest);
+    if (meant !== undefined && Option.isSome(nest)) {
+      const { id } = yield* nest.value.environment;
+      if (id !== meant) {
+        return refuse(421, `This is another Nest: ${id}, not ${meant}.`);
+      }
+    }
+    const client = yield* clientOf(request, options);
+    return refusal(request, options, "all", { ...allowances, client: Option.isSome(client) });
+  }).pipe(Effect.catch((error) => Effect.succeed(errorResponse(error))));
+
 /** The methods and headers a browser may send to an allowed origin's routes. */
 const CORS_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const CORS_HEADERS =
-  "Authorization, Content-Type, Last-Event-ID, X-Attachment-Name, Idempotency-Key";
+  "Authorization, Content-Type, Last-Event-ID, X-Attachment-Name, Idempotency-Key, Nest-Environment";
 
 /** The CORS headers of a response to an allowed origin. */
 const corsHeaders = (origin: string): Record<string, string> => ({
@@ -706,7 +796,9 @@ export const guard = (
       if (origin !== undefined && request.method === "OPTIONS") {
         return preflight(origin);
       }
-      const response = refusal(request, options, checks, allowances) ?? (yield* handler);
+      const refused =
+        checks === "boundary" ? undefined : yield* refusalOf(request, options, allowances);
+      const response = refused ?? (yield* handler);
       return origin === undefined
         ? response
         : HttpServerResponse.setHeaders(response, corsHeaders(origin));
@@ -845,7 +937,13 @@ const isFollowState = Schema.is(Store.FollowState);
 const isAuthError = Schema.is(Auth.AuthError);
 const isHarnessError = Schema.is(Harness.HarnessError);
 
-/** The status and JSON body Nest answers an error with: `{ error, tag }`. */
+/** What an error of a `reason` says it is, in a word a client can act on. */
+const reasonOf = (error: unknown): { readonly reason?: string } =>
+  Predicate.hasProperty(error, "reason") && typeof error.reason === "string"
+    ? { reason: error.reason }
+    : {};
+
+/** The status and JSON body Nest answers an error with: `{ error, tag, reason? }`. */
 export const errorResponse = (error: unknown): HttpServerResponse.HttpServerResponse => {
   const tag =
     typeof error === "object" && error !== null && "_tag" in error ? String(error._tag) : "";
@@ -893,9 +991,10 @@ export const errorResponse = (error: unknown): HttpServerResponse.HttpServerResp
         : safe
           ? error.message
           : "Internal error";
-  return HttpServerResponse.jsonUnsafe(safe ? { error: message, tag } : { error: message }, {
-    status,
-  });
+  return HttpServerResponse.jsonUnsafe(
+    safe ? { error: message, tag, ...reasonOf(error) } : { error: message },
+    { status },
+  );
 };
 
 /**
@@ -935,9 +1034,12 @@ const resultBody = (run: Run, result: RunResult) => ({
 export const awaitRun = (run: Run) =>
   run.await.pipe(Effect.map((result) => HttpServerResponse.jsonUnsafe(resultBody(run, result))));
 
-/** Answers at once with the run's and its thread's ids: `202 { run, thread }`. */
+/** Answers at once with whose run it is: `202 { run, thread, agent, project }`. */
 export const accepted = (run: Run) =>
-  HttpServerResponse.jsonUnsafe({ run: run.id, thread: run.thread }, { status: 202 });
+  HttpServerResponse.jsonUnsafe(
+    { run: run.id, thread: run.thread, agent: run.agent, project: run.project },
+    { status: 202 },
+  );
 
 /** The run's state: `202 { run, thread, state }` until it ends, then its result or its error. */
 export const runState = (run: Run) =>
@@ -1054,6 +1156,45 @@ const runFromRequest = Effect.gen(function* () {
   return Option.isNone(found) ? yield* new UnknownRun({ run: id }) : found.value;
 });
 
+/** The words a query has, separated by commas; `undefined` for none. */
+const wordsOf = (query: string | undefined): ReadonlyArray<string> | undefined => {
+  const words = query
+    ?.split(",")
+    .map((word) => word.trim())
+    .filter((word) => word !== "");
+  return words === undefined || words.length === 0 ? undefined : words;
+};
+
+/** How often a feed opened with a client's token looks whether it was revoked. */
+const REVOKED_CHECK = Duration.seconds(2);
+
+/** Succeeds once the token a feed was opened with is revoked: never, for the host's own. */
+const revokedFor = (
+  nest: Nest["Service"],
+  request: HttpServerRequest.HttpServerRequest,
+  options: Options,
+) =>
+  Effect.gen(function* () {
+    if (
+      options.token === false ||
+      (options.token !== undefined && carriesToken(request, options.token))
+    ) {
+      return yield* Effect.never;
+    }
+    const token = bearerOf(request);
+    while (true) {
+      yield* Effect.sleep(REVOKED_CHECK);
+      const known = yield* nest.tokens.verify(token).pipe(
+        Effect.map(Option.isSome),
+        // A store that cannot be read now says nothing of the token.
+        Effect.orElseSucceed(() => true),
+      );
+      if (!known) {
+        return;
+      }
+    }
+  });
+
 const encoder = new TextEncoder();
 
 /** An event as a server-sent event: its `gseq` as the id, for a stored one. */
@@ -1067,10 +1208,21 @@ const KEEPALIVE = encoder.encode(": keepalive\n\n");
 
 const DEFAULT_HEARTBEAT_MILLIS = 15_000;
 
-/** A feed answered as server-sent events, kept open by a comment while it is quiet. */
+/**
+ * A feed answered as server-sent events, kept open by a comment while it is quiet, and ended once
+ * the client's token it was opened with is revoked.
+ */
 const sseResponse = (
   feed: Stream.Stream<Uint8Array, Store.StoreError | UnknownHarness>,
-  options: Options,
+  {
+    nest,
+    request,
+    options,
+  }: {
+    readonly nest: Nest["Service"];
+    readonly request: HttpServerRequest.HttpServerRequest;
+    readonly options: Options;
+  },
 ): HttpServerResponse.HttpServerResponse => {
   const told = Stream.catch(feed, (error) =>
     Stream.fromEffect(
@@ -1092,7 +1244,7 @@ const sseResponse = (
           { haltStrategy: "left" },
         )
       : told;
-  return HttpServerResponse.stream(body, {
+  return HttpServerResponse.stream(Stream.interruptWhen(body, revokedFor(nest, request, options)), {
     contentType: "text/event-stream",
     headers: { "cache-control": "no-cache", connection: "keep-alive" },
   });
@@ -1280,6 +1432,8 @@ const diffFromQuery = Effect.map(
       ignoreWhitespace: flag(query.ignoreWhitespace),
       maxPatchBytes: query.maxPatchBytes,
       includeUntracked: flag(query.includeUntracked),
+      excludePaths:
+        typeof query.excludePaths === "string" ? [query.excludePaths] : query.excludePaths,
     }),
 );
 
@@ -1297,6 +1451,7 @@ const threadFromRequest = Effect.gen(function* () {
 });
 
 const decodeStates = Schema.decodeUnknownEffect(Schema.Array(Events.RunState));
+const decodeStatuses = Schema.decodeUnknownEffect(Schema.Array(Store.Steer.fields.status));
 
 const threadRoutes = Layer.mergeAll(
   HttpRouter.add(
@@ -1347,7 +1502,8 @@ const threadRoutes = Layer.mergeAll(
         const nest = yield* Nest;
         const id = yield* param("id");
         const query = yield* HttpServerRequest.schemaSearchParams(ForceQuery);
-        yield* nest.threads.remove(id, definedOf({ force: flag(query.force) }));
+        const { actor } = yield* optionalBodyOf(ActorBody);
+        yield* nest.threads.remove(id, definedOf({ force: flag(query.force), actor }));
         return noContent();
       }),
     ),
@@ -1411,6 +1567,16 @@ const threadRoutes = Layer.mergeAll(
   ),
   HttpRouter.add(
     "GET",
+    "/threads/:id/events",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        return json(yield* nest.export({ thread: yield* param("id") }));
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
     "/threads/:id/diff",
     respond(
       Effect.gen(function* () {
@@ -1455,6 +1621,11 @@ const runRoutes = Layer.mergeAll(
         );
       }),
     ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/runs/:id/record",
+    respond(Effect.flatMap(runFromRequest, (run) => Effect.map(run.status, (one) => json(one)))),
   ),
   HttpRouter.add(
     "GET",
@@ -1833,6 +2004,7 @@ const manageRoutes = (options: Options) => {
       respond(
         Effect.gen(function* () {
           const nest = yield* Nest;
+          const request = yield* HttpServerRequest.HttpServerRequest;
           const harness = yield* param("harness");
           // One it does not have is refused before the feed begins.
           yield* nest.auth.state(harness);
@@ -1840,7 +2012,7 @@ const manageRoutes = (options: Options) => {
             Stream.map(nest.auth.watch(harness), (state) =>
               encoder.encode(`event: state\ndata: ${JSON.stringify(state)}\n\n`),
             ),
-            options,
+            { nest, request, options },
           );
         }),
       ),
@@ -1876,12 +2048,32 @@ const manageRoutes = (options: Options) => {
   );
 };
 
+/** What is asked of an attachment Nest does not have. */
+const noAttachment = (id: string) =>
+  new Attachments.AttachmentError({
+    reason: "not_found",
+    detail: `There is no attachment ${id}.`,
+    id,
+  });
+
 const attachmentRoutes = Layer.mergeAll(
   HttpRouter.add(
     "GET",
     "/attachments",
     respond(
       Effect.flatMap(Nest, (nest) => Effect.map(nest.attachments.list(), (all) => json(all))),
+    ),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/attachments/:id/meta",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const id = yield* param("id");
+        const found = yield* nest.attachments.meta(id);
+        return Option.isNone(found) ? yield* noAttachment(id) : json(found.value);
+      }),
     ),
   ),
   HttpRouter.add(
@@ -1893,11 +2085,7 @@ const attachmentRoutes = Layer.mergeAll(
         const id = yield* param("id");
         const found = yield* nest.attachments.get(id);
         if (Option.isNone(found)) {
-          return yield* new Attachments.AttachmentError({
-            reason: "not_found",
-            detail: `There is no attachment ${id}.`,
-            id,
-          });
+          return yield* noAttachment(id);
         }
         const { meta, bytes } = found.value;
         return HttpServerResponse.uint8Array(bytes, {
@@ -1917,11 +2105,7 @@ const attachmentRoutes = Layer.mergeAll(
         if (yield* nest.attachments.remove(id)) {
           return noContent();
         }
-        return yield* new Attachments.AttachmentError({
-          reason: "not_found",
-          detail: `There is no attachment ${id}.`,
-          id,
-        });
+        return yield* noAttachment(id);
       }),
     ),
   ),
@@ -1931,15 +2115,17 @@ const attachmentRoutes = Layer.mergeAll(
  * Nest's own routes, for any agent, behind `guard(options)`: the token, the allowed hosts and
  * origins, JSON bodies.
  *
+ * - `GET /environment`: which Nest this is, `{ id, protocol }` without a token, and with one its
+ *   `project`, `agents`, `role` and `head` too (`EnvironmentDetails`).
  * - `POST /agents/:agent/dispatch` `{ message, thread?, key?, project?, attachments?, data?,
  *   title?, idempotencyKey?, supersede? }` waits for the answer: `{ run, thread, output, text,
  *   model }`.
  *   The body may also name the model (`model` with `options`, or `models`), `instructions` and
  *   `access`.
- * - `POST /agents/:agent/runs`, the same body, answers at once: `202 { run, thread }`.
+ * - `POST /agents/:agent/runs`, the same body, answers at once: `202 { run, thread, agent, project }`.
  * - `POST /dispatch` and `POST /runs`: the same, for Nest's own agent (`default`).
  * - `GET /catalog?refresh`: the harnesses, their models and the access they hold.
- * - `GET /schedules?project&thread&name`, `POST /schedules` `{ message, at? | every? | cron?,
+ * - `GET /schedules?project&thread&name&enabled`, `POST /schedules` `{ message, at? | every? | cron?,
  *   agent?, ... }` (`ScheduleBody`), `GET`, `PATCH` (`ScheduleChanges`) and `DELETE
  *   /schedules/:id`, `GET /schedules/:id/history?limit`, and `POST /schedules/:id/pause`,
  *   `/resume` and `/trigger` (`/disable` and `/enable` are the first two, by their first names).
@@ -1947,10 +2133,12 @@ const attachmentRoutes = Layer.mergeAll(
  *   `GET /follows?project&thread&states`, `POST /follows` `{ runs?, threads?, signals?, mode?,
  *   thread, message?, timeout? }`, `GET` and `DELETE /follows/:id`, which cancels it.
  * - `GET /runs/:id`: `202 { run, thread, state }` until the run ends, then its result or error.
- * - `POST /runs/:id/steer` `{ message, attachments?, idempotencyKey?, queue? }`: `{ outcome, steer }`,
+ *   `GET /runs/:id/record`: the run as the store has it, whatever its state.
+ * - `POST /runs/:id/steer` `{ message, attachments?, idempotencyKey?, queue?, actor? }`: `{ outcome, steer }`,
  *   and `run` for `queued`; refused (`400`), unless `raiseAccess`, for a run dispatched with more
- *   than its agent's own. `GET /runs/:id/steers` and `GET /steers/:id`: the steers as stored.
- * - `POST /runs/:id/cancel` `{ reason? }`: `204` once it is cancelled.
+ *   than its agent's own. `GET /steers?project&thread&run&statuses`, `GET /runs/:id/steers` and `GET
+ *   /steers/:id`: the steers as stored.
+ * - `POST /runs/:id/cancel` `{ reason?, actor? }`: `204` once it is cancelled.
  * - `POST /runs/:id/interrupt` `{ actor?, reason? }`: ends the turn in progress where it is,
  *   `{ interrupted }`.
  * - `GET /runs?project&agent&thread&parentRun&rootRun&states&since&limit`, `GET
@@ -1960,7 +2148,8 @@ const attachmentRoutes = Layer.mergeAll(
  *   `GET /threads/:id/timeline?limit&beforeRun&includeSubagentItems`, `POST
  *   /threads/:id/fork` `{ fromRun?, title? }` (`201`), `/compact` `{ instructions? }` and
  *   `/rollback` `{ toRun?, checkpoint?, force? }`, and `GET /threads/:id/diff?fromRef&toRef&
- *   ignoreWhitespace&maxPatchBytes&includeUntracked`.
+ *   ignoreWhitespace&maxPatchBytes&includeUntracked&excludePaths`. `GET /threads/:id/events`: its events and
+ *   its runs', oldest first.
  * - `GET /requests?project&thread&run`: the requests waiting. `POST /requests/:id` answers one,
  *   an approval with `{ outcome, reason? }`, a question with `{ answers, cancelled? }`: `204`.
  * - `GET /workspaces?project&thread`, `DELETE /workspaces/:id?force`, `GET
@@ -1983,12 +2172,13 @@ const attachmentRoutes = Layer.mergeAll(
  * - `POST /attachments`: JSON (`AttachmentBody`), or the bytes themselves with their
  *   `Content-Type` and an `X-Attachment-Name`: `201` with what is kept. `GET /attachments`, `GET
  *   /attachments/:id` (the bytes, never rendered as a page of Nest's) and `DELETE
- *   /attachments/:id`.
- * - `GET /events?after&project&thread&run&types&coalesceMs`: the events as server-sent events,
+ *   /attachments/:id`; `GET /attachments/:id/meta`, what is known of it.
+ * - `GET /events?after&project&thread&run&types&live&coalesceMs`: the events as server-sent events,
  *   each stored one with its `gseq` as its id, so a client that reconnects with `Last-Event-ID`
  *   misses none, a comment (`: sync <gseq>`) once it has sent what was stored when it was asked
  *   for, and a comment every so often (`sseHeartbeatMillis`) to keep it open. `after=now` starts
- *   at the store's head. `GET /events/head`: `{ gseq }`, the store's head.
+ *   at the store's head. `GET /events/head`: `{ gseq }`, the store's head. `GET
+ *   /events/stored?after&project&thread&run&types&limit`: a page of the stored ones, as JSON.
  */
 export const routes = (options: Options = {}) => {
   const dispatched = dispatchFromRequest(options);
@@ -2077,7 +2267,10 @@ export const routes = (options: Options = {}) => {
       respond(
         Effect.gen(function* () {
           const nest = yield* Nest;
-          return HttpServerResponse.jsonUnsafe(yield* nest.follows.cancel(yield* param("id")));
+          const why = yield* optionalBodyOf(ReasonBody);
+          return HttpServerResponse.jsonUnsafe(
+            yield* nest.follows.cancel(yield* param("id"), definedOf(why)),
+          );
         }),
       ),
     ),
@@ -2093,6 +2286,7 @@ export const routes = (options: Options = {}) => {
               ...(query.project === undefined ? {} : { project: query.project }),
               ...(query.thread === undefined ? {} : { thread: query.thread }),
               ...(query.name === undefined ? {} : { name: query.name }),
+              ...(query.enabled === undefined ? {} : { enabled: flag(query.enabled) === true }),
             }),
           );
         }),
@@ -2107,7 +2301,7 @@ export const routes = (options: Options = {}) => {
           const body = yield* bodyOf(ScheduleBody);
           const made = yield* nest.schedules.create({
             ...Schedules.fromPlain(body),
-            raiseAccess: options.raiseAccess === true,
+            raiseAccess: options.raiseAccess === true && body.raiseAccess !== false,
           });
           return HttpServerResponse.jsonUnsafe(made, { status: 201 });
         }),
@@ -2134,9 +2328,10 @@ export const routes = (options: Options = {}) => {
           const nest = yield* Nest;
           const id = yield* param("id");
           const changes = yield* bodyOf(ScheduleChanges);
+          const { raiseAccess } = yield* bodyOf(ScheduleCaller);
           return HttpServerResponse.jsonUnsafe(
             yield* nest.schedules.update(id, Schedules.fromPlain(changes), {
-              raiseAccess: options.raiseAccess === true,
+              raiseAccess: options.raiseAccess === true && raiseAccess !== false,
             }),
           );
         }),
@@ -2167,7 +2362,14 @@ export const routes = (options: Options = {}) => {
     HttpRouter.add(
       "POST",
       "/schedules/:id/trigger",
-      scheduleFromRequest((nest, id) => nest.schedules.trigger(id), "schedule"),
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const id = yield* param("id");
+          const by = yield* optionalBodyOf(ActorBody);
+          return json(yield* nest.schedules.trigger(id, definedOf(by)));
+        }),
+      ),
     ),
     HttpRouter.add(
       "DELETE",
@@ -2204,6 +2406,7 @@ export const routes = (options: Options = {}) => {
             ...(body.attachments === undefined ? {} : { attachments: body.attachments }),
             ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
             ...(body.queue === undefined ? {} : { queue: body.queue }),
+            ...(body.actor === undefined ? {} : { actor: body.actor }),
           });
           return HttpServerResponse.jsonUnsafe(
             outcome.outcome === "queued" ? { ...outcome, run: outcome.run.id } : outcome,
@@ -2219,6 +2422,19 @@ export const routes = (options: Options = {}) => {
           const nest = yield* Nest;
           const run = yield* runFromRequest;
           return HttpServerResponse.jsonUnsafe(yield* nest.steers.list({ run: run.id }));
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/steers",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const query = yield* HttpServerRequest.schemaSearchParams(SteersQuery);
+          const named = wordsOf(query.statuses);
+          const statuses = named === undefined ? undefined : yield* decodeStatuses(named);
+          return json(yield* nest.steers.list(definedOf({ ...query, statuses })));
         }),
       ),
     ),
@@ -2245,7 +2461,7 @@ export const routes = (options: Options = {}) => {
         Effect.gen(function* () {
           const run = yield* runFromRequest;
           const body = yield* bodyOf(CancelBody);
-          yield* run.cancel(body.reason === undefined ? {} : { reason: body.reason });
+          yield* run.cancel(definedOf(body));
           return HttpServerResponse.empty({ status: 204 });
         }),
       ),
@@ -2258,7 +2474,8 @@ export const routes = (options: Options = {}) => {
           const nest = yield* Nest;
           const id = yield* param("id");
           const body = yield* bodyOf(AnswerBody);
-          yield* nest.requests.answer(id, body);
+          const by = yield* bodyOf(ActorBody);
+          yield* nest.requests.answer(id, body, definedOf(by));
           return HttpServerResponse.empty({ status: 204 });
         }),
       ),
@@ -2297,6 +2514,17 @@ export const routes = (options: Options = {}) => {
     ),
     HttpRouter.add(
       "GET",
+      "/events/stored",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const query = yield* HttpServerRequest.schemaSearchParams(StoredEventsQuery);
+          return json(yield* nest.readEvents(definedOf({ ...query, types: wordsOf(query.types) })));
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
       "/events",
       respond(
         Effect.gen(function* () {
@@ -2312,15 +2540,11 @@ export const routes = (options: Options = {}) => {
               : query.after === "now"
                 ? head
                 : (query.after ?? 0);
-          const types = query.types
-            ?.split(",")
-            .map((type) => type.trim())
-            .filter((type) => type !== "");
           const filter = definedOf({
             project: query.project,
             thread: query.thread,
             run: query.run,
-            types: types === undefined || types.length === 0 ? undefined : types,
+            types: wordsOf(query.types),
           });
           const coalesceMs = query.coalesceMs ?? 0;
           const joined = (events: Stream.Stream<Events.FeedEvent, Store.StoreError>) =>
@@ -2335,10 +2559,19 @@ export const routes = (options: Options = {}) => {
             Stream.map(storedUntil(nest, filter, after, head), sse),
             Stream.concat(
               Stream.make(encoder.encode(`: sync ${head}\n\n`)),
-              Stream.map(joined(nest.events({ ...filter, after: Math.max(after, head) })), sse),
+              Stream.map(
+                joined(
+                  nest.events({
+                    ...filter,
+                    after: Math.max(after, head),
+                    live: flag(query.live) !== false,
+                  }),
+                ),
+                sse,
+              ),
             ),
           );
-          return sseResponse(feed, options);
+          return sseResponse(feed, { nest, request, options });
         }),
       ),
     ),
@@ -2346,14 +2579,16 @@ export const routes = (options: Options = {}) => {
       "GET",
       "/changes",
       respond(
-        Effect.map(Nest, (nest) =>
-          sseResponse(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          return sseResponse(
             Stream.map(nest.changes, (change) =>
               encoder.encode(`event: change\ndata: ${JSON.stringify(change)}\n\n`),
             ),
-            options,
-          ),
-        ),
+            { nest, request, options },
+          );
+        }),
       ),
     ),
     ...(options.manage === true ? [manageRoutes(options)] : []),
@@ -2370,7 +2605,24 @@ export const routes = (options: Options = {}) => {
       }),
     ),
   ).pipe(Layer.provide(guard(options, "all", { rawBody: true })));
-  return Layer.mergeAll(own, upload);
+  // Which Nest answers is told to anyone who can reach it: a client looks whether it is the one it
+  // means before it sends a token.
+  const environment = HttpRouter.add(
+    "GET",
+    "/environment",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const known = yield* nest.environment;
+        if (options.token !== false && request.headers["authorization"] === undefined) {
+          return json({ id: known.id, protocol: known.protocol });
+        }
+        return (yield* refusalOf(request, options)) ?? json(known);
+      }),
+    ),
+  ).pipe(Layer.provide(guard(options, "boundary")));
+  return Layer.mergeAll(own, upload, environment);
 };
 
 /** Serves `routes` on Node's HTTP server, with `Nest` in context. */

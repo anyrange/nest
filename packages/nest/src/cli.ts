@@ -2117,6 +2117,77 @@ const usageCommand = Command.make(
   }),
 ).pipe(Command.withDescription("What the runs in the store used: tokens, and cost where told."));
 
+// --- tokens ------------------------------------------------------------------------------------
+
+class UnknownToken extends Schema.TaggedError<UnknownToken>()("UnknownToken", {
+  id: Schema.String,
+}) {
+  override get message(): string {
+    return `There is no token ${this.id}: \`nest token ls\` lists them`;
+  }
+}
+
+const tokenAdd = Command.make(
+  "add",
+  {
+    label: Argument.String("label").pipe(
+      Argument.withDescription("Whose token it is, to tell it from the others: laptop, ci."),
+    ),
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const made = yield* nest.tokens.create({ label: input.label });
+      yield* Console.log(Redacted.value(made.token));
+      yield* Console.error(`[nest] ${made.id} (${made.label}): it is not shown again`);
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Make a client's token, and print it this once."));
+
+const tokenList = Command.make(
+  "ls",
+  { json, root },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const tokens = yield* nest.tokens.list;
+      if (input.json) {
+        return yield* Console.log(JSON.stringify(tokens, null, 2));
+      }
+      for (const token of tokens) {
+        yield* Console.log(`${token.id}  ${token.createdAt}  ${token.label}`);
+      }
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("List the clients' tokens, without the tokens themselves."));
+
+const tokenRemove = Command.make(
+  "rm",
+  {
+    id: Argument.String("id").pipe(Argument.withDescription("The token's id (`nest token ls`).")),
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const revoked = yield* nest.tokens.revoke(input.id);
+      if (!revoked) {
+        return yield* new UnknownToken({ id: input.id });
+      }
+      return yield* Console.error(`[nest] ${input.id} is revoked`);
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Revoke a client's token: a feed it has open ends."));
+
+const tokenCommand = Command.make("token").pipe(
+  Command.withDescription("The tokens of clients that call `nest serve`, one for each."),
+  Command.withSubcommands([tokenAdd, tokenList, tokenRemove]),
+);
+
 export const cli = Command.make("nest").pipe(
   Command.withDescription("Runs agents on coding-agent harnesses."),
   Command.withSubcommands([
@@ -2128,6 +2199,7 @@ export const cli = Command.make("nest").pipe(
     usageCommand,
     providerCommand,
     serveCommand,
+    tokenCommand,
     mcpCommand,
     threadCommand,
     cancelCommand,

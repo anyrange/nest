@@ -495,6 +495,17 @@ describe("cli with no config", () => {
     assert.match(nest("usage", "--since", "7 days"), /^total: [\d,]+ tokens in \d+ run/m);
   }, 60_000);
 
+  it("makes a client's token, lists it without the token, and revokes it", () => {
+    const token = nest("token", "add", "laptop").trim();
+    assert.match(token, /^nest_[\w-]{43}$/);
+    const listed = nest("token", "ls", "--json");
+    assert.notInclude(listed, token);
+    const [made] = JSON.parse(listed) as Array<{ id: string; label: string }>;
+    assert.strictEqual(made?.label, "laptop");
+    nest("token", "rm", made?.id ?? "");
+    assert.strictEqual(nest("token", "ls", "--json").trim(), "[]");
+  }, 60_000);
+
   it("refuses nest serve with an empty --token", () => {
     let failed = false;
     try {

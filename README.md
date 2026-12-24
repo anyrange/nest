@@ -203,6 +203,10 @@ Creates and manages scheduled dispatches firing once (`at`), on an interval (`ev
 
 Standard Web Fetch handler for Nest's HTTP API behind the `http` option's token, host, and origin checks ([docs/integrations/http.md](docs/integrations/http.md)).
 
+### `connectNest({ url, token })`
+
+The same calls for a Nest that runs on another machine, over its HTTP routes, from `@anyrange/nest/remote`: its runs go on when this process ends or the network drops. `nest.tokens` makes a token for each client. ([docs/integrations/remote.md](docs/integrations/remote.md))
+
 ### `nest.close()`
 
 Stops active sessions, harness processes, and the worker lease (also supports `await using`); unfinished runs remain in the store for recovery.

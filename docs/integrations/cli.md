@@ -176,6 +176,17 @@ nest provider add claude-work --kind claude --home ~/.claude-work --secret API_T
 nest provider add opencode --kind acp --command opencode --arg=acp
 ```
 
+### `nest token`
+
+The [tokens of clients](remote.md#a-token-for-each-client) that call `nest serve`, one for each. They are
+in the project's store, so a server that runs already takes a new one, and refuses a revoked one.
+
+```sh
+nest token add <label>     # prints the token, this once
+nest token ls [--json]
+nest token rm <id>
+```
+
 ### `nest serve`
 
 Serve Nest's routes, `/mcp` and `app.ts` if there is one, behind one token:

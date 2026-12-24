@@ -18,6 +18,7 @@ export default defineConfig({
       "src/project/index.ts",
       "src/testing.ts",
       "src/schemas.ts",
+      "src/remote.ts",
       "src/bin.ts",
     ],
     dts: true,

@@ -125,17 +125,22 @@ describe("entries", () => {
     }
   });
 
-  it("nest/schemas loads no module of Node's, and nothing that does", () => {
-    const graph = graphOf(`${SRC}schemas.ts`);
-    assert.deepStrictEqual(packagesOf(graph), ["core", "nest"]);
-    assert.includeMembers([...graph], ["core/Events.ts", "core/Store.ts", "core/Harness.ts"]);
-    assert.deepStrictEqual(
-      graph.filter(
-        (module) =>
-          module.startsWith("node:") || (module.startsWith("pkg:") && module !== "pkg:effect"),
-      ),
-      [],
-    );
+  it("nest/schemas and nest/remote load no module of Node's, and nothing that does", () => {
+    for (const [entry, modules] of [
+      ["schemas.ts", ["core/Events.ts", "core/Store.ts", "core/Harness.ts"]],
+      ["remote.ts", ["core/connect.ts", "core/Remote.ts", "core/Store.ts"]],
+    ] as const) {
+      const graph = graphOf(`${SRC}${entry}`);
+      assert.deepStrictEqual(packagesOf(graph), ["core", "nest"]);
+      assert.includeMembers([...graph], [...modules]);
+      assert.deepStrictEqual(
+        graph.filter(
+          (module) =>
+            module.startsWith("node:") || (module.startsWith("pkg:") && module !== "pkg:effect"),
+        ),
+        [],
+      );
+    }
   });
 
   it("each subpath loads what it is for", () => {

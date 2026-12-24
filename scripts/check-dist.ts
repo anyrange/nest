@@ -2,8 +2,9 @@
 // `@nest/*` workspace package, which no registry has. A declaration can come to name one when a
 // type is inferred across packages; give that value an explicit type.
 //
-// And `nest/schemas` loads in a browser: `schemas.js` and the chunks it imports import nothing but
-// `effect`. A schema module that comes to import Node (or a module that does) lands in its graph.
+// And `nest/schemas` and `nest/remote` load in a browser: they and the chunks they import import
+// nothing but `effect`. A module of theirs that comes to import Node (or a module that does) lands
+// in their graph.
 //
 //   node scripts/check-dist.ts packages/nest/dist
 import { readdirSync, readFileSync } from "node:fs";
@@ -37,7 +38,7 @@ const importsOf = (file: string): Array<string> =>
     ...readFileSync(file, "utf8").matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g),
   ].flatMap((match) => (match[1] === undefined ? [] : [match[1]]));
 
-const BROWSER_ENTRY = join(dist, "schemas.js");
+const BROWSER_ENTRIES = ["schemas.js", "remote.js"];
 const seen = new Set<string>();
 const foreign: Array<string> = [];
 const visit = (file: string) => {
@@ -53,9 +54,11 @@ const visit = (file: string) => {
     }
   }
 };
-visit(BROWSER_ENTRY);
+for (const entry of BROWSER_ENTRIES) {
+  visit(join(dist, entry));
+}
 
 if (foreign.length > 0) {
-  console.error(`nest/schemas imports more than effect:\n${foreign.join("\n")}`);
+  console.error(`nest/schemas or nest/remote imports more than effect:\n${foreign.join("\n")}`);
   process.exit(1);
 }

@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import type * as Scope from "effect/Scope";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as Agent from "./Agent.ts";
@@ -23,6 +24,8 @@ import * as Changes from "./Changes.ts";
 import type * as Checkpoints from "./Checkpoints.ts";
 import * as Commands from "./Commands.ts";
 import * as Cooldowns from "./Cooldowns.ts";
+import type { EnvironmentDetails } from "./Environment.ts";
+import { PROTOCOL } from "./Environment.ts";
 import { InvalidOptions, UnknownRun } from "./Errors.ts";
 import type {
   CompactError,
@@ -58,6 +61,8 @@ import * as Storage from "./Storage.ts";
 import * as Store from "./Store.ts";
 import * as Threads from "./Threads.ts";
 import type * as Timeline from "./Timeline.ts";
+import * as Settings from "./Settings.ts";
+import * as Tokens from "./Tokens.ts";
 import * as ToolHost from "./ToolHost.ts";
 import * as Toolkit from "./Toolkit.ts";
 import * as Toolkits from "./Toolkits.ts";
@@ -483,6 +488,32 @@ export class Nest extends Context.Service<
         | InvalidDispatch
         | Store.StoreError
       >;
+    };
+    /**
+     * What a client over HTTP is told of this Nest (`GET /environment`): its id, which the store
+     * keeps, the version of its routes, its agents and project, its role and its last event.
+     */
+    readonly environment: Effect.Effect<EnvironmentDetails, Store.StoreError>;
+    /**
+     * The bearer tokens of clients of its HTTP routes, beside the host's own (`http.token`): one
+     * for each, so that one can be revoked and the others go on. The store keeps their hashes.
+     */
+    readonly tokens: {
+      /** Makes one: `token` is given this once. `label` says whose it is. */
+      readonly create: (options: {
+        readonly label: string;
+      }) => Effect.Effect<Tokens.CreatedToken, Store.StoreError>;
+      /** Those not revoked, oldest first, without the tokens. */
+      readonly list: Effect.Effect<ReadonlyArray<Tokens.TokenInfo>, Store.StoreError>;
+      /**
+       * Revokes one by its id: its next request is refused, and its event feeds end within
+       * seconds. Whether there was one.
+       */
+      readonly revoke: (id: string) => Effect.Effect<boolean, Store.StoreError>;
+      /** Whose token it is, for a host's own routes; none for one revoked or never made. */
+      readonly verify: (
+        token: string,
+      ) => Effect.Effect<Option.Option<Tokens.TokenInfo>, Store.StoreError>;
     };
     /** Whether this process is the store's worker now, or a client of it. */
     readonly role: Effect.Effect<"worker" | "client">;
@@ -1138,6 +1169,26 @@ const make = Effect.fnUntraced(function* (
     );
   };
 
+  const role = Effect.sync(() => (local.isWorker() ? "worker" : "client"));
+  /** The store's id, made the first time it is asked for, by whichever process that is. */
+  const identity = Effect.gen(function* () {
+    const known = yield* Settings.get(store, "environment", Schema.String);
+    if (Option.isSome(known)) {
+      return known.value;
+    }
+    return yield* store.transaction((tx) =>
+      Effect.gen(function* () {
+        const meanwhile = yield* Settings.get(tx, "environment", Schema.String);
+        if (Option.isSome(meanwhile)) {
+          return meanwhile.value;
+        }
+        const fresh = Events.makeId("env");
+        yield* tx.settings.set("environment", fresh);
+        return fresh;
+      }),
+    );
+  });
+
   return Nest.of({
     cwd: root,
     project: rt.config.project,
@@ -1194,7 +1245,23 @@ const make = Effect.fnUntraced(function* (
       cancel: signIns.cancel,
       signOut: (name) => Effect.andThen(synced, signIns.signOut(name)),
     },
-    role: Effect.sync(() => (local.isWorker() ? "worker" : "client")),
+    environment: Effect.gen(function* () {
+      return {
+        id: yield* identity,
+        protocol: PROTOCOL,
+        project: rt.config.project,
+        agents: [...agents.keys()],
+        role: yield* role,
+        head: yield* store.head,
+      } satisfies EnvironmentDetails;
+    }),
+    tokens: {
+      create: (tokenOptions) => Tokens.create(store, tokenOptions),
+      list: Tokens.list(store),
+      revoke: (id) => Tokens.revoke(store, id),
+      verify: (token) => Tokens.verify(store, token),
+    },
+    role,
     dispatch: dispatchWith as Nest["Service"]["dispatch"],
     run: (id) => Effect.map(store.runs.get(id), Option.map(handle)),
     runs: {
