@@ -1,5 +1,35 @@
 # @anyrange/nest
 
+## 0.15.0
+
+### Minor Changes
+
+- a6952c3: Google's Antigravity is built in, as `antigravity` (`antigravity()` of `@anyrange/nest/acp`): Google's own `agy acp`, in a profile of Nest's with a Google sign-in of its own, apart from the one of your terminal and IDE. `nest.auth.signIn("antigravity")`, or a settings page, signs it in, or give it a `GEMINI_API_KEY`. Turn it off with `harnesses: { antigravity: false }`.
+- c22b0df: What Claude Code does once a command it left running in the background ends is no longer lost: the turn it begins by itself is a run of its thread (origin `background`), with its events, cost and answer. Its session is kept open while something runs, past `sessionIdleTimeout`.
+- 6cdfcbd: `budget: { cost, tokens }` on a dispatch or an agent: what a run and all it leads to may use together. With either used up, none of them starts another turn, and no run joins them.
+- a02e8ce: An agent can choose what the agents it starts run on and where, when its host allows it. The orchestration toolkit takes `models` (the models `start_thread` and `send_message` may be given, with `effort`), `worktrees` (`start_thread({ worktree: true })` gives a child a git worktree at its parent's commit) and `message: "project"` (messages and steers to any thread of the project). A child's outcome names the branch and commits of its worktree, and a thread an agent messages again stays on the model it ran on last.
+- 99d990e: "When this is over, tell that thread": `nest.follows` waits for runs to end, threads to go quiet and signals to come, and tells a thread once; `dispatch(..., { notify: { thread, message } })` does so for one run, and an agent has `notify_when`. `nest.signal(name, { payload })` says that something happened outside Nest, which a job waits for with `job.wait`; `GitHub.signalsOf(delivery)` makes them of a webhook. Also over HTTP, MCP and `nest signal`. The SQLite store moves to schema version 7, which an older Nest does not open.
+- ecbb35c: An app can use a Nest on another machine. `connectNest({ url, token })` from `@anyrange/nest/remote` gives the calls of a `Nest` over its HTTP routes: feeds go on after a dropped connection with no event lost or repeated, and `run.wait()` outlives it. `nest.tokens` (and `nest token add|ls|rm`) makes a token for each client, revoked one at a time, and `nest.environment()` says which Nest a store is. The HTTP routes gain what the client needs, among them `GET /environment`, `/runs/:id/record`, `/threads/:id/events` and `/events/stored`, and an error's `reason`.
+- d066c31: Failover lists saved by a name, for a settings screen: `nest.models.set("router", [...])`, then `models: "router"` on a dispatch, an agent, a schedule or Nest's options. The saved default model is the first of the list `default`.
+
+  A usage limit of the whole account now rests every model of its harness, not only the one that met it. `nest.cooldowns` lists what is passed over and ends it, and the runs paused for it go on.
+
+  `nest.usage.limits()` tells every plan's usage from a short-lived cache, and `nest.usage.totals()` what the runs used, by model, harness, agent, project, thread or day, with prices you can set. `nest.changes()` says when to read any of them again. All of it is on HTTP and in the CLI (`nest models`, `nest limits`, `nest usage`) too.
+
+- e18517b: Providers a person sets up, kept in the store: `nest.providers.add("claude-work", { kind: "claude", home: "~/.claude-work" })` is a harness by that name, the next time and in every process on the store. Change how one runs (`command`, `home`, `env`), switch it off, order them, hide models and add ones it does not list. A secret variable is kept as a reference: `createNest({ secrets })` reads and writes the values in your keychain or secret manager, and `env:NAME` is a variable of Nest's own process.
+
+  With `switchAt: 10`, a run leaves a provider that has 10% of its plan left for the other models of its list.
+
+  The catalog has the account a harness is signed in with (for the host alone), what kind it is, and the context window of the models that said theirs. `nest provider` sets providers up in a terminal; over HTTP, `/providers` and `/auth` are there with `manage: true`.
+
+  `nest.providers.page()` is all a settings page of providers shows, in one read, and `nest.providers.save(change)` takes any change it makes, as data: they fit nestcn's `providers-settings`. Over HTTP both are `/providers-page`.
+
+  `nest.providers.install("codex")` installs a provider's program, or updates it by what installed it. `nest.providers.registry()` lists the agents of the official ACP registry, and `addFromRegistry("opencode")` adds one. In a terminal these are `nest provider install`, `agents` and `add-agent`.
+
+### Patch Changes
+
+- 6e7be5d: Pi: a session no longer fails to open when Pi takes longer than a command's timeout to load its extensions. Its first answer gets a minute, or `NEST_PI_REQUEST_TIMEOUT` if longer.
+
 ## 0.14.0
 
 ### Minor Changes
