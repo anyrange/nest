@@ -59,11 +59,13 @@ const pinned = Agent.make({
   instructions: "ROLE:worker",
   models: [{ model: "s/small", effort: "low" }, "s/big"],
 });
+/** Runs on a saved list, by its name. */
+const listed = Agent.make({ name: "listed", instructions: "ROLE:worker", models: "workers" });
 const leadWith = (orchestration: Agent.OrchestrationOptions) =>
   Agent.make({
     name: "lead",
     instructions: "ROLE:lead",
-    toolkits: { orchestration: { agents: ["worker", "pinned"], ...orchestration } },
+    toolkits: { orchestration: { agents: ["worker", "pinned", "listed"], ...orchestration } },
   });
 
 const isLead = (turn: ScriptedTurn) => turn.instructions.includes("ROLE:lead");
@@ -86,7 +88,7 @@ const nestOf = (
   return {
     harness,
     layer: layer({
-      agents: [worker, pinned, leadWith(orchestration)],
+      agents: [worker, pinned, listed, leadWith(orchestration)],
       harnesses: { s: harness.harness },
       models: ["s/big"],
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
@@ -105,6 +107,35 @@ const modelsOf = (id: string) =>
   });
 
 describe("a child's model", () => {
+  it.live("is of the saved list its agent names, else its parent's while no one saved it", () => {
+    const ids: Array<string> = [];
+    const { layer: nest } = nestOf({ models: true }, (turn) =>
+      Effect.gen(function* () {
+        const start = { agent: "listed", message: "go" };
+        const plain = answered(yield* turn.callTool("start_thread", start));
+        const hard = answered(yield* turn.callTool("start_thread", { ...start, effort: "high" }));
+        ids.push(plain.run, hard.run);
+        return "done";
+      }),
+    );
+    return Effect.gen(function* () {
+      const service = yield* Nest.Nest;
+      const go = Effect.flatMap(
+        service.dispatch("lead", { message: "go", model: "s/small" }),
+        (run) => run.await,
+      );
+      yield* go;
+      yield* service.models.set("workers", [{ model: "s/big", effort: "low" }, "s/small"]);
+      yield* go;
+      assert.deepStrictEqual(yield* Effect.forEach(ids, modelsOf), [
+        ["s/small"],
+        ["s/small@high"],
+        ["s/big@low", "s/small"],
+        ["s/big@high", "s/small"],
+      ]);
+    }).pipe(Effect.provide(nest));
+  });
+
   it.live("is not the agent's to choose unless its host lets it", () => {
     const seen: Record<string, Outcome> = {};
     const { layer: nest } = nestOf({}, (turn) =>

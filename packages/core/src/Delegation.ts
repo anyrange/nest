@@ -21,6 +21,7 @@ import * as Commands from "./Commands.ts";
 import { withCauses } from "./errorText.ts";
 import * as Events from "./Events.ts";
 import type * as Harness from "./Harness.ts";
+import * as Lineups from "./Lineups.ts";
 import type * as Models from "./Models.ts";
 import { accessOf } from "./Policy.ts";
 import type { ArmedWait, Runtime } from "./Runtime.ts";
@@ -568,16 +569,37 @@ const choiceRefusal = (
 };
 
 /**
+ * An agent's own models, a saved list's by its name as it is now, without those whose harness has
+ * gone; none where it names none, or a list no one has saved.
+ */
+const ownModels = (
+  rt: Runtime,
+  agent: Agents.Named,
+): Effect.Effect<ReadonlyArray<Models.Entry>, Store.StoreError> =>
+  typeof agent.models !== "string"
+    ? Effect.succeed(agent.models ?? [])
+    : Effect.map(Lineups.read(rt.store, agent.models), (saved) =>
+        Option.getOrElse(saved, (): ReadonlyArray<Models.Entry> => []).filter(
+          (entry) => rt.harnesses.current(nameOf(entry).split("/", 1)[0] ?? "") !== undefined,
+        ),
+      );
+
+/**
  * What a run of `agent` started by `parent` runs on, when its parent does not choose: what the
  * thread it goes on with ran on last, where that is not the agent's own list (it was chosen for it,
  * or came from the run that started it); else the agent's own, or, for one with none, its parent's
  * and not Nest's default, which may be another model altogether.
  */
-const inheritedFrom = (agent: Agents.Named, parent: Store.Run, last: Store.Run | undefined) => {
+const inheritedFrom = (
+  agent: Agents.Named,
+  models: ReadonlyArray<Models.Entry>,
+  parent: Store.Run,
+  last: Store.Run | undefined,
+) => {
   if (agent.job !== undefined) {
     return undefined;
   }
-  const own = (agent.models ?? []).map(nameOf);
+  const own = models.map(nameOf);
   if (last !== undefined && last.models.length > 0) {
     const names = last.models.map(nameOf);
     if (own.length !== names.length || own.some((name, index) => name !== names[index])) {
@@ -705,7 +727,8 @@ export const startChild = (
       });
     }
     const cause = causeOf(rt, parent);
-    const from = request.model === undefined ? inheritedFrom(named, parent, last) : undefined;
+    const own = yield* ownModels(rt, named);
+    const from = request.model === undefined ? inheritedFrom(named, own, parent, last) : undefined;
     const { effort } = request;
     const base = from === undefined ? undefined : modelsOf(from);
     // An effort alone is for the model it would run on anyway, in place of the one that has; the
@@ -713,7 +736,7 @@ export const startChild = (
     const models =
       effort === undefined || request.model !== undefined
         ? base
-        : (base ?? named.models)?.map((entry, index) =>
+        : (base ?? own).map((entry, index) =>
             index > 0 ? entry : { model: nameOf(entry), effort },
           );
     const workspace =
