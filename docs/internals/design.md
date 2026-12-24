@@ -437,6 +437,11 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 - **A saved list no one has saved is not an error**: the next level is asked. An agent may name a
   role (`router`) before a person has chosen its models, and forgetting a list breaks nothing. A name
   with a `/` is refused, as a model given where a list goes.
+- **A turn the agent begins by itself is a run.** The Claude adapter ends a prompt while its
+  background commands run, and tells of their end by a turn with no prompt. The session keeps what that
+  turn says (`Session.background`) until a run takes it: one the worker writes at once, a copy of the run before it,
+  so that it finds the same session. The run's message says what ended, and is sent only
+  when that session is gone.
 - **Usage is kept by model on the run** (`usageByModel`), folded from the same `usage` events: a run's
   own `usage` is only what a run that succeeded says of itself, so failed attempts would go
   uncounted. Totals are summed when asked for; there is no table of them to keep right.

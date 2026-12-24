@@ -1014,6 +1014,78 @@ export const write = Effect.fnUntraced(function* (
   return { run: run.value, created: true } satisfies Dispatched;
 });
 
+/**
+ * Writes a run that goes on as `last`, the last of its thread, did: with its models, its access
+ * and all else its dispatch gave, so that it is in the same session.
+ */
+export const goOn = Effect.fnUntraced(function* (
+  tx: Store.Tx,
+  last: Store.Run,
+  next: {
+    readonly id: string;
+    readonly origin: Events.Origin;
+    readonly input: Events.TurnInput;
+    /** The names of the tools it has of `last`'s dispatch. */
+    readonly tools: ReadonlyArray<string>;
+  },
+) {
+  const {
+    models,
+    permissions,
+    cwd,
+    restrictCwd,
+    workspace,
+    ref,
+    turnTimeout,
+    idleTimeout,
+    toolkits,
+    limits,
+    instructions,
+    instructionsMode,
+    context,
+    runData,
+    mode,
+    modelOptions,
+    mcpServers,
+    checkpoints,
+    access,
+    ceiling,
+  } = last;
+  yield* tx.append(Events.runStream(next.id), [
+    Events.encode({
+      type: "run.started",
+      run: next.id,
+      thread: last.thread,
+      project: last.project,
+      agent: last.agent,
+      previousRun: last.id,
+      origin: next.origin,
+      input: next.input,
+      models,
+      permissions,
+      ...(cwd === undefined ? {} : { cwd }),
+      ...(restrictCwd === undefined ? {} : { restrictCwd }),
+      ...(workspace === undefined ? {} : { workspace }),
+      ...(ref === undefined ? {} : { ref }),
+      ...(turnTimeout === undefined ? {} : { turnTimeout }),
+      ...(idleTimeout === undefined ? {} : { idleTimeout }),
+      ...(toolkits === undefined ? {} : { toolkits }),
+      ...(limits === undefined ? {} : { limits }),
+      ...(instructions === undefined ? {} : { instructions }),
+      ...(instructionsMode === undefined ? {} : { instructionsMode }),
+      ...(context === undefined ? {} : { context }),
+      ...(runData === undefined ? {} : { runData }),
+      ...(mode === undefined ? {} : { mode }),
+      ...(modelOptions === undefined ? {} : { modelOptions }),
+      ...(mcpServers === undefined ? {} : { mcpServers }),
+      ...(checkpoints === undefined ? {} : { checkpoints }),
+      ...(access === undefined ? {} : { access }),
+      ...(ceiling === undefined ? {} : { ceiling }),
+      ...(next.tools.length === 0 ? {} : { tools: next.tools }),
+    }),
+  ]);
+});
+
 /** Writes a dispatch: the thread (found or new), and its run, queued. */
 export const dispatch = Effect.fn("Nest.dispatch")(function* (
   rt: Runtime,

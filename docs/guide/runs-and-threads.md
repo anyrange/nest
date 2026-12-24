@@ -667,6 +667,9 @@ may not choose the model, workspace or access.
 A host may also let it make schedules that stand on their own, which go on after that run:
 [toolkits.md](toolkits.md#schedules).
 
+A harness's agent may also go on by itself, once a command it left running ends: that is a run too
+([harnesses.md](harnesses.md#work-an-agent-leaves-running)).
+
 ## Being told when something is over
 
 `notify: { thread, message }` on a dispatch tells a thread when its run has ended, and

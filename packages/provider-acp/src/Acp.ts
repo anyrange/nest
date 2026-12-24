@@ -32,6 +32,7 @@ import {
 } from "@nest/core/Harness";
 import type {
   Attachment,
+  Background,
   Build,
   Capabilities as HarnessCapabilities,
   CompactionResult,
@@ -309,6 +310,53 @@ const Update = Schema.Struct({
 type Update = typeof Update.Type;
 
 const SessionNotification = Schema.Struct({ sessionId: Schema.String, update: Update });
+
+const decodeLeft = Schema.decodeUnknownOption(
+  Schema.Struct({
+    claudeCode: Schema.Struct({
+      toolName: Schema.optional(Schema.String),
+      toolResponse: Schema.optional(
+        Schema.Struct({ backgroundTaskId: Schema.optional(Schema.String) }),
+      ),
+    }),
+  }),
+);
+const decodeExit = Schema.decodeUnknownOption(
+  Schema.Struct({ terminal_exit: Schema.Struct({ terminal_id: Schema.String }) }),
+);
+const decodeTurnOrigin = Schema.decodeUnknownOption(
+  Schema.Struct({ "_claude/origin": Schema.Struct({ kind: Schema.String }) }),
+);
+const decodeMonitor = Schema.decodeUnknownOption(
+  Schema.Struct({
+    persistent: Schema.optional(Schema.Boolean),
+    timeout_ms: Schema.optional(Schema.Number),
+  }),
+);
+
+/** How long a request made in a turn the agent began by itself waits for one of Nest's to take it. */
+const ADOPT_WAIT = "30 seconds";
+
+/** How long Claude Code's `Monitor` watches when it is not told. */
+const MONITOR_TIMEOUT = 300_000;
+
+/** What begins a turn: a word of the agent's, or a call of a tool. */
+const BEGINS: ReadonlySet<string> = new Set([
+  "agent_message_chunk",
+  "agent_thought_chunk",
+  "tool_call",
+]);
+
+/** A turn the agent began by itself: what it said until a turn of Nest's took it. */
+interface OwnTurn {
+  readonly updates: Array<readonly [update: Update, agent: string | undefined]>;
+  /** What the session had cost before it. */
+  readonly spent: number;
+  /** The background work that ended before it, in words. */
+  readonly after: ReadonlyArray<string>;
+  readonly ended: Deferred.Deferred<void>;
+  readonly taken: Deferred.Deferred<void>;
+}
 
 /** A subagent's work state, in a `subagent_update`. */
 const SubagentState = Schema.Struct({
@@ -743,6 +791,8 @@ interface Route {
   readonly access: Access.Settings;
   /** The turn in progress, which permission requests and questions are asked in. */
   readonly turn: () => Turn | undefined;
+  /** Waits, in a turn the agent began by itself, until one of Nest's has taken it. */
+  readonly adopted: Effect.Effect<void>;
   /** A tool call of the turn in progress, by its ID, as its updates left it. */
   readonly call: (toolCallId: string) => Call | undefined;
   /**
@@ -1416,6 +1466,11 @@ interface Preset {
    * value for it: Claude's lists `opus`, and takes `claude-opus-5-5`.
    */
   readonly resolvesModels?: boolean | undefined;
+  /**
+   * Whether its agent goes on by itself once something it left in the background ends, as the
+   * Claude adapter tells it: a turn with no prompt, whose last `usage_update` has its origin.
+   */
+  readonly background?: boolean | undefined;
 }
 
 /** What the Claude and Codex adapters' sessions do. */
@@ -1522,6 +1577,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       ),
     );
     const route = routes.get(rootOf(request.sessionId));
+    yield* route?.adopted ?? Effect.void;
     const turn = route?.turn();
     const { toolCall } = request;
     // A request may name a call the agent already reported and leave out what it said of it, as
@@ -1601,6 +1657,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     const route = Predicate.isNullish(asked.sessionId)
       ? undefined
       : routes.get(rootOf(asked.sessionId));
+    yield* route?.adopted ?? Effect.void;
     const turn = route?.turn();
     if (route?.ask === undefined || turn === undefined || (asked.mode ?? "form") !== "form") {
       return { action: "cancel" };
@@ -1950,6 +2007,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           ask: undefined,
           access: session.access,
           turn: () => undefined,
+          adopted: Effect.void,
           call: () => undefined,
           planned: () => undefined,
           kept: () => undefined,
@@ -2171,6 +2229,56 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     let calls: Map<string, Call> | undefined;
     let ending: Ending | undefined;
 
+    /** What the agent left running, by its tool call: in words, and until when at most. */
+    const left = new Map<string, { readonly title: string; readonly until: number }>();
+    /** What of it has ended, since the agent last went on by itself. */
+    let over: Array<string> = [];
+    /** The turn the agent began by itself, until one of Nest's takes it. */
+    let own: OwnTurn | undefined;
+    /** Whether somebody takes the agent's own turns: without, they are not kept. */
+    let watched = false;
+    let begins = Deferred.makeUnsafe<void>();
+
+    /** Keeps what an update says of the agent's background work, and of a turn of its own. */
+    const updateBackground = (update: Update, agent: string | undefined) => {
+      const item = update.toolCallId;
+      if (item !== undefined && agent === undefined) {
+        const call = calls?.get(item);
+        const said = Option.getOrUndefined(decodeLeft(update._meta))?.claudeCode;
+        const title = left.get(item)?.title ?? call?.title ?? update.title ?? "a command";
+        if (said?.toolResponse?.backgroundTaskId !== undefined) {
+          left.set(item, { title, until: Number.POSITIVE_INFINITY });
+        } else if (said?.toolName === "Monitor" && update.status === "completed") {
+          const watch = Option.getOrUndefined(decodeMonitor(call?.input));
+          left.set(item, {
+            title,
+            until:
+              watch?.persistent === true
+                ? Number.POSITIVE_INFINITY
+                : Date.now() + (watch?.timeout_ms ?? MONITOR_TIMEOUT),
+          });
+        }
+        if (Option.isSome(decodeExit(update._meta)) && left.delete(item)) {
+          over.push(title);
+        }
+      }
+      if (current !== undefined || onUpdate !== undefined || !watched) {
+        return;
+      }
+      if (own === undefined && agent === undefined && BEGINS.has(update.sessionUpdate)) {
+        own = {
+          updates: [],
+          spent,
+          after: over,
+          ended: Deferred.makeUnsafe<void>(),
+          taken: Deferred.makeUnsafe<void>(),
+        };
+        over = [];
+        Deferred.doneUnsafe(begins, Effect.void);
+      }
+      own?.updates.push([update, agent]);
+    };
+
     /** Says it in the turn in progress, or in the next one. */
     const tell = (event: SessionEvent) => {
       if (current === undefined) {
@@ -2253,13 +2361,34 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       }
     };
 
+    /** The turn of the agent's own that is under way, until its end, taken or not. */
+    let ownEnds: Deferred.Deferred<void> | undefined;
     route = {
       update: (update, agent) => {
+        if (preset.background === true) {
+          updateBackground(update, agent);
+          ownEnds = own?.ended ?? ownEnds;
+        }
         if (agent === undefined) {
           updateSession(update);
         }
         onUpdate?.(update, agent);
+        const origin = Option.getOrUndefined(decodeTurnOrigin(update._meta));
+        if (
+          ownEnds !== undefined &&
+          update.sessionUpdate === "usage_update" &&
+          origin !== undefined &&
+          origin["_claude/origin"].kind !== "human"
+        ) {
+          Deferred.doneUnsafe(ownEnds, Effect.void);
+          ownEnds = undefined;
+        }
       },
+      adopted: Effect.suspend(() =>
+        own === undefined
+          ? Effect.void
+          : Effect.asVoid(Effect.timeoutOption(Deferred.await(own.taken), ADOPT_WAIT)),
+      ),
       permit: session.permit,
       ask: session.ask,
       access: session.access,
@@ -2738,7 +2867,11 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         ),
       );
 
-    const prompt = (input: Input) =>
+    /**
+     * A turn that ends as `asking` does: the prompt's answer, or the end of the turn the agent
+     * began by itself. What the agent had said of one of those by then is the turn's.
+     */
+    const turnUntil = (asking: Effect.Effect<unknown, HarnessError>) =>
       turn(
         { session: id, model },
         Effect.fnUntraced(
@@ -2767,14 +2900,21 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
             tellCommands();
             const children: Children = new Map();
             calls = new Map();
-            onUpdate = updateTurn(current_, calls, children, spent);
+            const update = updateTurn(current_, calls, children, own?.spent ?? spent);
+            onUpdate = update;
+            if (own !== undefined) {
+              const { updates, taken } = own;
+              own = undefined;
+              begins = Deferred.makeUnsafe<void>();
+              for (const [said, agent] of updates) {
+                update(said, agent);
+              }
+              yield* Deferred.succeed(taken, undefined);
+            }
             // The prompt runs in a fiber of the turn's own, so that interrupting the turn can
             // tell the agent to stop and wait for it to answer `cancelled`, as ACP asks: what
             // the agent says until then is this turn's, not the next one's.
-            const prompting = yield* request("session/prompt", {
-              sessionId: id,
-              prompt: firstOf(input),
-            }).pipe(Effect.forkScoped);
+            const prompting = yield* Effect.forkScoped(asking);
             /** Whether the agent did not answer the cancel `interrupt` sent it in time. */
             let unanswered = false;
             const result = yield* Effect.raceFirst(
@@ -2858,6 +2998,34 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         ),
       );
 
+    const prompt = (input: Input) =>
+      turnUntil(
+        Effect.suspend(() => request("session/prompt", { sessionId: id, prompt: firstOf(input) })),
+      );
+
+    /** The agent's own turn, from its start to the end the adapter tells, or its process's. */
+    const background: Background = {
+      running: () => {
+        const now = Date.now();
+        return [
+          ...[...left.values()].flatMap(({ title, until }) => (until > now ? [title] : [])),
+          ...(own === undefined ? [] : ["a turn of its own"]),
+        ];
+      },
+      begun: Effect.suspend(() => {
+        watched = true;
+        return Effect.map(Deferred.await(begins), () => own?.after ?? []);
+      }),
+      turn: () => {
+        const ends = own?.ended;
+        return ends === undefined
+          ? undefined
+          : turnUntil(
+              Effect.raceFirst(Effect.as(Deferred.await(ends), { stopReason: "end_turn" }), exited),
+            );
+      },
+    };
+
     /**
      * Adds to the turn in progress through the steering extension. With `promptRequired` the agent
      * leaves an idle session alone, so a steer that comes too late is declined, for Nest to send
@@ -2909,7 +3077,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           if (!canCompact()) {
             return yield* unable("compact", "it has no /compact command.");
           }
-          if (current !== undefined) {
+          if (current !== undefined || own !== undefined) {
             return yield* unable("compact", "a turn is in progress.");
           }
           if (broken !== undefined) {
@@ -3059,6 +3227,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       },
       prompt,
       ...(steering ? { steer } : {}),
+      ...(preset.background === true ? { background } : {}),
       compact,
       fork,
       interrupt,
@@ -3369,6 +3538,7 @@ export const claude = ({
           holdsCommand: Claude.holdsCommand(sandbox, { ...process.env, ...env }),
           note: (access) => Claude.refusals(access, sandbox),
           resolvesModels: true,
+          background: true,
           sessions: ADAPTER_SESSIONS,
         },
       ).pipe(

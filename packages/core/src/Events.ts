@@ -95,12 +95,22 @@ export const Origin = Schema.Union([
     rootRun: Schema.optional(Schema.String),
     depth: Schema.optional(Schema.Int),
   }),
+  /**
+   * The harness's agent went on by itself: what it left running in the background of `ownerRun`
+   * has ended, or woke it. The run is in that run's tree.
+   */
+  Schema.Struct({
+    kind: Schema.Literal("background"),
+    ownerRun: Schema.String,
+    rootRun: Schema.String,
+    depth: Schema.Int,
+  }),
 ]);
 export type Origin = typeof Origin.Type;
 
 /**
  * The run that caused one of this origin: its parent, the run whose schedule fired it or whose
- * follow it tells of, or whose child's notify it is.
+ * follow it tells of, whose child's notify it is, or whose background work woke its agent.
  */
 export const causeOf = (origin: Origin): string | undefined => {
   switch (origin.kind) {
@@ -109,6 +119,7 @@ export const causeOf = (origin: Origin): string | undefined => {
       return origin.parentRun;
     case "schedule":
     case "follow":
+    case "background":
       return origin.ownerRun;
     case "caller":
       return undefined;
