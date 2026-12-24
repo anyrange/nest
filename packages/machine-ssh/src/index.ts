@@ -341,6 +341,7 @@ export const ssh = (options: SshOptions): MachineKind => {
       await scriptOf("./machine-find-node.sh"),
       await scriptOf("./machine-up.js"),
       "@NEST_UP_ENDS",
+      `mv -f "$up" "$base/up.mjs"`,
       `exec "$node" "$base/up.mjs" "$NEST_ASKED" </dev/null`,
       "",
     ].join("\n");

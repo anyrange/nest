@@ -72,4 +72,6 @@ if [ -z "$node" ] || ! fits "$node"; then
 fi
 PATH="$(dirname "$node"):$PATH"
 export PATH
-cat >"$base/up.mjs" <<'@NEST_UP_ENDS'
+# Put there whole: another that sets up at this moment may be about to run it.
+up=$(mktemp "$base/up.XXXXXX")
+cat >"$up" <<'@NEST_UP_ENDS'
