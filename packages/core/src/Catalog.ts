@@ -21,6 +21,8 @@ export const Entry = Schema.Struct({
   name: Schema.String,
   /** What it is: `Claude Code`, `Codex`, `Pi`, or the command. */
   label: Schema.String,
+  /** What kind of provider it is (`claude`), where a person may set up how it runs (`providers`). */
+  kind: Schema.optional(Schema.String),
   /** Whether it can run now: installed, not known to be signed out, and it answered. */
   available: Schema.Boolean,
   /** Why it cannot run, when it cannot. */
@@ -30,6 +32,8 @@ export const Entry = Schema.Struct({
   installed: Schema.Boolean,
   version: Schema.optional(Schema.String),
   auth: Harness.Auth,
+  /** The account it is signed in with, where it says. Nest gives it to its host alone. */
+  account: Schema.optional(Harness.Account),
   models: Schema.Array(Harness.ModelInfo),
   /** The model a ref without one (`claude`) runs, where the harness says. */
   defaultModel: Schema.optional(Schema.String),
@@ -113,6 +117,7 @@ export const entryOf = (
     installed: discovery.installed,
     ...(discovery.version === undefined ? {} : { version: discovery.version }),
     auth: discovery.auth,
+    ...(discovery.account === undefined ? {} : { account: discovery.account }),
     models: discovery.models,
     ...(discovery.defaultModel === undefined ? {} : { defaultModel: discovery.defaultModel }),
     source: discovery.source,
@@ -218,6 +223,9 @@ export const findModel = (entry: Entry, wanted: string): Harness.ModelInfo | und
  * models. A harness that lists none takes whatever model it is given.
  */
 export const knowsModels = (entry: Entry): boolean => entry.available && entry.models.length > 0;
+
+/** An entry for others than the host: without who it is signed in as. */
+export const withoutAccount = ({ account: _account, ...entry }: Entry): Entry => entry;
 
 /** The model ref a harness runs when none is named: its own default, else the harness alone. */
 export const defaultRef = (entry: Entry): string =>

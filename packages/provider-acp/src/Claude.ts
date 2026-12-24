@@ -12,7 +12,13 @@ import * as Schema from "effect/Schema";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Access from "@nest/core/Access";
-import type { Discovery, ModelInfo, ModelSetting, SessionOptions } from "@nest/core/Harness";
+import type {
+  Account,
+  Discovery,
+  ModelInfo,
+  ModelSetting,
+  SessionOptions,
+} from "@nest/core/Harness";
 import * as JsonLines from "@nest/core/JsonLines";
 
 import * as ClaudeUsage from "./ClaudeUsage.ts";
@@ -418,6 +424,8 @@ const Initialized = Schema.Struct({
         subscriptionType: Schema.optional(Schema.NullOr(Schema.String)),
         apiProvider: Schema.optional(Schema.NullOr(Schema.String)),
         apiKeySource: Schema.optional(Schema.NullOr(Schema.String)),
+        email: Schema.optional(Schema.NullOr(Schema.String)),
+        organization: Schema.optional(Schema.NullOr(Schema.String)),
       }),
     ),
   ),
@@ -438,6 +446,17 @@ const signedInBy = (account: Initialized["account"]): boolean =>
   (Predicate.isNotNullish(account.apiKeySource) ||
     Predicate.isNotNullish(account.subscriptionType) ||
     (Predicate.isNotNullish(account.apiProvider) && account.apiProvider !== "firstParty"));
+
+/** Who the account is, for a person to tell two apart; `undefined` when it does not say. */
+const accountOf = (account: Initialized["account"]): Account | undefined => {
+  const { email, organization, subscriptionType: plan } = account ?? {};
+  const known = {
+    ...(Predicate.isNotNullish(email) ? { email } : {}),
+    ...(Predicate.isNotNullish(organization) ? { organization } : {}),
+    ...(Predicate.isNotNullish(plan) ? { plan } : {}),
+  };
+  return Object.keys(known).length === 0 ? undefined : known;
+};
 
 type Listed = NonNullable<Initialized["models"]>[number];
 
@@ -590,10 +609,12 @@ export const discover = (
                 : ("signed_out" as const),
           ),
         );
+    const who = auth === "signed_in" ? accountOf(account) : undefined;
     return {
       installed: true,
       ...(version === undefined ? {} : { version }),
       auth,
+      ...(who === undefined ? {} : { account: who }),
       ...(auth === "signed_out"
         ? {
             unavailable: {

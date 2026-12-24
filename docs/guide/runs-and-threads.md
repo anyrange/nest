@@ -792,7 +792,8 @@ its run for the server's worker and follows it, without the deltas; `nest thread
 
 ### A client's harnesses
 
-The store has no harnesses: each process has the ones it was given, and changes only its own
+The store has the [providers a person set up](harnesses.md#providers-a-person-sets-up), which every
+process has. The harnesses given in code are each process's own, and it changes only those
 (`nest.harnesses`). Where a client's differ from the worker's:
 
 - the client's `catalog`, `planUsage` and `harnesses.names` answer of the client's own, and its

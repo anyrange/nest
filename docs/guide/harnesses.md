@@ -54,9 +54,82 @@ const nest = await createNest({
 
 `~` is the machine's user's home, and a relative path is from Nest's directory. `discover`, `auth` and `planUsage` run in the same home, so the catalog, a sign-in and the plan's usage are of that account.
 
+## Providers a person sets up
+
+`nest.providers` is the harnesses as someone sets them up on a settings page: more accounts of one, another ACP agent, a program at another path, one switched off. The store keeps them, so they are there the next time (with `sqlite(file)`), and in every process on the store by its next dispatch or run. Each is a harness by its name, as those of `harnesses` are.
+
+```ts
+import { createNest, secret } from "@anyrange/nest";
+
+nest.providers.kinds(); // what may be added, with the settings each takes: claude, codex, pi, acp
+await nest.providers.add("claude-work", { kind: "claude", label: "Work", home: "~/.claude-work" });
+await nest.providers.add("gemini", { kind: "acp", command: "gemini", args: ["--acp"] });
+await nest.providers.update("claude-work", {
+  env: { REGION: "eu", API_TOKEN: secret(value) },
+  hiddenModels: ["claude-haiku-5-5"],
+  customModels: [{ id: "claude-next", label: "Next" }],
+  switchAt: 10,
+});
+await nest.providers.disable("codex");
+await nest.providers.reorder(["claude-work", "claude"]);
+await nest.providers.check("claude-work"); // its catalog entry, asked now
+await nest.dispatch({ message: "Hello", model: "claude-work" });
+```
+
+| Setting        | What it is                                                                                                                                                                       |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `label`        | What it is called, in the catalog and the limits                                                                                                                                 |
+| `command`      | The program: Claude Code or Codex itself, which its adapter then runs; Pi; the ACP agent. A name on the `PATH`, or a path (`~` is home)                                          |
+| `args`         | Its arguments, for `pi` and `acp`                                                                                                                                                |
+| `home`         | A home of its own ([several accounts](#several-accounts)), for all but `acp`                                                                                                     |
+| `env`          | Variables it runs with, by name: a value, or a [secret](#secrets)                                                                                                                |
+| `hiddenModels` | Models a picker leaves out: `hidden: true` in the catalog, and not among those an agent may choose for its children. One named outright still runs                               |
+| `customModels` | Models it runs and does not list: `custom: true` in the catalog, and a dispatch may name them                                                                                    |
+| `switchAt`     | With this much of its plan left, in percent, or less, a run tries the other models of its list first ([failover](models.md#leaving-some-of-a-plan)). Without it, until its limit |
+
+`update` changes what it is given, by name within `env`, and `null` takes a setting away. A run in progress finishes as it started, and the next one has the change; at the same `home` it goes on in the thread's session.
+
+A built-in harness is set up the same way (`update("claude", { command })`), and `remove("claude")` takes that away again. One your code gave (`harnesses`, `nest.harnesses.set`) stays as your code gave it: of its settings a person changes the label, the models shown, `switchAt`, its place and whether it is on. `list()` says which is which (`source`), which settings of how it runs each takes (`fields`), and why one cannot be made (`problem`).
+
+A failure is a `NestError` (`ProviderError` in `@anyrange/nest/effect`) with a `reason` (`not_found`, `unknown_kind`, `taken`, `bad_name`, `invalid`, `no_secrets`, `secret_failed`) and a message for the person. Over HTTP these are routes only where the server says so ([`manage`](../integrations/http.md#providers-and-sign-ins)); in a terminal, [`nest provider`](../integrations/cli.md#nest-provider).
+
+A `command` is a program Nest starts, with the variables given: let only those set providers up who may run any program on the machine.
+
+A kind of your own is an option, by the name `add` takes: `make` gives the harness of a command, arguments, a home and variables.
+
+```ts
+const nest = await createNest({
+  providerKinds: {
+    opencode: {
+      label: "OpenCode",
+      fields: ["env"],
+      make: ({ env }) => acp({ command: "opencode", args: ["acp"], env }),
+    },
+  },
+});
+```
+
+### Secrets
+
+Nest's store never has a secret. It has a reference, and your app keeps the value, in the system's keychain or a secret manager:
+
+```ts
+const nest = await createNest({
+  secrets: {
+    get: (reference) => keychain.read(reference), // "nest/claude-work/API_TOKEN"
+    set: (reference, value) => keychain.write(reference, value),
+    remove: (reference) => keychain.delete(reference),
+  },
+});
+await nest.providers.update("claude-work", { env: { API_TOKEN: secret(value) } });
+// kept as { secret: "nest/claude-work/API_TOKEN", changedAt }
+```
+
+`{ secret: "env:NAME" }` is a variable of Nest's own process, and needs no `secrets`. Any other reference goes to `get` as it is, so one that is in your secret manager already can be named (`{ secret: "op://vault/item" }`). A secret is read when the harness is made: at start, after it was given again, and on `check`. A provider whose secret cannot be read does not run, and says so (`problem`). A variable given as a plain string is kept in the store as it is, and shown.
+
 ## Changing harnesses while Nest runs
 
-`nest.harnesses` adds, replaces and removes harnesses on a running Nest (on the `Nest` service in `@anyrange/nest/effect` too), so a product whose operator edits providers registers each one as a harness, by the provider's id:
+`nest.harnesses` adds, replaces and removes harnesses on a running Nest (on the `Nest` service in `@anyrange/nest/effect` too), for a product that makes them in code. One whose users set them up has [`nest.providers`](#providers-a-person-sets-up).
 
 ```ts
 await nest.harnesses.set("claude-work", claude({ env: { CLAUDE_CONFIG_DIR: "/srv/work" } }));
@@ -77,7 +150,7 @@ await nest.harnesses.names(); // ["claude", "codex", "pi"]
 
 Give the harnesses you know of to `createNest` rather than set them after: the worker takes the runs that wait in the store as soon as it starts, and one whose harness is not there yet skips it.
 
-Harnesses are values of one process and are not in the store: a change is this process's alone, and gone when it exits. The runs run on the worker's. See [a client's harnesses](runs-and-threads.md#a-clients-harnesses).
+Harnesses given in code are values of one process and are not in the store: a change is this process's alone, and gone when it exits. What is to outlive it, or to be the same in each process, is a [provider](#providers-a-person-sets-up). The runs run on the worker's. See [a client's harnesses](runs-and-threads.md#a-clients-harnesses).
 
 ## Capabilities
 
@@ -275,7 +348,7 @@ type PlanUsage =
 ```
 
 - It never rejects for a harness that cannot tell: `unsupported` is a harness without plan usage (every one but `claude()` and `codex()` today) or a Claude Code or Codex too old to say; `no_plan` is a login without plan limits (an API key, Bedrock, Vertex); `failed` is one that did not start or answer in time (30 seconds). Only a name Nest does not have rejects (`UnknownHarness`).
-- **Claude Code**: Nest starts the machine's `claude` (the one the preset runs: `CLAUDE_CODE_EXECUTABLE`, the `PATH`, or `~/.local/bin`) in a temporary directory with no tools, no settings file (so no hooks, plugins or allow rules), no MCP server and no saved session, sends it the `initialize` and `get_usage` control requests of the stream-JSON protocol the Claude Agent SDK speaks, and stops it, in a second or two. No prompt is sent, so no model runs and nothing is billed. Claude Code answers from its own sign-in; Nest never reads a credential, and keeps nothing else it says (not the account its `initialize` names, nor its stderr). `get_usage` is experimental in Claude Code, so its shape may change: what Nest cannot read is `failed`.
+- **Claude Code**: Nest starts the machine's `claude` (the one the preset runs: `CLAUDE_CODE_EXECUTABLE`, the `PATH`, or `~/.local/bin`) in a temporary directory with no tools, no settings file (so no hooks, plugins or allow rules), no MCP server and no saved session, sends it the `initialize` and `get_usage` control requests of the stream-JSON protocol the Claude Agent SDK speaks, and stops it, in a second or two. No prompt is sent, so no model runs and nothing is billed. Claude Code answers from its own sign-in; Nest never reads a credential, and keeps nothing else it says (nor its stderr). `get_usage` is experimental in Claude Code, so its shape may change: what Nest cannot read is `failed`.
 - Each call asks again. `nest.usage.limits()` tells every harness's at once (`[{ harness, label, usage }]`), as read in the last minute, or now with `{ refresh: true }`: use it for a page.
 - **Codex**: Nest starts the machine's `codex` (from the `PATH`) as `codex app-server` in a temporary directory, sends the app-server's JSON-RPC `initialize` and `account/rateLimits/read`, and stops it. No thread is started, so no model runs. It reads the main allowance's windows (`five_hour`, `seven_day`, or `monthly` by their length; Free and Go have a monthly one) and the plan (`free`, `plus`, `pro`), and keeps nothing else Codex says. A Codex signed in with an API key has no plan limits (`no_plan`).
 - During a turn, `usage` events still carry `limit` (the window the session is closest to); `planUsage` is every window at once.
@@ -292,6 +365,8 @@ A built harness's `discover` (`Harness.build(definition)` in `@anyrange/nest/eff
 | `codex()`  | `codex --version`; the app-server's `account/read`                                         | The app-server's `model/list` (hidden ones left out), with each model's efforts and default; `config/read` for the model your config pins (listed first, and the default) and its effort. |
 | `pi()`     | `pi --version`; signed in when Pi lists a model                                            | `get_available_models` from `pi --mode rpc --no-session --offline`: only providers with credentials, as `provider/id`, with their thinking levels.                                        |
 | `acp()`    | `initialize`'s `agentInfo`; `auth/status` where the agent has it                           | `session/options` where the agent has it (no session is opened); else a session opened in the system's temporary directory and closed. The effort option is the current model's only.     |
+
+The entry also has the `account` the harness says it is signed in with (`email`, `organization`, `plan`), to tell two apart by. It is for the host: `list_harnesses` leaves it out, and so does `GET /catalog` unless the server lets requests [manage providers](../integrations/http.md#providers-and-sign-ins). A model has `contextWindow` once a run on it said how much it holds, and `hidden` or `custom` where [a person said so](#providers-a-person-sets-up).
 
 `claude()` and `codex()` ask the machine's `claude` and `codex`, which their adapters run; with none, or with a `command` of your own, they ask the adapter as `acp()` does. Each start is a process with nothing it would load or keep, in the system's temporary directory; none runs a model.
 
@@ -364,7 +439,7 @@ What each harness offers:
 
 Two harnesses whose programs share one sign-in (two `claude()` with the same `CLAUDE_CONFIG_DIR`) are signed in and out together, but only the one you named is started anew: `set` the other again, or `catalog({ refresh: true })`. A cooldown from the account before stays until its limit resets.
 
-**Who may call it.** The state has the page and the code of a sign-in under way, and whoever finishes it chooses the account your runs are billed to. Nest's own HTTP routes, MCP server and CLI have none of this: give it [routes of your own](../integrations/http.md#signing-harnesses-in), behind your own check of who is asking. `@anyrange/nest/schemas` has `AuthState` and `AuthAnswer` to read them with, in a browser too.
+**Who may call it.** The state has the page and the code of a sign-in under way, and whoever finishes it chooses the account your runs are billed to. Nest's MCP server and CLI have none of this, and its HTTP routes only [where the server says so](../integrations/http.md#providers-and-sign-ins): otherwise give it routes of your own, behind your own check of who is asking. `@anyrange/nest/schemas` has `AuthState` and `AuthAnswer` to read them with, in a browser too.
 
 ## Writing a custom harness
 

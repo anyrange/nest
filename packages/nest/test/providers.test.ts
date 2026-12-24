@@ -1,0 +1,527 @@
+// The providers a person sets up (`nest.providers`), kept in the store: more of a kind, how each
+// runs, its secrets by reference, which are off, their order, and what of their models is shown.
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+import { assert, describe, it } from "vite-plus/test";
+
+import type { DispatchOptions, Nest, NestError, NestOptions, SettingsChange } from "@nest/core";
+import type { Discovery, PlanUsage } from "@nest/core/Harness";
+import type { Connection, KindDefinition } from "@nest/core/Providers";
+import { createNest, secret } from "../src/index.ts";
+import { sqlite } from "../src/storage/sqlite.ts";
+import { HarnessFailure, scripted } from "../src/testing.ts";
+import { FAKE_ACP } from "./helpers.ts";
+
+const listing = (account: string | undefined, ...models: Array<string>): Discovery => ({
+  installed: true,
+  auth: "signed_in",
+  ...(account === undefined ? {} : { account: { email: account, plan: "max" } }),
+  models: models.map((id) => ({ id, label: id, options: [] })),
+  source: "listing",
+});
+
+/** A kind whose harness says how it was made: its home, and what is in its environment. */
+const kindOf = (made: Array<Connection> = []): KindDefinition => ({
+  label: "Fake",
+  fields: ["command", "home", "env"],
+  make: (connection) => {
+    made.push(connection);
+    const { command = "fake", home = "-", env = {} } = connection;
+    return scripted(async () => `${command} ${home} ${JSON.stringify(env)}`, {
+      label: "Fake",
+      discovery: listing(`${home}@example.com`, "one", "two"),
+    }).harness;
+  },
+});
+
+const off = { claude: false, codex: false, pi: false } as const;
+
+const text = async (nest: Nest, options: DispatchOptions) => {
+  const settled = await (await nest.dispatch(options)).wait();
+  return settled.status === "succeeded" ? settled.text : settled.status;
+};
+const failure = async (promise: Promise<unknown>): Promise<string> => {
+  try {
+    await promise;
+  } catch (error) {
+    const { reason, message } = error as NestError;
+    return `${reason}: ${message}`;
+  }
+  throw new Error("It did not reject.");
+};
+
+const keychain = () => {
+  const kept = new Map<string, string>();
+  return {
+    kept,
+    secrets: {
+      get: async (reference: string) => kept.get(reference),
+      set: async (reference: string, value: string) => {
+        kept.set(reference, value);
+      },
+      remove: (reference: string) => {
+        kept.delete(reference);
+      },
+    },
+  };
+};
+
+const file = () => join(mkdtempSync(join(tmpdir(), "nest-providers-")), "nest.db");
+
+const using = async (options: NestOptions, body: (nest: Nest) => Promise<void>) => {
+  const nest = await createNest({
+    harnesses: off,
+    providerKinds: { fake: kindOf() },
+    ...options,
+  });
+  try {
+    await body(nest);
+  } finally {
+    await nest.close();
+  }
+};
+
+describe("nest.providers", () => {
+  it("adds one of a kind, which runs by its name, here and the next time", async () => {
+    const storage = file();
+    await using({ storage: sqlite(storage) }, async (nest) => {
+      const added = await nest.providers.add("work", { kind: "fake", home: "/work" });
+      assert.deepStrictEqual(added, {
+        id: "work",
+        kind: "fake",
+        source: "added",
+        enabled: true,
+        fields: ["command", "home", "env"],
+        label: "Fake",
+        env: {},
+        hiddenModels: [],
+        customModels: [],
+        home: "/work",
+      });
+      await nest.providers.add("home", { kind: "fake", label: "Mine", home: "/home" });
+      assert.strictEqual(await text(nest, { message: "x", model: "work" }), "fake /work {}");
+      assert.strictEqual(await text(nest, { message: "x", model: "home/one" }), "fake /home {}");
+      const [work, home] = await nest.catalog();
+      assert.deepInclude(work, { name: "work", label: "Fake", kind: "fake" });
+      assert.strictEqual(work?.account?.email, "/work@example.com");
+      assert.deepInclude(home, { name: "home", label: "Mine" });
+    });
+    await using({ storage: sqlite(storage) }, async (nest) => {
+      assert.deepStrictEqual(await nest.harnesses.names(), ["work", "home"]);
+      assert.strictEqual(await text(nest, { message: "x", model: "work" }), "fake /work {}");
+      await nest.providers.remove("work");
+      assert.deepStrictEqual(await nest.harnesses.names(), ["home"]);
+      assert.match(await failure(nest.dispatch({ message: "x", model: "work" })), /harness "work"/);
+    });
+  });
+
+  it("is changed, switched off and on, and put in order, each run as the store says then", async () => {
+    await using({}, async (nest) => {
+      for (const id of ["a", "b"]) {
+        await nest.providers.add(id, { kind: "fake" });
+      }
+      await nest.providers.update("a", { command: "other", env: { REGION: "eu" } });
+      assert.strictEqual(await text(nest, { message: "x", model: "a" }), 'other - {"REGION":"eu"}');
+      const cleared = await nest.providers.update("a", { command: null, env: { REGION: null } });
+      assert.notProperty(cleared, "command");
+      assert.strictEqual(await text(nest, { message: "x", model: "a" }), "fake - {}");
+      // The first in order is what a dispatch that names no model runs on.
+      await nest.providers.update("b", { home: "/b" });
+      await nest.providers.reorder(["b"]);
+      assert.deepStrictEqual(await nest.harnesses.names(), ["b", "a"]);
+      assert.strictEqual(await text(nest, { message: "x" }), "fake /b {}");
+      assert.isFalse((await nest.providers.disable("b")).enabled);
+      assert.deepStrictEqual(await nest.harnesses.names(), ["a"]);
+      assert.strictEqual(await text(nest, { message: "x" }), "fake - {}");
+      assert.isUndefined(await nest.providers.check("b"));
+      await nest.providers.enable("b");
+      assert.deepStrictEqual(
+        (await nest.providers.list()).map(({ id, enabled }) => [id, enabled]),
+        [
+          ["b", true],
+          ["a", true],
+        ],
+      );
+      assert.strictEqual((await nest.providers.check("b"))?.name, "b");
+    });
+  });
+
+  it("goes over a built-in one, which is as it was once that is taken away", async () => {
+    await using(
+      { harnesses: { codex: false, pi: false }, providerKinds: { claude: kindOf() } },
+      async (nest) => {
+        const [builtin] = await nest.providers.list();
+        assert.deepInclude(builtin, { id: "claude", source: "built-in", kind: "claude" });
+        await nest.providers.update("claude", { home: "/other" });
+        assert.strictEqual(await text(nest, { message: "x", model: "claude" }), "fake /other {}");
+        // One that was added comes after those that were there, and a built-in one stays one.
+        await nest.providers.add("more", { kind: "claude" });
+        assert.deepStrictEqual(await nest.harnesses.names(), ["claude", "more"]);
+        await nest.providers.disable("claude");
+        assert.deepStrictEqual(await nest.harnesses.names(), ["more"]);
+        await nest.providers.remove("claude");
+        assert.deepStrictEqual(await nest.harnesses.names(), ["claude", "more"]);
+        assert.notProperty((await nest.providers.list())[0], "home");
+      },
+    );
+  });
+
+  it("leaves one the host gave in code as it is, but for what is shown of it", async () => {
+    const mine = scripted(async () => "mine", { discovery: listing(undefined, "one") }).harness;
+    await using({ harnesses: { ...off, mine } }, async (nest) => {
+      assert.match(
+        await failure(nest.providers.update("mine", { command: "x" })),
+        /^invalid: mine is set up in the host's code/,
+      );
+      await nest.providers.update("mine", { label: "Ours", hiddenModels: ["one"] });
+      const [entry] = await nest.catalog();
+      assert.strictEqual(entry?.label, "Ours");
+      assert.isTrue(entry?.models[0]?.hidden);
+      assert.deepInclude((await nest.providers.list())[0], { source: "code", fields: [] });
+      // The host replaces it, and what a person set is still over it.
+      await nest.harnesses.set("mine", scripted(async () => "another").harness);
+      assert.strictEqual(await text(nest, { message: "x", model: "mine" }), "another");
+      assert.strictEqual((await nest.catalog())[0]?.label, "Ours");
+    });
+  });
+
+  it("hides models, takes ones its harness does not list, and says what a model holds", async () => {
+    const harness = scripted(
+      async (turn) => {
+        turn.emit({ type: "usage", contextUsed: 10, contextSize: 200_000 });
+        return turn.model ?? "?";
+      },
+      { discovery: listing(undefined, "one", "two") },
+    ).harness;
+    await using({ harnesses: { ...off, mine: harness } }, async (nest) => {
+      assert.match(await failure(nest.dispatch({ message: "x", model: "mine/new" })), /new/);
+      await nest.providers.update("mine", {
+        hiddenModels: ["two"],
+        customModels: [{ id: "new", label: "New" }],
+      });
+      assert.strictEqual(await text(nest, { message: "x", model: "mine/new" }), "new");
+      // A hidden one still runs when it is named.
+      assert.strictEqual(await text(nest, { message: "x", model: "mine/two" }), "two");
+      const [entry] = await nest.catalog();
+      assert.deepStrictEqual(
+        entry?.models.map(({ options: _options, ...model }) => model),
+        [
+          { id: "one", label: "one" },
+          { id: "two", label: "two", contextWindow: 200_000, hidden: true },
+          { id: "new", label: "New", custom: true, contextWindow: 200_000 },
+        ],
+      );
+    });
+  });
+
+  it("says what is wrong with what it is given", async () => {
+    await using({}, async (nest) => {
+      await nest.providers.add("a", { kind: "fake" });
+      assert.match(await failure(nest.providers.add("a", { kind: "fake" })), /^taken: /);
+      assert.match(await failure(nest.providers.add("a/b", { kind: "fake" })), /^bad_name: /);
+      assert.match(
+        await failure(nest.providers.add("b", { kind: "nope" })),
+        /^unknown_kind: .*Kinds: .*fake/,
+      );
+      assert.match(await failure(nest.providers.add("b", { kind: "acp" })), /needs a command/);
+      assert.match(
+        await failure(nest.providers.update("a", { args: ["--x"] })),
+        /^invalid: Fake takes no args/,
+      );
+      assert.match(await failure(nest.providers.update("a", { env: { "a b": "c" } })), /variable/);
+      assert.match(await failure(nest.providers.update("a", { switchAt: 200 })), /^invalid: /);
+      assert.match(await failure(nest.providers.update("gone", {})), /^not_found: /);
+      assert.match(await failure(nest.providers.remove("gone")), /^not_found: /);
+      assert.lengthOf(await nest.providers.list(), 1);
+    });
+  });
+
+  it("is made of the built-in kinds with nothing said", async () => {
+    const nest = await createNest();
+    try {
+      assert.deepStrictEqual(
+        nest.providers.kinds().map(({ id, required }) => [id, ...required]),
+        [["claude"], ["codex"], ["pi"], ["acp", "command"]],
+      );
+      await nest.providers.add("gemini", {
+        kind: "acp",
+        command: process.execPath,
+        args: [FAKE_ACP],
+      });
+      assert.isTrue((await nest.providers.check("gemini"))?.available);
+    } finally {
+      await nest.close();
+    }
+  });
+});
+
+describe("a provider's secrets", () => {
+  it("go to the host's store, and Nest's has their reference alone", async () => {
+    const { kept, secrets } = keychain();
+    const storage = file();
+    await using({ secrets, storage: sqlite(storage) }, async (nest) => {
+      const added = await nest.providers.add("a", {
+        kind: "fake",
+        env: { TOKEN: secret("s3cr3t-value"), REGION: "eu" },
+      });
+      const { TOKEN: token } = added.env;
+      assert.isTrue(token !== undefined && "secret" in token && token.secret === "nest/a/TOKEN");
+      assert.deepStrictEqual([...kept], [["nest/a/TOKEN", "s3cr3t-value"]]);
+      assert.include(await text(nest, { message: "x", model: "a" }), '"TOKEN":"s3cr3t-value"');
+      // Another value is another connection: the next run has it.
+      await nest.providers.update("a", { env: { TOKEN: secret("newer") } });
+      assert.include(await text(nest, { message: "x", model: "a" }), '"TOKEN":"newer"');
+      assert.notInclude(JSON.stringify(await nest.providers.list()), "newer");
+      await nest.providers.update("a", { env: { TOKEN: null } });
+      assert.strictEqual(kept.size, 0);
+      await nest.providers.update("a", { env: { KEY: secret("never-run-with") } });
+    });
+    // The runs before said their own as their answers, which a store does keep; this one never ran.
+    const directory = join(storage, "..");
+    const written = readdirSync(directory, { withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map(({ name }) => readFileSync(join(directory, name), "latin1"))
+      .join("");
+    assert.include(written, "nest/a/KEY");
+    assert.notInclude(written, "never-run-with");
+    await using({ secrets, storage: sqlite(storage) }, async (nest) => {
+      assert.include(await text(nest, { message: "x", model: "a" }), '"KEY":"never-run-with"');
+      await nest.providers.remove("a");
+      assert.strictEqual(kept.size, 0);
+    });
+  });
+
+  it("may be variables of Nest's own process, and are read again when it is checked", async () => {
+    await using({}, async (nest) => {
+      assert.match(
+        await failure(nest.providers.add("a", { kind: "fake", env: { TOKEN: secret("x") } })),
+        /^no_secrets: /,
+      );
+      delete process.env["NEST_TEST_TOKEN"];
+      const added = await nest.providers.add("a", {
+        kind: "fake",
+        env: { TOKEN: { secret: "env:NEST_TEST_TOKEN" } },
+      });
+      // It does not run without it, as who knows whom.
+      assert.match(added.problem ?? "", /NEST_TEST_TOKEN, which is not set/);
+      assert.deepStrictEqual(await nest.harnesses.names(), []);
+      process.env["NEST_TEST_TOKEN"] = "from-env";
+      try {
+        assert.strictEqual((await nest.providers.check("a"))?.name, "a");
+        assert.notProperty((await nest.providers.list())[0], "problem");
+        assert.include(await text(nest, { message: "x", model: "a" }), '"TOKEN":"from-env"');
+      } finally {
+        delete process.env["NEST_TEST_TOKEN"];
+      }
+    });
+  });
+
+  it("say so when the host's store fails, and not with what", async () => {
+    const secrets = {
+      get: () => undefined,
+      set: () => {
+        throw new Error("the keychain is locked: s3cr3t");
+      },
+    };
+    await using({ secrets }, async (nest) => {
+      const said = await failure(
+        nest.providers.add("a", { kind: "fake", env: { TOKEN: secret("s3cr3t") } }),
+      );
+      assert.strictEqual(said, "secret_failed: The secret could not be kept.");
+      assert.deepStrictEqual(await nest.providers.list(), []);
+    });
+  });
+});
+
+describe("providers across processes", () => {
+  it("are what another process on the store made of them, by the next dispatch and run", async () => {
+    const storage = file();
+    await using({ storage: sqlite(storage) }, async (worker) => {
+      await using({ storage: sqlite(storage), role: "client" }, async (client) => {
+        const abort = new AbortController();
+        const seen: Array<SettingsChange["kind"]> = [];
+        const listening = (async () => {
+          for await (const { kind } of worker.changes({ signal: abort.signal })) {
+            seen.push(kind);
+          }
+        })().catch(() => undefined);
+        await sleep(100);
+        await client.providers.add("a", { kind: "fake", home: "/a" });
+        assert.strictEqual(await text(client, { message: "x", model: "a" }), "fake /a {}");
+        assert.deepStrictEqual(await worker.harnesses.names(), ["a"]);
+        await worker.providers.update("a", { home: "/b" });
+        assert.strictEqual(await text(client, { message: "x", model: "a" }), "fake /b {}");
+        await client.providers.disable("a");
+        assert.match(await failure(worker.dispatch({ message: "x", model: "a" })), /harness "a"/);
+        for (let waited = 0; !seen.includes("providers") && waited < 5000; waited += 50) {
+          await sleep(50);
+        }
+        abort.abort();
+        await listening;
+        assert.include(seen, "providers");
+      });
+    });
+  });
+});
+
+describe("switchAt", () => {
+  const plan = (used: number): PlanUsage => ({
+    available: true,
+    checkedAt: new Date().toISOString(),
+    windows: [{ id: "five_hour", usedPercent: used }],
+  });
+
+  it("leaves a provider at the plan it is to keep, while another of the list can go on", async () => {
+    let used = 50;
+    let spent = false;
+    const a = scripted(async () => "a", { planUsage: () => plan(used) }).harness;
+    const b = scripted(
+      async () => {
+        if (spent) {
+          throw new HarnessFailure("usage_limit", "Usage limit reached.");
+        }
+        return "b";
+      },
+      { label: "B" },
+    ).harness;
+    await using({ harnesses: { ...off, a, b }, maxPause: 0 }, async (nest) => {
+      const models = ["a", "b"];
+      await nest.providers.update("a", { switchAt: 20 });
+      assert.strictEqual(await text(nest, { message: "x", models }), "a");
+      used = 85;
+      await nest.usage.limits({ refresh: true });
+      assert.strictEqual(await text(nest, { message: "x", models }), "b");
+      // It is still there for a run with nothing else.
+      assert.strictEqual(await text(nest, { message: "x", model: "a" }), "a");
+      spent = true;
+      assert.strictEqual(await text(nest, { message: "x", models }), "a");
+      await nest.providers.update("a", { switchAt: null });
+      assert.strictEqual(await text(nest, { message: "x", models }), "a");
+    });
+  });
+});
+
+describe("providers over HTTP", () => {
+  const ask = async (nest: Nest, method: string, path: string, body?: unknown) => {
+    const response = await nest.fetch(
+      new Request(`http://localhost${path}`, {
+        method,
+        headers: { authorization: "Bearer t", "content-type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+    const said = await response.text();
+    return { status: response.status, body: said === "" ? undefined : JSON.parse(said) };
+  };
+
+  it("are not there, nor is who is signed in, unless the host says so", async () => {
+    await using({ http: { token: "t" } }, async (nest) => {
+      await nest.providers.add("a", { kind: "fake" });
+      for (const [method, path] of [
+        ["GET", "/providers"],
+        ["GET", "/provider-kinds"],
+        ["PATCH", "/providers/a"],
+        ["GET", "/auth/a"],
+        ["POST", "/auth/a/sign-out"],
+      ] as const) {
+        assert.strictEqual(
+          (await ask(nest, method, path, method === "PATCH" ? {} : undefined)).status,
+          404,
+        );
+      }
+      const { body } = await ask(nest, "GET", "/catalog");
+      assert.deepInclude(body[0], { name: "a", kind: "fake" });
+      assert.notInclude(JSON.stringify(body), "@example.com");
+    });
+  });
+
+  it("are set up with `manage`, and an error never quotes what may be a secret", async () => {
+    const { kept, secrets } = keychain();
+    await using({ secrets, http: { token: "t", manage: true } }, async (nest) => {
+      const kinds: ReadonlyArray<{ id: string }> = (await ask(nest, "GET", "/provider-kinds")).body;
+      assert.include(
+        kinds.map(({ id }) => id),
+        "fake",
+      );
+      const added = await ask(nest, "POST", "/providers", {
+        id: "a",
+        kind: "fake",
+        env: { TOKEN: { secretValue: "s3cr3t" } },
+      });
+      assert.strictEqual(added.status, 201);
+      assert.notInclude(JSON.stringify(added.body), "s3cr3t");
+      assert.strictEqual(kept.get("nest/a/TOKEN"), "s3cr3t");
+      assert.strictEqual(
+        (await ask(nest, "GET", "/catalog")).body[0].account.email,
+        "-@example.com",
+      );
+      const again = await ask(nest, "POST", "/providers", { id: "a", kind: "fake" });
+      assert.deepInclude(again.body, { tag: "ProviderError" });
+      assert.strictEqual(again.status, 409);
+      const wrong = await ask(nest, "PATCH", "/providers/a", {
+        env: { TOKEN: { secretValue: ["s3cr3t"] } },
+      });
+      assert.strictEqual(wrong.status, 400);
+      assert.notInclude(JSON.stringify(wrong.body), "s3cr3t");
+      assert.strictEqual(
+        (await ask(nest, "PATCH", "/providers/a", { label: "A" })).body.label,
+        "A",
+      );
+      assert.strictEqual((await ask(nest, "POST", "/providers/a/check", {})).body.entry.name, "a");
+      assert.strictEqual(
+        (await ask(nest, "PUT", "/provider-order", { providers: ["a"] })).status,
+        204,
+      );
+      assert.lengthOf((await ask(nest, "GET", "/providers")).body, 1);
+      assert.strictEqual((await ask(nest, "DELETE", "/providers/a")).status, 204);
+      assert.strictEqual((await ask(nest, "DELETE", "/providers/a")).status, 404);
+    });
+  });
+
+  it("are signed in and out", async () => {
+    const signedIn: Array<string> = [];
+    const mine = scripted(async () => "x", {
+      auth: {
+        signIn: async (flow) => {
+          const answer = await flow.ask({
+            type: "browser",
+            url: "https://example.com/sign-in",
+            requiresConsent: false,
+            acceptsCode: true,
+          });
+          signedIn.push(answer.type === "code" ? answer.code : answer.type);
+        },
+      },
+    }).harness;
+    await using(
+      { harnesses: { ...off, mine }, http: { token: "t", manage: true } },
+      async (nest) => {
+        const started = await ask(nest, "POST", "/auth/mine/sign-in", { method: "account" });
+        assert.strictEqual(started.status, 200);
+        let state = started.body;
+        for (let tries = 0; state.phase !== "waiting" && tries < 100; tries += 1) {
+          await sleep(20);
+          state = (await ask(nest, "GET", "/auth/mine")).body;
+        }
+        const answer = {
+          flow: state.flow,
+          interaction: state.interaction.id,
+          response: { type: "code", code: "1234" },
+        };
+        assert.strictEqual((await ask(nest, "POST", "/auth/mine/respond", answer)).status, 200);
+        for (let tries = 0; state.phase !== "succeeded" && tries < 100; tries += 1) {
+          await sleep(20);
+          state = (await ask(nest, "GET", "/auth/mine")).body;
+        }
+        assert.strictEqual(state.phase, "succeeded");
+        assert.deepStrictEqual(signedIn, ["1234"]);
+        assert.strictEqual((await ask(nest, "GET", "/auth/nope")).status, 404);
+        assert.strictEqual((await ask(nest, "GET", "/auth/nope/watch")).status, 404);
+        assert.strictEqual((await ask(nest, "POST", "/auth/mine/sign-out", {})).status, 200);
+      },
+    );
+  });
+});

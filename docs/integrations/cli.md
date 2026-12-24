@@ -156,13 +156,33 @@ The [saved lists of models](../guide/models.md#saved-lists) by name; how much of
 with the models [passed over](../guide/models.md#rate-limit-cooldowns-and-pausing) after a limit
 (`--clear` ends that); and [what the runs used](../guide/models.md#usage-tracking).
 
+### `nest provider`
+
+```sh
+nest provider list [--json]
+nest provider add <name> --kind claude|codex|pi|acp [settings]
+nest provider set <name> [settings] [--unset <variable or setting>]...
+nest provider enable|disable|remove|check <name>
+nest provider order <name>...
+```
+
+The [providers](../guide/harnesses.md#providers-a-person-sets-up) kept in the project's store. The settings are
+`--label`, `--command`, `--arg` (repeat), `--home`, `--env NAME=value` (repeat), `--secret
+NAME=env:VARIABLE` (repeat: a variable of Nest's environment, or a reference of the config's
+`secrets`) and `--switch-at <percent>`. A secret's value is not taken here, where a shell would keep it.
+
+```sh
+nest provider add claude-work --kind claude --home ~/.claude-work --secret API_TOKEN=env:WORK_TOKEN
+nest provider add gemini --kind acp --command gemini --arg=--acp
+```
+
 ### `nest serve`
 
 Serve Nest's routes, `/mcp` and `app.ts` if there is one, behind one token:
 
 ```sh
 nest serve [--port 3000] [--host 127.0.0.1] [--root .] [--token <token> | --no-auth]
-           [--allowed-host <name>]... [--allowed-origin <origin>]... [--raise-access]
+           [--allowed-host <name>]... [--allowed-origin <origin>]... [--raise-access] [--manage]
 ```
 
 - `--port` falls back to `$PORT`, then `3000`.
@@ -172,7 +192,8 @@ nest serve [--port 3000] [--host 127.0.0.1] [--root .] [--token <token> | --no-a
 - `--no-auth` takes requests with no token, on a loopback `--host` only; it refuses any other.
 - `--allowed-host` adds a `Host` requests may name, beside the loopback ones and `--host`;
   `--allowed-origin` lets a browser page at that origin call it (none by default);
-  `--raise-access` lets a dispatch ask for more access than its agent's own.
+  `--raise-access` lets a dispatch ask for more access than its agent's own;
+  `--manage` lets requests [set up providers and sign them in](http.md#providers-and-sign-ins).
 
 See [http.md](http.md#who-may-call-them).
 

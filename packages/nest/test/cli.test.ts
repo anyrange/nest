@@ -457,6 +457,32 @@ describe("cli with no config", () => {
     assert.strictEqual(nest("model", "get", "--json").trim(), "null");
   }, 60_000);
 
+  it("sets providers up, with a secret by its reference alone", () => {
+    const added = nest(
+      "provider",
+      "add",
+      "work",
+      "--kind=pi",
+      "--home=/work",
+      "--env=REGION=eu=1",
+      "--secret=TOKEN=env:WORK_TOKEN",
+      "--switch-at=10",
+    );
+    assert.match(added, /^work \(Pi\) {2}home \/work; env REGION, TOKEN; switches at 10% left/);
+    assert.match(added, /WORK_TOKEN, which is not set/);
+    const changed = nest("provider", "set", "work", "--unset=TOKEN", "--unset=home", "--label=W");
+    assert.strictEqual(changed.trim(), "work (W)  env REGION; switches at 10% left");
+    assert.match(nest("provider", "disable", "work"), /; off/);
+    assert.match(nest("provider", "order", "pi"), /^pi\n/);
+    const listed: Array<{ id: string; env: unknown }> = JSON.parse(
+      nest("provider", "list", "--json"),
+    );
+    assert.deepStrictEqual(listed.find(({ id }) => id === "work")?.env, {
+      REGION: { value: "eu=1" },
+    });
+    assert.strictEqual(nest("provider", "remove", "work").trim(), "removed work");
+  });
+
   it("saves a list of models by a name, and tells limits and usage", () => {
     assert.strictEqual(nest("models", "list", "--json").trim(), "{}");
     const list = "router: pi/anthropic/claude-haiku";

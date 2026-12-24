@@ -178,7 +178,15 @@ const ConfigAnswer = Schema.Struct({
 
 /** What Nest reads of `account/read`. */
 const AccountAnswer = Schema.Struct({
-  account: Schema.optional(Schema.NullOr(Schema.Struct({ type: Schema.String }))),
+  account: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        type: Schema.String,
+        email: Schema.optional(Schema.NullOr(Schema.String)),
+        planType: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
   requiresOpenaiAuth: Schema.optional(Schema.NullOr(Schema.Boolean)),
 });
 
@@ -354,10 +362,16 @@ export const discover = (
           : signedIn.requiresOpenaiAuth === true
             ? ("signed_out" as const)
             : ("unknown" as const);
+    const { email, planType: plan } = signedIn?.account ?? {};
+    const who = {
+      ...(Predicate.isNotNullish(email) ? { email } : {}),
+      ...(Predicate.isNotNullish(plan) ? { plan } : {}),
+    };
     return {
       installed: true,
       version,
       auth,
+      ...(Object.keys(who).length === 0 ? {} : { account: who }),
       ...(auth === "signed_out"
         ? {
             unavailable: {

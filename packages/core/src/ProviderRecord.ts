@@ -1,0 +1,130 @@
+// A provider as a person set it up: a harness by the name models use, with the account, the
+// command and the variables it runs with, and what of its models a picker shows. The schemas alone,
+// for a client too; `Providers` keeps them in the store and makes harnesses of them.
+import * as Schema from "effect/Schema";
+
+/**
+ * A variable of a provider's environment as it is kept: its value, or, for one that is secret, the
+ * reference the host's secret store knows it by. The store never has a secret itself.
+ */
+export const EnvValue = Schema.Union([
+  Schema.Struct({ value: Schema.String }),
+  Schema.Struct({
+    /** `env:NAME` for a variable of Nest's own process, else what `secrets` knows it by. */
+    secret: Schema.String,
+    /** When it was last given, in epoch milliseconds: another process then reads it again. */
+    changedAt: Schema.optional(Schema.Number),
+  }),
+]);
+export type EnvValue = typeof EnvValue.Type;
+
+/** A model a person added: one the harness runs and does not list. */
+export const CustomModel = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1)),
+  label: Schema.optional(Schema.String),
+});
+export type CustomModel = typeof CustomModel.Type;
+
+const Percent = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
+
+/** What of a kind's settings a person may give: the rest of a form is every provider's. */
+export const Field = Schema.Literals(["command", "args", "home", "env"]);
+export type Field = typeof Field.Type;
+
+const settings = {
+  /** What a person calls it. Default: its kind's name. */
+  label: Schema.optional(Schema.String),
+  /** The program it runs, by name or path. Default: the one on this machine's `PATH`. */
+  command: Schema.optional(Schema.String),
+  /** The program's arguments, for a kind that takes them. */
+  args: Schema.optional(Schema.Array(Schema.String)),
+  /** A home of its own for its program, which keeps its account apart from another's. */
+  home: Schema.optional(Schema.String),
+  /** Models a picker leaves out, by id. One named outright still runs. */
+  hiddenModels: Schema.optional(Schema.Array(Schema.String)),
+  customModels: Schema.optional(Schema.Array(CustomModel)),
+  /**
+   * With this much of its plan left, in percent, or less, a run tries the other models of its list
+   * first. Default: it is used until its limit.
+   */
+  switchAt: Schema.optional(Percent),
+} as const;
+
+/** As the store keeps it. What is left out is the default. */
+export const Saved = Schema.Struct({
+  /** What it is (`claude`, `acp`). Left out for one the host gave, or a built-in one. */
+  kind: Schema.optional(Schema.String),
+  /** When it was added, in epoch milliseconds: those added are in that order. */
+  addedAt: Schema.optional(Schema.Number),
+  enabled: Schema.optional(Schema.Boolean),
+  env: Schema.optional(Schema.Record(Schema.String, EnvValue)),
+  ...settings,
+});
+export type Saved = typeof Saved.Type;
+
+/** A provider, as `Nest.providers.list` tells it. The catalog has whether it is there, and signed in. */
+export const Provider = Schema.Struct({
+  /** Its name: what a model ref names before the `/`. */
+  id: Schema.String,
+  /** What it is, where a person may set up how it runs. */
+  kind: Schema.optional(Schema.String),
+  /** `built-in`, given in the host's `code`, or `added` by a person. */
+  source: Schema.Literals(["built-in", "code", "added"]),
+  enabled: Schema.Boolean,
+  /** The settings of how it runs that may be changed: none for one of the host's code. */
+  fields: Schema.Array(Field),
+  /** Why it cannot run as it is set up, where Nest could not make it. */
+  problem: Schema.optional(Schema.String),
+  ...settings,
+  label: Schema.String,
+  env: Schema.Record(Schema.String, EnvValue),
+  hiddenModels: Schema.Array(Schema.String),
+  customModels: Schema.Array(CustomModel),
+});
+export type Provider = typeof Provider.Type;
+
+/** A kind of provider there may be more of: a program Nest can run, with an account of its own. */
+export const Kind = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  /** The settings it takes. */
+  fields: Schema.Array(Field),
+  /** Those it does not run without. */
+  required: Schema.Array(Field),
+});
+export type Kind = typeof Kind.Type;
+
+/**
+ * A variable as it is given: its value; a secret one (`secret(value)`), which goes to the host's
+ * secret store; or a reference to one that is there already.
+ */
+export const EnvInput = Schema.Union([
+  Schema.String,
+  Schema.Struct({ secretValue: Schema.String }),
+  Schema.Struct({ secret: Schema.String }),
+]);
+export type EnvInput = typeof EnvInput.Type;
+
+/** A value to be kept in the host's secret store, not Nest's. */
+export const secret = (value: string): EnvInput => ({ secretValue: value });
+
+const nullable = <S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema));
+
+/** What `update` changes: a setting left out stays, and `null` takes it away. */
+export const Changes = Schema.Struct({
+  label: nullable(Schema.String),
+  command: nullable(Schema.String),
+  args: nullable(Schema.Array(Schema.String)),
+  home: nullable(Schema.String),
+  /** By name: those left out stay. */
+  env: Schema.optional(Schema.Record(Schema.String, Schema.NullOr(EnvInput))),
+  hiddenModels: nullable(Schema.Array(Schema.String)),
+  customModels: nullable(Schema.Array(CustomModel)),
+  switchAt: nullable(Percent),
+  enabled: Schema.optional(Schema.Boolean),
+});
+export type Changes = typeof Changes.Type;
+
+/** What `add` takes: what it is, and its settings. */
+export const Added = Schema.Struct({ ...Changes.fields, kind: Schema.String });
+export type Added = typeof Added.Type;

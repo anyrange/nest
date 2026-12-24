@@ -327,15 +327,17 @@ const modelsFrom = (
       : // A harness that lists none runs on its own default, by its name.
         (entry.models.length === 0
           ? [{ model: entry.name, label: entry.label, efforts: [] }]
-          : entry.models.map((info) => ({
-              model: `${entry.name}/${info.id}`,
-              label: info.label,
-              efforts: info.options.flatMap((option) =>
-                option.id === "effort" && option.kind !== "boolean"
-                  ? option.values.map(({ id }) => id)
-                  : [],
-              ),
-            }))
+          : entry.models
+              .filter(({ hidden }) => hidden !== true)
+              .map((info) => ({
+                model: `${entry.name}/${info.id}`,
+                label: info.label,
+                efforts: info.options.flatMap((option) =>
+                  option.id === "effort" && option.kind !== "boolean"
+                    ? option.values.map(({ id }) => id)
+                    : [],
+                ),
+              }))
         ).filter(({ model }) => Delegation.mayChoose(orchestration, model)),
   );
 
@@ -386,7 +388,9 @@ const listHarnesses = Toolkit.builtin({
   audience: "client",
   effect: "read",
   run: ({ refresh }, _call, rt: Rt) =>
-    Effect.map(rt.catalog.list({ refresh: refresh === true }), (harnesses) => ({ harnesses })),
+    Effect.map(rt.catalog.list({ refresh: refresh === true }), (entries) => ({
+      harnesses: entries.map(Catalog.withoutAccount),
+    })),
 });
 
 const startThreadClient = Toolkit.builtin({

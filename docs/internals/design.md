@@ -95,6 +95,7 @@ the package manager.
 | `Auth.ts`, `SignIns.ts`                               | The sign-in contract (`Harness.auth`) and its schemas; the sign-ins under way, one for each harness                        |
 | `Harness.ts`, `Harnesses.ts`                          | The harness contract; Nest's harnesses by name, each built on first use, changed live                                      |
 | `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts` | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds                  |
+| `Providers.ts`, `ProviderRecord.ts`                   | The harnesses a person set up: kept in the store, made real in each process over those the host gave; their schemas        |
 | `Lineups.ts`, `Settings.ts`                           | The lists of models saved by a name, and favourites; what people set, read from the store through a schema                 |
 | `Cooldowns.ts`, `Limits.ts`                           | What is passed over after a usage limit, and ending it; every plan's usage, kept a minute                                  |
 | `UsageReport.ts`, `Usage.ts`                          | What the runs used, summed (pure, and no Node); reading it from the store, and the prices of models                        |
@@ -127,8 +128,8 @@ The `Store` service is the record of everything: there is no other state on disk
   worker, a cancel from another process, or the next worker after one that died.
 - **Operational state** is written in the same transaction as the events that cause it and is not
   rebuilt: the worker's lease and each run's, the outbox (a cancel for the worker, a paused run's
-  resume at its reset), workspace records, idempotency and key lookups. What people set (`settings`: the saved
-  lists of models, favourites, prices) is kept beside it by key, with no event.
+  resume at its reset), workspace records, idempotency and key lookups. What people set (`settings`: the
+  providers, the saved lists of models, favourites, prices) is kept beside it by key, with no event.
 - Deltas (`message.delta`, `reasoning.delta`, `tool.output.delta`, `tool.updated`) are never stored. The worker's
   process publishes them on its live feed; `nest.events()` merges them into the stored feed, after
   the stored event they followed. It also keeps, in memory, those of each item the store has not
@@ -445,17 +446,29 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 - **A model named loosely is recorded by the catalog's id**: `claude/sonnet` runs, and is
   recorded, as `claude/claude-sonnet-5-5`: by an alias the harness lists, or as the one model with
   a name that has every word of it, as often (`claude-opus-5-5` is not `claude-opus-5`).
-- **Harnesses are a process's, not the store's.** A definition is code and may hold credentials, so
-  it cannot be an event. A client's catalog and checks are of its own harnesses, the runs run on the
-  worker's, and one the worker lacks is a skipped model (`unknown_harness`), not a defect. A host
-  with several processes changes each.
+- **A harness given in code is a process's; one a person set up is the store's.** A definition is code
+  and may hold credentials, so it cannot be stored. A client's catalog and checks are of its own
+  harnesses, the runs run on the worker's, and one the worker lacks is a skipped model
+  (`unknown_harness`), not a defect. What a person sets is data (a kind, a command, a home,
+  variables), so the store keeps it, and each process makes the harness of it: before it
+  dispatches, runs, lists or signs in, it compares what the store says with what it made last, and
+  leaves alone what did not change.
+- **What a person sets goes over what the host gave, and never into it.** Taking it away brings the
+  host's back. How one given in code runs is not a person's to change: the host cannot be told what
+  its own code is.
+- **The store holds a reference to a secret, never the secret.** Encrypting it there would only move
+  the question to where the key is. The host has a keychain or a secret manager, and Nest asks it. A
+  provider whose secret cannot be read does not run: without it, it could run on another account.
+- **`switchAt` puts a model last, not out.** A plan that is nearly used is still better than a run
+  that fails, and a list with one model has nothing to switch to.
 - **A sign-in's state is not in the store.** The program it is the state of ends with its process, so
   a stored one would outlive what it describes; and it has a page and a code that sign someone in,
   which have no place in a transcript's database.
 - **Nest never shows what a program said of a sign-in.** Its output may repeat the code or the key,
   so an `AuthError` has Nest's own words, no `cause`, and no word of the program.
-- **Signing in is not on Nest's routes, MCP server or CLI.** Every client that holds the token could
-  change the account the runs are on: a host that wants it says who may.
+- **Signing in and setting providers up are on Nest's routes only when the host says so** (`manage`),
+  and never on its MCP server. A provider's `command` is a program Nest runs, so whoever may set one
+  up may run anything, which holding the token does not otherwise mean.
 - **A pasted code beats a callback by default.** Nest's server and the person's browser are often on
   two machines, where a page that answers to `localhost` cannot finish; `browser: "local"` asks for
   it.

@@ -24,16 +24,20 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import { withCauses } from "./errorText.ts";
 import { FollowError, InvalidDispatch, ScheduleError, ThreadError, UnknownRun } from "./Errors.ts";
+import type { UnknownHarness } from "./Errors.ts";
 import * as Access from "./Access.ts";
 import * as Agents from "./Agents.ts";
 import * as Attachments from "./Attachments.ts";
 import * as Auth from "./Auth.ts";
+import * as Catalog from "./Catalog.ts";
 import * as Checkpoints from "./Checkpoints.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as Models from "./Models.ts";
 import { Nest } from "./Nest.ts";
 import type { Run, RunResult } from "./Nest.ts";
+import * as ProviderRecord from "./ProviderRecord.ts";
+import * as Providers from "./Providers.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
 import * as Store from "./Store.ts";
@@ -412,6 +416,14 @@ export const DefaultModelBody = Schema.Struct({
 export const ModelsBody = Schema.Struct({ models: Schema.Array(Models.EntrySchema) });
 export const FavoriteModelsBody = Schema.Struct({ models: Schema.Array(Schema.String) });
 
+/** What `POST /providers` takes, and `PATCH /providers/:id` and `PUT /provider-order`. */
+export const ProviderBody = Schema.Struct({ id: Schema.String, ...ProviderRecord.Added.fields });
+export const ProviderChanges = ProviderRecord.Changes;
+export const ProviderOrderBody = Schema.Struct({ providers: Schema.Array(Schema.String) });
+
+/** What `POST /auth/:harness/cancel` may take: the sign-in to stop, and no other. */
+export const FlowBody = Schema.Struct({ flow: Schema.optional(Schema.String) });
+
 /** What `DELETE /cooldowns` reads from its query: a model, or a harness; without it, all of them. */
 export const CooldownsQuery = Schema.Struct({ ref: Schema.optional(Schema.String) });
 
@@ -477,6 +489,13 @@ export interface Options {
    * always taken.
    */
   readonly raiseAccess?: boolean | undefined;
+  /**
+   * Whether the routes may set up the providers (`/providers`), sign them in and out (`/auth`), and
+   * tell whose accounts they are (`GET /catalog`). A provider's `command` is a program Nest starts,
+   * so whoever may use these may run any on this machine. Default `false`: they are not there
+   * (`404`), and the catalog names no account.
+   */
+  readonly manage?: boolean | undefined;
   /**
    * How often `GET /events` sends a comment (`: keepalive`) to keep a quiet connection open
    * through proxies, in milliseconds. Default 15,000; 0 sends none.
@@ -709,6 +728,7 @@ const STATUS: Readonly<Record<string, number>> = {
   UnknownRun: 404,
   InvalidDispatch: 400,
   InvalidOptions: 400,
+  InvalidBody: 400,
   ThreadKeyTaken: 409,
   UnknownHarness: 404,
   SchemaError: 400,
@@ -734,6 +754,7 @@ const SAFE = new Set([
   "ScheduleError",
   "FollowError",
   "AuthError",
+  "ProviderError",
   "CheckpointError",
   "AttachmentError",
 ]);
@@ -743,6 +764,16 @@ const CHECKPOINT_STATUS: Readonly<Record<Checkpoints.CheckpointError["reason"], 
   unsafe_restore: 409,
   not_a_repo: 400,
   git_failed: 500,
+};
+
+const PROVIDER_STATUS: Readonly<Record<Providers.ProviderError["reason"], number>> = {
+  not_found: 404,
+  unknown_kind: 400,
+  taken: 409,
+  bad_name: 400,
+  invalid: 400,
+  no_secrets: 501,
+  secret_failed: 502,
 };
 
 const ATTACHMENT_STATUS: Readonly<Record<Attachments.AttachmentProblem, number>> = {
@@ -798,6 +829,7 @@ const WORKSPACE_MESSAGE: Readonly<Record<Workspace.WorkspaceError["reason"], str
   io: "A directory could not be read or made.",
 };
 
+const isProviderError = Schema.is(Providers.ProviderError);
 const isThreadError = Schema.is(ThreadError);
 const isCheckpointError = Schema.is(Checkpoints.CheckpointError);
 const isAttachmentError = Schema.is(Attachments.AttachmentError);
@@ -843,6 +875,9 @@ export const errorResponse = (error: unknown): HttpServerResponse.HttpServerResp
   }
   if (isWorkspaceError(error)) {
     status = WORKSPACE_STATUS[error.reason] ?? 500;
+  }
+  if (isProviderError(error)) {
+    status = PROVIDER_STATUS[error.reason];
   }
   const message = isCheckpointError(error)
     ? CHECKPOINT_MESSAGE[error.reason]
@@ -1029,7 +1064,7 @@ const DEFAULT_HEARTBEAT_MILLIS = 15_000;
 
 /** A feed answered as server-sent events, kept open by a comment while it is quiet. */
 const sseResponse = (
-  feed: Stream.Stream<Uint8Array, Store.StoreError>,
+  feed: Stream.Stream<Uint8Array, Store.StoreError | UnknownHarness>,
   options: Options,
 ): HttpServerResponse.HttpServerResponse => {
   const told = Stream.catch(feed, (error) =>
@@ -1673,6 +1708,154 @@ const modelRoutes = Layer.mergeAll(
   ),
 );
 
+/** A body that is not what its route takes, where to say more could quote a secret. */
+class InvalidBody extends Schema.TaggedError<InvalidBody>()("InvalidBody", {}) {
+  override get message(): string {
+    return "The body is not what this route takes.";
+  }
+}
+
+/** The body of a request that may have a secret in it: what is wrong with one quotes none of it. */
+const secretBodyOf = <A, RD>(schema: Schema.ConstraintDecoder<A, RD>) =>
+  Effect.mapError(bodyOf(schema), (error) =>
+    Predicate.isTagged(error, "SchemaError") ? new InvalidBody() : error,
+  );
+
+/** Setting the providers up, and signing them in: there with `manage` alone. */
+const manageRoutes = (options: Options) => {
+  const auth = <E>(
+    act: (
+      nest: Nest["Service"],
+      harness: string,
+    ) => Effect.Effect<Auth.State, E, HttpServerRequest.HttpServerRequest>,
+  ) =>
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        return json(yield* act(nest, yield* param("harness")));
+      }),
+    );
+  return Layer.mergeAll(
+    HttpRouter.add(
+      "GET",
+      "/provider-kinds",
+      respond(Effect.map(Nest, (nest) => json(nest.providers.kinds))),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/providers",
+      respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.providers.list, json))),
+    ),
+    HttpRouter.add(
+      "POST",
+      "/providers",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const { id, ...settings } = yield* secretBodyOf(ProviderBody);
+          return json(yield* nest.providers.add(id, settings), 201);
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "PATCH",
+      "/providers/:id",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const id = yield* param("id");
+          return json(yield* nest.providers.update(id, yield* secretBodyOf(ProviderChanges)));
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "DELETE",
+      "/providers/:id",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          yield* nest.providers.remove(yield* param("id"));
+          return noContent();
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "POST",
+      "/providers/:id/check",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const entry = yield* nest.providers.check(yield* param("id"));
+          return json({ entry: Option.getOrNull(entry) });
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "PUT",
+      "/provider-order",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const { providers } = yield* bodyOf(ProviderOrderBody);
+          yield* nest.providers.reorder(providers);
+          return noContent();
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/auth/:harness",
+      auth((nest, harness) => nest.auth.state(harness)),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/auth/:harness/watch",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const harness = yield* param("harness");
+          // One it does not have is refused before the feed begins.
+          yield* nest.auth.state(harness);
+          return sseResponse(
+            Stream.map(nest.auth.watch(harness), (state) =>
+              encoder.encode(`event: state\ndata: ${JSON.stringify(state)}\n\n`),
+            ),
+            options,
+          );
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "POST",
+      "/auth/:harness/sign-in",
+      auth((nest, harness) =>
+        Effect.flatMap(optionalBodyOf(Auth.SignInOptions), (body) =>
+          nest.auth.signIn(harness, body),
+        ),
+      ),
+    ),
+    HttpRouter.add(
+      "POST",
+      "/auth/:harness/respond",
+      auth((nest, harness) =>
+        Effect.flatMap(secretBodyOf(Auth.Answer), (answer) => nest.auth.respond(harness, answer)),
+      ),
+    ),
+    HttpRouter.add(
+      "POST",
+      "/auth/:harness/cancel",
+      auth((nest, harness) =>
+        Effect.flatMap(optionalBodyOf(FlowBody), (body) => nest.auth.cancel(harness, body)),
+      ),
+    ),
+    HttpRouter.add(
+      "POST",
+      "/auth/:harness/sign-out",
+      auth((nest, harness) => nest.auth.signOut(harness)),
+    ),
+  );
+};
+
 const attachmentRoutes = Layer.mergeAll(
   HttpRouter.add(
     "GET",
@@ -1770,6 +1953,11 @@ const attachmentRoutes = Layer.mergeAll(
  * - `GET /limits?refresh`: how much of its plan each harness has used. `GET /usage?by&since&until&
  *   project&agent&thread&rootRun&timeZone`: what the runs used. `GET`, `PUT` `{ model, price }` and
  *   `DELETE /prices?model`.
+ * - With `manage`: `GET /provider-kinds`, `GET` and `POST` `{ id, kind, ... }` `/providers`, `PATCH`
+ *   and `DELETE /providers/:id`, `POST /providers/:id/check` (`{ entry }`), `PUT /provider-order`
+ *   `{ providers }`; `GET /auth/:harness`, `GET /auth/:harness/watch` (server-sent `state` events),
+ *   and `POST /auth/:harness/sign-in` `{ method?, browser? }`, `/respond` (`Auth.Answer`),
+ *   `/cancel` `{ flow? }` and `/sign-out`.
  * - `GET /changes`: as server-sent events (`change`), which of these changed.
  * - `POST /attachments`: JSON (`AttachmentBody`), or the bytes themselves with their
  *   `Content-Type` and an `X-Attachment-Name`: `201` with what is kept. `GET /attachments`, `GET
@@ -1800,7 +1988,10 @@ export const routes = (options: Options = {}) => {
           const nest = yield* Nest;
           const query = yield* HttpServerRequest.schemaSearchParams(CatalogQuery);
           const refresh = query.refresh === "true" || query.refresh === "1";
-          return HttpServerResponse.jsonUnsafe(yield* nest.catalog({ refresh }));
+          const entries = yield* nest.catalog({ refresh });
+          return HttpServerResponse.jsonUnsafe(
+            options.manage === true ? entries : entries.map(Catalog.withoutAccount),
+          );
         }),
       ),
     ),
@@ -2144,6 +2335,7 @@ export const routes = (options: Options = {}) => {
         ),
       ),
     ),
+    ...(options.manage === true ? [manageRoutes(options)] : []),
   ).pipe(Layer.provide(guard(options)));
   // The bytes it keeps are the body, of whatever type.
   const upload = HttpRouter.add(

@@ -42,6 +42,7 @@ import type * as Limits from "@nest/core/Limits";
 import type * as Lineups from "@nest/core/Lineups";
 import type * as Models from "@nest/core/Models";
 import * as Nest from "@nest/core/Nest";
+import type * as ProviderRecord from "@nest/core/ProviderRecord";
 import * as Schedules from "@nest/core/Schedules";
 import type * as Store from "@nest/core/Store";
 import * as Usage from "@nest/core/Usage";
@@ -563,6 +564,12 @@ const serveCommand = Command.make(
       ),
       Flag.withDefault(false),
     ),
+    manage: Flag.Boolean("manage").pipe(
+      Flag.withDescription(
+        "Let requests set up providers and sign them in and out: who has the token may then run any program here.",
+      ),
+      Flag.withDefault(false),
+    ),
     root,
   },
   // Untraced: a span that lasts the whole process would parent everything the server does.
@@ -617,6 +624,7 @@ const serveCommand = Command.make(
       allowedHosts: [...(loopback || isWildcard(bound) ? [] : [boundHost]), ...input.allowedHost],
       allowedOrigins: input.allowedOrigin,
       raiseAccess: input.raiseAccess,
+      manage: input.manage,
     };
     // app.ts is the project's route layer, imported at run time: that it is a layer is all that
     // can be checked of it.
@@ -1575,6 +1583,7 @@ export const describeEntry = (entry: Catalog.Entry): Array<string> => {
   const models = entry.models.map((model) => {
     const effort = model.options.find((option) => option.id === "effort");
     const marks = [
+      model.hidden === true ? "hidden" : undefined,
       model.id === entry.defaultModel ? "default" : undefined,
       effort === undefined
         ? undefined
@@ -1599,7 +1608,7 @@ export const describeEntry = (entry: Catalog.Entry): Array<string> => {
   ] as const;
   return [
     head,
-    `  auth ${entry.auth}; default model ${entry.defaultModel === undefined ? `its own (${entry.name})` : Catalog.defaultRef(entry)}`,
+    `  auth ${entry.auth}${entry.account?.email === undefined ? "" : ` as ${entry.account.email}`}; default model ${entry.defaultModel === undefined ? `its own (${entry.name})` : Catalog.defaultRef(entry)}`,
     ...(models.length === 0
       ? ["  (it lists no models: any model it takes is passed to it)"]
       : models),
@@ -1647,6 +1656,230 @@ const catalogCommand = Command.make(
   Command.withDescription(
     "List the harnesses: installed and signed in or why not, their models with efforts, the access they hold.",
   ),
+);
+
+// --- the providers -----------------------------------------------------------------------------
+
+/** A provider on a line: `claude-work (Claude Code)  home ~/.claude-work, env TOKEN`. */
+const describeProvider = (provider: ProviderRecord.Provider): string => {
+  const settings = [
+    provider.command === undefined ? undefined : `command ${provider.command}`,
+    provider.args === undefined ? undefined : `args ${provider.args.join(" ")}`,
+    provider.home === undefined ? undefined : `home ${provider.home}`,
+    // Their names alone: a value may be one that was not marked secret.
+    Object.keys(provider.env).length === 0
+      ? undefined
+      : `env ${Object.keys(provider.env).join(", ")}`,
+    provider.switchAt === undefined ? undefined : `switches at ${provider.switchAt}% left`,
+    provider.enabled ? undefined : "off",
+    provider.problem,
+  ].filter((setting) => setting !== undefined);
+  return `${provider.id} (${provider.label})${settings.length === 0 ? "" : `  ${settings.join("; ")}`}`;
+};
+
+/** `NAME=value` flags as a record; a name alone, or with an empty name, is refused. */
+const pairsOf = (flag: string, given: ReadonlyArray<string>) =>
+  Effect.forEach(given, (pair) => {
+    const at = pair.indexOf("=");
+    return at <= 0
+      ? report(
+          Effect.fail(
+            new ServeOptionsError({ issue: `--${flag} takes NAME=value, not "${pair}".` }),
+          ),
+        )
+      : Effect.succeed([pair.slice(0, at), pair.slice(at + 1)] as const);
+  });
+
+const providerFlags = {
+  label: optional("label", "What it is called."),
+  command: optional("command", "The program it runs, by name or path."),
+  arg: Flag.String("arg").pipe(
+    Flag.withDescription("An argument of the program (--arg=--acp); repeat for more."),
+    Flag.atLeast(0),
+  ),
+  home: optional("home", "A home of its own, which keeps its account apart (~/.claude-work)."),
+  env: Flag.String("env").pipe(
+    Flag.withDescription("A variable it runs with, NAME=value; repeat for more."),
+    Flag.atLeast(0),
+  ),
+  secret: Flag.String("secret").pipe(
+    Flag.withDescription(
+      "A variable that is secret, NAME=env:VARIABLE of Nest's own environment, or a reference of the project's `secrets`. The value is not kept.",
+    ),
+    Flag.atLeast(0),
+  ),
+  unset: Flag.String("unset").pipe(
+    Flag.withDescription("A variable, or a setting (command, home, ...), to take away."),
+    Flag.atLeast(0),
+  ),
+  switchAt: Flag.Int("switch-at").pipe(
+    Flag.withDescription("With this much of its plan left, in percent, use a list's others first."),
+    Flag.optional,
+  ),
+};
+
+const SETTINGS = new Set([
+  "label",
+  "command",
+  "args",
+  "home",
+  "switchAt",
+  "hiddenModels",
+  "customModels",
+]);
+
+const changesOf = Effect.fnUntraced(function* (input: {
+  readonly label: Option.Option<string>;
+  readonly command: Option.Option<string>;
+  readonly arg: ReadonlyArray<string>;
+  readonly home: Option.Option<string>;
+  readonly env: ReadonlyArray<string>;
+  readonly secret: ReadonlyArray<string>;
+  readonly unset: ReadonlyArray<string>;
+  readonly switchAt: Option.Option<number>;
+}) {
+  const env: Record<string, ProviderRecord.EnvInput | null> = {};
+  for (const [name, value] of yield* pairsOf("env", input.env)) {
+    env[name] = value;
+  }
+  for (const [name, reference] of yield* pairsOf("secret", input.secret)) {
+    env[name] = { secret: reference };
+  }
+  for (const name of input.unset.filter((each) => !SETTINGS.has(each))) {
+    env[name] = null;
+  }
+  const changes: ProviderRecord.Changes = {
+    ...Object.fromEntries(
+      input.unset.filter((each) => SETTINGS.has(each)).map((name) => [name, null]),
+    ),
+    ...(Option.isSome(input.label) ? { label: input.label.value } : {}),
+    ...(Option.isSome(input.command) ? { command: input.command.value } : {}),
+    ...(input.arg.length > 0 ? { args: input.arg } : {}),
+    ...(Option.isSome(input.home) ? { home: input.home.value } : {}),
+    ...(Option.isSome(input.switchAt) ? { switchAt: input.switchAt.value } : {}),
+    ...(Object.keys(env).length === 0 ? {} : { env }),
+  };
+  return changes;
+});
+
+const providerId = Argument.String("name").pipe(
+  Argument.withDescription("The provider's name: what models name before the `/`."),
+);
+
+const providerList = Command.make(
+  "list",
+  { json, root },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const providers = yield* nest.providers.list;
+      yield* Console.log(
+        input.json
+          ? JSON.stringify(providers, null, 2)
+          : providers.map(describeProvider).join("\n"),
+      );
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Print the providers and how each is set up."));
+
+const providerAdd = Command.make(
+  "add",
+  {
+    name: providerId,
+    kind: Flag.String("kind").pipe(
+      Flag.withDescription("What it is: claude, codex, pi, or acp (any agent that speaks ACP)."),
+    ),
+    ...providerFlags,
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const changes = yield* changesOf(input);
+      const added = yield* nest.providers.add(input.name, { ...changes, kind: input.kind });
+      yield* Console.log(describeProvider(added));
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Add a provider: another account, or another agent."));
+
+const providerSet = Command.make(
+  "set",
+  { name: providerId, ...providerFlags, root },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const changes = yield* changesOf(input);
+      yield* Console.log(describeProvider(yield* nest.providers.update(input.name, changes)));
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Change how a provider is set up."));
+
+/** A command that does one thing to a provider by its name. */
+const providerAct = <E>(
+  name: string,
+  description: string,
+  act: (nest: Nest.Nest["Service"], id: string) => Effect.Effect<string, E>,
+) =>
+  Command.make(
+    name,
+    { name: providerId, root },
+    Effect.fnUntraced(function* (input) {
+      const program = Effect.gen(function* () {
+        yield* Console.log(yield* act(yield* Nest.Nest, input.name));
+      });
+      return yield* withNest(input.root, program);
+    }),
+  ).pipe(Command.withDescription(description));
+
+const providerOrder = Command.make(
+  "order",
+  {
+    names: Argument.String("name").pipe(
+      Argument.withDescription("Their names, first to last; those left out come after."),
+      Argument.variadic({ min: 1 }),
+    ),
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      yield* nest.providers.reorder(input.names);
+      yield* Console.log((yield* nest.harnesses.names).join("\n"));
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Put the providers in order."));
+
+const providerCommand = Command.make("provider").pipe(
+  Command.withDescription("The providers: the harnesses runs go to, more accounts of one, agents."),
+  Command.withSubcommands([
+    providerList,
+    providerAdd,
+    providerSet,
+    providerAct("enable", "Switch a provider on.", (nest, id) =>
+      Effect.map(nest.providers.enable(id), describeProvider),
+    ),
+    providerAct("disable", "Switch a provider off: nothing runs on it.", (nest, id) =>
+      Effect.map(nest.providers.disable(id), describeProvider),
+    ),
+    providerAct("remove", "Remove one that was added, or what was set of another.", (nest, id) =>
+      Effect.as(nest.providers.remove(id), `removed ${id}`),
+    ),
+    providerAct("check", "Ask a provider what it is and can run.", (nest, id) =>
+      Effect.gen(function* () {
+        const entry = yield* nest.providers.check(id);
+        if (Option.isSome(entry)) {
+          return describeEntry(entry.value).join("\n");
+        }
+        const provider = (yield* nest.providers.list).find((each) => each.id === id);
+        return provider === undefined ? id : describeProvider(provider);
+      }),
+    ),
+    providerOrder,
+  ]),
 );
 
 // --- the default model -------------------------------------------------------------------------
@@ -1893,6 +2126,7 @@ export const cli = Command.make("nest").pipe(
     modelsCommand,
     limitsCommand,
     usageCommand,
+    providerCommand,
     serveCommand,
     mcpCommand,
     threadCommand,
