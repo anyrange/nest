@@ -43,6 +43,14 @@ const agents: ReadonlyArray<LineageAgent> = [
     detail: "Found 4 cases",
     durationMs: 38_000,
   },
+  {
+    id: "docs",
+    title: "Update the changelog",
+    of: "antigravity",
+    status: "done",
+    detail: "One entry",
+    durationMs: 21_000,
+  },
 ];
 
 const tabs = ["Changes", "Agents"] as const;

@@ -10,7 +10,7 @@ built-ins by name and turn off the others, so nothing real runs:
 
 ```ts
 const nest = await createNest({
-  harnesses: { claude: harness.harness, codex: false, pi: false },
+  harnesses: { claude: harness.harness, codex: false, antigravity: false, pi: false },
 });
 
 await nest.dispatch({ message: "hi" }); // runs on the script, as if it were Claude Code

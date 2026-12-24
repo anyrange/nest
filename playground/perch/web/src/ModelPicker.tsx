@@ -1,14 +1,16 @@
 // The model and its reasoning: nestcn's picker over Nest's catalog, with the models the person
-// hid left out, their starred ones, and the icon of an agent added from the ACP registry.
+// switched off left out, and their starred ones.
 import { ModelPicker as Picker } from "@/components/nestcn/model-picker";
 import type { ModelProvider } from "@/components/nestcn/model-picker";
 import { ProviderIcon } from "@/components/nestcn/provider-icon";
+import { iconOf } from "@/lib/providers-page";
 
-import { MaskIcon } from "./AddAgent.tsx";
 import { modelsOf } from "./lib/model.ts";
 import { toggleFavorite, useStore } from "./lib/store.ts";
 
-/** A harness's icon: an added agent's own, else its provider's. */
+const NONE: ReadonlyArray<string> = [];
+
+/** A harness's icon: its own where it came from the registry, else the one of its kind. */
 export const HarnessIcon = ({
   harness,
   size = 15,
@@ -16,11 +18,9 @@ export const HarnessIcon = ({
   readonly harness: string;
   readonly size?: number;
 }) => {
-  const icon = useStore((state) => state.agents.find((agent) => agent.id === harness)?.icon);
-  return icon === undefined ? (
-    <ProviderIcon of={harness} style={{ width: size, height: size }} />
-  ) : (
-    <MaskIcon url={icon} size={size} />
+  const provider = useStore((state) => state.providers?.providers.find(({ id }) => id === harness));
+  return (
+    <ProviderIcon {...iconOf(provider ?? { id: harness })} style={{ width: size, height: size }} />
   );
 };
 
@@ -35,22 +35,16 @@ export const ModelPicker = ({
   readonly onPick: (model: string, effort: string | undefined) => void;
 }) => {
   const catalog = useStore((state) => state.catalog);
-  const hidden = useStore((state) => state.hiddenModels);
-  const favorites = useStore((state) => state.favoriteModels);
-  const agents = useStore((state) => state.agents);
+  const favorites = useStore((state) => state.providers?.favorites ?? NONE);
   const models = modelsOf(catalog);
   const providers = (catalog ?? []).map((entry): ModelProvider => {
-    const icon = agents.find((agent) => agent.id === entry.name)?.icon;
     return {
       id: entry.name,
       name: entry.label,
-      icon: icon === undefined ? undefined : <MaskIcon url={icon} size={16} />,
+      icon: <HarnessIcon harness={entry.name} size={16} />,
       unavailable: entry.available ? undefined : "Not available",
       models: models
-        .filter(
-          (each) =>
-            each.harness === entry.name && (hidden[each.id] === undefined || each.id === model),
-        )
+        .filter((each) => each.harness === entry.name && (!each.hidden || each.id === model))
         .map((each) => ({
           id: each.id,
           name: each.label,

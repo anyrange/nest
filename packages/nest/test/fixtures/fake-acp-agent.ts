@@ -263,7 +263,7 @@ acp
         ...(caps.auth === undefined ? {} : { auth: { status: {} } }),
         ...(caps.login === undefined ? {} : { auth: { logout: {} } }),
       },
-      agentInfo: { name: "fake", version: "1.2.3" },
+      agentInfo: { name: "fake", version: process.env["FAKE_ACP_VERSION"] ?? "1.2.3" },
       ...(caps.login === undefined
         ? {}
         : {
@@ -276,11 +276,15 @@ acp
     };
   })
   .onRequest(acp.methods.agent.authenticate, async (context) => {
+    if (caps.login === undefined) {
+      // Nothing to do: it has what it needs.
+      return {};
+    }
     const answer = await context.client.request(acp.methods.client.elicitation.create, {
       mode: "url",
       requestId: "sign-in",
       elicitationId: "page-1",
-      url: caps.login ?? "",
+      url: caps.login,
       message: "Sign in there.",
     });
     if (answer.action !== "accept") {

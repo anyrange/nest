@@ -35,7 +35,14 @@ export const catalog: ReadonlyArray<ModelProvider> = [
   {
     id: "antigravity",
     name: "Antigravity",
-    models: [{ id: "antigravity/default", name: "Antigravity's default" }],
+    models: [
+      {
+        id: "antigravity/gemini-4-carbon",
+        name: "Gemini 4 Carbon",
+        efforts: efforts.slice(0, 3),
+        defaultEffort: "medium",
+      },
+    ],
   },
   {
     id: "opencode",

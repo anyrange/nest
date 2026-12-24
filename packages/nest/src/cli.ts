@@ -1788,7 +1788,9 @@ const providerAdd = Command.make(
   {
     name: providerId,
     kind: Flag.String("kind").pipe(
-      Flag.withDescription("What it is: claude, codex, pi, or acp (any agent that speaks ACP)."),
+      Flag.withDescription(
+        "What it is: claude, codex, antigravity, pi, or acp (any agent that speaks ACP).",
+      ),
     ),
     ...providerFlags,
     root,
@@ -1816,6 +1818,46 @@ const providerSet = Command.make(
     return yield* withNest(input.root, program);
   }),
 ).pipe(Command.withDescription("Change how a provider is set up."));
+
+const providerAgents = Command.make(
+  "agents",
+  { json, root },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const agents = yield* nest.providers.registry;
+      yield* Console.log(
+        input.json
+          ? JSON.stringify(agents, null, 2)
+          : agents
+              .map(({ id, name, version, by }) =>
+                [`${id} (${name})`, version, by === undefined ? "not for this machine" : `by ${by}`]
+                  .filter((part) => part !== undefined)
+                  .join("  "),
+              )
+              .join("\n"),
+      );
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Print the agents there are to add, from the registry of them."));
+
+const providerAddAgent = Command.make(
+  "add-agent",
+  {
+    agent: Argument.String("agent").pipe(
+      Argument.withDescription("Its id in the registry: `nest provider agents` prints them."),
+    ),
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      yield* Console.log(describeProvider(yield* nest.providers.addFromRegistry(input.agent)));
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Add an agent of the registry."));
 
 /** A command that does one thing to a provider by its name. */
 const providerAct = <E>(
@@ -1878,6 +1920,11 @@ const providerCommand = Command.make("provider").pipe(
         return provider === undefined ? id : describeProvider(provider);
       }),
     ),
+    providerAct("install", "Install a provider's program, or update it.", (nest, id) =>
+      Effect.map(nest.providers.install(id), describeProvider),
+    ),
+    providerAgents,
+    providerAddAgent,
     providerOrder,
   ]),
 );

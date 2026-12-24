@@ -25,6 +25,27 @@ export const CustomModel = Schema.Struct({
 });
 export type CustomModel = typeof CustomModel.Type;
 
+/** The agent of a registry a provider was added from, at the version it runs. */
+export const From = Schema.Struct({
+  agent: Schema.String,
+  version: Schema.optional(Schema.String),
+  icon: Schema.optional(Schema.String),
+});
+export type From = typeof From.Type;
+
+/** An agent a registry has, for a person to add. */
+export const ListedAgent = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  version: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  /** The address of its icon. */
+  icon: Schema.optional(Schema.String),
+  /** What it is run by, or that it is downloaded; left out where there is none for this machine. */
+  by: Schema.optional(Schema.Literals(["npx", "uvx", "download"])),
+});
+export type ListedAgent = typeof ListedAgent.Type;
+
 const Percent = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
 
 /** What of a kind's settings a person may give: the rest of a form is every provider's. */
@@ -56,6 +77,7 @@ export const Saved = Schema.Struct({
   kind: Schema.optional(Schema.String),
   /** When it was added, in epoch milliseconds: those added are in that order. */
   addedAt: Schema.optional(Schema.Number),
+  from: Schema.optional(From),
   enabled: Schema.optional(Schema.Boolean),
   env: Schema.optional(Schema.Record(Schema.String, EnvValue)),
   ...settings,
@@ -70,6 +92,8 @@ export const Provider = Schema.Struct({
   kind: Schema.optional(Schema.String),
   /** `built-in`, given in the host's `code`, or `added` by a person. */
   source: Schema.Literals(["built-in", "code", "added"]),
+  /** The agent of the registry it was added from. */
+  from: Schema.optional(From),
   enabled: Schema.Boolean,
   /** The settings of how it runs that may be changed: none for one of the host's code. */
   fields: Schema.Array(Field),

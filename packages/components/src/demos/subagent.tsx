@@ -17,7 +17,7 @@ function Running() {
         {
           id: "a1",
           title: "Find every caller",
-          model: "claude",
+          model: "antigravity",
           status: "done",
           latest: "7 callers, all in core",
           durationMs: 12_400,
@@ -59,6 +59,14 @@ const done: ReadonlyArray<Subagent> = [
     status: "done",
     latest: "Agrees, and asks for a test of the tag alone",
     durationMs: 91_000,
+  },
+  {
+    id: "c",
+    title: "A third",
+    model: "antigravity",
+    status: "done",
+    latest: "Found the same name, and a comment that is out of date",
+    durationMs: 77_000,
   },
 ];
 

@@ -127,7 +127,7 @@ describe("names and order", () => {
   it.live("a harness is added after those given and before the built-in ones", () =>
     Effect.gen(function* () {
       const nest = yield* open({
-        harnesses: withBuiltins({ a: counted("a").harness, pi: false }),
+        harnesses: withBuiltins({ a: counted("a").harness, antigravity: false, pi: false }),
       });
       assert.deepStrictEqual(yield* nest.harnesses.names, ["a", "claude", "codex"]);
       yield* nest.harnesses.set("b", counted("b").harness);
@@ -156,7 +156,9 @@ describe("names and order", () => {
   );
 
   it("is a Promise in the plain API", async () => {
-    const nest = await createNest({ harnesses: { claude: false, codex: false, pi: false } });
+    const nest = await createNest({
+      harnesses: { claude: false, codex: false, antigravity: false, pi: false },
+    });
     try {
       assert.deepStrictEqual(await nest.harnesses.names(), []);
       await nest.harnesses.set("s", scripted(async () => "hello").harness);

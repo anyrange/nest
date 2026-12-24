@@ -52,6 +52,18 @@ const providers: ReadonlyArray<ModelProvider> = [
       { id: "codex/gpt-6.3-astra", name: "GPT-6.3 Astra", efforts, defaultEffort: "medium" },
     ],
   },
+  {
+    id: "antigravity",
+    name: "Antigravity",
+    models: [
+      {
+        id: "antigravity/gemini-4-carbon",
+        name: "Gemini 4 Carbon",
+        efforts,
+        defaultEffort: "medium",
+      },
+    ],
+  },
 ];
 
 const answer = `The discount was taken off twice: once in \`applyCoupon\` and again when the total was rounded.

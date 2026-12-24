@@ -58,7 +58,10 @@ import type {
 import * as Access from "@nest/core/Access";
 import { debugTopics } from "@nest/core/JsonLines";
 import * as Models from "@nest/core/Models";
+import * as Auth from "@nest/core/Auth";
 import * as AcpAuth from "./AcpAuth.ts";
+import * as Antigravity from "./Antigravity.ts";
+import * as AntigravityAuth from "./AntigravityAuth.ts";
 import * as Claude from "./Claude.ts";
 import * as ClaudeAuth from "./ClaudeAuth.ts";
 import * as ClaudeUsage from "./ClaudeUsage.ts";
@@ -104,6 +107,17 @@ export interface CodexOptions extends Partial<AcpOptions> {
    * Where this Codex keeps its sign-in, config and sessions (its `CODEX_HOME`), instead of
    * `~/.codex`; created if it is not there. Give two harnesses one each to run two accounts side
    * by side.
+   */
+  readonly homeDir?: string | undefined;
+}
+
+export interface AntigravityOptions extends Omit<Partial<AcpOptions>, "command"> {
+  /** The `agy` to run. Default: the one on the `PATH`. */
+  readonly command?: string | undefined;
+  /**
+   * Where this Antigravity keeps its sign-in, settings and sessions. Default:
+   * `$NEST_HOME/antigravity` (`~/.nest/antigravity`), apart from your own `agy`'s: give two
+   * harnesses one each to run two accounts side by side.
    */
   readonly homeDir?: string | undefined;
 }
@@ -478,6 +492,8 @@ const QUESTION_METHODS = new Set(["elicitation/create", "session/elicitation"]);
 
 /** How long a cancelled turn waits for the agent to answer its prompt before it ends anyway. */
 const CANCEL_WAIT = "5 seconds";
+/** What `agy` answers `authenticate` with when it has no sign-in, and no browser to get one in. */
+const NO_BROWSER = "No browser is available here";
 
 /**
  * An ACP failure as a `HarnessError`. The Claude adapter puts the SDK's failure kind in
@@ -1430,6 +1446,14 @@ interface Preset {
   readonly meta?: SessionMeta | undefined;
   /** The directory the agent's processes start in. Default: Nest's own. */
   readonly cwd?: string | undefined;
+  /** The agent's environment, in place of `AcpOptions.env`; `undefined` takes a variable away. */
+  readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  /** Runs before the agent starts: what it fails with, the run does. */
+  readonly before?: Effect.Effect<void, HarnessError> | undefined;
+  /** Why the agent, by the version it says, cannot be used. */
+  readonly refuses?: ((version: string | undefined) => string | undefined) | undefined;
+  /** The method to `authenticate` by before a session opens, for an agent that has to be told. */
+  readonly authenticate?: string | undefined;
   /** The mode a session at an access runs in; it wins over `AcpOptions.mode`. */
   readonly mode?: ((access: Access.Settings) => string) | undefined;
   /** Whether a session at an access may be put in a mode. Default: `allowsMode`. */
@@ -1730,11 +1754,12 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     const scope = yield* Scope.fork(harnessScope);
     const router = makeRouter();
     return yield* Effect.gen(function* () {
+      yield* preset.before ?? Effect.void;
       const peer = yield* JsonRpc.connect({
         label,
         command: options.command,
         args: options.args ?? [],
-        env: options.env ?? {},
+        env: preset.env ?? options.env ?? {},
         ...(preset.cwd === undefined ? {} : { cwd: preset.cwd }),
         debug,
         onRequest: (method, params) => {
@@ -1783,6 +1808,21 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         );
       const steering = decodeSteeringSupport(initialized._meta?.["steering"]);
       const version = initialized.agentInfo?.version;
+      const refused = preset.refuses?.(version ?? undefined);
+      if (refused !== undefined) {
+        return yield* unable("initialize", refused);
+      }
+      if (preset.authenticate !== undefined) {
+        yield* peer
+          .request("authenticate", { methodId: preset.authenticate })
+          .pipe(
+            Effect.mapError((error) =>
+              error._tag === "RpcError" && error.text.startsWith(NO_BROWSER)
+                ? new HarnessError({ kind: "auth", harness: label, reason: "failed", cause: error })
+                : harnessErrorOf(label, error),
+            ),
+          );
+      }
       return {
         peer,
         router,
@@ -3428,7 +3468,7 @@ const notInstalled = (label: string, program: string, variable: string): Discove
   source: "none",
 });
 
-/** Any agent that speaks ACP over stdio, such as `acp({ command: "gemini", args: ["--acp"] })`. */
+/** Any agent that speaks ACP over stdio, such as `acp({ command: "opencode", args: ["acp"] })`. */
 export const acp = (options: AcpOptions): Definition => define(make(options));
 
 /**
@@ -3631,6 +3671,78 @@ export const codex = ({ homeDir, ...options }: CodexOptions = {}): Definition =>
                         ),
                   auth: CodexAuth.make(program, spawner),
                 }),
+          })),
+        ),
+      );
+    }),
+  );
+
+/**
+ * Google's Antigravity, by its own ACP server (`agy acp`), in a profile of Nest's own
+ * (`Antigravity.ts`): its Google sign-in is apart from the one of your terminal or IDE, which Nest
+ * neither uses nor signs out. With `GEMINI_API_KEY` or `GOOGLE_API_KEY` in `env` it runs on that key
+ * instead; one in Nest's own environment is not passed on. It asks before it acts, at every access,
+ * and Nest answers by the session's. `command` is another `agy`.
+ */
+export const antigravity = ({ homeDir, ...options }: AntigravityOptions = {}): Definition =>
+  define(
+    Effect.suspend(() => {
+      const label = options.label ?? "Antigravity";
+      const command = options.command ?? onPath("agy") ?? "agy";
+      const profile = Antigravity.profileOf({
+        command,
+        args: options.args,
+        label,
+        directory: homeDir === undefined ? Antigravity.defaultHome() : homePath(homeDir),
+        env: options.env,
+      });
+      return make(
+        { mode: "default", ...options, label, command, args: Antigravity.argsOf(profile) },
+        {
+          env: profile.env,
+          authenticate: profile.method,
+          refuses: (version) => Antigravity.tooOld(label, version),
+          before: Effect.try({
+            try: () => Antigravity.prepare(profile),
+            catch: (cause) =>
+              new HarnessError({ kind: "provider", harness: label, reason: "failed", cause }),
+          }).pipe(
+            // Without one of its own, `agy` would run on the machine's.
+            Effect.andThen(
+              Effect.suspend(() =>
+                Antigravity.isSignedIn(profile)
+                  ? Effect.void
+                  : Effect.fail(
+                      new HarnessError({ kind: "auth", harness: label, reason: "failed" }),
+                    ),
+              ),
+            ),
+          ),
+          sessions: { resume: true, fork: true },
+        },
+      ).pipe(
+        Effect.flatMap((harness) =>
+          Effect.map(ChildProcessSpawner.ChildProcessSpawner, (spawner): Harness => ({
+            ...harness,
+            discover: Effect.suspend(() =>
+              findable(command)
+                ? Antigravity.discover(profile, harness.discover ?? Effect.never).pipe(
+                    Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                  )
+                : Effect.succeed({
+                    installed: false,
+                    auth: "unknown",
+                    unavailable: {
+                      reason: "not_installed",
+                      message: `${label} is not installed: there is no \`agy\` on PATH.`,
+                    },
+                    models: [],
+                    source: "none",
+                  } satisfies Discovery),
+            ),
+            auth: findable(command)
+              ? AntigravityAuth.make(profile, spawner)
+              : Auth.notInstalled(label),
           })),
         ),
       );

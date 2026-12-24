@@ -30,7 +30,10 @@ const Full = () => (
 );
 
 const Short = () => (
-  <RunFooter model={{ id: "codex/gpt-6.3-astra", name: "GPT-6.3 Astra" }} durationMs={4200} />
+  <RunFooter
+    model={{ id: "antigravity/gemini-4-carbon", name: "Gemini 4 Carbon" }}
+    durationMs={4200}
+  />
 );
 
 export default { "With actions": Full, "What is known": Short };

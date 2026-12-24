@@ -33,7 +33,7 @@ const listing = (...models: Array<string>): Discovery => ({
 const said = async (turn: Turn) => `${turn.model ?? "?"} ${turn.effort ?? "-"}`;
 const harness = (options: ScriptedOptions, script = said) => scripted(script, options).harness;
 
-const off = { claude: false, codex: false, pi: false } as const;
+const off = { claude: false, codex: false, antigravity: false, pi: false } as const;
 
 const text = async (nest: Nest, options: DispatchOptions, agent = "default") => {
   const settled = await (await nest.dispatch(agent, options)).wait();

@@ -3,7 +3,7 @@
 ## Requirements
 
 - Node.js 22.18+ (runs `.ts` files directly, no build step required)
-- A signed-in coding agent CLI (`claude`, `codex`, or `pi`): Nest finds whichever is installed
+- A signed-in coding agent CLI (`claude`, `codex`, `agy` or `pi`): Nest finds whichever is installed
 - A schema library supporting [Standard Schema](https://standardschema.dev) and Standard JSON Schema (Zod 4.2+, ArkType 2.1+, Valibot via `@valibot/to-json-schema`, or Effect Schema)
 
 ## Install
@@ -24,7 +24,7 @@ pnpm nest model set claude/claude-opus-5-5 --effort medium
 pnpm nest run "What does this repository do?"
 ```
 
-`nest catalog` lists the harnesses Nest has built in (Claude Code, Codex, Pi): whether each is
+`nest catalog` lists the harnesses Nest has built in (Claude Code, Codex, Antigravity, Pi): whether each is
 installed and signed in, and why not, its version, its models with the efforts each takes, its
 default model, and the access it can hold. `nest model set` saves the one to run on from now on,
 in this directory's store (`.nest/nest.db`). `nest run` sends the message to Nest's own agent,

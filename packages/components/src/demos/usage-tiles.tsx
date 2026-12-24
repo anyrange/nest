@@ -46,7 +46,20 @@ const Panel = () => (
         },
       ]}
     />
+    <UsageTiles
+      provider="antigravity"
+      name="Antigravity"
+      windows={[
+        {
+          id: "7d",
+          label: "Weekly",
+          usedPercent: 26,
+          resetsAt: now + 110 * hour,
+          lengthMs: 168 * hour,
+        },
+      ]}
+    />
   </div>
 );
 
-export default { "Two plans": Panel };
+export default { "Three plans": Panel };

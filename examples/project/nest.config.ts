@@ -1,7 +1,7 @@
 import { acp } from "nest/acp";
 import { defineConfig } from "nest/project";
 
-// Claude Code, Codex and Pi are built in; the config says only what differs.
+// Claude Code, Codex, Antigravity and Pi are built in; the config says only what differs.
 export default defineConfig({
   harnesses: {
     // Any ACP agent, by its command: OpenCode here.

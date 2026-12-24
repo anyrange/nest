@@ -11,6 +11,8 @@ export interface ModelChoice {
   readonly efforts: ReadonlyArray<{ readonly id: string; readonly label: string }>;
   readonly defaultEffort: string | undefined;
   readonly available: boolean;
+  /** Switched off in Settings: a picker leaves it out. */
+  readonly hidden: boolean;
 }
 
 export const harnessLabel = (entry: CatalogEntry) => entry.label;
@@ -32,6 +34,7 @@ export const modelsOf = (catalog: Catalog | undefined): ReadonlyArray<ModelChoic
           effort?.values.map((value) => ({ id: value.id, label: value.label ?? value.id })) ?? [],
         defaultEffort: typeof effort?.default === "string" ? effort.default : undefined,
         available: entry.available,
+        hidden: model.hidden === true,
       };
     }),
   );

@@ -34,7 +34,7 @@ const now: ReadonlyArray<Thread> = [
   {
     id: "3",
     title: "Speed up the timeline query",
-    agent: "claude",
+    agent: "antigravity",
     status: "done",
     unread: true,
     updatedAt: ago(18),

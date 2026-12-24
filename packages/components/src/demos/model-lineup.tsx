@@ -1,24 +1,33 @@
 import { useState } from "react";
 
 import { ModelLineup } from "@/components/nestcn/model-lineup";
-import type { LineupModel } from "@/components/nestcn/model-lineup";
+import { ModelPicker } from "@/components/nestcn/model-picker";
+import type { ModelPick } from "@/components/nestcn/model-picker";
+import { catalog } from "@/demos/catalog";
 
 function Order() {
-  const [models, setModels] = useState<ReadonlyArray<LineupModel>>([
-    {
-      id: "claude/claude-opus-5-5",
-      name: "Opus 5.5",
-      effort: "High",
-      unavailable: "Limit until 18:40",
-    },
-    { id: "codex/gpt-6.3-astra", name: "GPT-6.3 Astra", effort: "Medium" },
-    { id: "claude/claude-sonnet-5-5", name: "Sonnet 5.5", effort: "Medium" },
-  ]);
+  const [picks, setPicks] = useState<Readonly<Record<string, ModelPick>>>({
+    claude: { model: "claude/claude-opus-5-5", effort: "high" },
+    codex: { model: "codex/gpt-6.3-astra", effort: "medium" },
+    antigravity: { model: "antigravity/gemini-4-carbon", effort: "medium" },
+  });
+  const [order, setOrder] = useState<ReadonlyArray<string>>(["claude", "codex", "antigravity"]);
   return (
     <ModelLineup
-      models={models}
-      onModelsChange={setModels}
-      onRemove={({ id }) => setModels((was) => was.filter((model) => model.id !== id))}
+      className="max-w-md"
+      models={order.map((id) => ({
+        id,
+        name: catalog.find((provider) => provider.id === id)?.name ?? id,
+        model: (
+          <ModelPicker
+            providers={catalog.filter((provider) => provider.id === id)}
+            value={picks[id]}
+            onValueChange={(pick) => setPicks((was) => ({ ...was, [id]: pick }))}
+            showIcon={false}
+          />
+        ),
+      }))}
+      onModelsChange={(models) => setOrder(models.map(({ id }) => id))}
     />
   );
 }

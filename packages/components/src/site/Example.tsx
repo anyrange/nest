@@ -10,6 +10,9 @@ import type { Entry } from "./demos";
 /** Blocks that fill the height they are given. */
 const screens = new Set(["agent-workspace", "agent-chat", "thread-sidebar"]);
 
+/** Components that are a whole page themselves, and are laid out by the room they have. */
+export const pages: ReadonlySet<string> = new Set(["providers-settings"]);
+
 const views = ["Preview", "Code"] as const;
 
 export function Example({
@@ -77,7 +80,12 @@ export function Example({
                     {shown.length === 1 ? null : (
                       <span className="text-xs text-muted-foreground">{caption}</span>
                     )}
-                    <div className="mx-auto w-full min-w-0 max-w-[40rem]">
+                    <div
+                      className={cn(
+                        "mx-auto w-full min-w-0",
+                        first || !pages.has(item.name) ? "max-w-[40rem]" : "max-w-5xl",
+                      )}
+                    >
                       {/* Clocks and streams, which would not match a page rendered ahead. */}
                       <ClientOnly fallback={<div className="h-24" />}>
                         <Demo />

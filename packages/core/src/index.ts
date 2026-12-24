@@ -54,6 +54,7 @@ export type {
   ModelList,
   ModelPrice,
   NewProvider,
+  ListedAgent,
   ProviderChanges,
   ProvidersPage,
   ProvidersPageChange,

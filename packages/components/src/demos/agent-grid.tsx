@@ -38,7 +38,7 @@ function Fleet() {
     {
       id: "3",
       title: "Write the changeset",
-      agent: "claude",
+      agent: "antigravity",
       status: "waiting",
       log: ["Which bump should it be?"],
       startedAt: start - 50_000,

@@ -55,7 +55,7 @@ const cards: ReadonlyArray<{
     thread: {
       id: "3",
       title: "gRPC proxy",
-      agent: "claude",
+      agent: "antigravity",
       status: "done",
       pinned: true,
       updatedAt: ago(51_840),

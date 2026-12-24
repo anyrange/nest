@@ -27,7 +27,7 @@ const settle = (nest: Nest) =>
     (runs) => runs.every((run) => !["queued", "running", "waiting_children"].includes(run.state)),
   );
 
-const off = { claude: false, codex: false, pi: false } as const;
+const off = { claude: false, codex: false, antigravity: false, pi: false } as const;
 
 describe("Nest's HTTP routes", () => {
   const harness = scripted(async () => "ok");

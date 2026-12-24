@@ -8,6 +8,7 @@ import { ProviderModels } from "../src/components/nestcn/provider-models.tsx";
 import { ProviderRow } from "../src/components/nestcn/provider-row.tsx";
 import { ProviderSignIn } from "../src/components/nestcn/provider-sign-in.tsx";
 import { ProvidersSettings } from "../src/components/nestcn/providers-settings.tsx";
+import { RedactedText, standInFor } from "../src/components/nestcn/redacted-text.tsx";
 import { samplePage } from "../src/demos/providers.ts";
 import { applyChange } from "../src/lib/providers-page.ts";
 import type { ProvidersChange, SignInState } from "../src/lib/providers-page.ts";
@@ -19,9 +20,9 @@ const nothing = () => {};
 const after = (...changes: ReadonlyArray<ProvidersChange>) =>
   changes.reduce(applyChange, samplePage);
 
-const row = (status: "ready" | "signed_out" | "off", checking = false) =>
+const row = (status: "ready" | "signed_out" | "off", busy?: string) =>
   html(
-    <ProviderRow.Root provider="claude" status={status} checking={checking}>
+    <ProviderRow.Root provider="claude" status={status} busy={busy}>
       <ProviderRow.Status>Asleep</ProviderRow.Status>
       <ProviderRow.Toggle aria-label="Use it" />
     </ProviderRow.Root>,
@@ -107,7 +108,7 @@ describe("the slots of a provider", () => {
     expect(row("ready")).toContain("Asleep");
     expect(row("signed_out")).toContain("Sign-in needed");
     expect(row("signed_out")).not.toContain("Asleep");
-    expect(row("ready", true)).toContain("Checking");
+    expect(row("ready", "Checking")).toContain("Checking");
     expect(row("ready")).toContain('aria-checked="true"');
     expect(row("off")).toContain('aria-checked="false"');
   });
@@ -123,7 +124,7 @@ describe("the slots of a provider", () => {
   it("ask for one thing at a time to sign in", () => {
     const idle: SignInState = {
       phase: "idle",
-      methods: [{ id: "account", name: "Sign in with Claude" }],
+      methods: [{ id: "account", name: "Claude subscription" }],
       canSignOut: true,
     };
     const at = (state: Partial<SignInState>, signedIn = false) =>
@@ -137,10 +138,10 @@ describe("the slots of a provider", () => {
           onSignOut={nothing}
         />,
       );
-    expect(at({})).toContain("Sign in with Claude");
+    expect(at({})).toContain("Sign in with Claude subscription");
     expect(at({})).not.toContain("Sign out");
     expect(at({}, true)).toContain("Sign out");
-    expect(at({ phase: "starting" })).not.toContain("Sign in with Claude");
+    expect(at({ phase: "starting" })).not.toContain("Sign in with Claude subscription");
     expect(at({ phase: "failed", message: "No." })).toContain("No.");
     expect(at({ methods: [] })).toContain("Use its own program");
     const waiting = at({
@@ -168,5 +169,42 @@ describe("the slots of a provider", () => {
     expect(shown).toContain("Kept secret");
     expect(shown).not.toContain("vault/KEY");
     expect(shown).toContain("eu");
+  });
+});
+
+describe("the page of providers", () => {
+  it("is not in the page until it is shown", () => {
+    const hidden = html(<RedactedText value="ada@example.com" label="email" />);
+    expect(hidden).toContain('aria-label="Show email"');
+    expect(hidden).not.toContain("example");
+    expect(standInFor("ada@example.com")).toMatch(/^[a-z]{3}@[a-z]{7}\.[a-z]{3}$/u);
+    expect(html(<RedactedText value="ada@example.com" label="email" defaultShown />)).toContain(
+      "ada@example.com",
+    );
+  });
+
+  it("names the model a provider runs on by itself, with no list saved", () => {
+    const [claude] = samplePage.providers;
+    if (claude === undefined) {
+      throw new Error("The sample has no provider.");
+    }
+    const page = {
+      ...samplePage,
+      lineups: [],
+      providers: [{ ...claude, models: claude.models, defaultModel: "claude/claude-opus-5-5" }],
+    };
+    expect(
+      html(
+        <ProvidersSettings.Root {...page} onChange={nothing}>
+          <ProvidersSettings.Lineups />
+        </ProvidersSettings.Root>,
+      ),
+    ).toContain("Opus 5.5");
+  });
+
+  it("hides whose account a provider is signed in with", () => {
+    expect(html(<ProvidersSettings {...samplePage} onChange={nothing} />)).not.toContain(
+      "ada@example.com",
+    );
   });
 });

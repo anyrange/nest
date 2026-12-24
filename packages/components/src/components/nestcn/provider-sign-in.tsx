@@ -136,7 +136,11 @@ function Methods({ className, ...props }: Omit<ComponentProps<"div">, "children"
           title={method.description}
           onClick={() => actions.onSignIn(method.id)}
         >
-          {signedIn && methods.length === 1 ? "Switch account" : method.name}
+          {methods.length > 1
+            ? method.name
+            : signedIn
+              ? "Switch account"
+              : `Sign in with ${method.name}`}
         </Button>
       ))}
       {signedIn && canSignOut && actions.onSignOut !== undefined ? (

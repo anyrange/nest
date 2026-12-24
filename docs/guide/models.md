@@ -1,6 +1,6 @@
 # Models and failover
 
-Models are written as `<harness>/<model>`, where `<harness>` is one of Nest's harnesses (the built-in `claude`, `codex` and `pi`, and those in `harnesses`). Omit `/<model>` (e.g. `"claude"` or `"pi"`) to use that harness's default model. `nest catalog` lists each harness's models by the ids a ref takes.
+Models are written as `<harness>/<model>`, where `<harness>` is one of Nest's harnesses (the built-in `claude`, `codex`, `antigravity` and `pi`, and those in `harnesses`). Omit `/<model>` (e.g. `"claude"` or `"pi"`) to use that harness's default model. `nest catalog` lists each harness's models by the ids a ref takes.
 
 ## The model a dispatch runs on
 
@@ -16,7 +16,7 @@ or a failover list, each entry with its own effort (`models: ["claude/claude-opu
 2. the agent's (`defineAgent({ models })`);
 3. Nest's (`createNest({ models })`, `defineConfig({ models })`);
 4. the saved list `default` (`nest.models`, or its first alone through `nest.defaultModel` and `nest model set`), with the dispatch's effort in place of the saved one if it gave one;
-5. else the default model of the first harness the catalog finds available, in Nest's order (yours, then `claude`, `codex`, `pi`), with the dispatch's effort if it gave one.
+5. else the default model of the first harness the catalog finds available, in Nest's order (yours, then `claude`, `codex`, `antigravity`, `pi`), with the dispatch's effort if it gave one.
 
 `model` and `models` together are refused; so are `options` beside `models`. Each named model is checked against the catalog when the run is dispatched:
 

@@ -436,6 +436,7 @@ describe("cli with no config", () => {
       [
         ["claude", false],
         ["codex", false],
+        ["antigravity", false],
         ["pi", true],
       ],
     );

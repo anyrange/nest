@@ -74,7 +74,7 @@ const withBuiltins = async (
   options: { readonly models?: Array<string>; readonly agents?: Array<Agent> } = {},
 ): Promise<Nest> =>
   createNest({
-    harnesses: { claude: false, codex: false, pi: false, ...harnesses },
+    harnesses: { claude: false, codex: false, antigravity: false, pi: false, ...harnesses },
     ...options,
   });
 
@@ -107,7 +107,7 @@ describe("Nest with nothing said", () => {
   it("names the built-in harnesses by their names, and false turns one off", async () => {
     const claude = recording(listing(["haiku"]));
     const nest = await createNest({
-      harnesses: { claude: claude.harness, codex: false, pi: false },
+      harnesses: { claude: claude.harness, codex: false, antigravity: false, pi: false },
     });
     try {
       const entries: ReadonlyArray<CatalogEntry> = await nest.catalog();

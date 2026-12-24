@@ -12,35 +12,22 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 
 import * as Schema from "effect/Schema";
 import { createNest } from "nest";
-import type { HarnessDefinition, Nest } from "nest";
-import { acp, claude, codex } from "nest/acp";
-import { pi } from "nest/pi";
+import type { HarnessDefinition, Nest, NestOptions } from "nest";
 import { sqlite } from "nest/storage/sqlite";
 
-import {
-  AddAgentBody,
-  AddProjectBody,
-  CheckoutBody,
-  OpenBody,
-  RenameProjectBody,
-} from "../shared/api.ts";
-import type { Boot, CustomAgent, Places } from "../shared/api.ts";
+import { AddProjectBody, CheckoutBody, OpenBody, RenameProjectBody } from "../shared/api.ts";
+import type { Boot, Places } from "../shared/api.ts";
 import { AGENT, coder } from "./agent.ts";
-import { AgentError, openAgents } from "./agents.ts";
+import { moveAgents } from "./agents.ts";
 import { demoHarness } from "./demo.ts";
 import { checkout, GitError, gitInfo, searchFiles } from "./git.ts";
 import { findIcon } from "./icon.ts";
 import { openProjects, ProjectError } from "./projects.ts";
 import type { Projects } from "./projects.ts";
 
-/** An ACP agent the person added in Settings, as a harness. */
-const acpOf = (agent: CustomAgent) =>
-  acp({
-    command: agent.command,
-    args: agent.args,
-    label: agent.label,
-    ...(agent.env === undefined ? {} : { env: agent.env }),
-  });
+/** The scripted harness of Perch's own, for a machine with no other. */
+const DEMO = "demo";
+
 export interface PerchOptions {
   /** Where the store, the projects and the worktrees are. */
   readonly dataDir: string;
@@ -48,8 +35,10 @@ export interface PerchOptions {
   readonly token?: string;
   /** Whether to offer the demo harness. Default true. */
   readonly demo?: boolean;
-  /** Harnesses beside or instead of the built-ins (`false` turns one off). */
+  /** Harnesses beside or instead of Nest's own (`false` turns one off). */
   readonly harnesses?: Readonly<Record<string, HarnessDefinition | false>>;
+  /** Where agents to add are looked up. Default: the official ACP registry. */
+  readonly providerRegistry?: NestOptions["providerRegistry"];
   /** The worker lease, in ms. */
   readonly lease?: number;
 }
@@ -131,35 +120,32 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
   const token = options.token ?? randomBytes(24).toString("base64url");
   const projects = await openProjects(dataDir, home);
   const demo = options.demo !== false;
-  const agents = await openAgents(dataDir);
-  /** The harnesses Perch comes with, by name; the demo one is a scripted harness of Perch's own. */
-  const builtIns = (): Record<string, HarnessDefinition | false> => ({
-    // Named so that they come before the demo one: a dispatch with no model takes the first
-    // available harness's default.
-    ...(options.harnesses ?? { claude: claude(), codex: codex(), pi: pi() }),
-    ...(demo ? { demo: demoHarness().harness } : {}),
-  });
   const nest = await createNest({
     storage: sqlite(NodePath.join(dataDir, "nest.db")),
     agents: [coder(dataDir)],
-    harnesses: {
-      ...builtIns(),
-      // The built-ins the person removed in Settings: Nest leaves a harness given as false out.
-      ...Object.fromEntries(agents.removed().map((name) => [name, false as const])),
-      // The ACP agents the person added in Settings, after the built-ins.
-      ...Object.fromEntries(agents.list().map((agent) => [agent.id, acpOf(agent)])),
-    },
+    // Beside these are the ones Nest has built in, and those the person added in Settings.
+    harnesses: { ...options.harnesses, ...(demo ? { [DEMO]: demoHarness().harness } : {}) },
+    ...(options.providerRegistry === undefined
+      ? {}
+      : { providerRegistry: options.providerRegistry }),
     ...(options.lease === undefined ? {} : { lease: options.lease }),
     cwd: dataDir,
     // The window is the person at this machine: what it dispatches may raise the agent's access
     // and choose a workspace, as a dispatch in this process could.
     // Every request is checked against the window's token before it reaches Nest's routes.
-    http: { token: false, raiseAccess: true, sseHeartbeatMillis: 10_000 },
+    // It sets the providers up too (`manage`): the person at the window is this machine's.
+    http: { token: false, raiseAccess: true, manage: true, sseHeartbeatMillis: 10_000 },
   });
+  await moveAgents(dataDir, nest);
+  // One the code gives comes before Nest's own, and a dispatch with no model takes the first
+  // that is available: the demo one is for when there is no other.
+  const order = (await nest.providers.list()).map(({ id }) => id);
+  if (order.length > 1 && order[0] === DEMO) {
+    await nest.providers.reorder([...order.slice(1), DEMO]);
+  }
   // The catalog's first read asks every harness, which takes a while: start it now, so the
-  // window's model picker has it by the time it opens. Again after each change in Settings.
-  const warm = () => void nest.catalog({ refresh: true }).catch(() => {});
-  warm();
+  // window's model picker has it by the time it opens.
+  void nest.catalog({ refresh: true }).catch(() => {});
 
   const projectOrFail = (id: string) => {
     const project = projects.get(id);
@@ -275,44 +261,6 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
         return json(response, 200, await searchFiles(dir, url.searchParams.get("q") ?? ""));
       }
     }
-    if (resource === "agents") {
-      if (id === undefined && method === "GET") {
-        return json(response, 200, agents.list());
-      }
-      if (id === "registry" && method === "GET") {
-        return json(response, 200, await agents.registry());
-      }
-      if (id === "removed" && method === "GET") {
-        return json(response, 200, agents.removed());
-      }
-      if (id === undefined && method === "POST") {
-        const body = await decodeBody(AddAgentBody, request);
-        if ("builtin" in body) {
-          await agents.restore(body.builtin);
-          const definition = builtIns()[body.builtin];
-          if (definition !== undefined && definition !== false) {
-            await nest.harnesses.set(body.builtin, definition);
-          }
-          warm();
-          response.writeHead(204).end();
-          return;
-        }
-        const agent =
-          "registry" in body
-            ? await agents.addFromRegistry(body.registry)
-            : await agents.addCommand(body.label, body.command, body.args ?? []);
-        await nest.harnesses.set(agent.id, acpOf(agent));
-        warm();
-        return json(response, 201, agent);
-      }
-      if (id !== undefined && method === "DELETE") {
-        await agents.remove(id);
-        await nest.harnesses.remove(id);
-        warm();
-        response.writeHead(204).end();
-        return;
-      }
-    }
     if (resource === "open" && method === "POST") {
       const body = await decodeBody(OpenBody, request);
       await openPath(body.path, body.with ?? "finder");
@@ -355,9 +303,7 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
         const status =
           error instanceof HttpError
             ? error.status
-            : error instanceof ProjectError ||
-                error instanceof GitError ||
-                error instanceof AgentError
+            : error instanceof ProjectError || error instanceof GitError
               ? 400
               : 500;
         if (status === 500) {

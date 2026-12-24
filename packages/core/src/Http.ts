@@ -870,6 +870,7 @@ const PROVIDER_STATUS: Readonly<Record<Providers.ProviderError["reason"], number
   bad_name: 400,
   invalid: 400,
   no_secrets: 501,
+  install_failed: 502,
   secret_failed: 502,
 };
 
@@ -1967,6 +1968,31 @@ const manageRoutes = (options: Options) => {
       ),
     ),
     HttpRouter.add(
+      "POST",
+      "/providers/:id/install",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          return json(yield* nest.providers.install(yield* param("id")));
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/provider-registry",
+      respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.providers.registry, json))),
+    ),
+    HttpRouter.add(
+      "POST",
+      "/provider-registry/:agent",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          return json(yield* nest.providers.addFromRegistry(yield* param("agent")), 201);
+        }),
+      ),
+    ),
+    HttpRouter.add(
       "PUT",
       "/provider-order",
       respond(
@@ -2163,7 +2189,8 @@ const attachmentRoutes = Layer.mergeAll(
  *   project&agent&thread&rootRun&timeZone`: what the runs used. `GET`, `PUT` `{ model, price }` and
  *   `DELETE /prices?model`.
  * - With `manage`: `GET /provider-kinds`, `GET` and `POST` `{ id, kind, ... }` `/providers`, `PATCH`
- *   and `DELETE /providers/:id`, `POST /providers/:id/check` (`{ entry }`), `PUT /provider-order`
+ *   and `DELETE /providers/:id`, `POST /providers/:id/check` (`{ entry }`) and `/install`, `GET
+ *   /provider-registry` and `POST /provider-registry/:agent` (`201` the provider), `PUT /provider-order`
  *   `{ providers }`; `GET /providers-page`, what a settings page of them shows, and `POST` a change
  *   it makes (`ProvidersPage.Change`), which answers with the page; `GET /auth/:harness`, `GET /auth/:harness/watch` (server-sent `state` events),
  *   and `POST /auth/:harness/sign-in` `{ method?, browser? }`, `/respond` (`Auth.Answer`),

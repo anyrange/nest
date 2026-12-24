@@ -1159,6 +1159,10 @@ export const connect = Effect.fn("Nest.connect")(function* (options: Options) {
           ),
           ({ entry }) => Option.fromNullOr(entry),
         ),
+      install: (id) => managed(ask(ProviderRecord.Provider, "POST", provider(id, "/install"))),
+      registry: managed(ask(Schema.Array(ProviderRecord.ListedAgent), "GET", "provider-registry")),
+      addFromRegistry: (agent) =>
+        managed(ask(ProviderRecord.Provider, "POST", `provider-registry/${segment(agent)}`)),
       page: managed(ask(ProvidersPage.Page, "GET", "providers-page")),
       save: (change) =>
         managed(ask(ProvidersPage.Page, "POST", "providers-page", { body: change })),

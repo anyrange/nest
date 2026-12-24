@@ -40,7 +40,20 @@ const Plans = () => (
         },
       ]}
     />
+    <UsageLimits
+      provider="antigravity"
+      name="Antigravity"
+      windows={[
+        {
+          id: "7d",
+          label: "Weekly",
+          usedPercent: 26,
+          resetsAt: now + 110 * hour,
+          lengthMs: 168 * hour,
+        },
+      ]}
+    />
   </div>
 );
 
-export default { "Two plans": Plans };
+export default { "Three plans": Plans };

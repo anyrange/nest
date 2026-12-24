@@ -1,45 +1,44 @@
-import { ProviderRow } from "@/components/nestcn/provider-row";
 import { useState } from "react";
 
+import { ProviderRow } from "@/components/nestcn/provider-row";
+
+const all = [
+  ["claude", "Claude Code", "2.1.358", "ready"],
+  ["codex", "Codex", "0.179.0", "checking"],
+  ["antigravity", "Antigravity", "1.6.4", "signed_out"],
+  ["opencode", "OpenCode", undefined, "not_installed"],
+] as const;
+
 function Rows() {
-  const [on, setOn] = useState(true);
+  const [open, setOpen] = useState<string>("claude");
+  const [off, setOff] = useState<ReadonlyArray<string>>([]);
   return (
-    <div className="flex flex-col gap-1.5">
-      <ProviderRow.Root provider="claude" status={on ? "ready" : "off"}>
-        <ProviderRow.Header className="pl-3">
-          <ProviderRow.Trigger>
+    <div className="flex max-w-64 flex-col gap-0.5 rounded-2xl bg-card p-1.5">
+      {all.map(([provider, name, version, status]) => (
+        <ProviderRow.Root
+          key={provider}
+          provider={provider}
+          status={off.includes(provider) ? "off" : status}
+          active={open === provider}
+        >
+          <ProviderRow.Trigger onClick={() => setOpen(provider)}>
             <ProviderRow.Icon />
-            <ProviderRow.Title>Claude Code</ProviderRow.Title>
-            <ProviderRow.Detail>ada@example.com</ProviderRow.Detail>
-            <ProviderRow.Status />
+            <ProviderRow.Body>
+              <ProviderRow.Title>{name}</ProviderRow.Title>
+              <ProviderRow.Version>{version}</ProviderRow.Version>
+              <ProviderRow.Status />
+            </ProviderRow.Body>
           </ProviderRow.Trigger>
-          <ProviderRow.Toggle aria-label="Use Claude Code" onCheckedChange={setOn} />
-        </ProviderRow.Header>
-        <ProviderRow.Content>What there is to set of it.</ProviderRow.Content>
-      </ProviderRow.Root>
+          <ProviderRow.Toggle
+            aria-label={`Use ${name}`}
+            onCheckedChange={(on) =>
+              setOff((was) => (on ? was.filter((id) => id !== provider) : [...was, provider]))
+            }
+          />
+        </ProviderRow.Root>
+      ))}
     </div>
   );
 }
 
-const Statuses = () => (
-  <div className="flex flex-col gap-1">
-    {(
-      [
-        ["codex", "Codex", "signed_out"],
-        ["antigravity", "Antigravity", "failed"],
-        ["opencode", "OpenCode", "not_installed"],
-        ["pi", "Pi", "off"],
-      ] as const
-    ).map(([provider, name, status]) => (
-      <ProviderRow.Root key={provider} provider={provider} status={status} density="compact">
-        <ProviderRow.Header>
-          <ProviderRow.Icon />
-          <ProviderRow.Title>{name}</ProviderRow.Title>
-          <ProviderRow.Status />
-        </ProviderRow.Header>
-      </ProviderRow.Root>
-    ))}
-  </div>
-);
-
-export default { "Opens to its settings": Rows, "Compact, and how each stands": Statuses };
+export default { "Press one to open it": Rows };

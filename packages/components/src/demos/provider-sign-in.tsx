@@ -1,13 +1,14 @@
 import { useState } from "react";
 
 import { ProviderSignIn } from "@/components/nestcn/provider-sign-in";
+import { RedactedText } from "@/components/nestcn/redacted-text";
 import type { SignInState, SignInStep } from "@/lib/providers-page";
 
 const idle: SignInState = {
   phase: "idle",
   methods: [
-    { id: "account", name: "Sign in with Claude" },
-    { id: "key", name: "Use an API key" },
+    { id: "account", name: "Claude subscription" },
+    { id: "key", name: "API key" },
   ],
   canSignOut: true,
 };
@@ -39,7 +40,9 @@ function WithACode() {
       onCancel={() => setState(idle)}
       onSignOut={() => setState(idle)}
     >
-      <span className="text-foreground">ada@example.com · Max</span>
+      <span>
+        Signed in as <RedactedText value="ada@example.com" label="email" />
+      </span>
     </ProviderSignIn>
   );
 }
@@ -65,6 +68,15 @@ const OnAnotherDevice = () => (
   />
 );
 
+const WithGoogle = () => (
+  <ProviderSignIn
+    state={{ ...idle, methods: [{ id: "google", name: "Google account" }] }}
+    onSignIn={nothing}
+    onAnswer={nothing}
+    onCancel={nothing}
+  />
+);
+
 const Failed = () => (
   <ProviderSignIn
     state={{ ...idle, phase: "failed", message: "The code was not taken. Start again." }}
@@ -77,5 +89,6 @@ const Failed = () => (
 export default {
   "A page, and the code it ends with": WithACode,
   "A code to type on any device": OnAnotherDevice,
+  "One way to sign in": WithGoogle,
   "It failed": Failed,
 };
