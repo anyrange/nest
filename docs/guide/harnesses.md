@@ -71,6 +71,27 @@ const nest = await createNest({
 
 `~` is the machine's user's home, and a relative path is from Nest's directory. `discover`, `auth` and `planUsage` run in the same home, so the catalog, a sign-in and the plan's usage are of that account.
 
+### One Codex home, two accounts
+
+With `accountHomeDir`, two accounts of Codex share one home, and so their sessions, config and skills: a thread's files are there whichever account runs.
+
+```ts
+codex({ homeDir: "~/.codex", accountHomeDir: "~/.codex-accounts/work", label: "Codex (work)" });
+```
+
+The account's home keeps its `auth.json`, its list of models and its temporary files. Everything else there is a link into `homeDir`, made before Codex starts, and Codex opens the shared home's databases (`CODEX_SQLITE_HOME`, unless you set it). Give a folder that is new or empty: one that is the shared home, is within it, or has files or links of its own is refused and left as it was. What Codex itself writes there in place of a link later is the account's from then on.
+
+### Launch arguments
+
+`launchArgs` of `claude()` and `codex()` are for the program itself, where `args` is its adapter's:
+
+```ts
+claude({ launchArgs: ["--chrome", "--plugin-dir", "/srv/plugin"] });
+codex({ launchArgs: ["-c", "model_provider=azure"] });
+```
+
+Each session of Claude Code is started with them, and `codex app-server` whenever Nest or its adapter starts it (not on Windows, where the adapter has no way to be given them). A flag that a run decides (its model, its session, its access) or that Nest talks to the program by is refused, such as `--model`, `--resume`, `--permission-mode`, `--settings` and `--output-format`. They are the host's own word: a plugin or a `-c` setting loaded so is at work below `full` access too.
+
 ## Providers a person sets up
 
 `nest.providers` is the harnesses as someone sets them up on a settings page: more accounts of one, another ACP agent, a program at another path, one switched off. The store keeps them, so they are there the next time (with `sqlite(file)`), and in every process on the store by its next dispatch or run. Each is a harness by its name, as those of `harnesses` are.
@@ -96,17 +117,21 @@ await nest.dispatch({ message: "Hello", model: "claude-work" });
 | Setting        | What it is                                                                                                                                                                       |
 | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `label`        | What it is called, in the catalog and the limits                                                                                                                                 |
+| `color`        | An accent to tell it by, `#rrggbb`                                                                                                                                               |
 | `command`      | The program: Claude Code or Codex itself, which its adapter then runs; `agy`; Pi; the ACP agent. A name on the `PATH`, or a path (`~` is home)                                   |
-| `args`         | Its arguments, for `pi` and `acp`                                                                                                                                                |
+| `args`         | Its arguments ([launch arguments](#launch-arguments)), for all but `antigravity`                                                                                                 |
 | `home`         | A home of its own ([several accounts](#several-accounts)), for all but `acp`                                                                                                     |
+| `accountHome`  | Codex: a home for this account's sign-in alone, with all else shared with `home` ([one home, two accounts](#one-codex-home-two-accounts))                                        |
+| `signInMethod` | Antigravity: `google`, `gemini-api-key` or `agent-platform`, the last two on a key in `env` ([Antigravity](#antigravity)). Without it, by the key it is given, else `google`     |
 | `env`          | Variables it runs with, by name: a value, or a [secret](#secrets)                                                                                                                |
 | `hiddenModels` | Models a picker leaves out: `hidden: true` in the catalog, and not among those an agent may choose for its children. One named outright still runs                               |
 | `customModels` | Models it runs and does not list: `custom: true` in the catalog, and a dispatch may name them                                                                                    |
+| `modelOrder`   | Its models first to last, by its own names for them, in the catalog and on the page. Those left out come after, as the harness lists them                                        |
 | `switchAt`     | With this much of its plan left, in percent, or less, a run tries the other models of its list first ([failover](models.md#leaving-some-of-a-plan)). Without it, until its limit |
 
 `update` changes what it is given, by name within `env`, and `null` takes a setting away. A run in progress finishes as it started, and the next one has the change; at the same `home` it goes on in the thread's session.
 
-A built-in harness is set up the same way (`update("claude", { command })`), and `remove("claude")` takes that away again. One your code gave (`harnesses`, `nest.harnesses.set`) stays as your code gave it: of its settings a person changes the label, the models shown, `switchAt`, its place and whether it is on. `list()` says which is which (`source`), which settings of how it runs each takes (`fields`), and why one cannot be made (`problem`).
+A built-in harness is set up the same way (`update("claude", { command })`), and `remove("claude")` takes that away again. One your code gave (`harnesses`, `nest.harnesses.set`) stays as your code gave it: of its settings a person changes the label, the color, the models shown and their order, `switchAt`, its place and whether it is on. `list()` says which is which (`source`), which settings of how it runs each takes (`fields`), and why one cannot be made (`problem`).
 
 A failure is a `NestError` (`ProviderError` in `@anyrange/nest/effect`) with a `reason` (`not_found`, `unknown_kind`, `taken`, `bad_name`, `invalid`, `no_secrets`, `secret_failed`, `install_failed`) and a message for the person. Over HTTP these are routes only where the server says so ([`manage`](../integrations/http.md#providers-and-sign-ins)); in a terminal, [`nest provider`](../integrations/cli.md#nest-provider).
 
@@ -120,11 +145,14 @@ const nest = await createNest({
     opencode: {
       label: "OpenCode",
       fields: ["env"],
+      form: [{ field: "env", label: "Variables", description: "OpenCode reads its keys here." }],
       make: ({ env }) => acp({ command: "opencode", args: ["acp"], env }),
     },
   },
 });
 ```
+
+`kinds()` has a `form` for each kind: the `label`, `description` and `placeholder` of each setting as that kind uses it (`CODEX_HOME path`, `~/.codex`), and the `options` of its `signInMethod`. A kind of your own gives its own, and a `check` that says what is wrong with settings before they are kept.
 
 ### Installing and updating
 
@@ -144,7 +172,7 @@ await nest.providers.install(added.id); // later: at the registry's newest versi
 
 ### A settings page
 
-`nest.providers.page()` is what a screen for all of this shows, in one read: each provider with how it is (`status`, `message`), its account, the newer version of its program where there is one (`update`), its models with their refs, its [sign-in](#signing-in-and-out) and its settings, beside the [saved lists of models](models.md#saved-lists) and the favourites. `nest.providers.save(change)` takes any change such a screen makes, as plain data (`{ type: "update", id, changes }`, `{ type: "lineup", name, models }`, `{ type: "sign-in", id }`), and returns the page as it then is. One that takes long to say how it is does not hold the page up: it is `checking` meanwhile, and `changes` tells when it answered. So a host passes on one read and one write:
+`nest.providers.page()` is what a screen for all of this shows, in one read: each provider with how it is (`status`, `message`), its account, the newer version of its program where there is one (`update`), its models with their refs, its [sign-in](#signing-in-and-out) and its settings, beside the [saved lists of models](models.md#saved-lists) and the favourites. `nest.providers.save(change)` takes any change such a screen makes, as plain data (`{ type: "update", id, changes }`, `{ type: "lineup", name, models }`, `{ type: "sign-in", id }`), and returns the page as it then is. One that takes long to say how it is does not hold the page up: it is `checking` meanwhile, and `changes` tells when it answered. `takes` lists the settings every provider has beside its `fields`, and `checkedAt` is when all of them were last asked what they are. So a host passes on one read and one write:
 
 ```tsx
 // The server: GET answers with `await nest.providers.page()`, POST with `await nest.providers.save(change)`.
@@ -271,7 +299,7 @@ Runs any agent speaking the [Agent Client Protocol](https://agentclientprotocol.
 | `homeDir`          | `string`  | —       | Its `CLAUDE_CONFIG_DIR`: where it keeps its sign-in, settings and sessions ([several accounts](#several-accounts))                                                                                    |
 | `builtinSubagents` | `boolean` | `false` | Below `full`, an agent with `subagents: true` gets Claude Code's own kinds (Explore, Plan, ...) instead of the one Nest defines. Claude Code picks their tools, and they reach every tool Nest serves |
 
-`codex()` also takes `homeDir`, its `CODEX_HOME`, and `antigravity()` one for its profile.
+`codex()` also takes `homeDir`, its `CODEX_HOME`, and `accountHomeDir` ([one home, two accounts](#one-codex-home-two-accounts)); both take [`launchArgs`](#launch-arguments). `antigravity()` takes a `homeDir` for its profile, and a `signInMethod`.
 
 #### Antigravity
 
@@ -279,7 +307,7 @@ Runs any agent speaking the [Agent Client Protocol](https://agentclientprotocol.
 
 - **Its own profile.** Its sign-in, settings and conversations are in `$NEST_HOME/antigravity` (`~/.nest/antigravity`), or in `homeDir`, and not in the `~/.gemini` of your terminal and IDE. So your own rules, skills and MCP servers of Antigravity are not there either: give an agent [skills](agents.md) and [`mcpServers`](tools.md#mcp-servers-of-your-own) in Nest.
 - **Its own sign-in.** It starts signed out, even where you use `agy` already. [Signing in](#signing-in-and-out) opens Google's page, which ends with a code to paste back. Signing out removes the profile's sign-in alone, never your own `agy`'s.
-- **Or a key.** With `GEMINI_API_KEY` (or `GOOGLE_API_KEY`, for Google Cloud's Agent Platform) in its `env`, it runs on that and needs no sign-in. One in Nest's own environment is not passed on, nor any other variable there that would choose an account or a project.
+- **Or a key.** With `GEMINI_API_KEY` (or `GOOGLE_API_KEY`, for Google Cloud's Agent Platform) in its `env`, it runs on that and needs no sign-in. One in Nest's own environment is not passed on, nor any other variable there that would choose an account or a project. `signInMethod` (`google`, `gemini-api-key`, `agent-platform`) says which, whatever keys it has: the others are then left out. Gemini Enterprise is not one of them.
 - **Updates** come when you ask for them ([installing](#installing-and-updating)): it does not update itself while Nest runs it.
 - It has no reading of its plan's usage in Nest.
 
@@ -425,7 +453,7 @@ A built harness's `discover` (`Harness.build(definition)` in `@anyrange/nest/eff
 | `pi()`     | `pi --version`; signed in when Pi lists a model                                            | `get_available_models` from `pi --mode rpc --no-session --offline`: only providers with credentials, as `provider/id`, with their thinking levels.                                        |
 | `acp()`    | `initialize`'s `agentInfo`; `auth/status` where the agent has it                           | `session/options` where the agent has it (no session is opened); else a session opened in the system's temporary directory and closed. The effort option is the current model's only.     |
 
-The entry also has the `account` the harness says it is signed in with (`email`, `organization`, `plan`), to tell two apart by. It is for the host: `list_harnesses` leaves it out, and so does `GET /catalog` unless the server lets requests [manage providers](../integrations/http.md#providers-and-sign-ins). A model has `contextWindow` once a run on it said how much it holds, and `hidden` or `custom` where [a person said so](#providers-a-person-sets-up).
+The entry also has the `account` the harness says it is signed in with (`email`, `organization`, and `plan` by its name, such as `Claude Max` or `ChatGPT Plus`), to tell two apart by. It is for the host: `list_harnesses` leaves it out, and so does `GET /catalog` unless the server lets requests [manage providers](../integrations/http.md#providers-and-sign-ins). A model has `contextWindow` once a run on it said how much it holds, and `hidden` or `custom` where [a person said so](#providers-a-person-sets-up).
 
 `claude()` and `codex()` ask the machine's `claude` and `codex`, which their adapters run; with none, or with a `command` of your own, they ask the adapter as `acp()` does. Each start is a process with nothing it would load or keep, in the system's temporary directory; none runs a model.
 

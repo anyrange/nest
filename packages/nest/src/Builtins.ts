@@ -96,43 +96,141 @@ export const withBuiltins = (given: Harnesses.Given | undefined): Harnesses.Give
   return all;
 };
 
+const VARIABLES = {
+  field: "env",
+  label: "Environment variables",
+  description: "Added to the ones Nest runs with. A secret one is kept apart from the rest.",
+} as const;
+
+/** The ways the Antigravity harness is signed in. */
+const SIGN_IN_METHODS = [
+  { id: "google", label: "Google account" },
+  { id: "gemini-api-key", label: "Gemini API key" },
+  { id: "agent-platform", label: "Agent Platform (Vertex AI)" },
+] as const;
+
 /**
  * The kinds of harness a person may add more of (`nest.providers`): what `claude()`, `codex()`,
- * `antigravity()`, `pi()` and `acp()` make of a command, a home and variables. For Claude Code and Codex the command
- * is the program itself, which their adapters then run.
+ * `antigravity()`, `pi()` and `acp()` make of a command, a home and variables. For Claude Code and
+ * Codex the command and its arguments are of the program itself, which their adapters then run.
  */
 export const providerKinds: Readonly<Record<string, Providers.KindDefinition>> = {
   claude: {
     label: "Claude Code",
-    fields: ["command", "home", "env"],
+    fields: ["command", "args", "home", "env"],
+    form: [
+      {
+        field: "command",
+        label: "Binary path",
+        description: "The Claude Code to run, by name or path.",
+        placeholder: "claude",
+      },
+      {
+        field: "home",
+        label: "CLAUDE_CONFIG_DIR path",
+        description: "Where it keeps its sign-in, settings and sessions: another account's own.",
+        placeholder: "~/.claude",
+      },
+      {
+        field: "args",
+        label: "Launch arguments",
+        description: "What each session of Claude Code is started with besides.",
+        placeholder: "--chrome",
+      },
+      VARIABLES,
+    ],
+    check: async (settings) => (await import("@nest/provider-acp/Setup")).claude(settings),
     program: program("claude"),
-    make: ({ command, home, env }) =>
+    make: ({ command, args, home, env }) =>
       lazy(async () =>
         (await import("@nest/provider-acp")).claude({
           homeDir: home,
+          launchArgs: args,
           env: { ...env, ...programOf("CLAUDE_CODE_EXECUTABLE", command) },
         }),
       ),
   },
   codex: {
     label: "Codex",
-    fields: ["command", "home", "env"],
+    // On Windows its adapter has no way to give it arguments.
+    fields: [
+      "command",
+      ...(process.platform === "win32" ? [] : (["args"] as const)),
+      "home",
+      "accountHome",
+      "env",
+    ],
+    form: [
+      {
+        field: "command",
+        label: "Binary path",
+        description: "The Codex to run, by name or path.",
+        placeholder: "codex",
+      },
+      {
+        field: "home",
+        label: "CODEX_HOME path",
+        description: "Where it keeps its sign-in, config and sessions.",
+        placeholder: "~/.codex",
+      },
+      {
+        field: "accountHome",
+        label: "Shadow home path",
+        description:
+          "A new folder for this account's sign-in alone. Its sessions, config and all else are those of the CODEX_HOME path.",
+        placeholder: "~/.codex-accounts/personal",
+      },
+      {
+        field: "args",
+        label: "Launch arguments",
+        description: "What codex app-server is started with besides.",
+        placeholder: "-c key=value",
+      },
+      VARIABLES,
+    ],
+    check: async (settings) => (await import("@nest/provider-acp/Setup")).codex(settings),
     program: program("codex"),
-    make: ({ command, home, env }) =>
+    make: ({ command, args, home, accountHome, env }) =>
       lazy(async () =>
         (await import("@nest/provider-acp")).codex({
           homeDir: home,
+          accountHomeDir: accountHome,
+          launchArgs: args,
           env: { ...env, ...programOf("CODEX_PATH", command) },
         }),
       ),
   },
   antigravity: {
     label: "Antigravity",
-    fields: ["command", "home", "env"],
+    fields: ["signInMethod", "command", "home", "env"],
+    form: [
+      {
+        field: "signInMethod",
+        label: "Sign-in method",
+        description:
+          "A Google account runs on its Antigravity plan. A key is billed for what it uses: give it as the variable GEMINI_API_KEY, or GOOGLE_API_KEY for Agent Platform.",
+        options: SIGN_IN_METHODS,
+      },
+      {
+        field: "command",
+        label: "Binary path",
+        description: "The Antigravity CLI to run, by name or path.",
+        placeholder: "agy",
+      },
+      {
+        field: "home",
+        label: "Profile path",
+        description:
+          "Where it keeps its sign-in, settings and sessions, apart from your own agy's.",
+        placeholder: "~/.nest/antigravity",
+      },
+      VARIABLES,
+    ],
     program: program("antigravity"),
-    make: ({ command, home, env }) =>
+    make: ({ command, home, signInMethod, env }) =>
       lazy(async () =>
         (await import("@nest/provider-acp")).antigravity({
+          signInMethod: SIGN_IN_METHODS.find(({ id }) => id === signInMethod)?.id,
           homeDir: home,
           env,
           command: command === undefined ? undefined : fromHome(command),
@@ -142,6 +240,26 @@ export const providerKinds: Readonly<Record<string, Providers.KindDefinition>> =
   pi: {
     label: "Pi",
     fields: ["command", "args", "home", "env"],
+    form: [
+      {
+        field: "command",
+        label: "Binary path",
+        description: "The Pi to run, by name or path.",
+        placeholder: "pi",
+      },
+      {
+        field: "home",
+        label: "Agent directory",
+        description: "Where it keeps its sign-ins, settings and sessions.",
+        placeholder: "~/.pi/agent",
+      },
+      {
+        field: "args",
+        label: "Launch arguments",
+        description: "What each session of Pi is started with besides.",
+      },
+      VARIABLES,
+    ],
     program: program("pi"),
     make: ({ command, args, home, env }) =>
       lazy(async () =>
@@ -157,6 +275,21 @@ export const providerKinds: Readonly<Record<string, Providers.KindDefinition>> =
     label: "ACP agent",
     fields: ["command", "args", "env"],
     required: ["command"],
+    form: [
+      {
+        field: "command",
+        label: "Command",
+        description: "The program that speaks ACP over stdio, by name or path.",
+        placeholder: "opencode",
+      },
+      {
+        field: "args",
+        label: "Arguments",
+        description: "What has it speak ACP, and what else it is started with.",
+        placeholder: "acp",
+      },
+      VARIABLES,
+    ],
     make: ({ command = "", args, env }) =>
       lazy(async () =>
         (await import("@nest/provider-acp")).acp({ command: fromHome(command), args, env }),

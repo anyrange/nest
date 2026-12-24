@@ -484,6 +484,37 @@ describe("cli with no config", () => {
     assert.strictEqual(nest("provider", "remove", "work").trim(), "removed work");
   });
 
+  it("sets a provider's color, account home, sign-in method and order of models", () => {
+    const codex = nest(
+      "provider",
+      "add",
+      "cx",
+      "--kind=codex",
+      "--home=/x/shared",
+      "--account-home=/x/mine",
+      "--arg=-c",
+      "--arg=a=b",
+      "--color=#10a37f",
+      "--model-order=gpt-b",
+      "--model-order=gpt-a",
+    );
+    assert.strictEqual(
+      codex.trim(),
+      "cx (Codex)  args -c a=b; home /x/shared; account home /x/mine; color #10a37f; models gpt-b, gpt-a",
+    );
+    const cleared = nest(
+      "provider",
+      "set",
+      "cx",
+      ...["args", "accountHome", "color", "modelOrder"].map((name) => `--unset=${name}`),
+    );
+    assert.strictEqual(cleared.trim(), "cx (Codex)  home /x/shared");
+    const agy = nest("provider", "add", "g", "--kind=antigravity", "--sign-in-method=google");
+    assert.match(agy, /signs in by google/);
+    nest("provider", "remove", "cx");
+    nest("provider", "remove", "g");
+  }, 60_000);
+
   it("saves a list of models by a name, and tells limits and usage", () => {
     assert.strictEqual(nest("models", "list", "--json").trim(), "{}");
     const list = "router: pi/anthropic/claude-haiku";

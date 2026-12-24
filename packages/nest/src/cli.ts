@@ -1666,11 +1666,15 @@ const describeProvider = (provider: ProviderRecord.Provider): string => {
     provider.command === undefined ? undefined : `command ${provider.command}`,
     provider.args === undefined ? undefined : `args ${provider.args.join(" ")}`,
     provider.home === undefined ? undefined : `home ${provider.home}`,
+    provider.accountHome === undefined ? undefined : `account home ${provider.accountHome}`,
+    provider.signInMethod === undefined ? undefined : `signs in by ${provider.signInMethod}`,
     // Their names alone: a value may be one that was not marked secret.
     Object.keys(provider.env).length === 0
       ? undefined
       : `env ${Object.keys(provider.env).join(", ")}`,
     provider.switchAt === undefined ? undefined : `switches at ${provider.switchAt}% left`,
+    provider.color === undefined ? undefined : `color ${provider.color}`,
+    provider.modelOrder === undefined ? undefined : `models ${provider.modelOrder.join(", ")}`,
     provider.enabled ? undefined : "off",
     provider.problem,
   ].filter((setting) => setting !== undefined);
@@ -1694,10 +1698,23 @@ const providerFlags = {
   label: optional("label", "What it is called."),
   command: optional("command", "The program it runs, by name or path."),
   arg: Flag.String("arg").pipe(
-    Flag.withDescription("An argument of the program (--arg=--acp); repeat for more."),
+    Flag.withDescription("An argument of the program (--arg=--chrome); repeat for more."),
     Flag.atLeast(0),
   ),
   home: optional("home", "A home of its own, which keeps its account apart (~/.claude-work)."),
+  accountHome: optional(
+    "account-home",
+    "Codex: a new folder for this account's sign-in alone, which shares all else with its home.",
+  ),
+  signInMethod: optional(
+    "sign-in-method",
+    "Antigravity: google, or on a key among its variables, gemini-api-key or agent-platform.",
+  ),
+  color: optional("color", "Its accent, to tell it by: #d97757."),
+  modelOrder: Flag.String("model-order").pipe(
+    Flag.withDescription("A model to list first, by its own name; repeat for the next ones."),
+    Flag.atLeast(0),
+  ),
   env: Flag.String("env").pipe(
     Flag.withDescription("A variable it runs with, NAME=value; repeat for more."),
     Flag.atLeast(0),
@@ -1723,6 +1740,10 @@ const SETTINGS = new Set([
   "command",
   "args",
   "home",
+  "accountHome",
+  "signInMethod",
+  "color",
+  "modelOrder",
   "switchAt",
   "hiddenModels",
   "customModels",
@@ -1733,6 +1754,10 @@ const changesOf = Effect.fnUntraced(function* (input: {
   readonly command: Option.Option<string>;
   readonly arg: ReadonlyArray<string>;
   readonly home: Option.Option<string>;
+  readonly accountHome: Option.Option<string>;
+  readonly signInMethod: Option.Option<string>;
+  readonly color: Option.Option<string>;
+  readonly modelOrder: ReadonlyArray<string>;
   readonly env: ReadonlyArray<string>;
   readonly secret: ReadonlyArray<string>;
   readonly unset: ReadonlyArray<string>;
@@ -1756,6 +1781,10 @@ const changesOf = Effect.fnUntraced(function* (input: {
     ...(Option.isSome(input.command) ? { command: input.command.value } : {}),
     ...(input.arg.length > 0 ? { args: input.arg } : {}),
     ...(Option.isSome(input.home) ? { home: input.home.value } : {}),
+    ...(Option.isSome(input.accountHome) ? { accountHome: input.accountHome.value } : {}),
+    ...(Option.isSome(input.signInMethod) ? { signInMethod: input.signInMethod.value } : {}),
+    ...(Option.isSome(input.color) ? { color: input.color.value } : {}),
+    ...(input.modelOrder.length > 0 ? { modelOrder: input.modelOrder } : {}),
     ...(Option.isSome(input.switchAt) ? { switchAt: input.switchAt.value } : {}),
     ...(Object.keys(env).length === 0 ? {} : { env }),
   };

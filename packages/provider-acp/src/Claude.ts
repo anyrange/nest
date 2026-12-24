@@ -331,7 +331,7 @@ export const sessionMeta =
         /** Whether the session may be put in plan mode after it opens. */
         readonly plans?: boolean | undefined;
       },
-  ): object | undefined => {
+  ): { readonly claudeCode: { readonly options: object } } | undefined => {
     const { access } = session;
     const subagents = hasSubagents(session);
     if (access.level === "full") {
@@ -399,6 +399,14 @@ export const sessionMeta =
     };
   };
 
+/** A session's `_meta` with arguments for Claude Code's own command line. */
+export const withExtraArgs = (
+  meta: ReturnType<ReturnType<typeof sessionMeta>>,
+  extraArgs: Readonly<Record<string, null>>,
+): object => ({
+  claudeCode: { options: { ...meta?.claudeCode.options, extraArgs } },
+});
+
 // --- discovery ---------------------------------------------------------------------------------
 
 /** What Nest reads of the answer to Claude Code's `initialize` control request. */
@@ -447,13 +455,17 @@ const signedInBy = (account: Initialized["account"]): boolean =>
     Predicate.isNotNullish(account.subscriptionType) ||
     (Predicate.isNotNullish(account.apiProvider) && account.apiProvider !== "firstParty"));
 
+/** A plan as a person knows it: Claude Code says `Claude Max`, and older ones `max`. */
+const planName = (plan: string): string =>
+  /^claude\b/i.test(plan) ? plan : `Claude ${plan.charAt(0).toUpperCase()}${plan.slice(1)}`;
+
 /** Who the account is, for a person to tell two apart; `undefined` when it does not say. */
 const accountOf = (account: Initialized["account"]): Account | undefined => {
   const { email, organization, subscriptionType: plan } = account ?? {};
   const known = {
     ...(Predicate.isNotNullish(email) ? { email } : {}),
     ...(Predicate.isNotNullish(organization) ? { organization } : {}),
-    ...(Predicate.isNotNullish(plan) ? { plan } : {}),
+    ...(Predicate.isNotNullish(plan) && plan !== "" ? { plan: planName(plan) } : {}),
   };
   return Object.keys(known).length === 0 ? undefined : known;
 };
@@ -584,14 +596,18 @@ export const signedIn = (
  */
 export const discover = (
   options: Program,
+  /** What its sessions are started with besides: one it does not know, it says so of here. */
+  args: ReadonlyArray<string> = [],
 ): Effect.Effect<Discovery, never, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
     const label = options.label ?? "Claude Code";
-    const answer = yield* ClaudeUsage.control(options, (ask) =>
-      ask({ subtype: "initialize" }),
+    const answer = yield* ClaudeUsage.control(
+      { ...options, args: [...(options.args ?? []), ...args] },
+      (ask) => ask({ subtype: "initialize" }),
     ).pipe(Effect.option);
     if (Option.isNone(answer) || !answer.value.ok) {
-      return failed(`${label} did not start to say what it has.`, true);
+      const given = args.length === 0 ? "" : `, started with ${args.join(" ")}`;
+      return failed(`${label} did not start to say what it has${given}.`, true);
     }
     const initialized = decodeInitialized(answer.value.value);
     if (Option.isNone(initialized)) {

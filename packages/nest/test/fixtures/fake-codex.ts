@@ -151,7 +151,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       id: message.id,
       result: signedIn()
         ? {
-            account: { type: "chatgpt", email: "someone@example.com" },
+            account: { type: "chatgpt", email: "someone@example.com", planType: "plus" },
             requiresOpenaiAuth: true,
           }
         : { account: null, requiresOpenaiAuth: true },

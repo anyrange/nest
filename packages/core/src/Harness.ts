@@ -1089,7 +1089,7 @@ export type ModelsSource = typeof ModelsSource.Type;
 export const Account = Schema.Struct({
   email: Schema.optional(Schema.String),
   organization: Schema.optional(Schema.String),
-  /** Its plan, in the harness's word: `max`, `pro`. */
+  /** Its plan, by a name for a person: `Claude Max`, `ChatGPT Plus`. */
   plan: Schema.optional(Schema.String),
 });
 export type Account = typeof Account.Type;

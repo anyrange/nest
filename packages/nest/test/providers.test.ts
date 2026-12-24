@@ -23,6 +23,25 @@ const listing = (account: string | undefined, ...models: Array<string>): Discove
   source: "listing",
 });
 
+/** A kind that takes every setting there is, with its own words and its own refusal. */
+const wholeKind = (made: Array<Connection> = []): KindDefinition => ({
+  ...kindOf(made),
+  fields: ["command", "args", "home", "accountHome", "signInMethod", "env"],
+  form: [
+    { field: "home", label: "Home", placeholder: "~/.fake" },
+    {
+      field: "signInMethod",
+      label: "Sign-in method",
+      options: [
+        { id: "google", label: "Google" },
+        { id: "key", label: "A key" },
+      ],
+    },
+  ],
+  check: async ({ home, accountHome }) =>
+    accountHome !== undefined && accountHome === home ? "They are one home." : undefined,
+});
+
 /** A kind whose harness says how it was made: its home, and what is in its environment. */
 const kindOf = (made: Array<Connection> = []): KindDefinition => ({
   label: "Fake",
@@ -240,6 +259,107 @@ describe("nest.providers", () => {
       assert.match(await failure(nest.providers.remove("gone")), /^not_found: /);
       assert.lengthOf(await nest.providers.list(), 1);
     });
+  });
+
+  it("keeps every setting of an account, tells its harness, and has them the next time", async () => {
+    const storage = file();
+    const made: Array<Connection> = [];
+    const options = { storage: sqlite(storage), providerKinds: { fake: wholeKind(made) } };
+    const set = {
+      color: "#d97757",
+      home: "/shared",
+      accountHome: "/mine",
+      signInMethod: "key",
+      args: ["--fast"],
+      modelOrder: ["two"],
+    };
+    await using(options, async (nest) => {
+      assert.deepInclude(await nest.providers.add("a", { kind: "fake", ...set }), set);
+      await nest.catalog();
+      const { color: _color, modelOrder: _order, ...connection } = set;
+      assert.deepStrictEqual(made.at(-1), connection);
+    });
+    await using(options, async (nest) => {
+      const [again] = await nest.providers.list();
+      assert.deepInclude(again, set);
+      assert.deepStrictEqual(
+        (await nest.catalog())[0]?.models.map(({ id }) => id),
+        ["two", "one"],
+      );
+      const cleared = await nest.providers.update("a", {
+        color: null,
+        accountHome: null,
+        signInMethod: null,
+        args: null,
+        modelOrder: null,
+      });
+      for (const name of ["color", "accountHome", "signInMethod", "args", "modelOrder"]) {
+        assert.notProperty(cleared, name);
+      }
+      assert.deepStrictEqual(
+        (await nest.catalog())[0]?.models.map(({ id }) => id),
+        ["one", "two"],
+      );
+      assert.deepStrictEqual(made.at(-1), { home: "/shared" });
+    });
+  });
+
+  it("colors one the host gave, and leaves its harness as it was", async () => {
+    let built = 0;
+    const harness = scripted(
+      async () => {
+        built += 1;
+        return "ok";
+      },
+      { discovery: listing(undefined, "one", "two", "three") },
+    ).harness;
+    await using({ harnesses: { ...off, mine: harness } }, async (nest) => {
+      await nest.providers.update("mine", { color: "#00aaff", modelOrder: ["three", "gone"] });
+      assert.include((await nest.providers.list())[0], { source: "code", color: "#00aaff" });
+      assert.deepStrictEqual(
+        (await nest.catalog())[0]?.models.map(({ id }) => id),
+        ["three", "one", "two"],
+      );
+      assert.strictEqual(await text(nest, { message: "x", model: "mine" }), "ok");
+      assert.strictEqual(built, 1);
+    });
+  });
+
+  it("refuses a color that is none, a way to sign in there is not, and what its kind does", async () => {
+    await using({ providerKinds: { fake: wholeKind() } }, async (nest) => {
+      await nest.providers.add("a", { kind: "fake", home: "/one" });
+      const refusal = (changes: Parameters<Nest["providers"]["update"]>[1]) =>
+        failure(nest.providers.update("a", changes));
+      assert.match(await refusal({ color: "red" }), /^invalid: A color is/);
+      assert.match(await refusal({ signInMethod: "sso" }), /by sso\. Ways: google, key\./);
+      assert.strictEqual(await refusal({ accountHome: "/one" }), "invalid: They are one home.");
+      assert.notProperty((await nest.providers.list())[0], "accountHome");
+    });
+  });
+
+  it("has words for every setting of every built-in kind", async () => {
+    const nest = await createNest();
+    try {
+      for (const { id, fields, form = [] } of nest.providers.kinds()) {
+        assert.sameMembers(
+          form.map(({ field }) => field),
+          [...fields],
+          id,
+        );
+      }
+      const codex = nest.providers.add("codex-work", {
+        kind: "codex",
+        home: "/x/codex",
+        accountHome: "/x/codex",
+      });
+      assert.match(await failure(codex), /^invalid: .*is the home it shares/);
+      const claude = nest.providers.add("claude-work", { kind: "claude", args: ["--resume", "x"] });
+      assert.match(await failure(claude), /^invalid: .*--resume/);
+      const agy = nest.providers.add("agy", { kind: "antigravity", signInMethod: "enterprise" });
+      assert.match(await failure(agy), /Ways: google, gemini-api-key, agent-platform/);
+    } finally {
+      await nest.close();
+    }
   });
 
   it("is made of the built-in kinds with nothing said", async () => {
@@ -593,10 +713,45 @@ describe("a settings page of providers", () => {
         await failure(nest.providers.save({ type: "remove", id: "b" })),
         "not_found: There is no provider b.",
       );
-      assert.deepStrictEqual(
-        await nest.providers.page(),
-        await nest.providers.save({ type: "check" }),
-      );
+      const { checkedAt: before = "", ...last } = await nest.providers.page();
+      const { checkedAt: after = "", ...checked } = await nest.providers.save({ type: "check" });
+      assert.deepStrictEqual(last, checked);
+      assert.isAtLeast(Date.parse(after), Date.parse(before));
+    });
+  });
+
+  it("says what it takes of every provider, a plan's name, and when all were asked", async () => {
+    const planned = scripted(async () => "ok", {
+      label: "Planned",
+      discovery: listing(undefined, "one"),
+      planUsage: {
+        available: true,
+        checkedAt: new Date().toISOString(),
+        plan: "Team",
+        windows: [],
+      },
+    }).harness;
+    await using({ harnesses: { ...off, planned } }, async (nest) => {
+      const before = Date.now();
+      const first = await nest.providers.page();
+      assert.deepStrictEqual(first.takes, ["color", "modelOrder", "switchAt"]);
+      assert.isAtLeast(Date.parse(first.checkedAt ?? ""), before);
+      // The page starts nothing to read a plan's usage: once it was read, it has the plan.
+      assert.isUndefined(first.providers[0]?.account);
+      const checked = await nest.providers.save({ type: "check" });
+      assert.strictEqual(checked.providers[0]?.account?.plan, "Team");
+      const colored = await nest.providers.save({
+        type: "update",
+        id: "planned",
+        changes: { color: "#123456", modelOrder: ["one"] },
+      });
+      assert.deepInclude(colored.providers[0], { color: "#123456", modelOrder: ["one"] });
+      const off_ = await nest.providers.save({
+        type: "update",
+        id: "planned",
+        changes: { enabled: false },
+      });
+      assert.notProperty(off_, "checkedAt");
     });
   });
 

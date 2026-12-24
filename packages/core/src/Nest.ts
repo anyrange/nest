@@ -1030,6 +1030,7 @@ const make = Effect.fnUntraced(function* (
     label: providers.labelOf(one.harness) ?? one.label,
   });
   const limits: Limits.Service = {
+    last: plans.last,
     list: (listOptions) =>
       Effect.map(Effect.andThen(synced, plans.list(listOptions)), (all) => all.map(labelled)),
     read: (name, readOptions) =>
@@ -1160,6 +1161,14 @@ const make = Effect.fnUntraced(function* (
       asking: new Set(answers.flatMap(([id, entry]) => (Option.isNone(entry) ? [id] : []))),
       kinds: providers.kinds,
       catalog: entries,
+      plans: new Map(
+        on.flatMap(({ id }) => {
+          const usage = limits.last(id)?.usage;
+          return usage?.available === true && usage.plan !== undefined
+            ? [[id, usage.plan] as const]
+            : [];
+        }),
+      ),
       signIns: states.flatMap(Option.toArray),
       installs: new Map(
         yield* Effect.forEach(all.filter(installs.canInstall), (provider) =>

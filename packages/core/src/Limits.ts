@@ -27,6 +27,8 @@ export interface Options {
 export interface Service {
   /** Every harness's, in Nest's order. Never fails. */
   readonly list: (options?: Options) => Effect.Effect<ReadonlyArray<Limits>>;
+  /** What was read last, however long ago, without a read; `undefined` when nothing was. */
+  readonly last: (name: string) => Limits | undefined;
   readonly read: (name: string, options?: Options) => Effect.Effect<Limits, UnknownHarness>;
 }
 
@@ -89,6 +91,10 @@ export const make = Effect.fnUntraced(function* (
 
   const service: Service = {
     read,
+    last: (name) => {
+      const slot = harnesses.current(name);
+      return slot === undefined ? undefined : kept.get(slot)?.limits;
+    },
     list: (options) =>
       Effect.forEach(harnesses.names(), (name) => Effect.option(read(name, options)), {
         concurrency: "unbounded",
