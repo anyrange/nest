@@ -561,6 +561,7 @@ const dispatchBody = (options: DispatchOptions): Effect.Effect<unknown, RemoteEr
     ...options,
     turnTimeout: span(options.turnTimeout),
     idleTimeout: span(options.idleTimeout),
+    maxPause: span(options.maxPause),
   });
 };
 

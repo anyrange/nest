@@ -68,7 +68,7 @@ export interface SignInAnswer {
 export type ProviderField = "command" | "args" | "home" | "accountHome" | "signInMethod" | "env";
 
 /** What any provider may have beside its fields, where the host keeps it. */
-export type HostSetting = "color" | "modelOrder" | "switchAt";
+export type HostSetting = "color" | "modelOrder";
 
 /** A field in its kind's own words. */
 export interface ProviderFormField {
@@ -155,8 +155,6 @@ export interface ProviderInfo {
   readonly color?: string | undefined;
   /** Its models by its own names for them. `models` is in this order already. */
   readonly modelOrder?: ReadonlyArray<string> | undefined;
-  /** With this much of its plan left, in percent, a run tries other models first. */
-  readonly switchAt?: number | undefined;
 }
 
 /** A provider there may be more of. */
@@ -219,7 +217,6 @@ export interface ProviderChanges {
   readonly signInMethod?: string | null | undefined;
   readonly color?: string | null | undefined;
   readonly modelOrder?: ReadonlyArray<string> | null | undefined;
-  readonly switchAt?: number | null | undefined;
   readonly env?: Readonly<Record<string, EnvInput | null>> | undefined;
   readonly enabled?: boolean | undefined;
   /** By the provider's own names for them: `claude-opus-5-5`. */
@@ -386,7 +383,7 @@ export const resetOf = (
   { kinds, takes }: Pick<ProvidersPage, "kinds" | "takes">,
 ): ProviderChanges | undefined => {
   const { source, kind, name, fields, command, args, home, env, models } = provider;
-  const { accountHome, signInMethod, color, modelOrder, switchAt } = provider;
+  const { accountHome, signInMethod, color, modelOrder } = provider;
   if (source === "added") {
     return undefined;
   }
@@ -395,7 +392,7 @@ export const resetOf = (
   const variables = Object.keys(env);
   const changed =
     (usual !== undefined && name !== usual) ||
-    [command, args, home, accountHome, signInMethod, color, modelOrder, switchAt].some(
+    [command, args, home, accountHome, signInMethod, color, modelOrder].some(
       (each) => each !== undefined,
     ) ||
     variables.length > 0 ||
@@ -414,7 +411,6 @@ export const resetOf = (
         ...(fields.includes("signInMethod") ? { signInMethod: null } : {}),
         ...(offers({ takes }, "color", provider) ? { color: null } : {}),
         ...(offers({ takes }, "modelOrder", provider) ? { modelOrder: null } : {}),
-        ...(offers({ takes }, "switchAt", provider) ? { switchAt: null } : {}),
       }
     : undefined;
 };
@@ -504,7 +500,6 @@ const providerWith = (provider: ProviderInfo, changes: ProviderChanges): Provide
     signInMethod: setting(changes.signInMethod, provider.signInMethod),
     color: setting(changes.color, provider.color),
     modelOrder: setting(changes.modelOrder, provider.modelOrder),
-    switchAt: setting(changes.switchAt, provider.switchAt),
     env: changes.env === undefined ? provider.env : envWith(provider.env, changes.env),
     models: modelsWith(provider, changes),
   };

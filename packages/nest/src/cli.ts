@@ -1673,7 +1673,6 @@ const describeProvider = (provider: ProviderRecord.Provider): string => {
     Object.keys(provider.env).length === 0
       ? undefined
       : `env ${Object.keys(provider.env).join(", ")}`,
-    provider.switchAt === undefined ? undefined : `switches at ${provider.switchAt}% left`,
     provider.color === undefined ? undefined : `color ${provider.color}`,
     provider.modelOrder === undefined ? undefined : `models ${provider.modelOrder.join(", ")}`,
     provider.enabled ? undefined : "off",
@@ -1730,10 +1729,6 @@ const providerFlags = {
     Flag.withDescription("A variable, or a setting (command, home, ...), to take away."),
     Flag.atLeast(0),
   ),
-  switchAt: Flag.Int("switch-at").pipe(
-    Flag.withDescription("With this much of its plan left, in percent, use a list's others first."),
-    Flag.optional,
-  ),
 };
 
 const SETTINGS = new Set([
@@ -1745,7 +1740,6 @@ const SETTINGS = new Set([
   "signInMethod",
   "color",
   "modelOrder",
-  "switchAt",
   "hiddenModels",
   "customModels",
 ]);
@@ -1762,7 +1756,6 @@ const changesOf = Effect.fnUntraced(function* (input: {
   readonly env: ReadonlyArray<string>;
   readonly secret: ReadonlyArray<string>;
   readonly unset: ReadonlyArray<string>;
-  readonly switchAt: Option.Option<number>;
 }) {
   const env: Record<string, ProviderRecord.EnvInput | null> = {};
   for (const [name, value] of yield* pairsOf("env", input.env)) {
@@ -1786,7 +1779,6 @@ const changesOf = Effect.fnUntraced(function* (input: {
     ...(Option.isSome(input.signInMethod) ? { signInMethod: input.signInMethod.value } : {}),
     ...(Option.isSome(input.color) ? { color: input.color.value } : {}),
     ...(input.modelOrder.length > 0 ? { modelOrder: input.modelOrder } : {}),
-    ...(Option.isSome(input.switchAt) ? { switchAt: input.switchAt.value } : {}),
     ...(Object.keys(env).length === 0 ? {} : { env }),
   };
   return changes;

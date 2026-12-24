@@ -533,8 +533,9 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 - **What installed a program updates it.** Two package managers with a copy each leave a person on the
   old one, so Nest reads from the program's path what put it there, and does nothing where it cannot
   tell. How that is done is the host's (`KindDefinition.program`): the core runs no package manager.
-- **`switchAt` puts a model last, not out.** A plan that is nearly used is still better than a run
-  that fails, and a list with one model has nothing to switch to.
+- **Leaving a plan before its limit is the host's.** Nest fails over, rests a spent model and waits for
+  its reset, which only the engine can do well; which plan to spare, and how much of it, is a policy
+  the host writes over `usage.limits()` and the order of `models`.
 - **A sign-in's state is not in the store.** The program it is the state of ends with its process, so
   a stored one would outlive what it describes; and it has a page and a code that sign someone in,
   which have no place in a transcript's database.

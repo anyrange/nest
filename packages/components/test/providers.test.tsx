@@ -102,7 +102,6 @@ describe("a page of providers while a change is made", () => {
     const settings = {
       color: "#16a34a",
       accountHome: "~/.codex-b",
-      switchAt: 25,
       args: ["--x"],
     };
     const page = after({ type: "update", id: "codex", changes: settings });
@@ -112,7 +111,6 @@ describe("a page of providers while a change is made", () => {
     expect(changes).toMatchObject({
       color: null,
       accountHome: null,
-      switchAt: null,
       modelOrder: null,
     });
     // It has no such field.
@@ -121,7 +119,6 @@ describe("a page of providers while a change is made", () => {
     expect(reset.providers[2]).toMatchObject({
       color: undefined,
       accountHome: undefined,
-      switchAt: undefined,
       args: undefined,
     });
   });
@@ -385,7 +382,7 @@ describe("the page of providers", () => {
     const { takes: _takes, checkedAt: _checkedAt, ...older } = samplePage;
     const full = html(<ProvidersSettings {...samplePage} onChange={nothing} />);
     const page = html(<ProvidersSettings {...older} onChange={nothing} />);
-    for (const words of ["Accent color of", "Switch at", "Move Opus 5.5 down"]) {
+    for (const words of ["Accent color of", "Move Opus 5.5 down"]) {
       expect(full).toContain(words);
       expect(page).not.toContain(words);
     }

@@ -230,6 +230,7 @@ describe("a steer from another process", () => {
         cwd: ".",
         turnTimeout: "7 minutes",
         idleTimeout: "3 minutes",
+        maxPause: "2 days",
         runData: { batch: 7 },
       });
       const clients = yield* Effect.forEach([1, 2, 3], () =>
@@ -261,6 +262,7 @@ describe("a steer from another process", () => {
         cwd,
         turnTimeout,
         idleTimeout,
+        maxPause,
         runData,
       }: Store.Run) => ({
         models,
@@ -271,6 +273,7 @@ describe("a steer from another process", () => {
         cwd,
         turnTimeout,
         idleTimeout,
+        maxPause,
         runData,
       });
       const first = Option.getOrThrow(yield* worker.runs.read(run.id));

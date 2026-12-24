@@ -155,6 +155,8 @@ export const DispatchBody = Schema.Struct({
   turnTimeout: Schema.optional(DurationInput),
   /** How long a turn may go without a word from its harness; 0 never. */
   idleTimeout: Schema.optional(DurationInput),
+  /** How long the run may wait in all for a usage limit to reset; 0 fails it at once. */
+  maxPause: Schema.optional(DurationInput),
   /** What the run and all it leads to may use; the agent's own, where it is lower. */
   budget: Schema.optional(Events.Budget),
   /** What the harness's own tools may do: a level, or `{ level?, network?, shell?, enforce? }`. */

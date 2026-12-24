@@ -191,6 +191,8 @@ export const Attempt = Schema.Struct({
   kind: Schema.Union([FailureKind, Schema.Literals(["cooling", "access", "unknown_harness"])]),
   /** The failure's message, which is built from its fields alone. */
   reason: Schema.String,
+  /** Until when a model that hit its usage limit is passed over, as an ISO 8601 time. */
+  until: Schema.optional(Schema.String),
   /** The failure itself, with its own cause: for logs, not for a client. */
   cause: Schema.optional(Schema.Defect()),
 });

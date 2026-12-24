@@ -201,8 +201,6 @@ export interface Service {
   /** What a person set, over what a harness says of itself. */
   readonly overlay: (entry: Catalog.Entry) => Catalog.Entry;
   readonly labelOf: (id: string) => string | undefined;
-  /** How much of its plan a run leaves, in percent, while another model of its list can go on. */
-  readonly switchAt: (id: string) => number | undefined;
   /** Notes the context window a run on a model had, for the catalog. */
   readonly noteContext: (ref: string, size: number) => Effect.Effect<void>;
 }
@@ -474,7 +472,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ...connectionOf(record),
       ...(record.color === undefined ? {} : { color: record.color }),
       ...(record.modelOrder === undefined ? {} : { modelOrder: record.modelOrder }),
-      ...(record.switchAt === undefined ? {} : { switchAt: record.switchAt }),
     };
   };
 
@@ -748,7 +745,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       };
     },
     labelOf: (id) => saved.get(id)?.label,
-    switchAt: (id) => saved.get(id)?.switchAt,
     noteContext: (ref, size) =>
       contexts.get(ref) === size
         ? Effect.void

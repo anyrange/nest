@@ -483,6 +483,8 @@ export interface Attempt {
    */
   readonly kind: string;
   readonly message: string;
+  /** For `usage_limit` and `cooling`: until when Nest passes the model over, as an ISO 8601 time. */
+  readonly until?: string | undefined;
 }
 
 /** What a run came to. Branch on `status`; `wait()` throws only for misuse. */
@@ -577,6 +579,11 @@ export interface DispatchOptions<I = unknown, E = unknown> {
    * fails (`idle`) and the next model is tried, instead of the agent's or Nest's; 0 never.
    */
   readonly idleTimeout?: number;
+  /**
+   * How long the run may wait in all, paused, in milliseconds, for a usage limit to reset,
+   * instead of Nest's; 0 fails it at once, with when each model is back in its `attempts`.
+   */
+  readonly maxPause?: number;
   /**
    * What the run and all it leads to may use together: `cost` in US dollars, `tokens`, or both.
    * With either used up, none of them starts another turn. The agent's own, where it is lower.

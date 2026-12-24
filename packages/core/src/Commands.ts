@@ -93,6 +93,11 @@ export interface DispatchOptions<D = unknown, E = unknown> {
    */
   readonly idleTimeout?: Duration.Input;
   /**
+   * How long the run may wait in all, paused, for a usage limit to reset, instead of Nest's; 0
+   * fails it at once, with when each model is back in its attempts.
+   */
+  readonly maxPause?: Duration.Input;
+  /**
    * What the run and all it leads to may use together: `cost` in US dollars, `tokens`, or both.
    * With either used up, none of them starts another turn. The agent's own, where it is lower.
    */
@@ -555,6 +560,7 @@ export interface Plan {
   readonly project: string;
   readonly turnTimeout: number | undefined;
   readonly idleTimeout: number | undefined;
+  readonly maxPause: number | undefined;
   /** For a run another run caused: the most it may do. */
   readonly ceiling: Events.Ceiling | undefined;
 }
@@ -838,6 +844,10 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
       options.idleTimeout === undefined
         ? undefined
         : Duration.toMillis(Duration.fromInputUnsafe(options.idleTimeout)),
+    maxPause:
+      options.maxPause === undefined
+        ? undefined
+        : Duration.toMillis(Duration.fromInputUnsafe(options.maxPause)),
     ceiling,
   } satisfies Plan;
 });
@@ -982,6 +992,7 @@ export const write = Effect.fnUntraced(function* (
       ...(runRef === undefined ? {} : { ref: runRef }),
       ...(plan.turnTimeout === undefined ? {} : { turnTimeout: plan.turnTimeout }),
       ...(plan.idleTimeout === undefined ? {} : { idleTimeout: plan.idleTimeout }),
+      ...(plan.maxPause === undefined ? {} : { maxPause: plan.maxPause }),
       ...(options.toolkits === undefined ? {} : { toolkits: options.toolkits }),
       ...(extra.limits === undefined ? {} : { limits: extra.limits }),
       ...(budget === undefined ? {} : { budget }),
@@ -1056,6 +1067,7 @@ export const goOn = Effect.fnUntraced(function* (
     ref,
     turnTimeout,
     idleTimeout,
+    maxPause,
     toolkits,
     limits,
     instructions,
@@ -1087,6 +1099,7 @@ export const goOn = Effect.fnUntraced(function* (
       ...(ref === undefined ? {} : { ref }),
       ...(turnTimeout === undefined ? {} : { turnTimeout }),
       ...(idleTimeout === undefined ? {} : { idleTimeout }),
+      ...(maxPause === undefined ? {} : { maxPause }),
       ...(toolkits === undefined ? {} : { toolkits }),
       ...(limits === undefined ? {} : { limits }),
       ...(instructions === undefined ? {} : { instructions }),

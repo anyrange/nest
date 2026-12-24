@@ -442,6 +442,7 @@ const started = (
     ...(event.turnTimeout === undefined ? {} : { turnTimeout: event.turnTimeout }),
     ...(event.budget === undefined ? {} : { budget: event.budget }),
     ...(event.idleTimeout === undefined ? {} : { idleTimeout: event.idleTimeout }),
+    ...(event.maxPause === undefined ? {} : { maxPause: event.maxPause }),
     ...(event.toolkits === undefined ? {} : { toolkits: event.toolkits }),
     ...(event.limits === undefined ? {} : { limits: event.limits }),
     ...(event.notify === true ? { notify: true } : {}),

@@ -5,14 +5,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
+import * as Schema from "effect/Schema";
 import { assert, describe, it } from "vite-plus/test";
 
 import type { DispatchOptions, Nest, NestError, NestOptions, SettingsChange } from "@nest/core";
-import type { Discovery, PlanUsage } from "@nest/core/Harness";
+import type { Discovery } from "@nest/core/Harness";
 import type { Connection, KindDefinition } from "@nest/core/Providers";
 import { createNest, secret } from "../src/index.ts";
+import { ProvidersPage } from "../src/schemas.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
-import { HarnessFailure, scripted } from "../src/testing.ts";
+import { scripted } from "../src/testing.ts";
 import { FAKE_ACP } from "./helpers.ts";
 
 const listing = (account: string | undefined, ...models: Array<string>): Discovery => ({
@@ -254,7 +256,6 @@ describe("nest.providers", () => {
         /^invalid: Fake takes no args/,
       );
       assert.match(await failure(nest.providers.update("a", { env: { "a b": "c" } })), /variable/);
-      assert.match(await failure(nest.providers.update("a", { switchAt: 200 })), /^invalid: /);
       assert.match(await failure(nest.providers.update("gone", {})), /^not_found: /);
       assert.match(await failure(nest.providers.remove("gone")), /^not_found: /);
       assert.lengthOf(await nest.providers.list(), 1);
@@ -490,40 +491,12 @@ describe("providers across processes", () => {
   });
 });
 
-describe("switchAt", () => {
-  const plan = (used: number): PlanUsage => ({
-    available: true,
-    checkedAt: new Date().toISOString(),
-    windows: [{ id: "five_hour", usedPercent: used }],
-  });
-
-  it("leaves a provider at the plan it is to keep, while another of the list can go on", async () => {
-    let used = 50;
-    let spent = false;
-    const a = scripted(async () => "a", { planUsage: () => plan(used) }).harness;
-    const b = scripted(
-      async () => {
-        if (spent) {
-          throw new HarnessFailure("usage_limit", "Usage limit reached.");
-        }
-        return "b";
-      },
-      { label: "B" },
-    ).harness;
-    await using({ harnesses: { ...off, a, b }, maxPause: 0 }, async (nest) => {
-      const models = ["a", "b"];
-      await nest.providers.update("a", { switchAt: 20 });
-      assert.strictEqual(await text(nest, { message: "x", models }), "a");
-      used = 85;
-      await nest.usage.limits({ refresh: true });
-      assert.strictEqual(await text(nest, { message: "x", models }), "b");
-      // It is still there for a run with nothing else.
-      assert.strictEqual(await text(nest, { message: "x", model: "a" }), "a");
-      spent = true;
-      assert.strictEqual(await text(nest, { message: "x", models }), "a");
-      await nest.providers.update("a", { switchAt: null });
-      assert.strictEqual(await text(nest, { message: "x", models }), "a");
-    });
+describe("a page from another Nest", () => {
+  it("is read with the settings this one knows, whatever others it keeps", () => {
+    const page = { providers: [], kinds: [], lineups: [], favorites: [], cooldowns: [] };
+    const read = Schema.decodeUnknownSync(ProvidersPage);
+    assert.deepStrictEqual(read({ ...page, takes: ["color", "switchAt"] }).takes, ["color"]);
+    assert.notProperty(read(page), "takes");
   });
 });
 
@@ -734,7 +707,7 @@ describe("a settings page of providers", () => {
     await using({ harnesses: { ...off, planned } }, async (nest) => {
       const before = Date.now();
       const first = await nest.providers.page();
-      assert.deepStrictEqual(first.takes, ["color", "modelOrder", "switchAt"]);
+      assert.deepStrictEqual(first.takes, ["color", "modelOrder"]);
       assert.isAtLeast(Date.parse(first.checkedAt ?? ""), before);
       // The page starts nothing to read a plan's usage: once it was read, it has the plan.
       assert.isUndefined(first.providers[0]?.account);

@@ -3,6 +3,7 @@
 // changes such a page makes, as data, so that a host has one read and one write to pass on. All of
 // it is there apart as well (`Nest.providers`, `catalog`, `auth`, `models`).
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import * as Auth from "./Auth.ts";
 import * as Catalog from "./Catalog.ts";
@@ -76,7 +77,6 @@ export const Provider = Schema.Struct({
   accountHome: Schema.optional(Schema.String),
   signInMethod: Schema.optional(Schema.String),
   env: Schema.Record(Schema.String, ProviderRecord.EnvValue),
-  switchAt: Schema.optional(Schema.Number),
   /** Its accent, `#rrggbb`. */
   color: Schema.optional(Schema.String),
   /** The order a person put its models in, by the names it has for them: `models` is in it. */
@@ -94,6 +94,18 @@ export type Pick = typeof Pick.Type;
 export const Lineup = Schema.Struct({ name: Schema.String, models: Schema.Array(Pick) });
 export type Lineup = typeof Lineup.Type;
 
+/** Those this Nest knows: one on another machine, older or newer, may keep others. */
+const Takes = Schema.Array(Schema.String).pipe(
+  Schema.decodeTo(
+    Schema.Array(ProviderRecord.Common),
+    SchemaTransformation.transform({
+      decode: (names): ReadonlyArray<ProviderRecord.Common> =>
+        names.filter(Schema.is(ProviderRecord.Common)),
+      encode: (names) => names,
+    }),
+  ),
+);
+
 export const Page = Schema.Struct({
   providers: Schema.Array(Provider),
   /** What there may be more of. */
@@ -103,7 +115,7 @@ export const Page = Schema.Struct({
   /** What is passed over after a limit, and until when. */
   cooldowns: Schema.Array(Cooldown),
   /** The settings of every provider this Nest keeps, beside those in a provider's `fields`. */
-  takes: Schema.optional(Schema.Array(ProviderRecord.Common)),
+  takes: Schema.optional(Takes),
   /**
    * When all of them were last asked what they are, as an ISO 8601 time: none has said it longer
    * ago. Left out while one has not said it yet, and when none is on.
