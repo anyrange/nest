@@ -1,6 +1,6 @@
 // Perch's backend on the demo harness, driven as the window drives it: its own routes under /api
 // and Nest's under /nest, over HTTP on loopback. No login and no network.
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
@@ -8,12 +8,14 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import * as NodePath from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 
 import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
 
 import { openPerch } from "../server/app.ts";
 import type { Perch } from "../server/app.ts";
+import { bundle, ENTRY } from "../server/bundle.ts";
 import { cloneName, cloneUrl } from "../server/projects.ts";
 
 const run = promisify(execFile);
@@ -108,6 +110,21 @@ const dispatch = (message: string, project: string, extra: Record<string, unknow
     },
   });
 
+const listen = async (backend: Perch) => {
+  const listening = createServer((request, response) => {
+    void backend.handle(request, response).then((handled) => {
+      if (!handled) {
+        response.writeHead(404).end();
+      }
+    });
+  });
+  await new Promise<void>((resolve) => {
+    listening.listen(0, "127.0.0.1", resolve);
+  });
+  const { port } = listening.address() as AddressInfo;
+  return { server: listening, base: `http://127.0.0.1:${port}` };
+};
+
 beforeAll(async () => {
   dir = await mkdtemp(NodePath.join(tmpdir(), "perch-test-"));
   repo = NodePath.join(dir, "repo");
@@ -132,17 +149,7 @@ beforeAll(async () => {
     providerRegistry: registry,
     token: "secret",
   });
-  server = createServer((request, response) => {
-    void perch.handle(request, response).then((handled) => {
-      if (!handled) {
-        response.writeHead(404).end();
-      }
-    });
-  });
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  ({ server, base } = await listen(perch));
 });
 
 afterAll(async () => {
@@ -346,6 +353,128 @@ describe("adding a project", () => {
     });
     assert.strictEqual(icon.status, 200);
     assert.strictEqual(icon.headers.get("content-type"), "image/svg+xml");
+  });
+});
+
+describe("another machine", { timeout: 60_000 }, () => {
+  const none = { claude: false, codex: false, antigravity: false, pi: false } as const;
+
+  it("is worked on through this one, with the same routes and this one's token", async () => {
+    const near = await openPerch({
+      dataDir: NodePath.join(dir, "near"),
+      harnesses: none,
+      token: "near-token",
+      machineKinds: {
+        ssh: {
+          label: "SSH",
+          fields: [],
+          open: async () => ({ url: `${base}/nest`, token: perch.token }),
+        },
+      },
+    });
+    const here = await listen(near);
+    const ask = (path: string, token: string, body?: unknown) =>
+      fetch(`${here.base}${path}`, {
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+      });
+    try {
+      const box = await near.nest.machines.add("box", { kind: "ssh", settings: {} });
+      const at = `/nest/machines/${box.id}/app`;
+      assert.strictEqual((await ask(`${at}/api/boot`, "wrong")).status, 401);
+      // The far one's own token opens nothing here.
+      assert.strictEqual((await ask(`${at}/api/boot`, perch.token)).status, 401);
+
+      const made = await ask(`${at}/api/projects`, "near-token", {
+        create: "over there",
+        parent: NodePath.join(dir, "far-places"),
+      });
+      assert.strictEqual(made.status, 201);
+      const project = (await made.json()) as Named;
+      const theirs = await call<ReadonlyArray<Named>>("/api/projects");
+      assert.include(
+        theirs.json.map(({ id }) => id),
+        project.id,
+      );
+      assert.deepEqual(await (await ask("/api/projects", "near-token")).json(), []);
+
+      // An `<img>` sends no header: its token is in the address.
+      await writeFile(NodePath.join(project.path, "favicon.svg"), "<svg/>");
+      const icon = await fetch(
+        `${here.base}${at}/api/projects/${project.id}/icon?token=near-token`,
+      );
+      assert.strictEqual(icon.status, 200);
+      assert.strictEqual(await icon.text(), "<svg/>");
+
+      const catalog = await ask(`${at}/nest/catalog`, "near-token");
+      assert.strictEqual(catalog.status, 200);
+
+      // A run there, and the feed of it, as the transcript reads them.
+      const started = await ask(`${at}/nest/agents/coder/runs`, "near-token", {
+        message: "/run",
+        project: project.id,
+        data: { project: project.id, root: project.path, workspace: "local" },
+        model: "demo/swift",
+        access: "workspace",
+        permissions: "auto",
+        toolkits: { orchestration: false },
+      });
+      const { run: id, thread } = (await started.json()) as Started;
+      assert.strictEqual(await settled(id), 200);
+      const threads = await ask(`${at}/nest/threads`, "near-token");
+      assert.include(
+        ((await threads.json()) as ReadonlyArray<ThreadRow>).map((row) => row.id),
+        thread,
+      );
+      assert.deepEqual(await (await ask("/nest/threads", "near-token")).json(), []);
+
+      // Someone who may only read reads there too, and changes nothing.
+      const reader = await near.nest.tokens.create({
+        label: "reader",
+        access: "read",
+        machines: "all",
+      });
+      assert.strictEqual((await ask(`${at}/api/projects`, reader.token)).status, 200);
+      assert.strictEqual(
+        (await ask(`${at}/api/projects`, reader.token, { create: "no" })).status,
+        403,
+      );
+    } finally {
+      here.server.closeAllConnections();
+      here.server.close();
+      await near.close();
+    }
+  });
+
+  it("gets this backend as files a bare Node runs", async () => {
+    const files = NodePath.join(dir, "bundle");
+    await bundle(files);
+    const child = spawn(process.execPath, [NodePath.join(files, ENTRY), "--no-demo"], {
+      cwd: files,
+      env: {
+        PATH: process.env["PATH"],
+        HOME: dir,
+        PORT: "0",
+        NEST_DATA: NodePath.join(dir, "bare"),
+        NEST_TOKEN: "bare",
+      },
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    try {
+      const ready = await new Promise<string>((resolve, reject) => {
+        createInterface({ input: child.stdout }).on("line", (line) => {
+          if (line.startsWith("PERCH_READY ")) {
+            resolve(line.slice("PERCH_READY ".length));
+          }
+        });
+        child.once("exit", (code) => reject(new Error(`it ended with ${code}`)));
+      });
+      const { url } = JSON.parse(ready) as { url: string };
+      const boot = await fetch(`${url}/api/boot`, { headers: { authorization: "Bearer bare" } });
+      assert.strictEqual(boot.status, 200);
+    } finally {
+      child.kill();
+    }
   });
 });
 

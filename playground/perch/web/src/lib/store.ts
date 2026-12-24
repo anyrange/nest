@@ -12,7 +12,15 @@ import { applyEvent } from "nest/schemas";
 
 import type { Boot, GitInfo, Project } from "../../../shared/api.ts";
 import { api, follow, followChanges } from "./api.ts";
-import type { Catalog, Feed, Providers, RequestInfo, ThreadInfo, Timeline } from "./api.ts";
+import type {
+  Catalog,
+  Feed,
+  MachineInfo,
+  Providers,
+  RequestInfo,
+  ThreadInfo,
+  Timeline,
+} from "./api.ts";
 import { load, save } from "./persist.ts";
 
 export type Route =
@@ -29,6 +37,10 @@ export interface Toast {
 
 export interface State {
   readonly boot: Boot | undefined;
+  /** Why the machine the window is on could not be opened, when it could not. */
+  readonly down: string | undefined;
+  /** The other machines this one reaches. */
+  readonly machines: ReadonlyArray<MachineInfo>;
   readonly feed: "connecting" | "live" | "reconnecting";
   readonly projects: ReadonlyArray<Project>;
   readonly threads: ReadonlyArray<ThreadInfo>;
@@ -76,6 +88,8 @@ export interface Outgoing {
 
 const initial: State = {
   boot: undefined,
+  down: undefined,
+  machines: [],
   feed: "connecting",
   projects: [],
   threads: [],
@@ -160,6 +174,11 @@ export const fail = (error: unknown) => {
 };
 
 // --- loading -----------------------------------------------------------------------------------
+
+export const refreshMachines = async () => {
+  const machines = await api.machines();
+  setState((current) => ({ machines: keepRows(current.machines, machines) }));
+};
 
 export const refreshProjects = async () => {
   const projects = await api.projects();
@@ -517,8 +536,13 @@ export const start = async () => {
     return;
   }
   started = true;
-  const [boot, head] = await Promise.all([api.boot(), api.head()]);
-  setState({ boot });
+  void refreshMachines().catch(fail);
+  const [boot, head] = await Promise.all([api.boot(), api.head()]).catch((error: unknown) => {
+    started = false;
+    setState({ down: error instanceof Error ? error.message : String(error) });
+    throw error;
+  });
+  setState({ boot, down: undefined });
   // Read the state as of `head`, then follow from it: nothing is missed and nothing is read twice.
   follow(head.gseq, onEvent, (feed) => setState({ feed }));
   await Promise.all([

@@ -271,7 +271,7 @@ const nest = await createNest({
 });
 ```
 
-It is run with Node and given `HOST` and `PORT` to listen on, the `NEST_TOKEN` it has to take
+`server` may be a function that makes it, called when a machine is first reached. It is run with Node and given `HOST` and `PORT` to listen on, the `NEST_TOKEN` it has to take
 (`http.token`), and `NEST_DATA`, a directory for its store.
 
 - **What is there** is in `~/.nest/servers/<name>`, for that account alone to read: the server's

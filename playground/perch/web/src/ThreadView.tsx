@@ -50,6 +50,7 @@ import {
   toast,
   useStore,
 } from "./lib/store.ts";
+import { machine } from "./lib/persist.ts";
 import { ProjectIcon } from "./Picker.tsx";
 import { runIsLive, Transcript } from "./Transcript.tsx";
 import { MenuButton, mod, useConfirm } from "./ui.tsx";
@@ -250,25 +251,30 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
               label={<Code2 size={15} />}
               disabled={root === undefined}
               entries={() => [
-                {
-                  key: "editor",
-                  label: "Open in editor",
-                  icon: <Code2 size={14} />,
-                  onSelect: () => void api.open(root ?? "", "editor").catch(fail),
-                },
-                {
-                  key: "finder",
-                  label: "Show in Finder",
-                  icon: <FolderOpen size={14} />,
-                  onSelect: () => void api.open(root ?? "", "finder").catch(fail),
-                },
-                {
-                  key: "terminal",
-                  label: "Open in Terminal",
-                  icon: <SquareTerminal size={14} />,
-                  onSelect: () => void api.open(root ?? "", "terminal").catch(fail),
-                },
-                { separator: true },
+                // They open on the machine that has the files, where nobody may be looking.
+                ...(machine === undefined
+                  ? [
+                      {
+                        key: "editor",
+                        label: "Open in editor",
+                        icon: <Code2 size={14} />,
+                        onSelect: () => void api.open(root ?? "", "editor").catch(fail),
+                      },
+                      {
+                        key: "finder",
+                        label: "Show in Finder",
+                        icon: <FolderOpen size={14} />,
+                        onSelect: () => void api.open(root ?? "", "finder").catch(fail),
+                      },
+                      {
+                        key: "terminal",
+                        label: "Open in Terminal",
+                        icon: <SquareTerminal size={14} />,
+                        onSelect: () => void api.open(root ?? "", "terminal").catch(fail),
+                      },
+                      { separator: true as const },
+                    ]
+                  : []),
                 {
                   key: "copy",
                   label: "Copy path",

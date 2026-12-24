@@ -80,4 +80,5 @@ export type Boot = typeof Boot.Type;
 export const ApiError = Schema.Struct({
   error: Schema.String,
   tag: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
 });

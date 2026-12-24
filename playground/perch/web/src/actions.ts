@@ -3,7 +3,7 @@
 import type { AddProjectBody, ThreadData } from "../../shared/api.ts";
 import { api } from "./lib/api.ts";
 import { save } from "./lib/persist.ts";
-import type { SendSettings, ThreadInfo } from "./lib/api.ts";
+import type { MachineInfo, SendSettings, ThreadInfo } from "./lib/api.ts";
 import type { Outgoing } from "./lib/store.ts";
 import {
   fail,
@@ -15,6 +15,15 @@ import {
   setState,
   toast,
 } from "./lib/store.ts";
+
+/**
+ * Puts the window on another machine, or back on this one. The page opens again: what it has read is
+ * all of the machine it was on.
+ */
+export const switchMachine = (to: MachineInfo | undefined) => {
+  save("machine", to === undefined ? undefined : { id: to.id, name: to.name });
+  window.location.reload();
+};
 
 /** Opens the dialog that adds a project from a folder, a new repository or a clone. */
 export const addProjectFlow = () => setState({ adding: true });
@@ -32,16 +41,10 @@ export const addProject = async (body: AddProjectBody) => {
   }
 };
 
-/** A folder from the system's dialog (a typed path outside Electron), added as a project. */
+/** A folder from the system's dialog, added as a project. */
 export const addFolder = async () => {
-  const path =
-    window.perch === undefined
-      ? (window.prompt("The folder's path", "~/") ?? undefined)
-      : await window.perch.pickFolder();
-  if (path === undefined || path.trim() === "") {
-    return undefined;
-  }
-  return addProject({ path });
+  const path = await window.perch?.pickFolder();
+  return path === undefined ? undefined : addProject({ path });
 };
 
 /** Switches a project's checkout to `branch`; Git's refusal (changes in the way) is the toast. */

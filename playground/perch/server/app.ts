@@ -1,9 +1,12 @@
 // Perch's backend: one Nest on a SQLite file (the store is the record of every thread and run),
 // Nest's own routes under `/nest`, and the app's few routes of its own under `/api`. The window
-// reaches Nest only through Nest's HTTP routes, as any client would: this server checks the
-// window's token on every request, so Nest's routes take none of their own (`token: false`).
+// reaches Nest only through Nest's HTTP routes, as any client would, with one token for both: Nest
+// checks it on its routes, and says who calls for the app's (`nest.tokens.caller`).
+//
+// The same server runs on the other machines a person adds: the Perch at their own reaches it over
+// SSH and passes the window's requests on to it, so what is here is written once for both.
 import { execFile, spawn } from "node:child_process";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as NodePath from "node:path";
@@ -12,7 +15,8 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 
 import * as Schema from "effect/Schema";
 import { createNest } from "nest";
-import type { HarnessDefinition, Nest, NestOptions } from "nest";
+import type { HarnessDefinition, MachineKind, Nest, NestOptions } from "nest";
+import { ssh } from "nest/ssh";
 import { sqlite } from "nest/storage/sqlite";
 
 import { AddProjectBody, CheckoutBody, OpenBody, RenameProjectBody } from "../shared/api.ts";
@@ -20,6 +24,7 @@ import type { Boot, Places } from "../shared/api.ts";
 import { AGENT, coder } from "./agent.ts";
 import { moveAgents } from "./agents.ts";
 import { demoHarness } from "./demo.ts";
+import { bundle, ENTRY } from "./bundle.ts";
 import { checkout, GitError, gitInfo, searchFiles } from "./git.ts";
 import { findIcon } from "./icon.ts";
 import { openProjects, ProjectError } from "./projects.ts";
@@ -39,6 +44,8 @@ export interface PerchOptions {
   readonly harnesses?: Readonly<Record<string, HarnessDefinition | false>>;
   /** Where agents to add are looked up. Default: the official ACP registry. */
   readonly providerRegistry?: NestOptions["providerRegistry"];
+  /** The ways to reach other machines. Default: SSH, which puts this server there. */
+  readonly machineKinds?: Readonly<Record<string, MachineKind>>;
   /** The worker lease, in ms. */
   readonly lease?: number;
 }
@@ -95,14 +102,44 @@ const decodeBody = async <S extends Schema.Top & { readonly DecodingServices: ne
 const isLoopbackHost = (host: string | undefined) =>
   host !== undefined && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
 
-const sameToken = (given: string, token: string) => {
-  const a = Buffer.from(given);
-  const b = Buffer.from(token);
-  return a.length === b.length && timingSafeEqual(a, b);
+/** The headers of a request Nest's routes read, passed on as they came. */
+const FORWARDED = [
+  "authorization",
+  "content-type",
+  "last-event-id",
+  "idempotency-key",
+  "x-attachment-name",
+  "nest-environment",
+  // Whose request it is, when another Perch passed it on.
+  "nest-caller",
+];
+
+const headersOf = (request: IncomingMessage): Headers => {
+  const headers = new Headers();
+  for (const name of FORWARDED) {
+    const value = request.headers[name];
+    if (typeof value === "string") {
+      headers.set(name, value);
+    }
+  }
+  return headers;
 };
 
-/** The headers of a request Nest's routes read, passed on as they came. */
-const FORWARDED = ["content-type", "last-event-id", "idempotency-key", "x-attachment-name"];
+/** Other machines by their SSH host, each given this very server. */
+const perchOver = (dataDir: string): MachineKind => {
+  const kind = ssh({
+    name: "perch",
+    path: "/nest",
+    args: ["--no-demo"],
+    server: async () => {
+      const files = NodePath.join(dataDir, "server");
+      await bundle(files);
+      return { files, entry: ENTRY };
+    },
+  });
+  // Where it works is each project's to say.
+  return { ...kind, fields: kind.fields.filter((field) => field.required === true) };
+};
 
 const VERSION = await readFile(NodePath.join(import.meta.dirname, "..", "package.json"), "utf8")
   .then(
@@ -130,11 +167,11 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
       : { providerRegistry: options.providerRegistry }),
     ...(options.lease === undefined ? {} : { lease: options.lease }),
     cwd: dataDir,
+    machineKinds: options.machineKinds ?? { ssh: perchOver(dataDir) },
     // The window is the person at this machine: what it dispatches may raise the agent's access
-    // and choose a workspace, as a dispatch in this process could.
-    // Every request is checked against the window's token before it reaches Nest's routes.
-    // It sets the providers up too (`manage`): the person at the window is this machine's.
-    http: { token: false, raiseAccess: true, manage: true, sseHeartbeatMillis: 10_000 },
+    // and choose a workspace, as a dispatch in this process could, and it sets up the providers
+    // and the other machines (`manage`).
+    http: { token, raiseAccess: true, manage: true, sseHeartbeatMillis: 10_000 },
   });
   await moveAgents(dataDir, nest);
   // One the code gives comes before Nest's own, and a dispatch with no model takes the first
@@ -155,15 +192,13 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
     return project;
   };
 
-  /** Passes a request, once checked, on to Nest's own routes, and its answer back. */
-  const toNest = async (request: IncomingMessage, response: ServerResponse, path: string) => {
-    const headers = new Headers();
-    for (const name of FORWARDED) {
-      const value = request.headers[name];
-      if (typeof value === "string") {
-        headers.set(name, value);
-      }
-    }
+  /** Passes a request on to Nest's own routes, which check it, and its answer back. */
+  const toNest = async (
+    request: IncomingMessage,
+    response: ServerResponse,
+    path: string,
+    headers: Headers,
+  ) => {
     const method = request.method ?? "GET";
     const body =
       method === "GET" || method === "HEAD"
@@ -285,19 +320,30 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
       if (origin !== undefined && origin !== `http://${request.headers.host}`) {
         throw new HttpError(403, "Requests from another origin are refused.");
       }
-      const auth = request.headers.authorization ?? "";
-      const given = auth.startsWith("Bearer ")
-        ? auth.slice(7)
-        : (url.searchParams.get("token") ?? "");
-      if (!sameToken(given, token)) {
-        throw new HttpError(401, "This needs Perch's token.");
+      const headers = headersOf(request);
+      // An `<img>` cannot send a header.
+      const given = url.searchParams.get("token");
+      if (given !== null && !headers.has("authorization")) {
+        headers.set("authorization", `Bearer ${given}`);
+        url.searchParams.delete("token");
       }
       if (isNest) {
-        url.searchParams.delete("token");
-        await toNest(request, response, `${url.pathname.slice("/nest".length)}${url.search}`);
-      } else {
-        await api(request, response, url);
+        await toNest(
+          request,
+          response,
+          `${url.pathname.slice("/nest".length)}${url.search}`,
+          headers,
+        );
+        return true;
       }
+      const caller = await nest.tokens.caller(new Request(url, { headers }));
+      if (caller === undefined) {
+        throw new HttpError(401, "This needs Perch's token.");
+      }
+      if (caller.access === "read" && request.method !== "GET") {
+        throw new HttpError(403, "This token may only read.");
+      }
+      await api(request, response, url);
     } catch (error) {
       if (!response.headersSent) {
         const status =

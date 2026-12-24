@@ -7,6 +7,8 @@ import { newThreadIn } from "./actions.ts";
 import { Home } from "./Home.tsx";
 import { Inspector } from "./Inspector.tsx";
 import { fail, getState, go, openSettings, setState, start, useStore } from "./lib/store.ts";
+import { machine } from "./lib/persist.ts";
+import { MachineConnecting, MachineDown } from "./Machines.tsx";
 import { AddProject } from "./AddProject.tsx";
 import { Palette } from "./Palette.tsx";
 import { Settings } from "./Settings.tsx";
@@ -51,11 +53,15 @@ export const App = () => {
   const palette = useStore((state) => state.palette);
   const adding = useStore((state) => state.adding);
   const settings = useStore((state) => state.settings);
+  const down = useStore((state) => state.down);
+  const isConnecting = useStore((state) => state.boot === undefined);
 
   useEffect(() => {
     void start().catch((error: unknown) => {
       setState({ feed: "reconnecting" });
-      fail(error);
+      if (machine === undefined) {
+        fail(error);
+      }
     });
   }, []);
 
@@ -122,7 +128,11 @@ export const App = () => {
       {sidebar ? <Sidebar /> : null}
       <main className="main">
         <div className="split">
-          {route.kind === "thread" ? (
+          {down !== undefined && machine !== undefined ? (
+            <MachineDown name={machine.name} why={down} />
+          ) : isConnecting && machine !== undefined ? (
+            <MachineConnecting name={machine.name} />
+          ) : route.kind === "thread" ? (
             <ThreadView key={route.thread} threadId={route.thread} />
           ) : (
             <Home projectId={route.project} />
