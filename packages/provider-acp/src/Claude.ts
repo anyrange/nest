@@ -1,8 +1,9 @@
 // What the Claude preset adds to ACP: how it holds an access (its tool list, its sandbox, and
 // the settings that a checkout would otherwise bring), and how it tells its models and sign-in
 // without a session (Claude Code's own `initialize`).
-import { existsSync } from "node:fs";
-import { dirname, basename } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
+import { dirname, basename, join } from "node:path";
 
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -121,6 +122,91 @@ export const toolsFor = (access: Access.Settings, sandbox: boolean): ReadonlyArr
   }
 };
 
+/** Where an administrator's settings for Claude Code are, on this machine or as it last fetched them. */
+const managedFiles = (
+  env: Readonly<Record<string, string | undefined>>,
+): { readonly read: ReadonlyArray<string>; readonly opaque: ReadonlyArray<string> } => {
+  const folder =
+    process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code";
+  const preferences = "/Library/Managed Preferences";
+  const plist = "com.anthropic.claudecode.plist";
+  return {
+    read: [
+      join(folder, "managed-settings.json"),
+      join(env["CLAUDE_CONFIG_DIR"] ?? join(homedir(), ".claude"), "remote-settings.json"),
+    ],
+    opaque: [
+      join(folder, "managed-settings.d"),
+      ...(process.platform === "darwin"
+        ? [join(preferences, plist), join(preferences, userInfo().username, plist)]
+        : []),
+    ],
+  };
+};
+
+/**
+ * Whether an administrator's settings may change what holds a session: they win over the ones
+ * Nest opens it with, and may turn the sandbox off, leave commands out of it, or have some asked
+ * for. What cannot be read is taken to.
+ */
+const isManaged = (env: Readonly<Record<string, string | undefined>>): boolean => {
+  if (env["CLAUDE_CODE_MANAGED_SETTINGS_PATH"] !== undefined) {
+    return true;
+  }
+  const { read, opaque } = managedFiles(env);
+  return (
+    opaque.some((path) => existsSync(path)) ||
+    read.some((path) => {
+      if (!existsSync(path)) {
+        return false;
+      }
+      try {
+        return /"(?:sandbox|permissions)"/.test(readFileSync(path, "utf8"));
+      } catch {
+        return true;
+      }
+    })
+  );
+};
+
+/**
+ * Whether a command a session at `access` asks leave for runs in the sandbox once allowed. With
+ * permissions `auto` a sandboxed command does not ask, save one Claude Code cannot analyse: over
+ * about 10,000 characters ("Parser aborted"), or with a quoted `$(...)` or variable from one. It
+ * asks for the analysis, not for a way out. Seen with Claude Code 2.1.357 on macOS, its API played
+ * by a script: each such command, allowed, could not write outside the workspace (nor in it at
+ * `read`) or reach a host, also when it asked for `dangerouslyDisableSandbox`.
+ */
+export const holdsCommand =
+  (sandbox: boolean, env: Readonly<Record<string, string | undefined>>) =>
+  (access: Access.Settings, tool: string | undefined): boolean =>
+    tool === "Bash" &&
+    access.level !== "full" &&
+    toolsFor(access, sandbox).includes("Bash") &&
+    !isManaged(env);
+
+/**
+ * What a session is told of refusals. The adapter answers every one with "User refused permission
+ * to run tool", whoever refused and why, and drops the reason Nest gives it (0.115.0 to 0.119.2),
+ * so an agent takes a rule for its user's decision. None where a person may be the one to refuse.
+ */
+export const refusals = (access: Access.Settings, sandbox: boolean): string | undefined => {
+  if (access.permissions !== "auto" || access.level === "full") {
+    return undefined;
+  }
+  const tools = toolsFor(access, sandbox);
+  const rules = [
+    ...(tools.includes("Read") ? ["reads files only in the workspace and the skills"] : []),
+    ...(tools.includes("Write") ? ["changes files only in the workspace"] : []),
+    ...(access.network ? [] : ["has no network"]),
+  ];
+  return [
+    'A tool call answered with "User refused permission to run tool" was refused by an automatic rule of this application. No person saw it, and nobody decided against what you are doing.',
+    ...(rules.length === 0 ? [] : [`This session ${rules.join(", ")}.`]),
+    `Reach the same goal another way before you settle for less${tools.includes("Write") ? ": write a file with the Write tool rather than in a command, or split a long command into short ones" : ""}.`,
+  ].join(" ");
+};
+
 // --- subagents ---------------------------------------------------------------------------------
 
 /** Claude Code's tool that launches a subagent, and the one that runs many from a script. */
@@ -218,7 +304,8 @@ const skillFolder = (path: string) => (basename(path) === "SKILL.md" ? dirname(p
  * - `sandbox` where it can start and the shell is there: commands run in Claude Code's sandbox,
  *   which never lets one out (`allowUnsandboxedCommands: false`), writes nowhere in the
  *   workspace at `read`, and reaches no host with the network off. With permissions `auto`, a
- *   sandboxed command runs without asking (`autoAllowBashIfSandboxed`);
+ *   sandboxed command runs without asking (`autoAllowBashIfSandboxed`), save one Claude Code
+ *   cannot analyse (`holdsCommand`);
  * - `settings.permissions`: file tools read and write only in the working directories, and read
  *   the skills' folders too;
  * - the `Agent` tool where the agent has subagents, with `subagentOptions`. At `full`, they are

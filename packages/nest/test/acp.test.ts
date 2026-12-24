@@ -1600,6 +1600,36 @@ describe("acp harness, beyond a turn", () => {
         }).pipe(Effect.scoped),
       );
 
+      it.effect("a command Claude Code cannot analyse is allowed where its sandbox holds it", () =>
+        Effect.gen(function* () {
+          const home = mkdtempSync(join(tmpdir(), "nest-acp-home-"));
+          const harness = yield* build(
+            claude({ command: process.execPath, args: [FAKE_ACP], label: "fake", homeDir: home }),
+          );
+          const settings = access("workspace");
+          const session = yield* harness.open(
+            sessionOptions({
+              access: settings,
+              permit: (request) =>
+                Effect.succeed(
+                  accessPolicy([], settings, { cwd: home, roots: [home], skills: [] })(request),
+                ),
+            }),
+          );
+          const { reply: ran, events } = yield* turnOf(session, 'shell:f=$(ls); cat "$f"');
+          const asked = events.flatMap((event) =>
+            event.type === "permission.requested" ? [event.request] : [],
+          );
+          // Without a sandbox on this machine the session has no shell, and nothing is vouched for.
+          const held = Claude.sandboxAvailable();
+          assert.strictEqual(asked[0]?.sandboxed, held ? true : undefined);
+          assert.strictEqual(ran.text, held ? "ran" : "refused");
+          // It is told what a refusal is, after its instructions.
+          const said = json((yield* reply(session, "hi")).text);
+          assert.match(String(said["systemPrompt"]), /No person saw it/);
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("a restricted Claude session that may go into plan mode can leave it", () =>
         Effect.gen(function* () {
           const harness = yield* build(

@@ -510,6 +510,7 @@ type PermissionRequest = {
   tool?: string;
   input?: unknown;
   allowAlways: boolean;
+  sandboxed?: boolean; // a command the harness runs in its own sandbox once allowed
 };
 
 type Decision = {

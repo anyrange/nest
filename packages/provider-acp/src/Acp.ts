@@ -1391,6 +1391,12 @@ interface Preset {
    * says so.
    */
   readonly concern?: ((session: SessionOptions) => string | undefined) | undefined;
+  /** Whether a command the agent asks leave for, by its tool, is held to the access once allowed. */
+  readonly holdsCommand?:
+    | ((access: Access.Settings, tool: string | undefined) => boolean)
+    | undefined;
+  /** What a session at an access is told after its instructions. */
+  readonly note?: ((access: Access.Settings) => string | undefined) | undefined;
   /**
    * What its sessions do, known of the adapter before one opens (its pinned version resumes,
    * steers, and compacts by a `/compact` message); a generic agent says only in its handshake.
@@ -1531,6 +1537,11 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     const answered = leavesPlan
       ? route?.planned(Option.getOrUndefined(decodeProposedPlan(toolCall.rawInput))?.plan)
       : undefined;
+    const tool = toolCall.name ?? undefined;
+    const sandboxed =
+      kind === "execute" &&
+      route !== undefined &&
+      preset.holdsCommand?.(route.access, tool) === true;
     const mayLoosen =
       !leavesPlan || (route?.access.level === "full" && route.access.permissions === "auto");
     const decision =
@@ -1540,8 +1551,9 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
             ...(Predicate.isNullish(toolCall.toolCallId) ? {} : { toolCall: toolCall.toolCallId }),
             kind,
             title,
-            ...(Predicate.isNullish(toolCall.name) ? {} : { tool: toolCall.name }),
+            ...(tool === undefined ? {} : { tool }),
             ...(input === undefined ? {} : { input }),
+            ...(sandboxed ? { sandboxed } : {}),
             allowAlways:
               !leavesPlan && request.options.some((option) => option.kind === "allow_always"),
           });
@@ -1569,7 +1581,8 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       ? { outcome: { outcome: "cancelled" } }
       : {
           outcome: { outcome: "selected", optionId: option.optionId },
-          // ACP has no field for why; an agent that reads this can tell its model.
+          // ACP has no field for why; an agent that reads this can tell its model. The Claude
+          // adapter does not (`Claude.refusals`).
           ...(decision?.reason === undefined ? {} : { _meta: { reason: decision.reason } }),
         };
   });
@@ -1792,11 +1805,14 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     // ACP's `override` takes the place of the agent's own system prompt; `append` adds to it.
     const overrides = canOverride(sessionCapabilities.systemPrompt);
     const replaces = session.instructionsMode === "replace";
+    const instructions = [session.instructions, preset.note?.(session.access) ?? ""]
+      .filter((part) => part !== "")
+      .join("\n\n");
     const systemPrompt =
-      Predicate.isNotNullish(sessionCapabilities.systemPrompt) && session.instructions !== ""
+      Predicate.isNotNullish(sessionCapabilities.systemPrompt) && instructions !== ""
         ? {
             mode: replaces && overrides ? "override" : "append",
-            content: [{ type: "text", text: session.instructions }],
+            content: [{ type: "text", text: instructions }],
           }
         : undefined;
     const withPrompt = systemPrompt === undefined ? {} : { systemPrompt };
@@ -2146,9 +2162,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
 
     // Without a system prompt, the instructions lead the first prompt.
     let preface =
-      systemPrompt === undefined && !resumed && session.instructions !== ""
-        ? session.instructions
-        : undefined;
+      systemPrompt === undefined && !resumed && instructions !== "" ? instructions : undefined;
     /** What the host knows of the moment goes with the first prompt that is not a command. */
     let context = session.context === "" ? undefined : session.context;
     let onUpdate: ((update: Update, agent: string | undefined) => void) | undefined;
@@ -3352,6 +3366,8 @@ export const claude = ({
           allowsMode: Claude.allowsMode,
           subagents: Claude.hasSubagents,
           access: Claude.table(sandbox),
+          holdsCommand: Claude.holdsCommand(sandbox, { ...process.env, ...env }),
+          note: (access) => Claude.refusals(access, sandbox),
           resolvesModels: true,
           sessions: ADAPTER_SESSIONS,
         },

@@ -434,6 +434,11 @@ export const PermissionRequest = Schema.Struct({
   input: Schema.optional(Schema.Unknown),
   /** Whether the harness can remember an `allow_always` for the rest of the session. */
   allowAlways: Schema.Boolean,
+  /**
+   * For a command: the harness vouches that, allowed, it still runs in its own sandbox, held to
+   * the session's access. It says so only where that was seen to hold.
+   */
+  sandboxed: Schema.optional(Schema.Boolean),
 });
 export type PermissionRequest = typeof PermissionRequest.Type;
 
