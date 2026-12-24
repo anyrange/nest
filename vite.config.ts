@@ -80,9 +80,11 @@ export default defineConfig({
     ],
     options: { typeAware: true, typeCheck: true },
   },
+  // The registry's components name each other as they do in an app they are copied to.
+  resolve: { alias: { "@": new URL("packages/components/src", import.meta.url).pathname } },
   test: {
     include: [
-      "packages/*/test/**/*.test.ts",
+      "packages/*/test/**/*.test.{ts,tsx}",
       "examples/*/test/**/*.test.ts",
       "playground/*/test/**/*.test.ts",
     ],

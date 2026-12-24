@@ -11,6 +11,8 @@ function Add() {
       <AddProvider
         kinds={samplePage.kinds}
         taken={["claude", ...added]}
+        used={["claude"]}
+        takes={samplePage.takes}
         onAdd={({ id }) => setAdded((was) => [...was, id])}
         onBrowse={browse}
         onPick={({ id }) => setAdded((was) => [...was, id])}
@@ -24,4 +26,4 @@ function Add() {
   );
 }
 
-export default { "A kind, then how it runs": Add };
+export default { "Provider, identity, config": Add };

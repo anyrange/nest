@@ -34,6 +34,14 @@ function Models() {
         setFavorites((was) => (favorite ? [...was, id] : was.filter((each) => each !== id)))
       }
       onAdd={(id) => setModels((was) => [...was, { id, name: id, custom: true }])}
+      onMove={({ id }, by) =>
+        setModels((was) => {
+          const next = [...was];
+          const from = next.findIndex((model) => model.id === id);
+          next.splice(from + by, 0, ...next.splice(from, 1));
+          return next;
+        })
+      }
       onRemove={({ id }) => setModels((was) => was.filter((model) => model.id !== id))}
     />
   );

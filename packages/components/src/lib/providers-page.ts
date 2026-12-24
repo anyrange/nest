@@ -65,7 +65,21 @@ export interface SignInAnswer {
 }
 
 /** What of how a provider runs may be set. */
-export type ProviderField = "command" | "args" | "home" | "env";
+export type ProviderField = "command" | "args" | "home" | "accountHome" | "signInMethod" | "env";
+
+/** What any provider may have beside its fields, where the host keeps it. */
+export type HostSetting = "color" | "modelOrder" | "switchAt";
+
+/** A field in its kind's own words. */
+export interface ProviderFormField {
+  readonly field: ProviderField;
+  readonly label: string;
+  readonly description?: string | undefined;
+  /** What an empty one stands for. */
+  readonly placeholder?: string | undefined;
+  /** What there is to choose from, for one that is not typed. */
+  readonly options?: ReadonlyArray<{ readonly id: string; readonly label: string }> | undefined;
+}
 
 /** How a provider is. `off` is a person's doing; `failed` says why in `message`. */
 export type ProviderStatus =
@@ -118,6 +132,8 @@ export interface ProviderInfo {
     | {
         readonly email?: string | undefined;
         readonly organization?: string | undefined;
+        /** What it pays for: "ChatGPT Plus". */
+        readonly plan?: string | undefined;
       }
     | undefined;
   readonly models: ReadonlyArray<ProviderModel>;
@@ -128,7 +144,17 @@ export interface ProviderInfo {
   readonly command?: string | undefined;
   readonly args?: ReadonlyArray<string> | undefined;
   readonly home?: string | undefined;
+  /** Where its sign-in alone is kept, beside a `home` it shares with another. */
+  readonly accountHome?: string | undefined;
+  /** The id of one of the options its kind has for it. */
+  readonly signInMethod?: string | undefined;
   readonly env: Readonly<Record<string, EnvValue>>;
+  /** What it is told apart by: `#rrggbb`. */
+  readonly color?: string | undefined;
+  /** Its models by its own names for them. `models` is in this order already. */
+  readonly modelOrder?: ReadonlyArray<string> | undefined;
+  /** With this much of its plan left, in percent, a run tries other models first. */
+  readonly switchAt?: number | undefined;
 }
 
 /** A provider there may be more of. */
@@ -137,6 +163,8 @@ export interface ProviderKind {
   readonly label: string;
   readonly fields: ReadonlyArray<ProviderField>;
   readonly required: ReadonlyArray<ProviderField>;
+  /** Its fields in its own words, in their order. */
+  readonly form?: ReadonlyArray<ProviderFormField> | undefined;
 }
 
 /** An agent there is to add, from a registry of them. */
@@ -173,6 +201,10 @@ export interface ProvidersPage {
   readonly lineups: ReadonlyArray<Lineup>;
   readonly favorites: ReadonlyArray<string>;
   readonly cooldowns: ReadonlyArray<Cooldown>;
+  /** What the host keeps of every provider beside its fields. What it leaves out is not offered. */
+  readonly takes?: ReadonlyArray<HostSetting> | undefined;
+  /** When all of them were last checked. */
+  readonly checkedAt?: string | undefined;
 }
 
 /** `null` takes a setting away; one left out stays. */
@@ -181,6 +213,11 @@ export interface ProviderChanges {
   readonly command?: string | null | undefined;
   readonly args?: ReadonlyArray<string> | null | undefined;
   readonly home?: string | null | undefined;
+  readonly accountHome?: string | null | undefined;
+  readonly signInMethod?: string | null | undefined;
+  readonly color?: string | null | undefined;
+  readonly modelOrder?: ReadonlyArray<string> | null | undefined;
+  readonly switchAt?: number | null | undefined;
   readonly env?: Readonly<Record<string, EnvInput | null>> | undefined;
   readonly enabled?: boolean | undefined;
   /** By the provider's own names for them: `claude-opus-5-5`. */
@@ -230,15 +267,124 @@ export const iconOf = ({
 export const ownModelId = (provider: string, model: string): string =>
   model.startsWith(`${provider}/`) ? model.slice(provider.length + 1) : model;
 
+/** Fields in no kind's words. */
+const WORDS: Readonly<Record<ProviderField, Omit<ProviderFormField, "field">>> = {
+  signInMethod: { label: "Sign-in method" },
+  command: {
+    label: "Command",
+    description: "The program it runs.",
+    placeholder: "The one on its machine’s PATH",
+  },
+  home: {
+    label: "Home",
+    description: "Where it keeps its sign-in and settings.",
+    placeholder: "Its default",
+  },
+  accountHome: {
+    label: "Account home",
+    description: "Where its sign-in alone is kept, apart from the rest of its home.",
+    placeholder: "In its home",
+  },
+  args: { label: "Arguments", description: "Given to the command.", placeholder: "None" },
+  env: { label: "Variables", description: "Keys, addresses and other settings it starts with." },
+};
+
+const FIELDS: ReadonlyArray<ProviderField> = [
+  "signInMethod",
+  "command",
+  "home",
+  "accountHome",
+  "args",
+  "env",
+];
+
+/** The fields there are to fill in, in words: a kind's own where it has them, and in its order. */
+export const formOf = (
+  fields: ReadonlyArray<ProviderField>,
+  own: ReadonlyArray<ProviderFormField> = [],
+): ReadonlyArray<ProviderFormField> => {
+  const others = FIELDS.filter((field) => !own.some((each) => each.field === field));
+  return (
+    [...own, ...others.map((field) => ({ field, ...WORDS[field] }))]
+      .filter(({ field }) => fields.includes(field))
+      // Which methods there are only its kind can say.
+      .filter(({ field, options = [] }) => field !== "signInMethod" || options.length > 0)
+  );
+};
+
+const NEW_ID = 60;
+
+/**
+ * An id nobody has, of a kind and what a person calls it: `codex`, `codex_2`, `codex_work`.
+ */
+export const providerId = (
+  kind: Pick<ProviderKind, "id" | "label">,
+  label: string,
+  taken: ReadonlyArray<string>,
+): string => {
+  const name = label.trim();
+  const words = (name === kind.label ? "" : name)
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9]+/g, "_")
+    .replaceAll(/^_+|_+$/g, "");
+  const base =
+    words === "" || words === kind.id
+      ? kind.id
+      : words.startsWith(`${kind.id}_`)
+        ? words
+        : `${kind.id}_${words}`;
+  let id = base.slice(0, NEW_ID);
+  for (let count = 2; taken.includes(id); count += 1) {
+    id = `${base.slice(0, NEW_ID)}_${count}`;
+  }
+  return id;
+};
+
+/** Why a provider cannot have an id. */
+export const idProblem = (id: string, taken: ReadonlyArray<string>): string | undefined =>
+  id === ""
+    ? "It needs an id."
+    : !/^[a-z0-9][a-z0-9_-]*$/i.test(id)
+      ? "Use letters, digits, - and _, and start with a letter or a digit."
+      : id.length > 64
+        ? "It is longer than 64 characters."
+        : taken.includes(id)
+          ? `There is a provider ${id} already.`
+          : undefined;
+
+/** Whether a page may offer a setting: its host keeps it, or has it already. */
+export const offers = (
+  { takes = [] }: Pick<ProvidersPage, "takes">,
+  setting: HostSetting,
+  provider?: Pick<ProviderInfo, HostSetting>,
+): boolean => takes.includes(setting) || provider?.[setting] !== undefined;
+
+/** The `modelOrder` with one model a place up or down; `undefined` where it is at the end. */
+export const orderWith = (
+  { id, models }: Pick<ProviderInfo, "id" | "models">,
+  model: string,
+  by: -1 | 1,
+): ReadonlyArray<string> | undefined => {
+  const from = models.findIndex((each) => each.id === model);
+  const to = from + by;
+  if (from === -1 || to < 0 || to >= models.length) {
+    return undefined;
+  }
+  const order = models.map((each) => ownModelId(id, each.id));
+  order.splice(to, 0, ...order.splice(from, 1));
+  return order;
+};
+
 /**
  * What takes away all that was set of a provider, but for its switch; `undefined` where nothing
  * was. One that was added has no default to go back to: it is removed.
  */
 export const resetOf = (
   provider: ProviderInfo,
-  kinds: ReadonlyArray<ProviderKind>,
+  { kinds, takes }: Pick<ProvidersPage, "kinds" | "takes">,
 ): ProviderChanges | undefined => {
-  const { source, kind, name, command, args, home, env, models } = provider;
+  const { source, kind, name, fields, command, args, home, env, models } = provider;
+  const { accountHome, signInMethod, color, modelOrder, switchAt } = provider;
   if (source === "added") {
     return undefined;
   }
@@ -247,7 +393,9 @@ export const resetOf = (
   const variables = Object.keys(env);
   const changed =
     (usual !== undefined && name !== usual) ||
-    [command, args, home].some((each) => each !== undefined) ||
+    [command, args, home, accountHome, signInMethod, color, modelOrder, switchAt].some(
+      (each) => each !== undefined,
+    ) ||
     variables.length > 0 ||
     models.some(({ hidden, custom }) => hidden === true || custom === true);
   return changed
@@ -259,6 +407,12 @@ export const resetOf = (
         env: Object.fromEntries(variables.map((variable) => [variable, null])),
         hiddenModels: null,
         customModels: null,
+        // A host that has not heard of these would not take them, not even away.
+        ...(fields.includes("accountHome") ? { accountHome: null } : {}),
+        ...(fields.includes("signInMethod") ? { signInMethod: null } : {}),
+        ...(offers({ takes }, "color", provider) ? { color: null } : {}),
+        ...(offers({ takes }, "modelOrder", provider) ? { modelOrder: null } : {}),
+        ...(offers({ takes }, "switchAt", provider) ? { switchAt: null } : {}),
       }
     : undefined;
 };
@@ -297,9 +451,22 @@ const envWith = (
   return next;
 };
 
+/** In the order given by the provider's own names; one it does not name goes after them. */
+const inOrder = (
+  provider: string,
+  models: ReadonlyArray<ProviderModel>,
+  order: ReadonlyArray<string>,
+): ReadonlyArray<ProviderModel> => {
+  const place = ({ id }: ProviderModel) => {
+    const at = order.indexOf(ownModelId(provider, id));
+    return at === -1 ? order.length : at;
+  };
+  return models.toSorted((a, b) => place(a) - place(b));
+};
+
 const modelsWith = (
-  { id, models }: ProviderInfo,
-  { hiddenModels, customModels }: ProviderChanges,
+  { id, models, modelOrder }: ProviderInfo,
+  { hiddenModels, customModels, modelOrder: moved }: ProviderChanges,
 ): ReadonlyArray<ProviderModel> => {
   const hidden = hiddenModels === undefined ? undefined : new Set(hiddenModels);
   const kept =
@@ -308,14 +475,17 @@ const modelsWith = (
       : [
           ...models.filter((model) => model.custom !== true),
           ...(customModels ?? []).map((model) => ({
+            ...models.find((each) => each.id === `${id}/${model.id}`),
             id: `${id}/${model.id}`,
             name: model.label ?? model.id,
             custom: true,
           })),
         ];
+  // What its own order was only the host can say: once it is taken away, they stay as they are.
+  const ordered = inOrder(id, kept, moved ?? modelOrder ?? []);
   return hidden === undefined
-    ? kept
-    : kept.map((model) => ({ ...model, hidden: hidden.has(ownModelId(id, model.id)) }));
+    ? ordered
+    : ordered.map((model) => ({ ...model, hidden: hidden.has(ownModelId(id, model.id)) }));
 };
 
 const providerWith = (provider: ProviderInfo, changes: ProviderChanges): ProviderInfo => {
@@ -328,6 +498,11 @@ const providerWith = (provider: ProviderInfo, changes: ProviderChanges): Provide
     command: setting(changes.command, provider.command),
     args: setting(changes.args, provider.args),
     home: setting(changes.home, provider.home),
+    accountHome: setting(changes.accountHome, provider.accountHome),
+    signInMethod: setting(changes.signInMethod, provider.signInMethod),
+    color: setting(changes.color, provider.color),
+    modelOrder: setting(changes.modelOrder, provider.modelOrder),
+    switchAt: setting(changes.switchAt, provider.switchAt),
     env: changes.env === undefined ? provider.env : envWith(provider.env, changes.env),
     models: modelsWith(provider, changes),
   };

@@ -11,34 +11,47 @@ import {
   startTransition,
   use,
   useCallback,
+  useEffect,
   useId,
   useMemo,
   useOptimistic,
+  useRef,
   useState,
 } from "react";
 import type { ComponentProps, ReactNode } from "react";
 
+import { AccentColor } from "@/components/nestcn/accent-color";
 import { AddProvider } from "@/components/nestcn/add-provider";
 import { EnvEditor } from "@/components/nestcn/env-editor";
 import { ModelLineup } from "@/components/nestcn/model-lineup";
 import type { LineupModel } from "@/components/nestcn/model-lineup";
 import { ModelPicker } from "@/components/nestcn/model-picker";
 import type { ModelPick, ModelProvider } from "@/components/nestcn/model-picker";
-import { ProviderIcon } from "@/components/nestcn/provider-icon";
+import { SettingInput, SettingRow, SettingSelect } from "@/components/nestcn/provider-form";
+import { AccentIcon, ProviderIcon } from "@/components/nestcn/provider-icon";
 import { ProviderModels } from "@/components/nestcn/provider-models";
 import { ProviderRow } from "@/components/nestcn/provider-row";
 import { ProviderSignIn } from "@/components/nestcn/provider-sign-in";
 import { RedactedText } from "@/components/nestcn/redacted-text";
 import { WorkingDots } from "@/components/nestcn/working";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { useNow } from "@/hooks/use-now";
 import { formatAgo } from "@/lib/agent-format";
-import { applyChange, iconOf, ownModelId, resetOf, updatesOf } from "@/lib/providers-page";
+import {
+  applyChange,
+  formOf,
+  iconOf,
+  offers,
+  orderWith,
+  ownModelId,
+  resetOf,
+  updatesOf,
+} from "@/lib/providers-page";
 import type {
   LineupPick,
   ListedAgent,
   ProviderChanges,
+  ProviderFormField,
   ProviderInfo,
   ProviderModel,
   ProviderStatus,
@@ -67,12 +80,13 @@ interface Failure {
 
 interface Context {
   readonly page: ProvidersPage;
-  readonly send: (change: ProvidersChange) => void;
+  /** Makes a change, and says why where it could not be made. */
+  readonly send: (change: ProvidersChange) => Promise<string | undefined>;
   /** What is being done, by the provider it is done with; `*` for all of them. */
   readonly busy: ReadonlyMap<string, string>;
-  /** The agent being added, which has no row yet. */
+  /** What is being added, which has no row yet. */
   readonly adding: string | undefined;
-  /** When all of them were last checked from here. */
+  /** When all of them were last checked: as the page says, else from here. */
   readonly checkedAt: number | undefined;
   readonly onBrowse: (() => Promise<ReadonlyArray<ListedAgent>>) | undefined;
   readonly failure: Failure | undefined;
@@ -117,6 +131,8 @@ function Root({
   lineups,
   favorites,
   cooldowns = NO_COOLDOWNS,
+  takes,
+  checkedAt: checked,
   onChange,
   onBrowse,
   className,
@@ -133,13 +149,15 @@ function Root({
     onBrowse?: (() => Promise<ReadonlyArray<ListedAgent>>) | undefined;
   }) {
   const given = useMemo(
-    () => ({ providers, kinds, lineups, favorites, cooldowns }),
-    [providers, kinds, lineups, favorites, cooldowns],
+    () => ({ providers, kinds, lineups, favorites, cooldowns, takes }),
+    [providers, kinds, lineups, favorites, cooldowns, takes],
   );
   const [page, expect] = useOptimistic(given, applyChange);
   const [busy, setBusy] = useState<ReadonlyMap<string, string>>(new Map());
   const [adding, setAdding] = useState<string>();
-  const [checkedAt, setCheckedAt] = useState<number>();
+  const [checkedHere, setCheckedHere] = useState<number>();
+  const told = checked === undefined ? Number.NaN : Date.parse(checked);
+  const checkedAt = Number.isNaN(told) ? checkedHere : told;
   const [failure, setFailure] = useState<Failure>();
   const send = useCallback(
     (change: ProvidersChange) => {
@@ -151,23 +169,31 @@ function Root({
         setAdding(change.agent);
       }
       setFailure(undefined);
-      startTransition(async () => {
-        expect(change);
-        try {
-          await onChange(change);
-          if (change.type === "check" && change.id === undefined) {
-            setCheckedAt(Date.now());
+      return new Promise<string | undefined>((resolve) => {
+        startTransition(async () => {
+          let message: string | undefined;
+          expect(change);
+          try {
+            await onChange(change);
+            if (change.type === "check" && change.id === undefined) {
+              setCheckedHere(Date.now());
+            }
+          } catch (error) {
+            message = messageOf(error);
+            // The dialog it is added in is still open, and says it there.
+            if (change.type !== "add") {
+              setFailure({ about: aboutOf(change), message });
+            }
+          } finally {
+            if (doing !== undefined) {
+              setBusy((was) => new Map([...was].filter(([about]) => about !== doing[0])));
+            }
+            if (change.type === "add-from-registry") {
+              setAdding(undefined);
+            }
           }
-        } catch (error) {
-          setFailure({ about: aboutOf(change), message: messageOf(error) });
-        } finally {
-          if (doing !== undefined) {
-            setBusy((was) => new Map([...was].filter(([about]) => about !== doing[0])));
-          }
-          if (change.type === "add-from-registry") {
-            setAdding(undefined);
-          }
-        }
+          resolve(message);
+        });
       });
     },
     [expect, onChange],
@@ -229,74 +255,118 @@ function Group({ title, children }: { readonly title: string; readonly children:
   );
 }
 
-/** One setting: what it is, and what sets it at its right, or under it where there is no room. */
-function Setting({
-  title,
-  description,
-  control,
-  children,
-}: {
-  readonly title: string;
-  readonly description?: string | undefined;
-  readonly control?: ReactNode;
-  readonly children?: ReactNode;
-}) {
-  return (
-    <div className="flex min-w-0 flex-col gap-3 py-3">
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-8 gap-y-2">
-        <div className="flex min-w-0 flex-1 basis-48 flex-col gap-0.5">
-          <h6 className="font-medium">{title}</h6>
-          {description === undefined ? null : (
-            <p className="text-xs text-pretty text-muted-foreground">{description}</p>
-          )}
-        </div>
-        {control}
-      </div>
-      {children}
-    </div>
-  );
-}
-
 /** A line of text, saved when it is left or on Enter. Escape puts back what was there. */
 function TextSetting({
-  label,
+  title,
+  description,
   value,
   placeholder,
+  parse = (text) => text,
   onSave,
-}: {
-  readonly label: string;
+  before,
+  after,
+  className,
+  ...props
+}: Omit<ComponentProps<typeof SettingInput>, "value" | "title"> & {
+  readonly title: string;
+  readonly description?: string | undefined;
   readonly value: string;
-  readonly placeholder?: string | undefined;
+  /** What is kept of what was typed; with `undefined` it goes back to what was there. */
+  readonly parse?: ((text: string) => string | undefined) | undefined;
   readonly onSave: (value: string | null) => void;
+  /** What stands beside the line. */
+  readonly before?: ReactNode;
+  readonly after?: ReactNode;
 }) {
+  const id = useId();
   // What was typed over what is there: untouched, it follows `value`.
   const [typed, setTyped] = useState<string>();
+  const parsed = typed === undefined || typed.trim() === "" ? "" : parse(typed.trim());
   const save = () => {
-    const text = typed?.trim();
-    if (text !== undefined && text !== value) {
-      onSave(text === "" ? null : text);
+    if (typed !== undefined && parsed !== undefined && parsed !== value) {
+      onSave(parsed === "" ? null : parsed);
     }
     setTyped(undefined);
   };
   return (
-    <Input
-      aria-label={label}
-      value={typed ?? value}
-      placeholder={placeholder}
-      autoComplete="off"
-      spellCheck={false}
-      onChange={(event) => setTyped(event.target.value)}
-      onBlur={save}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") {
-          save();
-        } else if (event.key === "Escape" && typed !== undefined) {
-          event.preventDefault();
-          event.stopPropagation();
-          setTyped(undefined);
+    <SettingRow
+      title={title}
+      description={description}
+      htmlFor={id}
+      control={
+        <span className="flex min-w-0 shrink-0 items-center gap-1.5">
+          {before}
+          <SettingInput
+            id={id}
+            aria-describedby={description === undefined ? undefined : `${id}-about`}
+            aria-invalid={parsed === undefined}
+            value={typed ?? value}
+            placeholder={placeholder}
+            onChange={(event) => setTyped(event.target.value)}
+            onBlur={save}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                save();
+              } else if (event.key === "Escape" && typed !== undefined) {
+                event.preventDefault();
+                event.stopPropagation();
+                setTyped(undefined);
+              }
+            }}
+            className={className}
+            {...props}
+          />
+          {after}
+        </span>
+      }
+    />
+  );
+}
+
+/** One of the fields of how it runs, as its kind words it. */
+function FieldSetting({
+  form: { field, label, description, placeholder, options },
+  provider,
+  onUpdate,
+}: {
+  readonly form: ProviderFormField;
+  readonly provider: ProviderInfo;
+  readonly onUpdate: (changes: ProviderChanges) => void;
+}) {
+  const id = useId();
+  if (field === "env") {
+    return null;
+  }
+  if (options !== undefined && field !== "args") {
+    return (
+      <SettingRow
+        title={label}
+        description={description}
+        htmlFor={id}
+        control={
+          <SettingSelect
+            id={id}
+            aria-describedby={description === undefined ? undefined : `${id}-about`}
+            options={options}
+            placeholder={placeholder}
+            value={provider[field] ?? ""}
+            onChange={({ target }) =>
+              onUpdate({ [field]: target.value === "" ? null : target.value })
+            }
+          />
         }
-      }}
-      className="w-56 max-w-full text-[13px] md:text-[13px]"
+      />
+    );
+  }
+  return (
+    <TextSetting
+      title={label}
+      description={description}
+      placeholder={placeholder}
+      value={field === "args" ? joinArgs(provider.args ?? []) : (provider[field] ?? "")}
+      onSave={(text) =>
+        onUpdate({ [field]: field === "args" && text !== null ? splitArgs(text) : text })
+      }
     />
   );
 }
@@ -354,68 +424,53 @@ function Twice({
   );
 }
 
+/** Whether it is signed in, as far as is known: some have no account at all. */
+const hasAccount = ({ status, account, signIn }: ProviderInfo) =>
+  status === "ready" && (account !== undefined || signIn?.canSignOut === true);
+
+/** How a provider that is ready stands: "Authenticated · ChatGPT Plus". */
+const readyOf = (provider: ProviderInfo): string =>
+  hasAccount(provider)
+    ? ["Authenticated", provider.account?.plan].filter((part) => part !== undefined).join(" · ")
+    : "Ready";
+
 /** How a provider stands, in a sentence. */
-const standingOf = ({ status, message, models }: ProviderInfo): string => {
-  const count = models.filter(({ custom }) => custom !== true).length;
+const standingOf = (provider: ProviderInfo): string => {
+  const { status, message } = provider;
   switch (status) {
     case "ready":
-      return `Ready. It listed ${count} model${count === 1 ? "" : "s"}.`;
+      return readyOf(provider);
     case "signed_out":
-      return "Not signed in.";
+      return "Not signed in";
     case "off":
-      return "Off: nothing runs on it.";
+      return "Off: nothing runs on it";
     case "checking":
-      return "Checking what it is.";
+      return "Checking what it is";
     case "not_installed":
-      return message ?? "It is not installed.";
+      return message ?? "It is not installed";
     case "failed":
-      return message ?? "It does not start.";
+      return message ?? "It does not start";
   }
 };
 
-/** Who the picked one is, how it stands, and what is done with it. */
+/** Who the picked one is, and what is done with it. */
 function Head({ provider }: { readonly provider: ProviderInfo }) {
   const { page, send, busy } = usePage();
-  const { id, name, status, version, update, enabled } = provider;
-  const reset = resetOf(provider, page.kinds);
-  const doing = busy.get(id);
-  const install = (label: string, main: boolean) => (
-    <Button
-      type="button"
-      size="sm"
-      variant={main ? "default" : "outline"}
-      disabled={doing !== undefined}
-      onClick={() => send({ type: "install", id })}
-    >
-      <DownloadIcon aria-hidden />
-      {label}
-    </Button>
-  );
+  const { id, name, version, enabled } = provider;
+  const reset = resetOf(provider, page);
   return (
-    <header className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-3 p-4">
-      <div className="flex min-w-0 flex-1 basis-56 items-start gap-2.5">
-        <ProviderIcon {...iconOf(provider)} className="mt-0.5 size-5 shrink-0" />
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <h4 className="flex min-w-0 items-baseline gap-2">
-            <span className="truncate text-sm font-semibold">{name}</span>
-            {version === undefined ? null : (
-              <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                v{version.replace(/^v/, "")}
-              </span>
-            )}
-          </h4>
-          <p
-            className={cn(
-              "text-xs text-pretty text-muted-foreground",
-              status === "failed" && doing === undefined && "text-destructive",
-            )}
-          >
-            {doing === undefined ? standingOf(provider) : `${doing}…`}
-          </p>
-        </div>
-      </div>
-      {status === "not_installed" && provider.canInstall === true ? install("Install", true) : null}
-      {update === undefined ? null : install(`Update to ${update}`, false)}
+    <header className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-2 px-4 py-3">
+      <h4 className="flex min-h-7 min-w-0 flex-1 basis-40 items-center gap-2.5">
+        <AccentIcon color={provider.color}>
+          <ProviderIcon {...iconOf(provider)} className="size-5 shrink-0" />
+        </AccentIcon>
+        <span className="truncate text-sm font-semibold">{name}</span>
+        {version === undefined ? null : (
+          <span className="shrink-0 font-mono text-xs font-normal text-muted-foreground">
+            v{version.replace(/^v/, "")}
+          </span>
+        )}
+      </h4>
       {enabled ? (
         <Button
           type="button"
@@ -423,8 +478,8 @@ function Head({ provider }: { readonly provider: ProviderInfo }) {
           variant="ghost"
           aria-label="Check again"
           title="Check again"
-          disabled={doing !== undefined}
-          onClick={() => send({ type: "check", id })}
+          disabled={busy.has(id)}
+          onClick={() => void send({ type: "check", id })}
         >
           <RefreshCwIcon aria-hidden />
         </Button>
@@ -435,7 +490,7 @@ function Head({ provider }: { readonly provider: ProviderInfo }) {
           title="Remove"
           keep="Keep it"
           icon={<Trash2Icon aria-hidden />}
-          onConfirm={() => send({ type: "remove", id })}
+          onConfirm={() => void send({ type: "remove", id })}
         />
       ) : null}
       {reset === undefined ? null : (
@@ -444,18 +499,60 @@ function Head({ provider }: { readonly provider: ProviderInfo }) {
           title="Reset to default"
           keep="Keep settings"
           icon={<Undo2Icon aria-hidden />}
-          onConfirm={() => send({ type: "update", id, changes: reset })}
+          onConfirm={() => void send({ type: "update", id, changes: reset })}
         />
       )}
     </header>
   );
 }
 
+/** How it stands, and what there is to do about its program. */
+function Status({ provider }: { readonly provider: ProviderInfo }) {
+  const { send, busy } = usePage();
+  const { id, status, update, canInstall } = provider;
+  const doing = busy.get(id);
+  const install = status === "not_installed" && canInstall === true;
+  return (
+    <SettingRow
+      title="Status"
+      description={
+        <span
+          role="status"
+          className={cn(status === "failed" && doing === undefined && "text-destructive")}
+        >
+          {doing === undefined ? standingOf(provider) : `${doing}…`}
+        </span>
+      }
+      control={
+        install || update !== undefined ? (
+          <Button
+            type="button"
+            size="sm"
+            variant={install ? "default" : "outline"}
+            disabled={doing !== undefined}
+            className="self-start @md/setting:self-auto"
+            onClick={() => void send({ type: "install", id })}
+          >
+            <DownloadIcon aria-hidden />
+            {install ? "Install" : `Update to ${update}`}
+          </Button>
+        ) : undefined
+      }
+    />
+  );
+}
+
+/** A percentage, of what a person typed. */
+const percentOf = (text: string): string | undefined => {
+  const percent = Number(text.replace(/%$/, ""));
+  return Number.isFinite(percent) && percent >= 0 && percent <= 100 ? String(percent) : undefined;
+};
+
 /** All there is to set of the one that is picked. */
 function Detail({ provider }: { readonly provider: ProviderInfo }) {
   const { page, send } = usePage();
-  const { id, name, account, enabled, fields, models, signIn, status } = provider;
-  const update = (changes: ProviderChanges) => send({ type: "update", id, changes });
+  const { id, name, account, enabled, fields, models, signIn, status, switchAt } = provider;
+  const update = (changes: ProviderChanges) => void send({ type: "update", id, changes });
   const hide = (changed: ReadonlyArray<ProviderModel>, shown: boolean) => {
     const refs = new Set(changed.map((model) => model.id));
     update({
@@ -470,17 +567,42 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
   const who = [account?.email, account?.organization].filter((part) => part !== undefined);
   const canSignIn =
     enabled && signIn !== undefined && status !== "not_installed" && status !== "checking";
+  const forms = formOf(fields, page.kinds.find((kind) => kind.id === provider.kind)?.form);
+  const runtime = forms.filter(({ field }) => field !== "env");
+  const environment = forms.find(({ field }) => field === "env");
   return (
     <div data-slot="provider-detail" className="flex min-w-0 flex-col pb-2">
       <Head provider={provider} />
       <FailureOf about={id} className="px-4 pb-4" />
-      <div className="border-t border-border px-4">
-        <Setting
+      <div className="border-t border-border px-4 py-1.5">
+        <Status provider={provider} />
+        <TextSetting
           title="Display name"
-          control={
-            <TextSetting label="Display name" value={name} onSave={(label) => update({ label })} />
+          value={name}
+          onSave={(label) => update({ label })}
+          before={
+            offers(page, "color", provider) ? (
+              <AccentColor
+                value={provider.color}
+                label={`Accent color of ${name}`}
+                onValueChange={(color) => update({ color: color ?? null })}
+              />
+            ) : undefined
           }
         />
+        {offers(page, "switchAt", provider) ? (
+          <TextSetting
+            title="Switch at"
+            description="With this much of its plan left, runs try other models first."
+            value={switchAt === undefined ? "" : String(switchAt)}
+            placeholder="0"
+            inputMode="decimal"
+            parse={percentOf}
+            onSave={(percent) => update({ switchAt: percent === null ? null : Number(percent) })}
+            after={<span className="text-xs text-muted-foreground">% left</span>}
+            className="w-16 text-right @md/setting:w-16"
+          />
+        ) : null}
       </div>
       {canSignIn ? (
         <Group title="Account">
@@ -488,10 +610,10 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
             className="py-3"
             state={signIn}
             signedIn={status === "ready"}
-            onSignIn={(method) => send({ type: "sign-in", id, method })}
-            onAnswer={(answer) => send({ type: "answer", id, ...answer })}
-            onCancel={() => send({ type: "cancel", id })}
-            onSignOut={() => send({ type: "sign-out", id })}
+            onSignIn={(method) => void send({ type: "sign-in", id, method })}
+            onAnswer={(answer) => void send({ type: "answer", id, ...answer })}
+            onCancel={() => void send({ type: "cancel", id })}
+            onSignOut={() => void send({ type: "sign-out", id })}
           >
             {who.length === 0 ? undefined : (
               <>
@@ -508,60 +630,20 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
           </ProviderSignIn>
         </Group>
       ) : null}
-      {fields.some((field) => field !== "env") ? (
+      {runtime.length === 0 ? null : (
         <Group title="Runtime">
-          {fields.includes("command") ? (
-            <Setting
-              title="Command"
-              description="The program it runs. Empty finds it on the machine’s PATH."
-              control={
-                <TextSetting
-                  label="Command"
-                  value={provider.command ?? ""}
-                  onSave={(command) => update({ command })}
-                />
-              }
-            />
-          ) : null}
-          {fields.includes("args") ? (
-            <Setting
-              title="Arguments"
-              description="Given to the command, with spaces between them."
-              control={
-                <TextSetting
-                  label="Arguments"
-                  value={joinArgs(provider.args ?? [])}
-                  onSave={(args) => update({ args: args === null ? null : splitArgs(args) })}
-                />
-              }
-            />
-          ) : null}
-          {fields.includes("home") ? (
-            <Setting
-              title="Home"
-              description="Where it keeps its sign-in and settings. A second account needs its own."
-              control={
-                <TextSetting
-                  label="Home"
-                  value={provider.home ?? ""}
-                  placeholder="Its default"
-                  onSave={(home) => update({ home })}
-                />
-              }
-            />
-          ) : null}
+          {runtime.map((form) => (
+            <FieldSetting key={form.field} form={form} provider={provider} onUpdate={update} />
+          ))}
         </Group>
-      ) : null}
-      {fields.includes("env") ? (
+      )}
+      {environment === undefined ? null : (
         <Group title="Environment">
-          <Setting
-            title="Variables"
-            description="Keys, addresses and other settings it starts with."
-          >
+          <SettingRow title={environment.label} description={environment.description}>
             <EnvEditor env={provider.env} onSave={(env) => update({ env })} />
-          </Setting>
+          </SettingRow>
         </Group>
-      ) : null}
+      )}
       {enabled ? (
         <Group title="Models">
           <ProviderModels
@@ -570,7 +652,7 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
             favorites={page.favorites}
             onShownChange={hide}
             onFavoriteChange={(model, favorite) =>
-              send({
+              void send({
                 type: "favorites",
                 models: favorite
                   ? [...page.favorites, model.id]
@@ -582,6 +664,16 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
               update({
                 customModels: own.filter((each) => each.id !== ownModelId(id, model.id)),
               })
+            }
+            onMove={
+              offers(page, "modelOrder", provider)
+                ? (model, by) => {
+                    const modelOrder = orderWith(provider, model.id, by);
+                    if (modelOrder !== undefined) {
+                      update({ modelOrder });
+                    }
+                  }
+                : undefined
             }
           />
         </Group>
@@ -607,7 +699,7 @@ function Actions() {
           disabled={updates.some(({ id }) => busy.has(id))}
           onClick={() => {
             for (const { id } of updates) {
-              send({ type: "install", id });
+              void send({ type: "install", id });
             }
           }}
         >
@@ -620,7 +712,7 @@ function Actions() {
         variant="ghost"
         title="Check all again"
         disabled={checking}
-        onClick={() => send({ type: "check" })}
+        onClick={() => void send({ type: "check" })}
       >
         <RefreshCwIcon aria-hidden />
         {checking
@@ -629,7 +721,8 @@ function Actions() {
             ? "Check all"
             : ago === "now"
               ? "Checked just now"
-              : `Checked ${ago} ago`}
+              : // Long ago it is a date.
+                `Checked ${/^\d+[mhd]$/.test(ago) ? `${ago} ago` : ago}`}
       </Button>
     </div>
   );
@@ -641,6 +734,7 @@ function Providers({
   ...props
 }: Omit<ComponentProps<typeof Section>, "title" | "children"> & { title?: ReactNode }) {
   const { page, send, busy, adding, onBrowse, failure } = usePage();
+  const beside = useRef<HTMLDivElement>(null);
   // By its id, or, for one that was just added, by the agent it is.
   const [picked, setPicked] = useState<string>();
   const { providers, kinds } = page;
@@ -648,7 +742,27 @@ function Providers({
     providers.find(({ id }) => id === picked) ??
     providers.findLast(({ from }) => from !== undefined && from.agent === picked) ??
     providers[0];
-  const ids = providers.map(({ id }) => id);
+  // One that was just added is gone on with, at its sign-in where it needs one: once it is known
+  // how it stands, and the dialog has given the focus back to its button.
+  const opener = useRef<HTMLButtonElement>(null);
+  const added = useRef<string>(undefined);
+  const settled = open?.status === "checking" ? undefined : open?.id;
+  const agent = open?.from?.agent;
+  const goOn = useCallback(() => {
+    const at = document.activeElement;
+    if (
+      settled !== undefined &&
+      (settled === added.current || (agent !== undefined && agent === added.current)) &&
+      (at === opener.current || at === document.body)
+    ) {
+      added.current = undefined;
+      const signIn = beside.current?.querySelector<HTMLElement>(
+        "[data-slot=provider-sign-in-methods] button",
+      );
+      (signIn ?? beside.current)?.focus();
+    }
+  }, [settled, agent]);
+  useEffect(goOn, [goOn]);
   // What is not said beside the list: of one that could not be added, or that is not open.
   const loose =
     failure?.about !== undefined &&
@@ -659,7 +773,7 @@ function Providers({
       <Actions />
       <FailureOf about={undefined} />
       {loose ? <FailureOf about={failure.about} /> : null}
-      <div className="grid min-w-0 items-start gap-3 *:min-w-0 *:rounded-2xl *:bg-card *:text-card-foreground @xl:grid-cols-[16rem_minmax(0,1fr)]">
+      <div className="grid min-w-0 items-start gap-3 *:min-w-0 *:rounded-2xl *:bg-card *:text-card-foreground @xl:grid-cols-[16rem_minmax(0,1fr)] @4xl:grid-cols-[18rem_minmax(0,1fr)]">
         <div className="flex flex-col gap-0.5 p-1.5">
           <ul className="flex min-w-0 flex-col gap-0.5">
             {providers.map((provider) => {
@@ -670,6 +784,7 @@ function Providers({
                   <ProviderRow.Root
                     provider={icon.of}
                     icon={icon.src}
+                    color={provider.color}
                     status={status}
                     busy={busy.get(id) ?? (status === "off" ? undefined : busy.get(ALL))}
                     active={id === open?.id}
@@ -679,13 +794,13 @@ function Providers({
                       <ProviderRow.Body>
                         <ProviderRow.Title>{name}</ProviderRow.Title>
                         <ProviderRow.Version>{version?.replace(/^v/, "")}</ProviderRow.Version>
-                        <ProviderRow.Status />
+                        <ProviderRow.Status>{readyOf(provider)}</ProviderRow.Status>
                       </ProviderRow.Body>
                     </ProviderRow.Trigger>
                     <ProviderRow.Toggle
                       aria-label={`Use ${name}`}
                       onCheckedChange={(enabled) =>
-                        send({ type: "update", id, changes: { enabled } })
+                        void send({ type: "update", id, changes: { enabled } })
                       }
                     />
                   </ProviderRow.Root>
@@ -705,19 +820,28 @@ function Providers({
           {kinds.length === 0 ? null : (
             <AddProvider
               kinds={kinds}
-              taken={ids}
-              onAdd={(provider) => {
-                send({ type: "add", ...provider });
+              taken={providers.map(({ id }) => id)}
+              used={providers.flatMap(({ kind }) => (kind === undefined ? [] : [kind]))}
+              takes={page.takes}
+              onAdd={async (provider) => {
+                const problem = await send({ type: "add", ...provider });
+                if (problem !== undefined) {
+                  throw new Error(problem);
+                }
                 setPicked(provider.id);
+                added.current = provider.id;
               }}
               onBrowse={onBrowse}
               onPick={({ id }) => {
-                send({ type: "add-from-registry", agent: id });
+                void send({ type: "add-from-registry", agent: id });
                 setPicked(id);
+                added.current = id;
               }}
             >
               <button
+                ref={opener}
                 type="button"
+                onFocus={goOn}
                 className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
               >
                 <PlusIcon aria-hidden className="size-4" />
@@ -726,11 +850,19 @@ function Providers({
             </AddProvider>
           )}
         </div>
-        {open === undefined ? (
-          <p className="p-4 text-muted-foreground">There is no provider yet. Add one.</p>
-        ) : (
-          <Detail key={open.id} provider={open} />
-        )}
+        <div
+          ref={beside}
+          tabIndex={-1}
+          role="group"
+          aria-label={open?.name}
+          className="outline-none"
+        >
+          {open === undefined ? (
+            <p className="p-4 text-muted-foreground">There is no provider yet. Add one.</p>
+          ) : (
+            <Detail key={open.id} provider={open} />
+          )}
+        </div>
       </div>
     </Section>
   );
@@ -743,6 +875,7 @@ const pickable = (page: ProvidersPage): ReadonlyArray<ModelProvider> =>
       id: provider.id,
       name: provider.name,
       icon: <ProviderIcon {...iconOf(provider)} />,
+      color: provider.color,
       models: provider.models
         .filter(({ hidden }) => hidden !== true)
         .map(({ id, name, efforts, defaultEffort }) => ({ id, name, efforts, defaultEffort })),
@@ -781,7 +914,7 @@ function LineupOf({ role }: { readonly role: LineupRole }) {
   const picks = all.filter((pick) => !isOff(pick));
   // Those of a provider that is off keep their place at the end, for when it is on again.
   const save = (next: ReadonlyArray<LineupPick>) =>
-    send({ type: "lineup", name: role.name, models: [...next, ...all.filter(isOff)] });
+    void send({ type: "lineup", name: role.name, models: [...next, ...all.filter(isOff)] });
   /** Puts a pick in a row. A provider that has a row already changes places with this one. */
   const put = (index: number, { model, effort }: ModelPick) => {
     const next: LineupPick = { model, ...(effort === undefined ? {} : { effort }) };
@@ -806,7 +939,12 @@ function LineupOf({ role }: { readonly role: LineupRole }) {
     return {
       id: pick.model,
       name: provider?.name ?? pick.model,
-      icon: provider === undefined ? undefined : <ProviderIcon {...iconOf(provider)} />,
+      icon:
+        provider === undefined ? undefined : (
+          <AccentIcon color={provider.color}>
+            <ProviderIcon {...iconOf(provider)} />
+          </AccentIcon>
+        ),
       model: (
         <ModelPicker
           providers={providers}

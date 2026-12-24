@@ -6,7 +6,7 @@ import { CheckIcon, ChevronDownIcon, LayoutGridIcon, SearchIcon, StarIcon } from
 import { useEffect, useRef, useState } from "react";
 import type { ComponentProps, KeyboardEvent, ReactNode } from "react";
 
-import { ProviderIcon, ModelName } from "@/components/nestcn/provider-icon";
+import { AccentIcon, ProviderIcon, ModelName } from "@/components/nestcn/provider-icon";
 import type { EffortLevel } from "@/components/nestcn/effort";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
@@ -26,6 +26,8 @@ export interface ModelProvider {
   readonly id: string;
   readonly name: string;
   readonly icon?: ReactNode;
+  /** What it is told apart by from another of its kind, on its icon: `#rrggbb`. */
+  readonly color?: string | undefined;
   readonly models: ReadonlyArray<ModelChoice>;
   /** Why none of its models can run: "Not signed in". */
   readonly unavailable?: string | undefined;
@@ -50,6 +52,13 @@ interface Row {
 
 const keptEffort = (model: ModelChoice, wanted: string | undefined) =>
   model.efforts?.some((effort) => effort.id === wanted) === true ? wanted : model.defaultEffort;
+
+/** A provider's icon in its color; with none of its own, the one `of` names. */
+function IconOf({ provider, of }: { readonly provider: ModelProvider; readonly of: string }) {
+  return (
+    <AccentIcon color={provider.color}>{provider.icon ?? <ProviderIcon of={of} />}</AccentIcon>
+  );
+}
 
 /** The name of the level a model is set to. */
 function Effort({
@@ -140,7 +149,11 @@ export function ModelPicker({
       <ModelTrigger
         model={showIcon ? value?.model : undefined}
         name={current?.name ?? value?.model ?? label}
-        icon={showIcon ? own?.icon : undefined}
+        icon={
+          showIcon && own !== undefined && value !== undefined ? (
+            <IconOf provider={own} of={value.model} />
+          ) : undefined
+        }
         disabled={disabled}
         className={className}
         {...props}
@@ -269,10 +282,10 @@ function Panel({
   };
 
   const stop =
-    "grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70 aria-pressed:bg-accent aria-pressed:text-foreground [&_svg]:size-4";
+    "grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none hover:bg-accent hover:text-foreground hover:[--icon-ground:var(--accent)] focus-visible:ring-2 focus-visible:ring-ring/70 aria-pressed:bg-accent aria-pressed:text-foreground aria-pressed:[--icon-ground:var(--accent)] [&_svg]:size-4";
   const levels = highlighted?.model.efforts ?? [];
   return (
-    <div className="grid h-80 sm:grid-rows-1 grid-cols-[3rem_minmax(0,1fr)] sm:grid-cols-[3rem_minmax(0,1fr)_8.5rem]">
+    <div className="grid h-80 [--icon-ground:var(--popover)] sm:grid-rows-1 grid-cols-[3rem_minmax(0,1fr)] sm:grid-cols-[3rem_minmax(0,1fr)_8.5rem]">
       <div
         role="group"
         aria-label="Providers"
@@ -314,7 +327,7 @@ function Panel({
             onClick={() => showRail(provider.id)}
             className={cn(stop, provider.unavailable !== undefined && "opacity-45")}
           >
-            {provider.icon ?? <ProviderIcon of={provider.id} />}
+            <IconOf provider={provider} of={provider.id} />
           </button>
         ))}
       </div>
@@ -345,7 +358,7 @@ function Panel({
                 data-active={row === highlighted}
                 onPointerEnter={() => point(index)}
                 onPointerLeave={() => clearTimeout(rest.current)}
-                className="group/model flex h-8 min-w-0 items-center rounded-md hover:bg-accent/60 data-[active=true]:bg-accent"
+                className="group/model flex h-8 min-w-0 items-center rounded-md hover:bg-accent/60 data-[active=true]:bg-accent data-[active=true]:[--icon-ground:var(--accent)]"
               >
                 <button
                   type="button"
@@ -356,7 +369,7 @@ function Panel({
                   className="flex h-full min-w-0 flex-1 items-center gap-2.5 rounded-md pl-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/70 disabled:opacity-45"
                 >
                   <span className="shrink-0 [&_svg]:size-3.5">
-                    {provider.icon ?? <ProviderIcon of={model.id} />}
+                    <IconOf provider={provider} of={model.id} />
                   </span>
                   <span className="truncate">
                     <ModelName>{model.name}</ModelName>

@@ -1020,11 +1020,13 @@
         "lucide-react"
       ],
       "registryDependencies": [
+        "anyrange/nest/accent-color",
         "anyrange/nest/add-provider",
         "anyrange/nest/agent-format",
         "anyrange/nest/env-editor",
         "anyrange/nest/model-lineup",
         "anyrange/nest/model-picker",
+        "anyrange/nest/provider-form",
         "anyrange/nest/provider-icon",
         "anyrange/nest/provider-models",
         "anyrange/nest/provider-row",
@@ -1034,8 +1036,7 @@
         "anyrange/nest/shell-args",
         "anyrange/nest/use-now",
         "anyrange/nest/working",
-        "button",
-        "input"
+        "button"
       ],
       "files": [
         {
@@ -1097,7 +1098,7 @@
     {
       "name": "provider-models",
       "title": "Provider models",
-      "description": "A provider's models with search, visibility, favorites, context size, and ones added by id.",
+      "description": "A provider's models with search, visibility, favorites, order, context size, and ones added by id.",
       "categories": [
         "Agents"
       ],
@@ -1124,11 +1125,14 @@
     {
       "name": "provider-form",
       "title": "Provider form",
-      "description": "Form for how a provider runs: name, command, arguments, and home.",
+      "description": "Form for how a provider runs, in its own words: name, command, arguments, homes, and sign-in method.",
       "categories": [
         "Agents"
       ],
       "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
       "registryDependencies": [
         "anyrange/nest/providers-page",
         "anyrange/nest/shell-args",
@@ -1146,12 +1150,16 @@
     {
       "name": "add-provider",
       "title": "Add provider",
-      "description": "Dialog that adds a provider: its kind, then its settings.",
+      "description": "Dialog that adds a provider in three steps: its kind or an agent of a registry, its name, id and color, then its settings.",
       "categories": [
         "Agents"
       ],
       "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
       "registryDependencies": [
+        "anyrange/nest/accent-color",
         "anyrange/nest/provider-form",
         "anyrange/nest/provider-icon",
         "anyrange/nest/providers-page",
@@ -1165,6 +1173,30 @@
           "path": "src/components/nestcn/add-provider.tsx",
           "type": "registry:component",
           "target": "@components/nestcn/add-provider.tsx"
+        }
+      ]
+    },
+    {
+      "name": "accent-color",
+      "title": "Accent color",
+      "description": "Button and popover that pick a color: eight swatches, or any by its hex.",
+      "categories": [
+        "Agents"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "button",
+        "input",
+        "popover"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/accent-color.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/accent-color.tsx"
         }
       ]
     },

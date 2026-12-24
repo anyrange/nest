@@ -338,19 +338,27 @@ export const items: ReadonlyArray<Item> = [
     name: "provider-models",
     title: "Provider models",
     description:
-      "A provider's models with search, visibility, favorites, context size, and ones added by id.",
+      "A provider's models with search, visibility, favorites, order, context size, and ones added by id.",
     group: "Agents",
   },
   {
     name: "provider-form",
     title: "Provider form",
-    description: "Form for how a provider runs: name, command, arguments, and home.",
+    description:
+      "Form for how a provider runs, in its own words: name, command, arguments, homes, and sign-in method.",
     group: "Agents",
   },
   {
     name: "add-provider",
     title: "Add provider",
-    description: "Dialog that adds a provider: its kind, then its settings.",
+    description:
+      "Dialog that adds a provider in three steps: its kind or an agent of a registry, its name, id and color, then its settings.",
+    group: "Agents",
+  },
+  {
+    name: "accent-color",
+    title: "Accent color",
+    description: "Button and popover that pick a color: eight swatches, or any by its hex.",
     group: "Agents",
   },
   {

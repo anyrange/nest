@@ -75,9 +75,10 @@ Components take plain props and depend on no agent framework.
 - `providers-settings`: Settings page of an app's agent providers: default models, accounts, sign-in, installs, commands and variables.
 - `provider-row`: Provider row with version, account or status, and a switch. Made of slots.
 - `provider-sign-in`: Sign-in steps for a provider: a page to open, a code to bring back, a device code, or a key.
-- `provider-models`: A provider's models with search, visibility, favorites, context size, and ones added by id.
-- `provider-form`: Form for how a provider runs: name, command, arguments, and home.
-- `add-provider`: Dialog that adds a provider: its kind, then its settings.
+- `provider-models`: A provider's models with search, visibility, favorites, order, context size, and ones added by id.
+- `provider-form`: Form for how a provider runs, in its own words: name, command, arguments, homes, and sign-in method.
+- `add-provider`: Dialog that adds a provider in three steps: its kind or an agent of a registry, its name, id and color, then its settings.
+- `accent-color`: Button and popover that pick a color: eight swatches, or any by its hex.
 - `env-editor`: Editor of environment variables. Secrets are given once and never shown.
 - `model-lineup`: Providers in order, each with the model picked for it. Drag or arrow keys.
 - `mcp-server`: MCP server row with connection state and a toggle per tool.
