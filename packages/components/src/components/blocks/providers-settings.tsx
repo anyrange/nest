@@ -4,7 +4,15 @@
 // under them the providers, with the one that is picked open beside the list.
 // It is given a page and tells each change as data, so a host has one read and one write. What a
 // change comes to shows at once; one that fails goes back, and says why.
-import { DownloadIcon, PlusIcon, RefreshCwIcon, Trash2Icon, Undo2Icon } from "lucide-react";
+import {
+  CircleArrowUpIcon,
+  DownloadIcon,
+  LoaderCircleIcon,
+  PlusIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+  Undo2Icon,
+} from "lucide-react";
 import {
   Fragment,
   createContext,
@@ -21,7 +29,8 @@ import {
 import type { ComponentProps, ReactNode } from "react";
 
 import { AccentColor } from "@/components/nestcn/accent-color";
-import { AddProvider } from "@/components/nestcn/add-provider";
+import { AddProvider } from "@/components/blocks/add-provider";
+import { CopyButton } from "@/components/nestcn/copy-button";
 import { EnvEditor } from "@/components/nestcn/env-editor";
 import { ModelLineup } from "@/components/nestcn/model-lineup";
 import type { LineupModel } from "@/components/nestcn/model-lineup";
@@ -35,6 +44,7 @@ import { ProviderSignIn } from "@/components/nestcn/provider-sign-in";
 import { RedactedText } from "@/components/nestcn/redacted-text";
 import { WorkingDots } from "@/components/nestcn/working";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useNow } from "@/hooks/use-now";
 import { formatAgo } from "@/lib/agent-format";
 import {
@@ -106,11 +116,19 @@ const ALL = "*";
 const NO_COOLDOWNS: ProvidersPage["cooldowns"] = [];
 
 /** What takes a while, and what its row says meanwhile. */
-const doingOf = (change: ProvidersChange): readonly [string, string] | undefined =>
+const doingOf = (
+  change: ProvidersChange,
+  providers: ReadonlyArray<ProviderInfo>,
+): readonly [string, string] | undefined =>
   change.type === "check"
     ? [change.id ?? ALL, "Checking"]
     : change.type === "install"
-      ? [change.id, "Installing"]
+      ? [
+          change.id,
+          providers.some(({ id, update }) => id === change.id && update !== undefined)
+            ? "Updating"
+            : "Installing",
+        ]
       : undefined;
 
 const aboutOf = (change: ProvidersChange): string | undefined =>
@@ -161,7 +179,7 @@ function Root({
   const [failure, setFailure] = useState<Failure>();
   const send = useCallback(
     (change: ProvidersChange) => {
-      const doing = doingOf(change);
+      const doing = doingOf(change, providers);
       if (doing !== undefined) {
         setBusy((was) => new Map(was).set(...doing));
       }
@@ -196,7 +214,7 @@ function Root({
         });
       });
     },
-    [expect, onChange],
+    [expect, onChange, providers],
   );
   const context = useMemo(
     () => ({ page, send, busy, adding, checkedAt, onBrowse, failure }),
@@ -453,10 +471,82 @@ const standingOf = (provider: ProviderInfo): string => {
   }
 };
 
+/** Opens what there is to do about its program: have it done here, or do it in a terminal. */
+function Install({
+  provider: { id, status, update, installCommand },
+  align,
+  children,
+}: {
+  readonly provider: ProviderInfo;
+  readonly align: "center" | "end";
+  /** The button that opens it. */
+  readonly children: ReactNode;
+}) {
+  const { send, busy } = usePage();
+  const [open, setOpen] = useState(false);
+  const title = useId();
+  const doing = busy.get(id);
+  const missing = status === "not_installed";
+  const run = async () => {
+    // Why it failed is said on the page, under this.
+    if ((await send({ type: "install", id })) !== undefined) {
+      setOpen(false);
+    }
+  };
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>{children}</PopoverTrigger>
+      <PopoverContent
+        align={align}
+        aria-labelledby={title}
+        className="flex w-72 flex-col gap-3 p-4 text-[13px]"
+      >
+        <div className="flex flex-col gap-0.5">
+          <p id={title} className="text-sm font-semibold">
+            {missing ? "Not installed" : "Update available"}
+          </p>
+          {update === undefined ? null : (
+            <p className="text-muted-foreground">Version {update.replace(/^v/, "")}</p>
+          )}
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="w-full"
+          disabled={doing !== undefined}
+          onClick={() => void run()}
+        >
+          {doing === undefined ? (
+            <DownloadIcon aria-hidden />
+          ) : (
+            <LoaderCircleIcon aria-hidden className="animate-spin" />
+          )}
+          {doing ?? (missing ? "Install now" : "Update now")}
+        </Button>
+        {installCommand === undefined ? null : (
+          <>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
+              or, {missing ? "install" : "update"} manually using
+            </div>
+            <div className="flex min-w-0 items-center gap-1 rounded-md border border-border py-1 pr-1 pl-2.5">
+              <code className="min-w-0 flex-1 font-mono text-xs [overflow-wrap:anywhere]">
+                {installCommand}
+              </code>
+              <CopyButton text={installCommand} label="Copy command" />
+            </div>
+          </>
+        )}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 /** Who the picked one is, and what is done with it. */
 function Head({ provider }: { readonly provider: ProviderInfo }) {
   const { page, send, busy } = usePage();
-  const { id, name, version, enabled } = provider;
+  const { id, name, version, enabled, status, update } = provider;
+  const doing = busy.get(id);
   const reset = resetOf(provider, page);
   return (
     <header className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-2 px-4 py-3">
@@ -469,6 +559,24 @@ function Head({ provider }: { readonly provider: ProviderInfo }) {
           <span className="shrink-0 font-mono text-xs font-normal text-muted-foreground">
             v{version.replace(/^v/, "")}
           </span>
+        )}
+        {update === undefined || status === "not_installed" ? null : (
+          <Install provider={provider} align="center">
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="ghost"
+              aria-label={doing ?? "Update available"}
+              title={doing ?? "Update available"}
+              className="-ml-1.5 shrink-0"
+            >
+              {doing === undefined ? (
+                <CircleArrowUpIcon aria-hidden />
+              ) : (
+                <LoaderCircleIcon aria-hidden className="animate-spin" />
+              )}
+            </Button>
+          </Install>
         )}
       </h4>
       {enabled ? (
@@ -506,12 +614,11 @@ function Head({ provider }: { readonly provider: ProviderInfo }) {
   );
 }
 
-/** How it stands, and what there is to do about its program. */
+/** How it stands, and its install where it is not there. */
 function Status({ provider }: { readonly provider: ProviderInfo }) {
-  const { send, busy } = usePage();
-  const { id, status, update, canInstall } = provider;
+  const { busy } = usePage();
+  const { id, status, canInstall } = provider;
   const doing = busy.get(id);
-  const install = status === "not_installed" && canInstall === true;
   return (
     <SettingRow
       title="Status"
@@ -524,18 +631,13 @@ function Status({ provider }: { readonly provider: ProviderInfo }) {
         </span>
       }
       control={
-        install || update !== undefined ? (
-          <Button
-            type="button"
-            size="sm"
-            variant={install ? "default" : "outline"}
-            disabled={doing !== undefined}
-            className="self-start @md/setting:self-auto"
-            onClick={() => void send({ type: "install", id })}
-          >
-            <DownloadIcon aria-hidden />
-            {install ? "Install" : `Update to ${update}`}
-          </Button>
+        status === "not_installed" && canInstall === true ? (
+          <Install provider={provider} align="end">
+            <Button type="button" size="sm" className="self-start @md/setting:self-auto">
+              <DownloadIcon aria-hidden />
+              Install
+            </Button>
+          </Install>
         ) : undefined
       }
     />

@@ -87,6 +87,7 @@ export const samplePage: ProvidersPage = {
       version: "0.178.2",
       canInstall: true,
       update: "0.179.0",
+      installCommand: "npm install --global @openai/codex@latest",
       account: { email: "ada@example.com", plan: "ChatGPT Plus" },
       switchAt: 10,
       models: [

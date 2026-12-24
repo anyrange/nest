@@ -11,7 +11,7 @@ import registry from "../../registry.json";
 import { Install } from "./Code";
 import { entries } from "./demos";
 import type { Entry } from "./demos";
-import { Example, pages } from "./Example";
+import { Example } from "./Example";
 import { column, link, wide } from "./styles";
 
 function CopyPrompt() {
@@ -48,7 +48,7 @@ export const Blocks = () => (
     <header className="flex flex-col gap-1.5">
       <h1 className="text-xl font-semibold">Blocks</h1>
       <p className="text-muted-foreground">
-        Whole screens made of the components, with sample data to replace.
+        The parts an agent app is built from: pages, panels and dialogs.
       </p>
     </header>
     {entries.flatMap((entry) =>
@@ -138,7 +138,7 @@ export function ItemPage({ entry }: { readonly entry: Entry }) {
   const packages = built?.dependencies ?? [];
   const needs = built?.registryDependencies ?? [];
   return (
-    <article className={`${item.kind === "block" || pages.has(item.name) ? wide : column} gap-8`}>
+    <article className={`${item.kind === "block" ? wide : column} gap-8`}>
       <header className="flex flex-col gap-1.5">
         <h1 className="text-xl font-semibold">{item.title}</h1>
         <p className="text-muted-foreground">{item.description}</p>

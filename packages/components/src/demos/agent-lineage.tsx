@@ -1,7 +1,7 @@
 import { useState } from "react";
 
-import { AgentLineage } from "@/components/nestcn/agent-lineage";
-import type { LineageAgent } from "@/components/nestcn/agent-lineage";
+import { AgentLineage } from "@/components/blocks/agent-lineage";
+import type { LineageAgent } from "@/components/blocks/agent-lineage";
 
 const now = Date.now();
 

@@ -3,13 +3,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
 import { colorOf } from "../src/components/nestcn/accent-color.tsx";
-import { stepTo } from "../src/components/nestcn/add-provider.tsx";
+import { stepTo } from "../src/components/blocks/add-provider.tsx";
 import { EnvEditor } from "../src/components/nestcn/env-editor.tsx";
 import { ProviderForm } from "../src/components/nestcn/provider-form.tsx";
 import { ProviderModels } from "../src/components/nestcn/provider-models.tsx";
 import { ProviderRow } from "../src/components/nestcn/provider-row.tsx";
 import { ProviderSignIn } from "../src/components/nestcn/provider-sign-in.tsx";
-import { ProvidersSettings } from "../src/components/nestcn/providers-settings.tsx";
+import { ProvidersSettings } from "../src/components/blocks/providers-settings.tsx";
 import { RedactedText, standInFor } from "../src/components/nestcn/redacted-text.tsx";
 import { samplePage } from "../src/demos/providers.ts";
 import {

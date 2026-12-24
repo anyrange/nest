@@ -22,7 +22,7 @@ import type { Program, Registry } from "@nest/core/Providers";
 import { acpRegistry } from "@nest/provider-acp/Registry";
 import { createNest } from "../src/index.ts";
 import { registry as builtInRegistry } from "../src/Builtins.ts";
-import { installOf, program, TOOLS, updateOf } from "../src/Programs.ts";
+import { installOf, program, shownOf, TOOLS, updateOf } from "../src/Programs.ts";
 import { scripted } from "../src/testing.ts";
 
 const temporary = () => mkdtempSync(join(tmpdir(), "nest-installs-"));
@@ -38,6 +38,7 @@ const message = async (promise: Promise<unknown>): Promise<string> => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("the registry of ACP agents", () => {
@@ -213,6 +214,21 @@ describe("a provider's program", () => {
     );
     assert.match(await message(of(false).install("/no/such/codex")), /There is no program at/);
     assert.lengthOf(ran, 2);
+    assert.strictEqual(await of(false).manual?.(path), "npm install --global @openai/codex@latest");
+    assert.isUndefined(await of(false).manual?.("/no/such/codex"));
+  });
+
+  it("is told of by the name a terminal finds it by, else by its path", () => {
+    const dir = temporary();
+    const path = join(dir, "agy");
+    writeFileSync(path, "#!/bin/sh\n");
+    chmodSync(path, 0o755);
+    const step = { command: path, args: ["update"] };
+    vi.stubEnv("PATH", "/nowhere");
+    assert.strictEqual(shownOf(antigravity, step, path), `${path} update`);
+    vi.stubEnv("PATH", dir);
+    assert.strictEqual(shownOf(antigravity, step, path), "agy update");
+    assert.include(shownOf(claude, installOf(claude), undefined), "claude.ai/install");
   });
 
   it("reads the newest Antigravity from its maker, who has it on no package manager", async () => {
@@ -264,6 +280,7 @@ describe("nest.providers.install and the registry", () => {
     const state = { version: undefined as string | undefined, fails: false };
     const own: Program = {
       latest: async () => "2.0.0",
+      manual: async () => "fake update",
       install: async () => {
         if (state.fails) {
           throw new Error("Fake could not be installed. Run it yourself: fake");
@@ -343,18 +360,26 @@ describe("nest.providers.install and the registry", () => {
       await nest.providers.add("b", { kind: "fake", home: "/b" });
       const before = await nest.providers.page();
       assert.deepStrictEqual(
-        before.providers.map(({ status, canInstall }) => [status, canInstall]),
+        before.providers.map(({ status, canInstall, installCommand }) => [
+          status,
+          canInstall,
+          installCommand,
+        ]),
         [
-          ["not_installed", true],
-          ["not_installed", true],
+          ["not_installed", true, "fake update"],
+          ["not_installed", true, "fake update"],
         ],
       );
       const after = await nest.providers.save({ type: "install", id: "a" });
       assert.deepStrictEqual(
-        after.providers.map(({ status, version }) => [status, version]),
+        after.providers.map(({ status, version, installCommand }) => [
+          status,
+          version,
+          installCommand,
+        ]),
         [
-          ["ready", "2.0.0"],
-          ["ready", "2.0.0"],
+          ["ready", "2.0.0", undefined],
+          ["ready", "2.0.0", undefined],
         ],
       );
       // One that is behind: the newest version is read meanwhile, and told of.

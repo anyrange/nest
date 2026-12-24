@@ -10,7 +10,7 @@ export type Demos = Readonly<Record<string, ComponentType>>;
 
 const modules = import.meta.glob<Demos>("../demos/*.tsx", { eager: true, import: "default" });
 
-// A block has no demo of its own: it is one. Its file exports the block alone.
+// A block that takes no data is its own demo: its file exports the block alone.
 const blocks = import.meta.glob<Readonly<Record<string, ComponentType>>>(
   "../components/blocks/*.tsx",
   { eager: true },
@@ -28,6 +28,10 @@ const sources = import.meta.glob<string>(
   { query: "?raw", import: "default" },
 );
 
+/** Whether an item is a block with its sample data in it, and so has no demo. */
+export const isSample = ({ kind, name }: Item): boolean =>
+  kind === "block" && modules[`../demos/${name}.tsx`] === undefined;
+
 export interface Entry {
   readonly item: Item;
   readonly demos: Demos | undefined;
@@ -36,9 +40,8 @@ export interface Entry {
 export const entries: ReadonlyArray<Entry> = items.map((item) => ({
   item,
   demos:
-    item.kind === "block"
-      ? blocks[`../components/blocks/${item.name}.tsx`]
-      : modules[`../demos/${item.name}.tsx`],
+    modules[`../demos/${item.name}.tsx`] ??
+    (item.kind === "block" ? blocks[`../components/blocks/${item.name}.tsx`] : undefined),
 }));
 
 export interface SourceFile {
@@ -58,7 +61,7 @@ export const readFiles = async ({ item, demos }: Entry): Promise<ReadonlyArray<S
     return needed === undefined ? [] : [fileOf(needed)];
   });
   const paths = [
-    ...(demos === undefined || item.kind === "block" ? [] : [`src/demos/${item.name}.tsx`]),
+    ...(demos === undefined || isSample(item) ? [] : [`src/demos/${item.name}.tsx`]),
     own,
     ...needs.filter((path) => path !== own),
   ];

@@ -17,7 +17,7 @@ import type { LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
-import { ProvidersSettings } from "@/components/nestcn/providers-settings";
+import { ProvidersSettings } from "@/components/blocks/providers-settings";
 
 import { addProjectFlow, removeProject } from "./actions.ts";
 import { api } from "./lib/api.ts";

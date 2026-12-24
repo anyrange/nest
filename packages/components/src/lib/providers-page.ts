@@ -128,6 +128,8 @@ export interface ProviderInfo {
   readonly canInstall?: boolean | undefined;
   /** The newer version its program can be brought to. */
   readonly update?: string | undefined;
+  /** What a person can run in a terminal to install or update it themselves. */
+  readonly installCommand?: string | undefined;
   readonly account?:
     | {
         readonly email?: string | undefined;

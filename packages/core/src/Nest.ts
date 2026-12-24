@@ -1172,13 +1172,13 @@ const make = Effect.fnUntraced(function* (
       signIns: states.flatMap(Option.toArray),
       installs: new Map(
         yield* Effect.forEach(all.filter(installs.canInstall), (provider) =>
-          Effect.map(
-            installs.update(
-              provider,
-              entries.find(({ name }) => name === provider.id),
-            ),
-            (version) => [provider.id, version] as const,
-          ),
+          Effect.gen(function* () {
+            const entry = entries.find(({ name }) => name === provider.id);
+            const update = yield* installs.update(provider, entry);
+            const due = update !== undefined || entry?.unavailable?.reason === "not_installed";
+            const command = due ? yield* installs.manual(provider) : undefined;
+            return [provider.id, { update, command }] as const;
+          }),
         ),
       ),
       lineups: yield* Lineups.all(store),

@@ -1,4 +1,4 @@
-import { ProvidersSettings } from "@/components/nestcn/providers-settings";
+import { ProvidersSettings } from "@/components/blocks/providers-settings";
 import { browse, useSamplePage } from "@/demos/providers";
 
 const roles = [

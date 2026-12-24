@@ -5,13 +5,14 @@ import { useState } from "react";
 import { cn } from "@/lib/utils";
 
 import { Files } from "./Code";
+import { isSample } from "./demos";
 import type { Entry } from "./demos";
 
 /** Blocks that fill the height they are given. */
 const screens = new Set(["agent-workspace", "agent-chat", "thread-sidebar"]);
 
-/** Components that are a whole page themselves, and are laid out by the room they have. */
-export const pages: ReadonlySet<string> = new Set(["providers-settings"]);
+/** Blocks that are a whole page themselves, and are laid out by the room they have. */
+const pages: ReadonlySet<string> = new Set(["providers-settings"]);
 
 const views = ["Preview", "Code"] as const;
 
@@ -24,7 +25,7 @@ export function Example({
   readonly first?: boolean;
 }) {
   const { demos, item } = entry;
-  const block = item.kind === "block";
+  const sample = isSample(item);
   const [view, setView] = useState<(typeof views)[number]>(
     demos === undefined ? "Code" : "Preview",
   );
@@ -57,7 +58,7 @@ export function Example({
           <Files entry={entry} />
         ) : (
           <div className="flex min-w-0 flex-col divide-y divide-border">
-            {block
+            {sample
               ? shown.map(([name, Block]) => (
                   <div
                     key={name}
@@ -83,7 +84,7 @@ export function Example({
                     <div
                       className={cn(
                         "mx-auto w-full min-w-0",
-                        first || !pages.has(item.name) ? "max-w-[40rem]" : "max-w-5xl",
+                        pages.has(item.name) ? "max-w-5xl" : "max-w-[40rem]",
                       )}
                     >
                       {/* Clocks and streams, which would not match a page rendered ahead. */}

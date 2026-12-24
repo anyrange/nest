@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { AddProvider } from "@/components/nestcn/add-provider";
+import { AddProvider } from "@/components/blocks/add-provider";
 import { Button } from "@/components/ui/button";
 import { browse, samplePage } from "@/demos/providers";
 

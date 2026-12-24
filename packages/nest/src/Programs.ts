@@ -192,6 +192,27 @@ const host: Host = {
   },
 };
 
+/** What a person types for a program: its name where a terminal finds this one by it, or its path. */
+const typed = (binary: string, path: string): string => {
+  const onPath = (process.env["PATH"] ?? "").split(delimiter).filter((dir) => dir !== "");
+  const first = onPath
+    .flatMap((dir) =>
+      (isWindows ? [`${binary}.exe`, `${binary}.cmd`, binary] : [binary]).map((name) =>
+        join(dir, name),
+      ),
+    )
+    .find(runnable);
+  return first === path ? binary : /^[\w@%+=:,./~\\-]+$/.test(path) ? path : `"${path}"`;
+};
+
+/** A step as a person runs it in a terminal; `path` is where the program is, if it is there. */
+export const shownOf = (tool: Tool, step: Step, path: string | undefined): string =>
+  path === undefined && tool.script !== undefined
+    ? isWindows
+      ? tool.script.windows
+      : tool.script.posix
+    : [step.command === path ? typed(tool.binary, path) : step.command, ...step.args].join(" ");
+
 /** The program of a kind, for `KindDefinition.program`. */
 export const program = (tool: Tool, { run: act, read }: Host = host): Program => ({
   latest: async (command) => {
@@ -218,6 +239,14 @@ export const program = (tool: Tool, { run: act, read }: Host = host): Program =>
       Option.map(Schema.decodeUnknownOption(Latest)(body), ({ version }) => version),
     );
   },
+  manual: async (command) => {
+    const path = locate(command ?? tool.binary);
+    if (path === undefined && command !== undefined) {
+      return undefined;
+    }
+    const step = path === undefined ? installOf(tool) : updateOf(tool, path, originOf(path));
+    return step === undefined ? undefined : shownOf(tool, step, path);
+  },
   install: async (command) => {
     const path = locate(command ?? tool.binary);
     if (path === undefined && command !== undefined) {
@@ -231,17 +260,11 @@ export const program = (tool: Tool, { run: act, read }: Host = host): Program =>
         `${tool.label} was not installed in a way Nest knows. Update it the way it was installed: ${path ?? ""}`,
       );
     }
-    const shown =
-      path === undefined && tool.script !== undefined
-        ? isWindows
-          ? tool.script.windows
-          : tool.script.posix
-        : [step.command, ...step.args].join(" ");
     try {
       await act(step);
     } catch (error) {
       throw new Error(
-        `${tool.label} could not be ${path === undefined ? "installed" : "updated"}. Run it yourself to see why: ${shown}`,
+        `${tool.label} could not be ${path === undefined ? "installed" : "updated"}. Run it yourself to see why: ${shownOf(tool, step, path)}`,
         { cause: error },
       );
     }

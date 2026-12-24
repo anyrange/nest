@@ -60,6 +60,8 @@ export interface Program {
   readonly latest: (command: string | undefined) => Promise<string | undefined>;
   /** Installs it where it is not there, and otherwise brings it to its newest version. */
   readonly install: (command: string | undefined) => Promise<void>;
+  /** The line a person can run in a terminal to do the same; `undefined` where there is none. */
+  readonly manual?: (command: string | undefined) => Promise<string | undefined>;
 }
 
 /** A place that has agents a person may add. What it rejects with is told to the person. */

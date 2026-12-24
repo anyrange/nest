@@ -23,7 +23,7 @@ export interface Item {
   readonly title: string;
   readonly description: string;
   readonly group: Group;
-  /** What it is, when it is not a component. A block is a screen of them, with sample data. */
+  /** What it is, when it is not a component. A block is a part of an app's window, made of them. */
   readonly kind?: "block" | "lib" | "hook" | "tokens";
 }
 
@@ -63,6 +63,29 @@ export const items: ReadonlyArray<Item> = [
     name: "usage-page",
     title: "Usage page",
     description: "Plan limits, tokens and cost by model, and runs a day.",
+    group: "Blocks",
+    kind: "block",
+  },
+  {
+    name: "providers-settings",
+    title: "Providers settings",
+    description:
+      "Settings page of an app's agent providers: default models, accounts, sign-in, installs, commands and variables.",
+    group: "Blocks",
+    kind: "block",
+  },
+  {
+    name: "add-provider",
+    title: "Add provider",
+    description:
+      "Dialog that adds a provider in three steps: its kind or an agent of a registry, its name, id and color, then its settings.",
+    group: "Blocks",
+    kind: "block",
+  },
+  {
+    name: "agent-lineage",
+    title: "Agent lineage",
+    description: "Panel of a thread's parents and nested subagents, with live status and stop.",
     group: "Blocks",
     kind: "block",
   },
@@ -303,22 +326,9 @@ export const items: ReadonlyArray<Item> = [
     group: "Agents",
   },
   {
-    name: "agent-lineage",
-    title: "Agent lineage",
-    description: "Panel of a thread's parents and nested subagents, with live status and stop.",
-    group: "Agents",
-  },
-  {
     name: "agent-grid",
     title: "Agent grid",
     description: "Grid of agent cards with status, recent log lines, tokens, and elapsed time.",
-    group: "Agents",
-  },
-  {
-    name: "providers-settings",
-    title: "Providers settings",
-    description:
-      "Settings page of an app's agent providers: default models, accounts, sign-in, installs, commands and variables.",
     group: "Agents",
   },
   {
@@ -346,13 +356,6 @@ export const items: ReadonlyArray<Item> = [
     title: "Provider form",
     description:
       "Form for how a provider runs, in its own words: name, command, arguments, homes, and sign-in method.",
-    group: "Agents",
-  },
-  {
-    name: "add-provider",
-    title: "Add provider",
-    description:
-      "Dialog that adds a provider in three steps: its kind or an agent of a registry, its name, id and color, then its settings.",
     group: "Agents",
   },
   {
