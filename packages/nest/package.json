@@ -1,6 +1,6 @@
 {
   "name": "@anyrange/nest",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "An orchestration layer to build on, over native harnesses like Claude Code, Codex, and Antigravity, as well as OpenCode, Pi, or any ACP agent.",
   "license": "MIT",
   "repository": {
