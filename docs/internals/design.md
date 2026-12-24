@@ -96,6 +96,7 @@ the package manager.
 | `Harness.ts`, `Harnesses.ts`                          | The harness contract; Nest's harnesses by name, each built on first use, changed live                                      |
 | `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts` | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds                  |
 | `Providers.ts`, `ProviderRecord.ts`                   | The harnesses a person set up: kept in the store, made real in each process over those the host gave; their schemas        |
+| `ProvidersPage.ts`                                    | What a settings page of providers shows, whole, and the changes it makes, as data: pure, for a client too                  |
 | `Lineups.ts`, `Settings.ts`                           | The lists of models saved by a name, and favourites; what people set, read from the store through a schema                 |
 | `Cooldowns.ts`, `Limits.ts`                           | What is passed over after a usage limit, and ending it; every plan's usage, kept a minute                                  |
 | `UsageReport.ts`, `Usage.ts`                          | What the runs used, summed (pure, and no Node); reading it from the store, and the prices of models                        |

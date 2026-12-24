@@ -19,6 +19,7 @@ export * as Lineups from "./Lineups.ts";
 export * as Models from "./Models.ts";
 export * as ProviderRecord from "./ProviderRecord.ts";
 export * as Providers from "./Providers.ts";
+export * as ProvidersPage from "./ProvidersPage.ts";
 export * as Schemas from "./Schemas.ts";
 export * as Storage from "./Storage.ts";
 export * as Store from "./Store.ts";

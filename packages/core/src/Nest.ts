@@ -48,6 +48,7 @@ import type * as Models from "./Models.ts";
 import { accessOf } from "./Policy.ts";
 import type * as ProviderRecord from "./ProviderRecord.ts";
 import * as Providers from "./Providers.ts";
+import * as ProvidersPage from "./ProvidersPage.ts";
 import * as Queries from "./Queries.ts";
 import type { Runtime, Services } from "./Runtime.ts";
 import * as Schedules from "./Schedules.ts";
@@ -465,6 +466,23 @@ export class Nest extends Context.Service<
       readonly check: (
         id: string,
       ) => Effect.Effect<Option.Option<Catalog.Entry>, Providers.ProviderError | Store.StoreError>;
+      /**
+       * What a settings page of providers shows, whole: each with how it is, its account, its
+       * plan's limits, its models and its sign-in, and the lists of models. `changes` says when to
+       * read it again: `limits` older than a minute are given as they are, and read meanwhile.
+       */
+      readonly page: Effect.Effect<ProvidersPage.Page, Store.StoreError>;
+      /** Makes a change such a page asks for, and gives the page as it then is. */
+      readonly save: (
+        change: ProvidersPage.Change,
+      ) => Effect.Effect<
+        ProvidersPage.Page,
+        | Providers.ProviderError
+        | Auth.AuthError
+        | UnknownHarness
+        | InvalidDispatch
+        | Store.StoreError
+      >;
     };
     /** Whether this process is the store's worker now, or a client of it. */
     readonly role: Effect.Effect<"worker" | "client">;
@@ -959,6 +977,7 @@ const make = Effect.fnUntraced(function* (
   const limits: Limits.Service = {
     list: (listOptions) =>
       Effect.map(Effect.andThen(synced, plans.list(listOptions)), (all) => all.map(labelled)),
+    recent: Effect.map(Effect.andThen(synced, plans.recent), (all) => all.map(labelled)),
     read: (name, readOptions) =>
       Effect.map(Effect.andThen(synced, plans.read(name, readOptions)), labelled),
   };
@@ -1021,6 +1040,7 @@ const make = Effect.fnUntraced(function* (
   made = rt;
   yield* worker.start;
   const signIns = yield* SignIns.make(harnesses, {
+    onState: tell("auth"),
     // The idle sessions on the one before close, so that it can stop; and what was used up was
     // the account's it was signed in with.
     onRenewed: (name) =>
@@ -1036,6 +1056,76 @@ const make = Effect.fnUntraced(function* (
   afterChange = (id, connection) =>
     Effect.andThen(closeRetired, connection ? Effect.ignore(Cooldowns.clear(rt, id)) : Effect.void);
   const setEnabled = (id: string, enabled: boolean) => providers.update(id, { enabled });
+  const check = (id: string) =>
+    Effect.andThen(providers.restart(id), catalog.get(id, { refresh: true }));
+  const page = Effect.gen(function* () {
+    const all = yield* providers.list;
+    const on = all.filter(({ enabled, problem }) => enabled && problem === undefined);
+    const [entries, plansNow, states] = yield* Effect.all(
+      [
+        catalog.list(),
+        limits.recent,
+        Effect.forEach(on, ({ id }) => Effect.option(signIns.state(id)), {
+          concurrency: "unbounded",
+        }),
+      ],
+      { concurrency: "unbounded" },
+    );
+    return ProvidersPage.pageOf({
+      providers: all,
+      kinds: providers.kinds,
+      catalog: entries,
+      limits: plansNow,
+      signIns: states.flatMap(Option.toArray),
+      lineups: yield* Lineups.all(store),
+      favorites: yield* Lineups.favorites(store),
+    });
+  });
+  const save = Effect.fn("Nest.providers.save")(function* (change: ProvidersPage.Change) {
+    yield* synced;
+    switch (change.type) {
+      case "add":
+        yield* providers.add(change.id, change.settings);
+        break;
+      case "update":
+        yield* providers.update(change.id, change.changes);
+        break;
+      case "remove":
+        yield* providers.remove(change.id);
+        break;
+      case "order":
+        yield* providers.reorder(change.ids);
+        break;
+      case "check":
+        yield* change.id === undefined
+          ? Effect.all([catalog.list({ refresh: true }), limits.list({ refresh: true })], {
+              concurrency: "unbounded",
+            })
+          : check(change.id);
+        break;
+      case "lineup":
+        yield* change.models.length === 0
+          ? store.transaction((tx) => Lineups.clear(tx, change.name))
+          : Commands.setModels(rt, change.name, change.models);
+        break;
+      case "favorites":
+        yield* Commands.setFavorites(rt, change.models);
+        break;
+      case "sign-in":
+        yield* signIns.signIn(change.id, { method: change.method, browser: change.browser });
+        break;
+      case "answer":
+        yield* signIns.respond(change.id, change);
+        break;
+      case "cancel":
+        yield* signIns.cancel(change.id);
+        break;
+      case "sign-out":
+        yield* signIns.signOut(change.id);
+        break;
+    }
+    return yield* page;
+  });
   const handle = (found: Store.Run) => handleOf(rt, found);
   const dispatchWith = (
     first: Agent.Any | string | Commands.DispatchOptions,
@@ -1091,11 +1181,9 @@ const make = Effect.fnUntraced(function* (
       enable: (id) => setEnabled(id, true),
       disable: (id) => setEnabled(id, false),
       reorder: providers.reorder,
-      check: (id) =>
-        Effect.map(
-          Effect.andThen(providers.restart(id), catalog.get(id, { refresh: true })),
-          Option.fromUndefinedOr,
-        ),
+      check: (id) => Effect.map(check(id), Option.fromUndefinedOr),
+      page,
+      save,
     },
     auth: {
       state: (name) => Effect.andThen(synced, signIns.state(name)),

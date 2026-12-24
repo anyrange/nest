@@ -53,6 +53,8 @@ export type {
   ModelPrice,
   NewProvider,
   ProviderChanges,
+  ProvidersPage,
+  ProvidersPageChange,
   ProviderEnvInput,
   ProviderInfo,
   ProviderKind,

@@ -525,3 +525,161 @@ describe("providers over HTTP", () => {
     );
   });
 });
+
+describe("a settings page of providers", () => {
+  const usage = (usedPercent: number): PlanUsage => ({
+    available: true,
+    checkedAt: new Date(0).toISOString(),
+    plan: "max",
+    windows: [
+      { id: "five_hour", usedPercent },
+      { id: "seven_day_fable", label: "Fable", usedPercent: 10 },
+    ],
+  });
+  const until = async (done: () => Promise<boolean>) => {
+    for (let tries = 0; !(await done()); tries += 1) {
+      assert.isBelow(tries, 200, "It did not come to that.");
+      await sleep(20);
+    }
+  };
+
+  it("has each provider whole, and takes every change the page makes as data", async () => {
+    const { kept, secrets } = keychain();
+    await using({ secrets }, async (nest) => {
+      const added = await nest.providers.save({
+        type: "add",
+        id: "a",
+        settings: { kind: "fake", label: "Work", home: "/work", env: { KEY: secret("s3cr3t") } },
+      });
+      assert.strictEqual(kept.get("nest/a/KEY"), "s3cr3t");
+      assert.notInclude(JSON.stringify(added), "s3cr3t");
+      const [first] = added.providers;
+      assert.deepInclude(first, {
+        id: "a",
+        name: "Work",
+        kind: "fake",
+        source: "added",
+        status: "ready",
+        home: "/work",
+        account: { email: "/work@example.com", plan: "max" },
+      });
+      assert.deepStrictEqual(
+        first?.models.map(({ id, hidden }) => [id, hidden]),
+        [
+          ["a/one", false],
+          ["a/two", false],
+        ],
+      );
+      await nest.providers.save({ type: "add", id: "b", settings: { kind: "fake" } });
+      await nest.providers.save({ type: "update", id: "a", changes: { hiddenModels: ["two"] } });
+      await nest.providers.save({ type: "update", id: "b", changes: { enabled: false } });
+      await nest.providers.save({ type: "favorites", models: ["a/one"] });
+      await nest.providers.save({ type: "lineup", name: "router", models: [{ model: "a/one" }] });
+      const page = await nest.providers.save({ type: "order", ids: ["b", "a"] });
+      assert.deepStrictEqual(
+        page.providers.map(({ id, status, models }) => [id, status, models.length]),
+        [
+          ["b", "off", 0],
+          ["a", "ready", 2],
+        ],
+      );
+      assert.isTrue(page.providers[1]?.models[1]?.hidden);
+      assert.deepStrictEqual(page.favorites, ["a/one"]);
+      assert.deepStrictEqual(page.lineups, [{ name: "router", models: [{ model: "a/one" }] }]);
+      assert.deepStrictEqual(
+        (await nest.providers.save({ type: "lineup", name: "router", models: [] })).lineups,
+        [],
+      );
+      assert.lengthOf((await nest.providers.save({ type: "remove", id: "b" })).providers, 1);
+      assert.strictEqual(
+        await failure(nest.providers.save({ type: "remove", id: "b" })),
+        "not_found: There is no provider b.",
+      );
+      assert.deepStrictEqual(
+        await nest.providers.page(),
+        await nest.providers.save({ type: "check" }),
+      );
+    });
+  });
+
+  it("says what is left of a plan and how a sign-in goes, and that it went on", async () => {
+    let used = 40;
+    const { harness: mine } = scripted(async () => "x", {
+      planUsage: () => usage(used),
+      auth: {
+        signIn: async (flow) => {
+          used = 0;
+          await flow.ask({
+            type: "browser",
+            url: "https://example.com/sign-in",
+            requiresConsent: false,
+            acceptsCode: true,
+          });
+        },
+      },
+    });
+    await using({ harnesses: { ...off, mine } }, async (nest) => {
+      const stop = new AbortController();
+      const heard = new Set<string>();
+      const listening = (async () => {
+        for await (const { kind } of nest.changes({ signal: stop.signal })) {
+          heard.add(kind);
+        }
+      })();
+      const read = async () => (await nest.providers.page()).providers[0];
+      const before = await read();
+      assert.deepStrictEqual(before?.limits, [
+        { id: "five_hour", label: "Session", usedPercent: 40, lengthMs: 5 * 3_600_000 },
+        {
+          id: "seven_day_fable",
+          label: "Weekly, Fable",
+          usedPercent: 10,
+          lengthMs: 7 * 24 * 3_600_000,
+        },
+      ]);
+      const [method] = before?.signIn?.methods ?? [];
+      await nest.providers.save({ type: "sign-in", id: "mine", method: method?.id });
+      await until(async () => (await read())?.signIn?.phase === "waiting");
+      const waiting = (await read())?.signIn;
+      const { flow, interaction } = waiting ?? {};
+      if (flow === undefined || interaction === undefined) {
+        throw new Error("It asks for nothing.");
+      }
+      await nest.providers.save({
+        type: "answer",
+        id: "mine",
+        flow,
+        interaction: interaction.id,
+        response: { type: "code", code: "1234" },
+      });
+      await until(async () => (await read())?.signIn?.phase === "succeeded");
+      // Another account's plan: the one before says nothing of it.
+      assert.strictEqual((await read())?.limits[0]?.usedPercent, 0);
+      assert.isTrue(heard.has("auth"));
+      stop.abort();
+      await listening.catch(() => {});
+    });
+  });
+
+  it("is one address over HTTP, with `manage`", async () => {
+    const address = "http://localhost/providers-page";
+    const headers = { authorization: "Bearer t", "content-type": "application/json" };
+    await using({ http: { token: "t" } }, async (nest) => {
+      assert.strictEqual((await nest.fetch(new Request(address, { headers }))).status, 404);
+    });
+    await using({ http: { token: "t", manage: true } }, async (nest) => {
+      const change = { type: "add", id: "a", settings: { kind: "fake" } };
+      const saved = await nest.fetch(
+        new Request(address, { method: "POST", headers, body: JSON.stringify(change) }),
+      );
+      assert.strictEqual(saved.status, 200);
+      const page = await (await nest.fetch(new Request(address, { headers }))).json();
+      assert.deepStrictEqual(page, await saved.json());
+      const wrong = await nest.fetch(
+        new Request(address, { method: "POST", headers, body: '{"type":"nope","key":"s3cr3t"}' }),
+      );
+      assert.strictEqual(wrong.status, 400);
+      assert.notInclude(await wrong.text(), "s3cr3t");
+    });
+  });
+});

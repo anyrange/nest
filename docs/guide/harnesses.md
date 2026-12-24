@@ -125,6 +125,21 @@ const nest = await createNest({
 });
 ```
 
+### A settings page
+
+`nest.providers.page()` is what a screen for all of this shows, in one read: each provider with how it is (`status`, `message`), its account, what is left of its plan, its models with their refs, its [sign-in](#signing-in-and-out) and its settings, beside the [saved lists of models](models.md#saved-lists) and the favourites. `nest.providers.save(change)` takes any change such a screen makes, as plain data (`{ type: "update", id, changes }`, `{ type: "lineup", name, models }`, `{ type: "sign-in", id }`), and returns the page as it then is. So a host passes on one read and one write:
+
+```tsx
+// The server: GET answers with `await nest.providers.page()`, POST with `await nest.providers.save(change)`.
+// The client, with `npx shadcn add anyrange/nest/providers-settings`:
+<ProvidersSettings
+  {...page}
+  onChange={async (change) => setPage(await post("/providers", change))}
+/>
+```
+
+`ProvidersPage` and `ProvidersPageChange` of `@anyrange/nest/schemas` decode both. [`nest.changes()`](models.md#keeping-a-settings-page-current) says when to read the page again: a sign-in goes on (`auth`), a plan was read (`limits`; those older than a minute are given as they are, and read meanwhile). The page has whose accounts they are and the address of a sign-in under way, so show it only to who may set the providers up. Nest's own routes have it at `/providers-page`, with `manage`.
+
 ### Secrets
 
 Nest's store never has a secret. It has a reference, and your app keeps the value, in the system's keychain or a secret manager:

@@ -27,6 +27,11 @@ export interface Options {
 export interface Service {
   /** Every harness's, in Nest's order. Never fails. */
   readonly list: (options?: Options) => Effect.Effect<ReadonlyArray<Limits>>;
+  /**
+   * Every harness's at once, however old: those older than a minute are read again meanwhile, and
+   * told as they are. Waits for one that was never read.
+   */
+  readonly recent: Effect.Effect<ReadonlyArray<Limits>>;
   readonly read: (name: string, options?: Options) => Effect.Effect<Limits, UnknownHarness>;
 }
 
@@ -87,12 +92,25 @@ export const make = Effect.fnUntraced(function* (
     return yield* Fiber.join(one);
   });
 
+  const each = (readOne: (name: string) => Effect.Effect<Limits, UnknownHarness>) =>
+    Effect.suspend(() =>
+      Effect.forEach(harnesses.names(), (name) => Effect.option(readOne(name)), {
+        concurrency: "unbounded",
+      }),
+    ).pipe(Effect.map((all) => all.flatMap((one) => (one._tag === "Some" ? [one.value] : []))));
+
   const service: Service = {
     read,
-    list: (options) =>
-      Effect.forEach(harnesses.names(), (name) => Effect.option(read(name, options)), {
-        concurrency: "unbounded",
-      }).pipe(Effect.map((all) => all.flatMap((one) => (one._tag === "Some" ? [one.value] : [])))),
+    list: (options) => each((name) => read(name, options)),
+    recent: each((name) =>
+      Effect.suspend(() => {
+        const slot = harnesses.current(name);
+        const last = slot === undefined ? undefined : kept.get(slot);
+        return last === undefined
+          ? read(name)
+          : Effect.as(Effect.forkIn(Effect.ignore(read(name)), scope), last.limits);
+      }),
+    ),
   };
   return service;
 });

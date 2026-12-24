@@ -37,6 +37,7 @@ import * as Models from "./Models.ts";
 import { Nest } from "./Nest.ts";
 import type { Run, RunResult } from "./Nest.ts";
 import * as ProviderRecord from "./ProviderRecord.ts";
+import * as ProvidersPage from "./ProvidersPage.ts";
 import * as Providers from "./Providers.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
@@ -1808,6 +1809,21 @@ const manageRoutes = (options: Options) => {
     ),
     HttpRouter.add(
       "GET",
+      "/providers-page",
+      respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.providers.page, json))),
+    ),
+    HttpRouter.add(
+      "POST",
+      "/providers-page",
+      respond(
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          return json(yield* nest.providers.save(yield* secretBodyOf(ProvidersPage.Change)));
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
       "/auth/:harness",
       auth((nest, harness) => nest.auth.state(harness)),
     ),
@@ -1959,7 +1975,8 @@ const attachmentRoutes = Layer.mergeAll(
  *   `DELETE /prices?model`.
  * - With `manage`: `GET /provider-kinds`, `GET` and `POST` `{ id, kind, ... }` `/providers`, `PATCH`
  *   and `DELETE /providers/:id`, `POST /providers/:id/check` (`{ entry }`), `PUT /provider-order`
- *   `{ providers }`; `GET /auth/:harness`, `GET /auth/:harness/watch` (server-sent `state` events),
+ *   `{ providers }`; `GET /providers-page`, what a settings page of them shows, and `POST` a change
+ *   it makes (`ProvidersPage.Change`), which answers with the page; `GET /auth/:harness`, `GET /auth/:harness/watch` (server-sent `state` events),
  *   and `POST /auth/:harness/sign-in` `{ method?, browser? }`, `/respond` (`Auth.Answer`),
  *   `/cancel` `{ flow? }` and `/sign-out`.
  * - `GET /changes`: as server-sent events (`change`), which of these changed.

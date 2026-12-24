@@ -60,6 +60,8 @@ export interface Options {
   readonly timeout?: Duration.Input | undefined;
   /** Runs after a harness, by its name, was started anew: what is left of the one before goes. */
   readonly onRenewed?: ((harness: string) => Effect.Effect<void>) | undefined;
+  /** Runs each time a harness's sign-in goes on. */
+  readonly onState?: (() => void) | undefined;
 }
 
 const DEFAULT_TIMEOUT = Duration.minutes(10);
@@ -187,7 +189,10 @@ export const make = Effect.fnUntraced(function* (
     ...entry.now,
   });
   const tell = (entry: Entry) =>
-    Effect.suspend(() => SubscriptionRef.set(entry.told, stateOf(entry)));
+    Effect.suspend(() => {
+      options.onState?.();
+      return SubscriptionRef.set(entry.told, stateOf(entry));
+    });
 
   /** The harness of the name there now, with nothing known of it and no flow. */
   const adopt = (entry: Entry, slot: Harnesses.Slot) => {

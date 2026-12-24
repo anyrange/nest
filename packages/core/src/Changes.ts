@@ -18,6 +18,7 @@ import type * as Store from "./Store.ts";
  * - `prices`: the prices of models.
  * - `catalog`: a harness was asked anew, added or removed, by this process.
  * - `limits`: a harness's plan was read anew, by this process.
+ * - `auth`: a harness's sign-in went on, in this process.
  */
 export const Kind = Schema.Literals([
   "models",
@@ -27,6 +28,7 @@ export const Kind = Schema.Literals([
   "prices",
   "catalog",
   "limits",
+  "auth",
 ]);
 export type Kind = typeof Kind.Type;
 
