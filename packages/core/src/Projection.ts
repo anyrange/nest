@@ -440,6 +440,7 @@ const started = (
     ...(event.workspace === undefined ? {} : { workspace: event.workspace }),
     ...(event.ref === undefined ? {} : { ref: event.ref }),
     ...(event.turnTimeout === undefined ? {} : { turnTimeout: event.turnTimeout }),
+    ...(event.budget === undefined ? {} : { budget: event.budget }),
     ...(event.idleTimeout === undefined ? {} : { idleTimeout: event.idleTimeout }),
     ...(event.toolkits === undefined ? {} : { toolkits: event.toolkits }),
     ...(event.limits === undefined ? {} : { limits: event.limits }),

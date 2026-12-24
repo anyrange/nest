@@ -23,6 +23,7 @@ import * as Stream from "effect/Stream";
 
 import { withCauses } from "./errorText.ts";
 import { InvalidDispatch, ThreadError } from "./Errors.ts";
+import * as Budget from "./Budget.ts";
 import * as Events from "./Events.ts";
 import type { SteerAnswer } from "./Harness.ts";
 import * as Store from "./Store.ts";
@@ -96,13 +97,7 @@ const settled = (
 
 /** Why a run's tree takes no further run, when it is a tree with limits that is full. */
 const fullTree = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run) {
-  if (!isCaused(run) || run.limits === undefined) {
-    return undefined;
-  }
-  const count = yield* tx.runs.count({ rootRun: run.rootRun });
-  return count >= run.limits.maxRuns
-    ? `this run's tree has ${count} runs, its limit (maxRuns ${run.limits.maxRuns}).`
-    : undefined;
+  return isCaused(run) ? yield* Budget.full(tx, run.rootRun, run.limits) : undefined;
 });
 
 /** Whether another run caused it: what it starts is in the same tree, under the same limits. */

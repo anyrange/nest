@@ -25,6 +25,7 @@ import * as Commands from "./Commands.ts";
 import { withCauses } from "./errorText.ts";
 import { InvalidDispatch, JobError, storedErrorMessage, ThreadError } from "./Errors.ts";
 import type { RunError } from "./Errors.ts";
+import * as Budget from "./Budget.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as History from "./History.ts";
@@ -694,21 +695,16 @@ export const make = (
       return yield* fence((tx) =>
         Effect.gen(function* () {
           const { limits } = run;
-          if (limits !== undefined) {
-            const tree = yield* tx.runs.count({ rootRun: run.rootRun });
-            const over_ =
-              run.depth >= limits.maxDepth
-                ? `the tree of runs the job is in goes ${limits.maxDepth} deep at most (maxDepth).`
-                : tree >= limits.maxRuns
-                  ? `the tree of runs the job is in has ${tree} runs, its limit (maxRuns ${limits.maxRuns}).`
-                  : undefined;
-            if (over_ !== undefined) {
-              return yield* new InvalidDispatch({
-                reason: "invalid_toolkits",
-                agent: child.name,
-                issues: over_,
-              });
-            }
+          const over_ =
+            limits !== undefined && run.depth >= limits.maxDepth
+              ? `the tree of runs the job is in goes ${limits.maxDepth} deep at most (maxDepth).`
+              : yield* Budget.full(tx, run.rootRun, limits);
+          if (over_ !== undefined) {
+            return yield* new InvalidDispatch({
+              reason: "invalid_toolkits",
+              agent: child.name,
+              issues: over_,
+            });
           }
           const { run: dispatched } = yield* Commands.write(tx, plan, {
             origin: {

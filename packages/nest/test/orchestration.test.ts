@@ -1251,8 +1251,8 @@ describe("what an agent inside a run reaches", () => {
         ]);
         assert.deepStrictEqual(texts.slice(3, 6), [
           "tree: started",
-          "tree: Refused: this run's tree has 2 runs, its limit (maxRuns 2).",
-          "tree: Refused: this run's tree has 2 runs, its limit (maxRuns 2).",
+          "tree: Refused: this tree of runs has 2 runs, its limit (maxRuns 2).",
+          "tree: Refused: this tree of runs has 2 runs, its limit (maxRuns 2).",
         ]);
         // `deep` goes 1 deep: its children start none, and are not offered the tools to.
         assert.include(toolsAt.deep ?? [], "start_thread");

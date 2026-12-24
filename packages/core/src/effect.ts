@@ -30,6 +30,7 @@ export * as Workspace from "./Workspace.ts";
 
 export {
   FollowError,
+  BudgetSpent,
   InvalidAnswer,
   InvalidDispatch,
   InvalidOptions,

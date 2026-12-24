@@ -523,6 +523,17 @@ export const TreeLimits = Schema.Struct({
 });
 export type TreeLimits = typeof TreeLimits.Type;
 
+const Positive = Schema.Finite.check(Schema.isGreaterThan(0));
+
+/** What a run and all it leads to may use: with either used up, none of them starts a turn. */
+export const Budget = Schema.Struct({
+  /** In US dollars, by the harness's word or by the prices set (`usage.setPrice`). */
+  cost: Schema.optional(Positive),
+  /** All of them, those read from a cache too. */
+  tokens: Schema.optional(Positive),
+});
+export type Budget = typeof Budget.Type;
+
 /** The dispatch was accepted: always its run's first event. The run is `queued`. */
 /**
  * The access a dispatch asked for instead of its agent's, as far as it said: its level, the
@@ -602,6 +613,8 @@ export const RunStarted = Schema.Struct({
   toolkits: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   /** For a child a run started: its tree's limits, which it cannot raise. */
   limits: Schema.optional(TreeLimits),
+  /** For the root of a tree: what the tree may use. */
+  budget: Schema.optional(Budget),
   /** For a child: when it settles, its outcome starts a run on its parent's thread. */
   notify: Schema.optional(Schema.Boolean),
   /** Instructions the dispatch gave: the agent's own, then these. */

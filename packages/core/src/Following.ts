@@ -10,6 +10,7 @@ import * as Commands from "./Commands.ts";
 import * as Delegation from "./Delegation.ts";
 import { FollowError, SignalError } from "./Errors.ts";
 import { withCauses } from "./errorText.ts";
+import * as Budget from "./Budget.ts";
 import * as Events from "./Events.ts";
 import * as Firing from "./Firing.ts";
 import * as Follows from "./Follows.ts";
@@ -325,9 +326,8 @@ export const tell = (rt: Runtime, item: Store.OutboxItem) =>
             return "done" as const;
           }
           if (tree !== undefined) {
-            const runs = yield* tx.runs.count({ rootRun: tree.rootRun });
-            if (runs >= tree.limits.maxRuns) {
-              const why = `the tree of run ${tree.rootRun} has ${runs} runs, its limit (maxRuns ${tree.limits.maxRuns}).`;
+            const why = yield* Budget.full(tx, tree.rootRun, tree.limits);
+            if (why !== undefined) {
               yield* Effect.logWarning(`Nest: ${met.length} follow(s) of ${thread.id}: ${why}`);
               yield* Effect.forEach(met, (each) => Follows.end(tx, each, "dropped", why));
               return "done" as const;
