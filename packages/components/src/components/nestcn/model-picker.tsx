@@ -113,6 +113,7 @@ export function ModelPicker({
   onFavoriteChange,
   disabled = false,
   align = "end",
+  label = "Pick a model",
   className,
   ...props
 }: Omit<ComponentProps<"button">, "value" | "children" | "name"> & {
@@ -123,6 +124,8 @@ export function ModelPicker({
   favorites?: ReadonlyArray<string> | undefined;
   onFavoriteChange?: ((model: string, favorite: boolean) => void) | undefined;
   align?: "start" | "center" | "end" | undefined;
+  /** What it says while there is no `value`. */
+  label?: string | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const own = providers.find((provider) =>
@@ -133,7 +136,7 @@ export function ModelPicker({
     <Popover open={open} onOpenChange={setOpen}>
       <ModelTrigger
         model={value?.model}
-        name={current?.name ?? value?.model ?? "Pick a model"}
+        name={current?.name ?? value?.model ?? label}
         icon={own?.icon}
         disabled={disabled}
         className={className}

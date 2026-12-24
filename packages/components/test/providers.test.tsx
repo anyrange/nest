@@ -1,0 +1,172 @@
+import type { ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vite-plus/test";
+
+import { providerId } from "../src/components/nestcn/add-provider.tsx";
+import { EnvEditor } from "../src/components/nestcn/env-editor.tsx";
+import { ProviderModels } from "../src/components/nestcn/provider-models.tsx";
+import { ProviderRow } from "../src/components/nestcn/provider-row.tsx";
+import { ProviderSignIn } from "../src/components/nestcn/provider-sign-in.tsx";
+import { ProvidersSettings } from "../src/components/nestcn/providers-settings.tsx";
+import { samplePage } from "../src/demos/providers.ts";
+import { applyChange } from "../src/lib/providers-page.ts";
+import type { ProvidersChange, SignInState } from "../src/lib/providers-page.ts";
+import { joinArgs, splitArgs } from "../src/lib/shell-args.ts";
+
+const html = (node: ReactNode) => renderToStaticMarkup(node);
+const nothing = () => {};
+
+const after = (...changes: ReadonlyArray<ProvidersChange>) =>
+  changes.reduce(applyChange, samplePage);
+
+const row = (status: "ready" | "signed_out" | "off", checking = false) =>
+  html(
+    <ProviderRow.Root provider="claude" status={status} checking={checking}>
+      <ProviderRow.Status>Asleep</ProviderRow.Status>
+      <ProviderRow.Toggle aria-label="Use it" />
+    </ProviderRow.Root>,
+  );
+
+describe("a page of providers while a change is made", () => {
+  it("has what was set, and `null` takes it away", () => {
+    const [claude] = after({
+      type: "update",
+      id: "claude",
+      changes: {
+        label: "Mine",
+        hiddenModels: ["claude-opus-5-5"],
+        customModels: [{ id: "claude-next" }],
+        env: { TOKEN: { secretValue: "s3cr3t" }, REGION: "eu" },
+      },
+    }).providers;
+    expect(claude).toMatchObject({
+      name: "Mine",
+      env: { REGION: { value: "eu" } },
+    });
+    expect(JSON.stringify(claude)).not.toContain("s3cr3t");
+    expect(claude?.models.map(({ id, hidden, custom }) => [id, hidden, custom])).toEqual([
+      ["claude/claude-opus-5-5", true, undefined],
+      ["claude/claude-sonnet-5-5", false, undefined],
+      ["claude/claude-haiku-5-5", false, undefined],
+      ["claude/claude-next", false, true],
+    ]);
+    const cleared = after({ type: "update", id: "claude-work", changes: { home: null } });
+    expect(cleared.providers[1]?.home).toBeUndefined();
+  });
+
+  it("is off at once, in its new order, and without what was removed", () => {
+    const page = after(
+      { type: "update", id: "codex", changes: { enabled: false } },
+      { type: "order", ids: ["codex", "pi"] },
+      { type: "remove", id: "claude-work" },
+    );
+    expect(page.providers.map(({ id, status }) => [id, status])).toEqual([
+      ["codex", "off"],
+      ["pi", "off"],
+      ["claude", "ready"],
+    ]);
+  });
+
+  it("keeps lists by name, and drops an empty one", () => {
+    const models = [{ model: "codex" }];
+    expect(after({ type: "lineup", name: "router", models }).lineups).toContainEqual({
+      name: "router",
+      models,
+    });
+    expect(after({ type: "lineup", name: "default", models: [] }).lineups).toEqual([]);
+    expect(after({ type: "retry", ref: "codex" }).cooldowns).toEqual([]);
+  });
+});
+
+describe("arguments on one line", () => {
+  it("come apart at spaces outside quotes, and go back together", () => {
+    expect(splitArgs(`--acp  --name "my \\"own\\" work" 'a b' ""`)).toEqual([
+      "--acp",
+      "--name",
+      'my "own" work',
+      "a b",
+      "",
+    ]);
+    const args = ["--dir", String.raw`C:\my files`, `it's`, 'say "hi"', ""];
+    expect(splitArgs(joinArgs(args))).toEqual(args);
+  });
+});
+
+describe("a new provider's id", () => {
+  it("says its kind and its name, and is free", () => {
+    expect(providerId("claude", "Work", ["claude"])).toBe("claude-work");
+    expect(providerId("claude", "Work", ["claude-work"])).toBe("claude-work-2");
+    expect(providerId("claude", "Claude, work", [])).toBe("claude-work");
+    expect(providerId("codex", "", ["codex"])).toBe("codex-2");
+    expect(providerId("pi", "Работа", [])).toBe("pi");
+  });
+});
+
+describe("the slots of a provider", () => {
+  it("follow what the row's root was given", () => {
+    expect(row("ready")).toContain("Asleep");
+    expect(row("signed_out")).toContain("Sign-in needed");
+    expect(row("signed_out")).not.toContain("Asleep");
+    expect(row("ready", true)).toContain("Checking");
+    expect(row("ready")).toContain('aria-checked="true"');
+    expect(row("off")).toContain('aria-checked="false"');
+  });
+
+  it("say which root they go in", () => {
+    expect(() => html(<ProviderRow.Title />)).toThrow("within ProviderRow.Root");
+    expect(() => html(<ProviderSignIn.Methods />)).toThrow("within ProviderSignIn.Root");
+    expect(() => html(<EnvEditor.List />)).toThrow("within EnvEditor.Root");
+    expect(() => html(<ProviderModels.List />)).toThrow("within ProviderModels.Root");
+    expect(() => html(<ProvidersSettings.Providers />)).toThrow("within ProvidersSettings.Root");
+  });
+
+  it("ask for one thing at a time to sign in", () => {
+    const idle: SignInState = {
+      phase: "idle",
+      methods: [{ id: "account", name: "Sign in with Claude" }],
+      canSignOut: true,
+    };
+    const at = (state: Partial<SignInState>, signedIn = false) =>
+      html(
+        <ProviderSignIn
+          state={{ ...idle, ...state }}
+          signedIn={signedIn}
+          onSignIn={nothing}
+          onAnswer={nothing}
+          onCancel={nothing}
+          onSignOut={nothing}
+        />,
+      );
+    expect(at({})).toContain("Sign in with Claude");
+    expect(at({})).not.toContain("Sign out");
+    expect(at({}, true)).toContain("Sign out");
+    expect(at({ phase: "starting" })).not.toContain("Sign in with Claude");
+    expect(at({ phase: "failed", message: "No." })).toContain("No.");
+    expect(at({ methods: [] })).toContain("Use its own program");
+    const waiting = at({
+      phase: "waiting",
+      flow: "1",
+      interaction: {
+        type: "deviceCode",
+        id: "1",
+        url: "https://example.com/device",
+        userCode: "WDJB-MJHT",
+      },
+    });
+    expect(waiting).toContain("WDJB-MJHT");
+    expect(waiting).toContain('href="https://example.com/device"');
+    expect(waiting).toContain("Cancel");
+  });
+
+  it("never have a secret to show", () => {
+    const shown = html(
+      <EnvEditor
+        env={{ KEY: { secret: "vault/KEY" }, REGION: { value: "eu" } }}
+        onSave={nothing}
+      />,
+    );
+    expect(shown).toContain("Kept secret");
+    expect(shown).not.toContain("vault/KEY");
+    expect(shown).toContain("eu");
+  });
+});

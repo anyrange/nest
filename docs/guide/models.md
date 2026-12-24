@@ -227,7 +227,7 @@ A plan's windows (each one's share used and reset time) are read outside a run w
 
 ## Keeping a settings page current
 
-`nest.changes()` is a feed of what changed of the things such a page shows: `{ kind }`, one of `models`, `favorites`, `providers` (the catalog changes with them), `cooldowns`, `prices`, `catalog` and `limits`. It says what to read again, not what it is now:
+`nest.changes()` is a feed of what changed of the things such a page shows: `{ kind }`, one of `models`, `favorites`, `providers` (the catalog changes with them), `cooldowns`, `prices`, `catalog`, `limits` and `auth` (a sign-in went on). It says what to read again, not what it is now:
 
 ```ts
 for await (const { kind } of nest.changes({ signal })) {
@@ -235,4 +235,4 @@ for await (const { kind } of nest.changes({ signal })) {
 }
 ```
 
-What is in the store is seen whichever process changed it, within half a second; the catalog and the limits are this process's own. Over HTTP it is `GET /changes`.
+What is in the store is seen whichever process changed it, within half a second; the catalog, the limits and the sign-ins are this process's own. Over HTTP it is `GET /changes`.

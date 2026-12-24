@@ -28,7 +28,6 @@ const providers = [
   ["claude", "Claude"],
   ["codex", "Codex"],
   ["antigravity", "Antigravity"],
-  ["gemini", "Gemini"],
   ["opencode", "OpenCode"],
   ["grok", "Grok"],
   ["cursor", "Cursor"],

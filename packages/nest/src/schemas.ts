@@ -119,6 +119,7 @@ export {
   Provider,
   secret,
 } from "@nest/core/ProviderRecord";
+export { Change as ProvidersPageChange, Page as ProvidersPage } from "@nest/core/ProvidersPage";
 export {
   Grouping as UsageGrouping,
   Price as ModelPrice,

@@ -36,6 +36,7 @@ import type * as Lineups from "./Lineups.ts";
 import type * as Models from "./Models.ts";
 import * as NestCore from "./Nest.ts";
 import type * as ProviderRecord from "./ProviderRecord.ts";
+import type * as Page from "./ProvidersPage.ts";
 import type * as Providers from "./Providers.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
@@ -316,6 +317,10 @@ export type ProviderKind = ProviderRecord.Kind;
 export type NewProvider = ProviderRecord.Added;
 /** What `nest.providers.update` changes: `null` takes a setting away. */
 export type ProviderChanges = ProviderRecord.Changes;
+/** What a settings page of providers shows (`nest.providers.page`). */
+export type ProvidersPage = Page.Page;
+/** What such a page does (`nest.providers.save`): plain data, to send as it is. */
+export type ProvidersPageChange = Page.Change;
 /** A variable as it is given: its value, `secret(value)`, or `{ secret: "env:NAME" }`. */
 export type ProviderEnvInput = ProviderRecord.EnvInput;
 export type CustomModel = ProviderRecord.CustomModel;
@@ -935,6 +940,15 @@ export interface Nest {
      * `undefined` for one that is off or cannot be made (its `problem` says why).
      */
     check(id: string): Promise<CatalogEntry | undefined>;
+    /**
+     * What a settings page of providers shows, whole: each with how it is, its account, its plan's
+     * limits, its models and its sign-in, and the lists of models. `changes()` says when to read it
+     * again. It has whose accounts they are, and the page of a sign-in under way: show it only to
+     * who may set the providers up.
+     */
+    page(): Promise<ProvidersPage>;
+    /** Makes a change such a page asks for, and returns the page as it then is. */
+    save(change: ProvidersPageChange): Promise<ProvidersPage>;
   };
   /** A run by its id, whichever process dispatched it; `undefined` when there is none. */
   run(id: string): Promise<Run | undefined>;
@@ -1832,6 +1846,8 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
       disable: (id) => run(service.providers.disable(id)),
       reorder: (ids) => run(service.providers.reorder(ids)),
       check: async (id) => Option.getOrUndefined(await run(service.providers.check(id))),
+      page: () => run(service.providers.page),
+      save: (change) => run(service.providers.save(change)),
     },
     auth: {
       state: (harness) => run(service.auth.state(harness)),

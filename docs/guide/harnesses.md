@@ -79,7 +79,7 @@ import { createNest, secret } from "@anyrange/nest";
 
 nest.providers.kinds(); // what may be added, with the settings each takes: claude, codex, pi, acp
 await nest.providers.add("claude-work", { kind: "claude", label: "Work", home: "~/.claude-work" });
-await nest.providers.add("gemini", { kind: "acp", command: "gemini", args: ["--acp"] });
+await nest.providers.add("opencode", { kind: "acp", command: "opencode", args: ["acp"] });
 await nest.providers.update("claude-work", {
   env: { REGION: "eu", API_TOKEN: secret(value) },
   hiddenModels: ["claude-haiku-5-5"],
@@ -124,6 +124,21 @@ const nest = await createNest({
   },
 });
 ```
+
+### A settings page
+
+`nest.providers.page()` is what a screen for all of this shows, in one read: each provider with how it is (`status`, `message`), its account, its models with their refs, its [sign-in](#signing-in-and-out) and its settings, beside the [saved lists of models](models.md#saved-lists) and the favourites. `nest.providers.save(change)` takes any change such a screen makes, as plain data (`{ type: "update", id, changes }`, `{ type: "lineup", name, models }`, `{ type: "sign-in", id }`), and returns the page as it then is. So a host passes on one read and one write:
+
+```tsx
+// The server: GET answers with `await nest.providers.page()`, POST with `await nest.providers.save(change)`.
+// The client, with `npx shadcn add anyrange/nest/providers-settings`:
+<ProvidersSettings
+  {...page}
+  onChange={async (change) => setPage(await post("/providers", change))}
+/>
+```
+
+`ProvidersPage` and `ProvidersPageChange` of `@anyrange/nest/schemas` decode both. [`nest.changes()`](models.md#keeping-a-settings-page-current) says when to read the page again: a sign-in goes on (`auth`), say, or the catalog was read (`catalog`). The page has whose accounts they are and the address of a sign-in under way, so show it only to who may set the providers up. Nest's own routes have it at `/providers-page`, with `manage`.
 
 ### Secrets
 
