@@ -55,6 +55,8 @@ export interface Service {
     provider: Provider,
     entry: Catalog.Entry | undefined,
   ) => Effect.Effect<string | undefined>;
+  /** What a person can run to install or update it themselves. */
+  readonly manual: (provider: Provider) => Effect.Effect<string | undefined>;
   /** Forgets what was downloaded for a provider that was removed. */
   readonly forget: (provider: Provider) => Effect.Effect<void, Store.StoreError>;
 }
@@ -209,6 +211,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       );
       return version !== undefined && isNewer(version, now) ? version : undefined;
     }),
+    manual: (provider) =>
+      Effect.tryPromise(
+        async () =>
+          await (provider.from === undefined
+            ? programOf(provider)?.manual?.(provider.command)
+            : undefined),
+      ).pipe(Effect.orElseSucceed(() => undefined)),
     forget: Effect.fnUntraced(function* ({ from }) {
       const left = yield* providers.list;
       if (from !== undefined && !left.some((each) => each.from?.agent === from.agent)) {

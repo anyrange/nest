@@ -52,6 +52,7 @@ const program = (name: keyof typeof Tools.TOOLS): Providers.Program => {
   return {
     latest: async (command) => (await load()).latest(command),
     install: async (command) => (await load()).install(command),
+    manual: async (command) => (await load()).manual?.(command),
   };
 };
 

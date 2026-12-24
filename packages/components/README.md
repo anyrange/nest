@@ -53,8 +53,8 @@ pnpm --filter @nest/components registry   # writes registry.json, agent.css and 
 ```
 
 - `src/components/nestcn/`, `src/lib/`, `src/hooks/`: what an install copies, one file per item.
-- `src/components/blocks/`: whole screens made of them with sample data, one export a file. They
-  install to `components/blocks/`.
+- `src/components/blocks/`: the parts an agent app is built from, made of them: a page, a panel, a
+  dialog. They install to `components/blocks/`.
 - `src/registry/items.ts`: each item's name, title, description and group.
 - `src/registry/tokens.ts`: the colors and keyframes beyond shadcn's own.
 - `src/demos/`: one file per component, its default export the examples by their captions.
@@ -81,4 +81,5 @@ color names and those in `tokens.ts`, write `asChild` only around an element (th
 `live` for what is running now. Text of two sizes on one line sits on one baseline (`items-baseline`, icons
 `self-center`), and a row that can be opened has an `href` as well as a callback (`RowLink`).
 
-A block is the same but for its place and `kind: "block"`, and needs no demo: it is its own.
+A block is the same but for its place and `kind: "block"`. One that takes its data as props has a demo;
+one with sample data in it is its own, and exports nothing else.

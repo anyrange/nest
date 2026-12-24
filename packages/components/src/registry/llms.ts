@@ -23,7 +23,8 @@ export const llmsText = (all: ReadonlyArray<Item>): string =>
 
 Add an item with \`${ADD}\`. It copies the source to \`components/nestcn\`, \`lib\` or \`hooks\` and
 adds what it depends on. The project needs a \`components.json\` (\`npx shadcn@latest init\`).
-An item under Blocks is a whole screen with sample data: it goes to \`components/blocks\`, to be edited.
+An item under Blocks is a part of an app's window (a page, a panel, a dialog) and goes to \`components/blocks\`.
+One with no example has sample data in it, to be replaced.
 Components take plain props and depend on no agent framework.
 
 - Source of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/nestcn/<name>.tsx

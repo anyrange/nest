@@ -57,6 +57,11 @@ export const Provider = Schema.Struct({
   canInstall: Schema.Boolean,
   /** The newer version its program can be brought to. */
   update: Schema.optional(Schema.String),
+  /**
+   * What a person can run in a terminal in place of `install`, where it is not installed or there is
+   * an `update`.
+   */
+  installCommand: Schema.optional(Schema.String),
   account: Schema.optional(Harness.Account),
   models: Schema.Array(Model),
   /** The id of the one it runs on when none is named. */
@@ -156,6 +161,13 @@ const modelOf = (harness: string, model: Harness.ModelInfo): Model => {
 const pickOf = (entry: Models.Entry): Pick =>
   typeof entry === "string" ? { model: entry } : entry;
 
+export interface Install {
+  /** The newer version there is. */
+  readonly update: string | undefined;
+  /** The line that installs or updates it, where there is something to do. */
+  readonly command: string | undefined;
+}
+
 export interface Parts {
   readonly providers: ReadonlyArray<ProviderRecord.Provider>;
   readonly kinds: ReadonlyArray<ProviderRecord.Kind>;
@@ -165,8 +177,8 @@ export interface Parts {
   readonly signIns: ReadonlyArray<Auth.State>;
   /** The plans that were read with their usage, by the provider. */
   readonly plans: ReadonlyMap<string, string>;
-  /** The providers whose program can be installed, with the newer version there is of it. */
-  readonly installs: ReadonlyMap<string, string | undefined>;
+  /** The providers whose program can be installed, with what there is to do about it. */
+  readonly installs: ReadonlyMap<string, Install>;
   readonly lineups: Readonly<Record<string, ReadonlyArray<Models.Entry>>>;
   readonly favorites: ReadonlyArray<string>;
   readonly cooldowns: ReadonlyArray<Cooldown>;
@@ -223,7 +235,7 @@ export const pageOf = (parts: Parts): Page => ({
       ...rest
     } = provider;
     const entry = parts.catalog.find((each) => each.name === name);
-    const update = parts.installs.get(name);
+    const { update, command: installCommand } = parts.installs.get(name) ?? {};
     const account = accountOf(parts, entry);
     const signIn = parts.signIns.find((each) => each.harness === name);
     return {
@@ -235,6 +247,7 @@ export const pageOf = (parts: Parts): Page => ({
       ...(entry?.version === undefined ? {} : { version: entry.version }),
       canInstall: parts.installs.has(name),
       ...(update === undefined ? {} : { update }),
+      ...(installCommand === undefined ? {} : { installCommand }),
       ...(account === undefined ? {} : { account }),
       models: (entry?.models ?? []).map((model) => modelOf(name, model)),
       ...(entry?.defaultModel === undefined ? {} : { defaultModel: Catalog.defaultRef(entry) }),
