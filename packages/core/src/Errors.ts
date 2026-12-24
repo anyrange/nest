@@ -211,18 +211,20 @@ export class UnknownRun extends Schema.TaggedError<UnknownRun>()("UnknownRun", {
 
 /**
  * A steer neither reached its run's turn for sure nor was queued: whether the turn took it is not
- * known (`uncertain`), or its run was cancelled, or its thread deleted, first (`cancelled`).
- * `run.steer` gives both as outcomes; this is for a caller that has no such outcome to give.
+ * known (`uncertain`), its run was cancelled, or its thread deleted, first (`cancelled`), or no turn
+ * took it and it was not to be queued (`not_taken`). `run.steer` gives each as an outcome; this is for a caller that has no such outcome to give.
  */
 export class SteerError extends Schema.TaggedError<SteerError>()("SteerError", {
   steer: Schema.String,
   run: Schema.String,
-  reason: Schema.Literals(["uncertain", "cancelled"]),
+  reason: Schema.Literals(["uncertain", "cancelled", "not_taken"]),
 }) {
   override get message(): string {
     return this.reason === "cancelled"
       ? `Run ${this.run} was cancelled before the message reached it, so it was not sent (${this.steer}).`
-      : `Whether run ${this.run}'s turn took the message is not known, so it was not sent again (${this.steer}): read the run before you repeat it.`;
+      : this.reason === "not_taken"
+        ? `No turn of run ${this.run} took the message, and it was not queued (${this.steer}).`
+        : `Whether run ${this.run}'s turn took the message is not known, so it was not sent again (${this.steer}): read the run before you repeat it.`;
   }
 }
 

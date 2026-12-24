@@ -173,6 +173,9 @@ const startedOf = (run: Store.Run) => ({
 
 type Rt = Runtime;
 
+const MAY_NOT_RAISE =
+  "This client may lower an agent's access, not raise it (the server's raiseAccess).";
+
 /**
  * Refuses a client that may not raise access (`/mcp` over HTTP, by default) asking for more
  * than the agent's own: what `POST /dispatch` refuses.
@@ -189,11 +192,7 @@ const checkRaise = (
   }
   const named = rt.agents.get(agent);
   const raised = named === undefined ? undefined : Agents.raisedBy(named, { access, permissions });
-  return raised === undefined
-    ? Effect.void
-    : Effect.fail(
-        `Refused: ${raised} This client may lower an agent's access, not raise it (the server's raiseAccess).`,
-      );
+  return raised === undefined ? Effect.void : Effect.fail(`Refused: ${raised} ${MAY_NOT_RAISE}`);
 };
 
 /** Whether a caller may have an agent do more than its own access: every client not told it may not. */
@@ -281,12 +280,13 @@ const ORCHESTRATION_INSTRUCTIONS = (scope: Toolkit.AgentCaller, options: unknown
       ? " You can also read any thread of your project with list_threads and read_thread, when you need what it says."
       : "";
   if (scope.depth >= scope.limits.maxDepth || agents.length === 0) {
-    return `You have Nest's orchestration tools to read the runs and threads you started, and to cancel them. You cannot start more: this run is as deep as its tree goes.${reads}`;
+    return `You have Nest's orchestration tools to read the runs and threads you started, to steer them (steer_run) and to cancel them. You cannot start more: this run is as deep as its tree goes.${reads}`;
   }
   return [
     `You can hand work to other agents with Nest's orchestration tools: ${agents.join(", ")}.`,
     "start_thread starts one on a new thread and returns at once with its run; send_message gives a thread you started its next message.",
-    "To use what they answer, call wait_children with their runs and then end your turn: Nest stops this turn, and your next turn starts with their outcomes as its message. Do not poll.",
+    "steer_run adds a message to a run that is working now, to correct or redirect it; send_message is heard only after that run ends.",
+    "To use what they answer, call wait_children with their runs and then end your turn: Nest stops this turn, and your next turn starts with their outcomes as its message. Do not poll. While you wait you hear nothing, so where you must stay free to steer them or to be spoken to, and your answer is your last message, start them with notify instead.",
     `Each run you start counts against your limits: at most ${orchestration.maxChildren} children, ${scope.limits.maxRuns} runs in the whole tree, ${scope.limits.maxDepth} levels deep.${reads}`,
   ].join(" ");
 };
@@ -475,32 +475,75 @@ const sendMessageAgent = Toolkit.builtin({
     }),
 });
 
-const steerRun = Toolkit.builtin({
+const steerRunClient = Toolkit.builtin({
   name: "steer_run",
   description:
-    "Sends a message to the current turn (accepted) or queues a follow-up (queued, with its run id). The result is cancelled if cancellation wins, or uncertain if the turn may have received it. Reuse the same idempotencyKey on this run to retry safely.",
+    "Sends a message to the current turn (accepted) or queues a follow-up (queued, with its run id). The result is cancelled if cancellation wins, or uncertain if the turn may have received it. With queue: false, a message no turn takes is not_taken, with the reason, and nothing is queued. Reuse the same idempotencyKey on this run to retry safely.",
   input: Schema.Struct({
     run: NonEmpty,
     message: NonEmpty,
     attachments: Schema.optional(Attachments),
     idempotencyKey: Schema.optional(NonEmpty),
+    queue: Schema.optional(Schema.Boolean),
   }),
   output: Schema.Struct({
-    outcome: Schema.Literals(["accepted", "queued", "uncertain", "cancelled"]),
+    outcome: Schema.Literals(["accepted", "queued", "not_taken", "uncertain", "cancelled"]),
     steer: Schema.String,
     run: Schema.optional(Schema.String),
+    reason: Schema.optional(Schema.String),
   }),
   audience: "client",
   effect: "write",
   run: (input, call, rt: Rt) =>
     Effect.gen(function* () {
       const run = yield* runOf(rt, call, input.run);
+      const raised = mayRaise(call.scope)
+        ? undefined
+        : Agents.steerRaised(rt.agents.get(run.agent), run);
+      if (raised !== undefined) {
+        return yield* Effect.fail(`Refused: ${raised} ${MAY_NOT_RAISE}`);
+      }
       const steered = yield* Commands.steer(rt, run, input.message, {
         ...(call.scope.kind === "client" ? { actor: call.scope.actor } : {}),
         ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
         ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
+        ...(input.queue === undefined ? {} : { queue: input.queue }),
       });
       return steered.outcome === "queued" ? { ...steered, run: steered.run.id } : steered;
+    }),
+});
+
+const steerRunAgent = Toolkit.builtin({
+  name: "steer_run",
+  description:
+    "Adds a message to the turn a run is in now, to correct or redirect it while it works: a run you started, or one of theirs (the runs of a job you started included). accepted: its turn has the message, and reads it before it goes on. not_taken: no turn took it (reason: the run has ended or is between turns, or its harness takes none), and nothing was queued. uncertain: it may have it; read the run before you repeat it. cancelled: the run was cancelled first. For a thread's next message, use send_message.",
+  input: Schema.Struct({
+    run: NonEmpty,
+    message: NonEmpty,
+    idempotencyKey: Schema.optional(NonEmpty),
+  }),
+  output: Schema.Struct({
+    outcome: Schema.Literals(["accepted", "not_taken", "uncertain", "cancelled"]),
+    steer: Schema.String,
+    reason: Schema.optional(Schema.String),
+  }),
+  audience: "agent",
+  effect: "write",
+  run: (input, call, rt: Rt) =>
+    Effect.gen(function* () {
+      const scope = agentOf(call);
+      if (scope === undefined) {
+        return yield* Effect.fail("Only an agent inside a run steers what it started.");
+      }
+      const { id, status, reason } = yield* Delegation.steer(rt, scope, input);
+      if (status !== "accepted" && status !== "not_taken" && status !== "cancelled") {
+        return { outcome: "uncertain" as const, steer: id };
+      }
+      return {
+        outcome: status,
+        steer: id,
+        ...(status !== "not_taken" || reason === undefined ? {} : { reason }),
+      };
     }),
 });
 
@@ -781,7 +824,8 @@ export const orchestration: Toolkit.Kit<Rt> = {
     startThreadAgent,
     sendMessageClient,
     sendMessageAgent,
-    steerRun,
+    steerRunClient,
+    steerRunAgent,
     waitRun,
     waitChildren,
     readRun,

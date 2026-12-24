@@ -479,6 +479,11 @@ describe("HTTP", () => {
         [ofRun[0].id, ofRun[1].id, ofRun.length],
         [queued.steer, once.steer, 2],
       );
+      // Not to be queued, it is dropped, and says why.
+      const dropped = yield* readJson(
+        yield* send(post(`/runs/${first.run}/steer`, { message: "now", queue: false })),
+      );
+      assert.deepStrictEqual([dropped.outcome, dropped.reason], ["not_taken", "run_ended"]);
       const none = yield* send(new Request("http://nest/steers/str_nope"));
       assert.strictEqual(none.status, 404);
 

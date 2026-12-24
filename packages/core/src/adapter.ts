@@ -545,6 +545,8 @@ export interface DispatchOptions<I = unknown, E = unknown> {
  * - `accepted`: added to the turn in progress.
  * - `queued`: no turn took it, so it is the thread's next message, as `run`: once, whoever
  *   retries.
+ * - `not_taken`: no turn took it, and it was sent with `queue: false`: nothing came of it. `reason`
+ *   says why: `no_turn`, `run_ended`, `declined` (by its harness), or `not_taken` (by no worker).
  * - `uncertain`: it was handed to the harness, and whether the turn took it is not known (its
  *   worker died, or the harness did not answer). It was not sent again: look at the run, then
  *   decide.
@@ -553,6 +555,7 @@ export interface DispatchOptions<I = unknown, E = unknown> {
 export type SteerOutcome =
   | { readonly outcome: "accepted"; readonly steer: string }
   | { readonly outcome: "queued"; readonly steer: string; readonly run: Run }
+  | { readonly outcome: "not_taken"; readonly steer: string; readonly reason: string }
   | { readonly outcome: "uncertain"; readonly steer: string }
   | { readonly outcome: "cancelled"; readonly steer: string };
 
@@ -565,6 +568,12 @@ export interface SteerOptions {
    * steer, whose outcome it gives. Give one to retry without sending a message twice.
    */
   readonly idempotencyKey?: string;
+  /**
+   * What becomes of it when no turn takes it. By default it is the thread's next message
+   * (`queued`); with `false` it is dropped (`not_taken`), for a message that is worth nothing
+   * once the turn is over.
+   */
+  readonly queue?: boolean;
 }
 
 export interface Run<A = unknown> {

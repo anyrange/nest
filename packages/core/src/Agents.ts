@@ -2,6 +2,8 @@
 // default agent beside them. What a dispatch needs of an agent is here: which agent, which
 // models (named, or the default the catalog gives), whether a harness holds the access, what a
 // dispatch changes of it, the thread's creation data.
+import { isAbsolute } from "node:path";
+
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
@@ -591,6 +593,73 @@ export const raisedBy = (
     return `enforce best would run ${name} on a harness that cannot hold its access.`;
   }
   return undefined;
+};
+
+/** Where a run is sent, and what it is given, beyond its access. */
+export interface Reach {
+  readonly workspace?: Store.Run["workspace"];
+  readonly cwd?: Store.Run["cwd"];
+  readonly mcpServers?: Store.Run["mcpServers"];
+  readonly toolkits?: Store.Run["toolkits"];
+}
+
+/** Where a dispatch sends its run, or what it gives it, beyond what its agent has. */
+const reachRaised = (agent: string, named: Agent.Spec, body: Reach): string | undefined => {
+  const { workspace, cwd } = body;
+  if (
+    workspace !== undefined &&
+    workspace !== "worktree" &&
+    !(typeof workspace === "object" && "kind" in workspace && workspace.repository === undefined) &&
+    !(workspace === "current" && (named.workspace ?? "current") === "current")
+  ) {
+    return `workspace ${JSON.stringify(workspace)} is another than ${agent}'s own; a worktree of Nest's repository is all that may be asked for.`;
+  }
+  if (cwd !== undefined && (isAbsolute(cwd) || cwd.split(/[\\/]/).includes(".."))) {
+    return `cwd ${JSON.stringify(cwd)} is outside the run's workspace.`;
+  }
+  if (body.mcpServers !== undefined && body.mcpServers.length > 0) {
+    return "MCP servers run programs, or reach servers, that the agent was not given.";
+  }
+  const switched = Object.entries(body.toolkits ?? {})
+    .filter(([, given]) => given !== false)
+    .map(([name]) => name);
+  if (switched.length > 0) {
+    return `toolkits ${switched.join(", ")} would be switched on, or changed, for ${agent}.`;
+  }
+  return undefined;
+};
+
+/** Why a run with these settings is more than its agent's own, in words; none when it is not. */
+export const raisedOver = (
+  agent: string,
+  named: Agent.Spec,
+  given: Reach & {
+    readonly access?: Events.RunAccess | undefined;
+    readonly permissions?: Access.Permissions | undefined;
+  },
+): string | undefined =>
+  (given.access === undefined && given.permissions === undefined
+    ? undefined
+    : raisedBy(named, { access: given.access, permissions: given.permissions })) ??
+  reachRaised(agent, named, given);
+
+/**
+ * Why a steer of `run` would reach more than a dispatch of its agent could, for a caller that may
+ * not raise access: its words go to the run's session, or to a follow-up that keeps its settings.
+ * A run whose agent is gone is refused as well, as nothing is left to hold it to.
+ */
+export const steerRaised = (named: Agent.Spec | undefined, run: Store.Run): string | undefined => {
+  if (named === undefined) {
+    return `${run.agent}, the agent of ${run.id}, is not known here.`;
+  }
+  if (run.tools !== undefined && run.tools.length > 0) {
+    return `Run ${run.id} was dispatched with private tools, which are not reached without raiseAccess.`;
+  }
+  if (run.cwd !== undefined && run.restrictCwd !== true) {
+    return `Run ${run.id} was dispatched with an unrestricted cwd, which is not reached without raiseAccess.`;
+  }
+  const raised = raisedOver(run.agent, named, run);
+  return raised === undefined ? undefined : `Run ${run.id} was dispatched with more: ${raised}`;
 };
 
 /** Why `model` cannot hold `access`, in words. */

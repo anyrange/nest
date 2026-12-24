@@ -223,16 +223,16 @@ or a live one `{ live: true, at, project, thread, run, after, event }`. `event` 
 fields with its `type`; `@anyrange/nest/schemas` has the Effect Schemas to decode them (`Event`,
 `SessionEvent`, `FeedEvent`, `Run`, `Thread`, `Request`, `Steer`), and loads nothing of Node, for a browser.
 
-| Method                                                       | Behavior                                                                                                                 |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `run.events({ after?, signal? })`                            | The run's events: those stored (after `after`, a `gseq`), the live ones while this process runs it, until it settles     |
-| `run.wait({ signal? })`                                      | What it came to, whichever process ran it. Aborting `signal` stops the wait, not the run                                 |
-| `run.status()`                                               | The run as the store has it: state, input, model, ref, attempts, usage, result or error                                  |
-| `run.steer(text, { attachments?, actor?, idempotencyKey? })` | Adds a message to the turn in progress, from any process, or queues it as the thread's next message ([below](#steering)) |
-| `run.cancel({ actor?, reason? })`                            | Cancels it, from any process                                                                                             |
-| `run.interrupt({ actor?, reason? })`                         | Ends the turn in progress where it is, from any process ([below](#interrupting-a-turn))                                  |
-| `run.requests.pending()` / `answer(id, a)`                   | Its requests waiting for an answer ([below](#requests))                                                                  |
-| `nest.run(id)`                                               | A run by its id, whichever process dispatched it; `undefined` for none                                                   |
+| Method                                                               | Behavior                                                                                                                 |
+| -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `run.events({ after?, signal? })`                                    | The run's events: those stored (after `after`, a `gseq`), the live ones while this process runs it, until it settles     |
+| `run.wait({ signal? })`                                              | What it came to, whichever process ran it. Aborting `signal` stops the wait, not the run                                 |
+| `run.status()`                                                       | The run as the store has it: state, input, model, ref, attempts, usage, result or error                                  |
+| `run.steer(text, { attachments?, actor?, idempotencyKey?, queue? })` | Adds a message to the turn in progress, from any process, or queues it as the thread's next message ([below](#steering)) |
+| `run.cancel({ actor?, reason? })`                                    | Cancels it, from any process                                                                                             |
+| `run.interrupt({ actor?, reason? })`                                 | Ends the turn in progress where it is, from any process ([below](#interrupting-a-turn))                                  |
+| `run.requests.pending()` / `answer(id, a)`                           | Its requests waiting for an answer ([below](#requests))                                                                  |
+| `nest.run(id)`                                                       | A run by its id, whichever process dispatched it; `undefined` for none                                                   |
 
 Across the whole store:
 
@@ -272,6 +272,7 @@ if (steered.outcome === "queued") {
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `"accepted"`  | The turn took it. The run's events have a `turn.steered` with the text                                                                                                                               |
 | `"queued"`    | No turn took it, so it is the thread's next message, as `run`, after this run: the run is not in a turn (queued, between attempts, paused, ended), its session cannot steer, or the harness declined |
+| `"not_taken"` | No turn took it, and it was sent with `queue: false`: nothing came of it. `reason` says why: `run_ended`, `no_turn`, `declined` (by the harness) or `not_taken` (by no worker, in 30 seconds)        |
 | `"uncertain"` | The harness was given it, and whether the turn took it is not known: the worker stopped first, or the harness did not answer in 30 seconds. Nest does not send it again                              |
 | `"cancelled"` | The run was cancelled, or its thread deleted, before the harness was given it                                                                                                                        |
 
@@ -279,12 +280,18 @@ if (steered.outcome === "queued") {
   with its `status`, the `turn` it was for, `queuedRun` and `reason`, and
   `nest.steers.list({ run?, thread?, project? })` lists them, oldest first. A status of `pending`
   or `delivering` means it has not settled yet.
+- **`queue: false`** is for a message that is worth nothing once the turn is over ("stop, do this
+  instead"): it is dropped (`not_taken`) where it would have been queued. It is stored with the
+  steer, so it holds whichever process settles it.
+- **From an agent** (an `actor` of kind `agent`) the turn is told so, in a line before the text: a
+  message that comes in while an agent works is otherwise read as its user's.
 - **Retries**: an `idempotencyKey` is your name for the steer, one per run. Asking again with it,
   from any process, sends nothing: it gives the first one's outcome, whatever that was and
   whatever the second text says. Without a key, every call is a message of its own.
 - **A queued steer is queued once**, in the transaction that settles it. Its run is held to all
   the steered run was: its models, `access`, `permissions`, `toolkits`, `instructions`, workspace,
-  time limits and, for a [run another run caused](orchestration.md), its ceiling, tree and limits.
+  time limits and, for a [run another run caused](orchestration.md), its ceiling, tree, limits and
+  [`notify`](orchestration.md#notify-for-a-conversation).
   A dispatch's own `tools` do not go with it. Past the tree's `maxRuns` it cannot be queued:
   `steer` throws, and the steer is `failed`.
 - **`uncertain` is yours to decide**: the agent may have read the message or not. Look at what the
@@ -297,8 +304,9 @@ if (steered.outcome === "queued") {
   `steer.requested`, `steer.delivering` and `steer.settled`.
 
 Claude Code and Codex (through their adapters' `_session/steering`) and Pi steer natively. Over
-HTTP it is `POST /runs/:id/steer`, over MCP `steer_run`, from the CLI `nest steer <run> <message>`.
-Over HTTP a steer is held to what the caller could dispatch: without `raiseAccess`, one to a run
+HTTP it is `POST /runs/:id/steer`, over MCP `steer_run`, from the CLI `nest steer <run> <message>`; an
+agent steers what it started with [`steer_run`](orchestration.md#steering-what-it-started).
+Over HTTP and MCP a steer is held to what the caller could dispatch: without `raiseAccess`, one to a run
 dispatched with more than its agent's own access, approvals or reach is refused (`400`), running
 or ended ([http.md](../integrations/http.md#who-may-call-them)).
 

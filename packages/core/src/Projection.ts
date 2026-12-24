@@ -189,6 +189,7 @@ const applySteer = (
       input: event.input,
       ...(event.idempotencyKey === undefined ? {} : { idempotencyKey: event.idempotencyKey }),
       ...(event.by === undefined ? {} : { by: event.by }),
+      ...(event.queue === undefined ? {} : { queue: event.queue }),
       createdAt: at,
     });
     return undefined;

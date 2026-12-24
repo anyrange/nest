@@ -992,6 +992,12 @@ const steerCommand = Command.make(
       ),
       Flag.optional,
     ),
+    nowOnly: Flag.Boolean("now-only").pipe(
+      Flag.withDescription(
+        "Drop the message when no turn takes it, and fail, instead of queueing it.",
+      ),
+      Flag.withDefault(false),
+    ),
     root,
   },
   Effect.fnUntraced(function* (input) {
@@ -1003,8 +1009,13 @@ const steerCommand = Command.make(
         ...(Option.isSome(input.idempotencyKey)
           ? { idempotencyKey: input.idempotencyKey.value }
           : {}),
+        ...(input.nowOnly ? { queue: false } : {}),
       });
-      if (outcome.outcome === "uncertain" || outcome.outcome === "cancelled") {
+      if (
+        outcome.outcome === "uncertain" ||
+        outcome.outcome === "cancelled" ||
+        outcome.outcome === "not_taken"
+      ) {
         // It did not reach the turn, or no one knows: an exit code other than 0, with why.
         return yield* new SteerError({
           steer: outcome.steer,

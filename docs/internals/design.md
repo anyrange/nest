@@ -379,6 +379,16 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
   made from the steered run's row, not from its agent's definition, so a client without the
   agent can write it, and it runs on the same models. The worker checks it against the agent when
   it runs it.
+- **Whether a steer may be queued is part of the steer** (`queue` on `steer.requested`), not of its
+  caller: the caller may be gone when it settles, and queueing then cancelling the run by hand leaves
+  a moment in which it runs. An agent's is never queued: it could not be told from a run it asked
+  for, and would pass by `maxChildren`.
+- **An agent steers under two rules**: reach (the subtree, as to read and cancel) and access (a run
+  that may do more than it, or was given more by a client, is refused), since words are how one agent
+  uses another's access. A run the host dispatched for an agent is not made its child for this:
+  a child also takes its parent's ceiling, limits and cancel. The host's own tool does it.
+- **A steer from an agent says so in the text the turn gets**, not in what is stored: a harness's
+  steer has no sender, and an agent reads what comes in mid-turn as its user's word.
 - **A steer's caller never waits on a dead worker.** While it waits it looks each second whether
   the worker that has the steer still holds the store, or the run's lease is out, and settles the
   steer itself when not. One no worker took up in 30 seconds (an older Nest's worker, which knows

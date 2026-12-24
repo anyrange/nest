@@ -993,7 +993,7 @@ describe("what an agent inside a run reaches", () => {
           [...names],
           ["list_agents", "start_thread", "wait_children", "read_run"],
         );
-        for (const client of ["answer_request", "steer_run", "wait_run", "list_events"]) {
+        for (const client of ["answer_request", "wait_run", "list_events"]) {
           assert.notInclude(names, client);
         }
         assert.match(
@@ -1421,6 +1421,23 @@ describe("a client limited to a project", () => {
         access: { level: "none", network: false },
       });
       assert.isFalse(lower.isError, lower.text);
+    }).pipe(
+      Effect.provide(layer({ agents: [asker], harnesses: { s: harness.harness }, models: ["s"] })),
+    ),
+  );
+
+  it.live("may not steer a run that was given more than its agent's own", () =>
+    Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const raised = yield* nest.dispatch("asker", { message: "go", access: "full" });
+      const input = { run: raised.id, message: "more" };
+      const by = { kind: "user", id: "me" } as const;
+      const refused = yield* nest.tools({ actor: by, raiseAccess: false }).call("steer_run", input);
+      assert.isTrue(refused.isError);
+      assert.match(refused.text, /was dispatched with more: .*above asker's own/);
+      assert.deepStrictEqual(yield* nest.steers.list({ run: raised.id }), []);
+      assert.isFalse((yield* nest.tools({ actor: by }).call("steer_run", input)).isError);
+      yield* raised.cancel();
     }).pipe(
       Effect.provide(layer({ agents: [asker], harnesses: { s: harness.harness }, models: ["s"] })),
     ),
