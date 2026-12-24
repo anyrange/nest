@@ -41,6 +41,7 @@ import * as Http from "@nest/core/Http";
 import type * as Limits from "@nest/core/Limits";
 import type * as Lineups from "@nest/core/Lineups";
 import type * as Models from "@nest/core/Models";
+import type * as Machine from "@nest/core/Machine";
 import * as Nest from "@nest/core/Nest";
 import type * as ProviderRecord from "@nest/core/ProviderRecord";
 import * as Schedules from "@nest/core/Schedules";
@@ -2209,12 +2210,30 @@ const tokenAdd = Command.make(
     label: Argument.String("label").pipe(
       Argument.withDescription("Whose token it is, to tell it from the others: laptop, ci."),
     ),
+    access: Flag.Literals("access", ["read", "use", "full"]).pipe(
+      Flag.withDescription(
+        "What it lets its holder do: read, use (that, and dispatch, steer and answer), or full (that, and what --manage opens).",
+      ),
+      Flag.withDefault("full" as const),
+    ),
+    machine: Flag.String("machine").pipe(
+      Flag.withDescription(
+        "A machine it reaches through this Nest (`nest machine ls`), or `all`; repeatable.",
+      ),
+      Flag.atLeast(0),
+    ),
     root,
   },
   Effect.fnUntraced(function* (input) {
     const program = Effect.gen(function* () {
       const nest = yield* Nest.Nest;
-      const made = yield* nest.tokens.create({ label: input.label });
+      const made = yield* nest.tokens.create({
+        label: input.label,
+        access: input.access,
+        ...(input.machine.length === 0
+          ? {}
+          : { machines: input.machine.includes("all") ? "all" : input.machine }),
+      });
       yield* Console.log(Redacted.value(made.token));
       yield* Console.error(`[nest] ${made.id} (${made.label}): it is not shown again`);
     });
@@ -2232,8 +2251,19 @@ const tokenList = Command.make(
       if (input.json) {
         return yield* Console.log(JSON.stringify(tokens, null, 2));
       }
+      const names = new Map((yield* nest.machines.list).map(({ id, name }) => [id, name]));
       for (const token of tokens) {
-        yield* Console.log(`${token.id}  ${token.createdAt}  ${token.label}`);
+        const reached =
+          token.machines === undefined || token.machines.length === 0
+            ? ""
+            : `  machines: ${
+                token.machines === "all"
+                  ? "all"
+                  : token.machines.map((id) => names.get(id) ?? id).join(", ")
+              }`;
+        yield* Console.log(
+          `${token.id}  ${token.createdAt}  ${token.access ?? "full"}  ${token.label}${reached}`,
+        );
       }
     });
     return yield* withNest(input.root, program);
@@ -2264,6 +2294,143 @@ const tokenCommand = Command.make("token").pipe(
   Command.withSubcommands([tokenAdd, tokenList, tokenRemove]),
 );
 
+// --- machines ----------------------------------------------------------------------------------
+
+const machineName = Argument.String("name").pipe(
+  Argument.withDescription("The machine's name, or its id (`nest machine ls`)."),
+);
+
+const describeMachine = ({ id, name, kind, settings = {} }: Machine.Machine) =>
+  [name, id, kind, ...Object.values(settings)].join("  ");
+
+class BadMachine extends Schema.TaggedError<BadMachine>()("BadMachine", {}) {
+  override get message(): string {
+    return "Give --ssh or --url, one of them.";
+  }
+}
+
+const onProgress = (message: string) => void process.stderr.write(`[nest] ${message}\n`);
+
+const machineAdd = Command.make(
+  "add",
+  {
+    name: Argument.String("name").pipe(Argument.withDescription("What to call it: box, builds.")),
+    ssh: Flag.String("ssh").pipe(
+      Flag.withDescription(
+        "Reach it by this SSH host: `nest serve` is put there and started, if it is not.",
+      ),
+      Flag.optional,
+    ),
+    directory: Flag.String("directory").pipe(
+      Flag.withDescription("With --ssh, the folder its server works in, there (default: home)."),
+      Flag.optional,
+    ),
+    url: Flag.String("url").pipe(
+      Flag.withDescription("Or where its `nest serve` answers, from this machine."),
+      Flag.optional,
+    ),
+    secret: Flag.String("secret").pipe(
+      Flag.withDescription(
+        "The token its Nest takes: env:VARIABLE of Nest's own environment, or a reference of the project's `secrets`. The token is not kept.",
+      ),
+      Flag.optional,
+    ),
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      if (Option.isSome(input.url) === Option.isSome(input.ssh)) {
+        return yield* new BadMachine();
+      }
+      const added = yield* nest.machines.add(
+        input.name,
+        {
+          ...(Option.isSome(input.ssh)
+            ? {
+                kind: "ssh",
+                settings: {
+                  host: input.ssh.value,
+                  ...(Option.isSome(input.directory) ? { directory: input.directory.value } : {}),
+                },
+              }
+            : { kind: "url", settings: { url: Option.getOrElse(input.url, () => "") } }),
+          ...(Option.isSome(input.secret) ? { token: { secret: input.secret.value } } : {}),
+        },
+        { onProgress },
+      );
+      yield* Console.log(describeMachine(added));
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Reach another machine's Nest, and keep it by a name."));
+
+const machineList = Command.make(
+  "ls",
+  { json, root },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const machines = yield* nest.machines.list;
+      yield* input.json
+        ? Console.log(JSON.stringify(machines, null, 2))
+        : Effect.forEach(machines, (machine) => Console.log(describeMachine(machine)));
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("List the machines this Nest reaches."));
+
+const machineStatus = Command.make(
+  "status",
+  { name: machineName, root },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const { state, detail } = yield* nest.machines.status(input.name);
+      yield* Console.log(detail === undefined ? state : `${state}: ${detail}`);
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Ask a machine whether it is there: ready, or why not."));
+
+const machineUpdate = Command.make(
+  "update",
+  {
+    name: machineName,
+    force: Flag.Boolean("force").pipe(
+      Flag.withDescription("Though runs are at work there: they are interrupted."),
+      Flag.withDefault(false),
+    ),
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      yield* nest.machines.update(input.name, { force: input.force, onProgress });
+      yield* Console.error(`[nest] ${input.name} is up to date`);
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Bring a machine reached by SSH to this version of Nest."));
+
+const machineRemove = Command.make(
+  "rm",
+  { name: machineName, root },
+  Effect.fnUntraced(function* (input) {
+    const program = Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      yield* nest.machines.remove(input.name);
+      yield* Console.error(`[nest] ${input.name} is forgotten: what runs there goes on`);
+    });
+    return yield* withNest(input.root, program);
+  }),
+).pipe(Command.withDescription("Forget a machine."));
+
+const machineCommand = Command.make("machine").pipe(
+  Command.withDescription("The other machines clients of `nest serve` reach through this one."),
+  Command.withSubcommands([machineAdd, machineList, machineStatus, machineUpdate, machineRemove]),
+);
+
 export const cli = Command.make("nest").pipe(
   Command.withDescription("Runs agents on coding-agent harnesses."),
   Command.withSubcommands([
@@ -2276,6 +2443,7 @@ export const cli = Command.make("nest").pipe(
     providerCommand,
     serveCommand,
     tokenCommand,
+    machineCommand,
     mcpCommand,
     threadCommand,
     cancelCommand,

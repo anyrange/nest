@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as ByteSize from "effect/ByteSize";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -16,11 +17,14 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerError from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as UrlParams from "effect/http/UrlParams";
 
 import { withCauses } from "./errorText.ts";
 import { FollowError, InvalidDispatch, ScheduleError, ThreadError, UnknownRun } from "./Errors.ts";
@@ -33,12 +37,15 @@ import * as Catalog from "./Catalog.ts";
 import * as Checkpoints from "./Checkpoints.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
+import * as Machine from "./Machine.ts";
+import * as Machines from "./Machines.ts";
 import * as Models from "./Models.ts";
 import { Nest } from "./Nest.ts";
 import type { Run, RunResult } from "./Nest.ts";
 import * as ProviderRecord from "./ProviderRecord.ts";
 import * as ProvidersPage from "./ProvidersPage.ts";
 import * as Providers from "./Providers.ts";
+import * as Tokens from "./Tokens.ts";
 import type { TokenInfo } from "./Tokens.ts";
 import { HEADER } from "./Environment.ts";
 import * as Schedules from "./Schedules.ts";
@@ -296,6 +303,7 @@ export const CancelBody = Schema.Struct({
  * Who does it, where that is all a body says, or beside what else it says: `DELETE /threads/:id`,
  * `POST /schedules/:id/trigger` and `POST /requests/:id`.
  */
+const MachineUpdateBody = Schema.Struct({ force: Schema.optional(Schema.Boolean) });
 export const ActorBody = Schema.Struct({ actor: Schema.optional(Events.Actor) });
 
 /**
@@ -541,8 +549,8 @@ export interface Options {
    */
   readonly raiseAccess?: boolean | undefined;
   /**
-   * Whether the routes may set up the providers (`/providers`), sign them in and out (`/auth`), and
-   * tell whose accounts they are (`GET /catalog`). A provider's `command` is a program Nest starts,
+   * Whether the routes may set up the providers (`/providers`) and the machines this Nest reaches
+   * (`/machines`), sign providers in and out (`/auth`), and tell whose accounts they are (`GET /catalog`). A provider's `command` is a program Nest starts,
    * so whoever may use these may run any on this machine. Default `false`: they are not there
    * (`404`), and the catalog names no account.
    */
@@ -647,6 +655,41 @@ const clientOf = (request: HttpServerRequest.HttpServerRequest, options: Options
         }),
       );
 
+/** Whose request it is, for the handlers behind `guard`: `full` where it asks nobody. */
+const CurrentCaller = Context.Reference<Machine.Caller>("nest/Http/Caller", {
+  defaultValue: () => ({ access: "full" }),
+});
+
+/**
+ * Who makes a request: the host itself (its own token, or `token: false`), a client of
+ * `Nest.tokens`, or, where another Nest passed it on (`Machine.CALLER_HEADER`), that one's client,
+ * with the lesser of what the two may do. `undefined` for one to refuse.
+ */
+export const callerOf = (
+  request: HttpServerRequest.HttpServerRequest,
+  options: Options,
+): Effect.Effect<Machine.Caller | undefined, Store.StoreError> =>
+  Effect.map(clientOf(request, options), (client) =>
+    Option.isNone(client) &&
+    options.token !== false &&
+    (options.token === undefined || !carriesToken(request, options.token))
+      ? undefined
+      : callerFrom(request, client),
+  );
+
+const callerFrom = (
+  request: HttpServerRequest.HttpServerRequest,
+  client: Option.Option<TokenInfo>,
+): Machine.Caller => {
+  const given = Option.getOrUndefined(client);
+  const access = given?.access ?? "full";
+  const forwarded = Machines.forwardedOf(request.headers[Machine.CALLER_HEADER]);
+  if (forwarded !== undefined) {
+    return { ...forwarded, access: Machine.narrower(access, forwarded.access) };
+  }
+  return given === undefined ? { access } : { access, id: given.id, label: given.label };
+};
+
 const refuse = (status: number, error: string, headers: Record<string, string> = {}) =>
   HttpServerResponse.jsonUnsafe(
     { error, tag: "Refused" },
@@ -682,6 +725,10 @@ export interface Allowances {
   readonly rawBody?: boolean | undefined;
   /** The request carries a client's token (`Nest.tokens`), looked up before. */
   readonly client?: boolean | undefined;
+  /** The least a caller must be allowed. Default: `read` for a `GET`, else `use`. */
+  readonly access?: Machine.Access | undefined;
+  /** The machine it is for, which it may name in place of this Nest. */
+  readonly machine?: string | undefined;
 }
 
 /**
@@ -729,24 +776,60 @@ export const refusal = (
   return undefined;
 };
 
-/** `refusal` of a request, once its token has been looked for among those of `Nest.tokens`. */
-const refusalOf = (
+const READS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+interface Checked {
+  /** The answer to a request that is not let through. */
+  readonly refused?: HttpServerResponse.HttpServerResponse;
+  readonly caller: Machine.Caller;
+  /** The client's token; none for the host's own. */
+  readonly token: Option.Option<TokenInfo>;
+}
+
+const refusedWith = (refused: HttpServerResponse.HttpServerResponse): Checked => ({
+  refused,
+  caller: { access: "read" },
+  token: Option.none(),
+});
+
+/**
+ * `refusal` of a request, once its token has been looked for among those of `Nest.tokens`, and
+ * who makes it where it is let through.
+ */
+const checked = (
   request: HttpServerRequest.HttpServerRequest,
   options: Options,
   allowances: Allowances = {},
-) =>
+): Effect.Effect<Checked> =>
   Effect.gen(function* () {
     const meant = request.headers[HEADER];
     const nest = yield* Effect.serviceOption(Nest);
     if (meant !== undefined && Option.isSome(nest)) {
       const { id } = yield* nest.value.environment;
-      if (id !== meant) {
-        return refuse(421, `This is another Nest: ${id}, not ${meant}.`);
+      if (id !== meant && allowances.machine !== meant) {
+        return refusedWith(refuse(421, `This is another Nest: ${id}, not ${meant}.`));
       }
     }
     const client = yield* clientOf(request, options);
-    return refusal(request, options, "all", { ...allowances, client: Option.isSome(client) });
-  }).pipe(Effect.catch((error) => Effect.succeed(errorResponse(error))));
+    const refused = refusal(request, options, "all", {
+      ...allowances,
+      client: Option.isSome(client),
+    });
+    if (refused !== undefined) {
+      return refusedWith(refused);
+    }
+    const caller = callerFrom(request, client);
+    const wanted = allowances.access ?? (READS.has(request.method) ? "read" : "use");
+    if (!Machine.allows(caller.access, wanted)) {
+      return refusedWith(
+        refuse(
+          403,
+          `This token may ${caller.access === "read" ? "only read" : "not manage this Nest"}.`,
+        ),
+      );
+    }
+    return { caller, token: client };
+  }).pipe(Effect.catch((error) => Effect.succeed(refusedWith(errorResponse(error)))));
 
 /** The methods and headers a browser may send to an allowed origin's routes. */
 const CORS_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
@@ -796,9 +879,13 @@ export const guard = (
       if (origin !== undefined && request.method === "OPTIONS") {
         return preflight(origin);
       }
-      const refused =
-        checks === "boundary" ? undefined : yield* refusalOf(request, options, allowances);
-      const response = refused ?? (yield* handler);
+      const found =
+        checks === "boundary" ? undefined : yield* checked(request, options, allowances);
+      const response =
+        found?.refused ??
+        (yield* found === undefined
+          ? handler
+          : Effect.provideService(handler, CurrentCaller, found.caller));
       return origin === undefined
         ? response
         : HttpServerResponse.setHeaders(response, corsHeaders(origin));
@@ -852,6 +939,7 @@ const SAFE = new Set([
   "FollowError",
   "AuthError",
   "ProviderError",
+  "MachineError",
   "CheckpointError",
   "AttachmentError",
 ]);
@@ -980,6 +1068,9 @@ export const errorResponse = (error: unknown): HttpServerResponse.HttpServerResp
   if (isWorkspaceError(error)) {
     status = WORKSPACE_STATUS[error.reason] ?? 500;
   }
+  if (Machines.isMachineError(error)) {
+    status = Machines.STATUS[error.reason];
+  }
   if (isProviderError(error)) {
     status = PROVIDER_STATUS[error.reason];
   }
@@ -1059,10 +1150,30 @@ export const runState = (run: Run) =>
       : yield* Effect.failCause(exit.cause);
   });
 
-const bodyOf = <A, RD>(schema: Schema.ConstraintDecoder<A, RD>) =>
-  HttpServerRequest.schemaBodyJson(schema).pipe(
-    Effect.provideService(HttpIncomingMessage.MaxBodySize, MAX_BODY),
+/** Whoever has a client's token is who asked, unless the body says. */
+const byCaller = (body: unknown): Effect.Effect<unknown> =>
+  Effect.map(CurrentCaller, ({ id, label }) =>
+    id === undefined ||
+    typeof body !== "object" ||
+    body === null ||
+    Array.isArray(body) ||
+    Predicate.hasProperty(body, "actor")
+      ? body
+      : {
+          ...body,
+          actor: {
+            kind: "user",
+            id,
+            ...(label === undefined ? {} : { label }),
+          } satisfies Events.Actor,
+        },
   );
+
+const bodyOf = <A, RD>(schema: Schema.ConstraintDecoder<A, RD>) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    return yield* Schema.decodeUnknownEffect(schema)(yield* byCaller(yield* request.json));
+  }).pipe(Effect.provideService(HttpIncomingMessage.MaxBodySize, MAX_BODY));
 
 /** A body that may be left out, or empty: `{}` then. */
 const optionalBodyOf = <S extends Schema.Top>(schema: S) =>
@@ -1071,9 +1182,10 @@ const optionalBodyOf = <S extends Schema.Top>(schema: S) =>
     const text = yield* request.text.pipe(
       Effect.provideService(HttpIncomingMessage.MaxBodySize, MAX_BODY),
     );
-    return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(
+    const body = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(
       text.trim() === "" ? "{}" : text,
     );
+    return yield* Schema.decodeUnknownEffect(schema)(yield* byCaller(body));
   });
 
 const param = (name: string) => Effect.map(HttpRouter.params, (params) => params[name] ?? "");
@@ -2137,6 +2249,209 @@ const attachmentRoutes = Layer.mergeAll(
   ),
 );
 
+const machineManageRoutes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    "/machine-kinds",
+    respond(Effect.map(Nest, (nest) => json(nest.machines.kinds))),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/machines",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const { name, ...input } = yield* bodyOf(Machine.MachineBody);
+        return HttpServerResponse.jsonUnsafe(yield* nest.machines.add(name, input), {
+          status: 201,
+        });
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "DELETE",
+    "/machines/:id",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        yield* nest.machines.remove(yield* param("id"));
+        return noContent();
+      }),
+    ),
+  ),
+  HttpRouter.add(
+    "POST",
+    "/machines/:id/update",
+    respond(
+      Effect.gen(function* () {
+        const nest = yield* Nest;
+        const body = yield* optionalBodyOf(MachineUpdateBody);
+        yield* nest.machines.update(yield* param("id"), body);
+        return noContent();
+      }),
+    ),
+  ),
+);
+
+/** The machine a caller may ask for by its name or id; one it may not is as one there is not. */
+const machineFor = (machine: string, token: Option.Option<TokenInfo>) =>
+  Effect.gen(function* () {
+    const nest = yield* Nest;
+    const found = yield* nest.machines.read(machine);
+    if (
+      Option.isNone(found) ||
+      (Option.isSome(token) && !Tokens.reaches(token.value, found.value.id))
+    ) {
+      return yield* new Machines.MachineError({
+        reason: "not_found",
+        machine,
+        detail: `There is no machine ${machine}, or this token does not reach it.`,
+      });
+    }
+    return found.value;
+  });
+
+/** A machine as a caller reads it: how it is reached is for those who may set that. */
+const machineAs = (options: Options, caller: Machine.Caller) => (machine: Machine.Machine) => {
+  const { settings, ...rest } = machine;
+  return options.manage === true && caller.access === "full" ? { ...rest, settings } : rest;
+};
+
+const PASSED_BODY = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+/** Passes a request on to the machine its path names, and the answer back as it comes. */
+const passOn = (options: Options) =>
+  Effect.gen(function* () {
+    const nest = yield* Nest;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const url = new URL(request.url, "http://nest.internal");
+    const found = Machines.targetOf(`${url.pathname}${url.search}`);
+    if (found === undefined) {
+      return yield* new Machines.MachineError({
+        reason: "not_found",
+        machine: "",
+        detail: "That is no machine's address.",
+      });
+    }
+    const { target } = found;
+    if (
+      request.headers[Machine.CALLER_HEADER] !== undefined ||
+      (target.of === "nest" && Machines.targetOf(`/${target.path}`) !== undefined)
+    ) {
+      return refuse(403, "A request another Nest passed on is not passed on again.");
+    }
+    // Which Nest answers is told to anyone, as it is of this one: a client looks before it sends
+    // its token, and while it waits for a slow answer.
+    const isBare =
+      options.token !== false &&
+      request.method === "GET" &&
+      request.headers["authorization"] === undefined &&
+      target.of === "nest" &&
+      /^\/*environment$/.test(target.path);
+    let caller: Machine.Caller | undefined;
+    if (isBare) {
+      yield* machineFor(found.machine, Option.none());
+    } else {
+      const who = yield* checked(request, options, { rawBody: true, machine: found.machine });
+      if (who.refused !== undefined) {
+        return who.refused;
+      }
+      yield* machineFor(found.machine, who.token);
+      caller = who.caller;
+    }
+    const { response, gone } = yield* nest.machines.send(
+      found.machine,
+      target,
+      HttpClientRequest.makeWith(
+        request.method,
+        url.href,
+        UrlParams.empty,
+        Option.none(),
+        request.headers,
+        PASSED_BODY.has(request.method)
+          ? HttpBody.stream(
+              request.stream,
+              request.headers["content-type"] ?? "application/octet-stream",
+              lengthOf(request.headers["content-length"]),
+            )
+          : HttpBody.empty,
+      ),
+      caller,
+    );
+    // It ends with the token it came with, as a feed of this Nest's does.
+    const body = response.stream.pipe(
+      Stream.interruptWhen(Effect.raceFirst(gone, revokedFor(nest, request, options))),
+    );
+    const headers = Machines.passedOn(response.headers);
+    return NO_BODY.has(response.status) || request.method === "HEAD"
+      ? HttpServerResponse.empty({ status: response.status, headers })
+      : HttpServerResponse.stream(body, {
+          status: response.status,
+          headers,
+          contentType: response.headers["content-type"],
+        });
+  });
+
+const NO_BODY = new Set([204, 205, 304]);
+const lengthOf = (header: string | undefined): number | undefined =>
+  header !== undefined && /^\d+$/.test(header) ? Number(header) : undefined;
+
+/** The machines a caller reaches through this Nest, and the way to each. Part of `routes`. */
+export const machineRoutes = (options: Options = {}) => {
+  const listed = <A, E, R>(
+    answer: (token: Option.Option<TokenInfo>, caller: Machine.Caller) => Effect.Effect<A, E, R>,
+  ) =>
+    respond(
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const token = yield* clientOf(request, options);
+        return json(yield* answer(token, yield* CurrentCaller));
+      }),
+    );
+  const told = Layer.mergeAll(
+    HttpRouter.add(
+      "GET",
+      "/machines",
+      listed((token, caller) =>
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const all = yield* nest.machines.list;
+          return all
+            .filter(({ id }) => Option.isNone(token) || Tokens.reaches(token.value, id))
+            .map(machineAs(options, caller));
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/machines/:id",
+      listed((token, caller) =>
+        Effect.gen(function* () {
+          const found = yield* machineFor(yield* param("id"), token);
+          return machineAs(options, caller)(found);
+        }),
+      ),
+    ),
+    HttpRouter.add(
+      "GET",
+      "/machines/:id/status",
+      listed((token) =>
+        Effect.gen(function* () {
+          const nest = yield* Nest;
+          const { id } = yield* machineFor(yield* param("id"), token);
+          return yield* nest.machines.status(id);
+        }),
+      ),
+    ),
+  ).pipe(Layer.provide(guard(options)));
+  // Who asks is looked at in `passOn`: a machine's own routes have other rules for a body.
+  const passed = Layer.mergeAll(
+    HttpRouter.add("*", "/machines/:id/nest/*", respond(passOn(options))),
+    HttpRouter.add("*", "/machines/:id/app/*", respond(passOn(options))),
+  ).pipe(Layer.provide(guard(options, "boundary")));
+  return Layer.mergeAll(told, passed);
+};
+
 /**
  * Nest's own routes, for any agent, behind `guard(options)`: the token, the allowed hosts and
  * origins, JSON bodies.
@@ -2195,6 +2510,11 @@ const attachmentRoutes = Layer.mergeAll(
  *   it makes (`ProvidersPage.Change`), which answers with the page; `GET /auth/:harness`, `GET /auth/:harness/watch` (server-sent `state` events),
  *   and `POST /auth/:harness/sign-in` `{ method?, browser? }`, `/respond` (`Auth.Answer`),
  *   `/cancel` `{ flow? }` and `/sign-out`.
+ * - `GET /machines`, the other machines the caller reaches through this one, `GET /machines/:id`
+ *   and `GET /machines/:id/status`. `/machines/:id/nest/*` is the routes of the Nest there, and
+ *   `/machines/:id/app/*` its server's own: each request goes on with this Nest's token for that
+ *   machine. With `manage`: `GET /machine-kinds`, `POST /machines` `{ name, kind?, settings, token? }`,
+ *   `DELETE /machines/:id` and `POST /machines/:id/update` `{ force? }`.
  * - `GET /changes`: as server-sent events (`change`), which of these changed.
  * - `POST /attachments`: JSON (`AttachmentBody`), or the bytes themselves with their
  *   `Content-Type` and an `X-Attachment-Name`: `201` with what is kept. `GET /attachments`, `GET
@@ -2618,8 +2938,15 @@ export const routes = (options: Options = {}) => {
         }),
       ),
     ),
-    ...(options.manage === true ? [manageRoutes(options)] : []),
   ).pipe(Layer.provide(guard(options)));
+  const manage =
+    options.manage === true
+      ? [
+          Layer.mergeAll(manageRoutes(options), machineManageRoutes).pipe(
+            Layer.provide(guard(options, "all", { access: "full" })),
+          ),
+        ]
+      : [];
   // The bytes it keeps are the body, of whatever type.
   const upload = HttpRouter.add(
     "POST",
@@ -2645,11 +2972,12 @@ export const routes = (options: Options = {}) => {
         if (options.token !== false && request.headers["authorization"] === undefined) {
           return json({ id: known.id, protocol: known.protocol });
         }
-        return (yield* refusalOf(request, options)) ?? json(known);
+        const found = yield* checked(request, options);
+        return found.refused ?? json(known);
       }),
     ),
   ).pipe(Layer.provide(guard(options, "boundary")));
-  return Layer.mergeAll(own, upload, environment);
+  return Layer.mergeAll(own, upload, environment, machineRoutes(options), ...manage);
 };
 
 /** Serves `routes` on Node's HTTP server, with `Nest` in context. */

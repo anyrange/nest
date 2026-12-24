@@ -41,3 +41,4 @@ Importing `@anyrange/nest` loads the core and lazy built-in harness definitions;
 | `@anyrange/nest/testing`        | `scripted()`, `HarnessFailure`, `scriptedEffect()`, `layer()`, `projectLayer()`                                                |
 | `@anyrange/nest/schemas`        | `Run`, `Thread`, `Request`, `Steer`, `FeedEvent`, `ThreadTimeline`, ..., and `applyEvent` (browser-safe, no Node)              |
 | `@anyrange/nest/remote`         | `connectNest()`, `Remote`, `PROTOCOL`: a Nest on another machine (browser-safe, no Node)                                       |
+| `@anyrange/nest/ssh`            | `ssh()`: machines reached over SSH, with your app's own server put there                                                       |

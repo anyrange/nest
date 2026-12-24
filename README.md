@@ -203,9 +203,13 @@ Creates and manages scheduled dispatches firing once (`at`), on an interval (`ev
 
 Standard Web Fetch handler for Nest's HTTP API behind the `http` option's token, host, and origin checks ([docs/integrations/http.md](docs/integrations/http.md)).
 
+### `nest.machines`
+
+Other machines, each with a Nest of its own, reached through this one: a phone or a laptop holds one address and one token, and `machines.connect("box")` gives it the box's Nest. A token names the machines it may reach. ([docs/integrations/remote.md](docs/integrations/remote.md#one-nest-for-many-machines))
+
 ### `connectNest({ url, token })`
 
-The same calls for a Nest that runs on another machine, over its HTTP routes, from `@anyrange/nest/remote`: its runs go on when this process ends or the network drops. `nest.tokens` makes a token for each client. ([docs/integrations/remote.md](docs/integrations/remote.md))
+The same calls for a Nest that runs on another machine, over its HTTP routes, from `@anyrange/nest/remote`: its runs go on when this process ends or the network drops. `nest.tokens` makes a token for each client, which may only read, or use it without managing it. ([docs/integrations/remote.md](docs/integrations/remote.md))
 
 ### `nest.close()`
 

@@ -64,6 +64,7 @@ The code is in private workspace packages, after t3code's `provider-*` layout. O
 | `packages/provider-acp`   | `@anyrange/nest/acp`                                                                                                                                                              | `core`      |
 | `packages/provider-pi`    | `@anyrange/nest/pi`                                                                                                                                                               | `core`      |
 | `packages/channel-github` | `@anyrange/nest/github`                                                                                                                                                           | `core`      |
+| `packages/machine-ssh`    | `@anyrange/nest/ssh`                                                                                                                                                              | `core`      |
 | `packages/nest`           | `@anyrange/nest`, `@anyrange/nest/effect` (with the built-ins), `@anyrange/nest/mcp`, `@anyrange/nest/project`, `@anyrange/nest/testing`, the CLI, and the re-exports of the rest | all of them |
 
 A package imports only what its `package.json` lists, so the direction of the table is held by
@@ -118,6 +119,7 @@ the package manager.
 | `Http.ts`                                             | The HTTP routes and their helpers                                                                                          |
 | `Remote.ts`, `connect.ts`                             | The client of those routes: a Nest on another machine, in Effect and in Promises                                           |
 | `Environment.ts`, `Tokens.ts`                         | Which Nest a store is, and the routes' version; the tokens of clients, kept as hashes                                      |
+| `Machine.ts`, `Machines.ts`                           | What is told of another machine, and what a token may do (schemas, no Node); keeping machines and passing requests on      |
 | `plain.ts`                                            | What the two plain APIs share: `NestError`, and an Effect as a Promise. No Node                                            |
 
 ## The store
@@ -168,6 +170,35 @@ local Nest drives: a run goes on with no client, and no two stores hold one thre
   remote share what they learn: an answer to any ends the others' pauses.
 - **Tokens are looked up at each request**, and every two seconds under an open feed, so a
   revocation needs no word between the processes on one store.
+- **One Nest passes requests on for others** (`Machines.ts`, `machineRoutes` in `Http.ts`). It is a
+  relay of the same routes and not a second protocol: `connectNest` through it is `connectNest` with
+  another base, and no event of a machine is copied into the main store. Each request has the main
+  Nest's token for the machine, and `nest-caller`, which says whose it is and what they may do. That
+  header can only narrow what the token beside it allows, so there is nothing to gain by forging it. A
+  request that has it is not passed on again: no loops, and one Nest to ask who may do what.
+- **A machine's failures are its own.** Its `401` and `421` are of the main Nest's credential, so a
+  client is told `424`, and `502` with `MachineError` where the machine is silent: neither is to be
+  taken for the main Nest's answer.
+- **The way to a machine is opened when needed**, once for all who ask, and held by each process.
+  It is let go when its kind says it closed or a request on it failed and the machine does not say who
+  it is; a machine that fails is tried again after half a second, doubling to thirty.
+
+### A server put there over SSH
+
+`packages/machine-ssh` is the kind `ssh`. It runs the system's `ssh` and holds no protocol of its own.
+
+- **One script does it all there**, sent on stdin to `sh`: `machine-find-node.sh` finds a Node or gets
+  one, and runs `machine-up.js` on it, which has nothing but Node to work with. Under one lock it
+  puts the version in place, starts the server and waits until it answers; it says so in lines
+  marked `@nest `, as a login shell may print others.
+- **The server's state is on that machine** (`state.json`, `token`), so any main Nest that has the
+  account finds the one that runs, and none keeps its token. A server is known by answering with
+  that token, not by its port or process number alone.
+- **A version is a directory that appears whole**: unpacked or installed under another name, then
+  renamed. The version of files is a hash of them, so an app cannot forget to raise it.
+- **The tunnel is `ssh -N -L`**, on a connection of its own. When it ends the way is closed, and the
+  next request runs the script again: there is one path for the first time, a lost network and a
+  machine that was restarted.
 
 `plain.ts` is what `createNest` and `connectNest` share: the errors, and each call as a Promise.
 It and `Remote.ts` load nothing of Node, which `scripts/check-dist.ts` checks.
@@ -576,6 +607,6 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 
 ## Left out on purpose
 
-Machines linked to each other and thread handoff; a Postgres store and several workers;
+A request passed on through more than one Nest, one list of threads over many machines, and thread handoff between them; a Postgres store and several workers;
 workflows declared as a graph (a job is code) and agents messaging peers; a sandbox of Nest's own (when there is one, it will
 be a toolkit paired with `access: "none"`, so nothing above changes).

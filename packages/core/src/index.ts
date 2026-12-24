@@ -27,11 +27,22 @@ import { jobBody } from "./adapter.ts";
 import type { Budget, JobContext, WorkspaceChoice, WorktreeOptions } from "./adapter.ts";
 
 export { createNest, NestError } from "./adapter.ts";
+export { MachineProblem } from "./Machines.ts";
 export { secret } from "./ProviderRecord.ts";
 export type {
   AccessChoice,
   Budget,
   Actor,
+  Caller,
+  Machine,
+  MachineAddOptions,
+  MachineField,
+  MachineInput,
+  MachineKind,
+  MachineKindInfo,
+  MachineLink,
+  MachineRequest,
+  MachineStatus,
   Attachment,
   AttachmentData,
   AttachmentInput,
@@ -64,6 +75,7 @@ export type {
   Secrets,
   SettingsChange,
   TokenInfo,
+  TokenOptions,
   UsageOptions,
   UsageRow,
   UsageSum,

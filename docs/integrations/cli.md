@@ -189,9 +189,31 @@ in the project's store, so a server that runs already takes a new one, and refus
 
 ```sh
 nest token add <label>     # prints the token, this once
+nest token add <label> --access read --machine box
 nest token ls [--json]
 nest token rm <id>
 ```
+
+`--access` is `read`, `use` or `full` (the default), and `--machine`, once for each, a machine it
+reaches through this Nest, or `all` ([what they mean](remote.md#what-a-token-lets-its-holder-do)).
+
+### `nest machine`
+
+The [other machines](remote.md#one-nest-for-many-machines) that clients of `nest serve` reach
+through this one. They are in the project's store, so a server that runs already has them.
+
+```sh
+nest machine add <name> --ssh me@box.example [--directory ~/code/app]
+nest machine add <name> --url https://box.example/nest --secret env:BOX_TOKEN
+nest machine ls [--json]
+nest machine status <name>   # ready, or why not
+nest machine update <name> [--force]   # one reached by SSH, to this version
+nest machine rm <name>       # what runs there goes on
+```
+
+`--ssh` puts `nest serve` on a machine you can `ssh` into, and starts it
+([how](remote.md#a-machine-with-nothing-but-ssh)). With `--url`, `--secret` says where the token of the Nest there is: a variable of the environment of whoever
+reaches it (the server too, not this command alone), or a reference of the project's `secrets`.
 
 ### `nest serve`
 

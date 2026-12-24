@@ -10,7 +10,7 @@ A Vite+ workspace (pnpm). Run commands from the root.
 - `packages/nest` is the one published package: the entries users import (`nest`, `nest/effect`,
   `nest/core`, `nest/core/effect`, `nest/remote`, `nest/acp`, `nest/pi`, `nest/storage/memory`,
   `nest/storage/sqlite`, `nest/github`, `nest/mcp`, `nest/project`, `nest/testing`,
-  `nest/schemas`, mapped in its `package.json`) and what composes the rest: the built-in
+  `nest/schemas`, `nest/ssh`, mapped in its `package.json`) and what composes the rest: the built-in
   harnesses (`src/Builtins.ts`), the CLI (`src/cli.ts`, `src/bin.ts`), the MCP server, the project
   convention and the testing harness. An entry whose code is in another package re-exports it.
   The tests are in its `test/`.
@@ -23,6 +23,7 @@ A Vite+ workspace (pnpm). Run commands from the root.
     depends on no other package here. `docs/internals/design.md` lists its modules.
   - `provider-acp` and `provider-pi`: the harnesses, named as t3code names its own.
   - `channel-github`: the GitHub webhook channel.
+  - `machine-ssh`: other machines reached over SSH, with the two scripts it runs there.
 - A private package exports its modules by path, with no barrel beyond `index.ts`:
   `import * as Harness from "@nest/core/Harness"`. It lists the packages it imports in its
   `package.json`; pnpm links nothing else, so a harness cannot reach the CLI.

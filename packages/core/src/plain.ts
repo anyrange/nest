@@ -186,17 +186,20 @@ type SharedKey =
   | "changes"
   | "signal"
   | "follows"
-  | "auth";
+  | "auth"
+  | "machines";
 
 type Service = NestCore.Nest["Service"];
 
 /** The Effects those calls run: a Nest's own, or a remote's. */
 export type Calls<E = unknown> = Failing<
-  Pick<Service, Exclude<SharedKey, "follows" | "schedules">>,
+  Pick<Service, Exclude<SharedKey, "follows" | "schedules" | "machines">>,
   E
 > & {
   /** All but `kinds`, which a Nest in this process has at hand. */
   readonly providers: Failing<Omit<Service["providers"], "kinds">, E>;
+  /** All but `kinds`, for the same reason, and `connect`, which gives another of its maker's. */
+  readonly machines: Failing<Omit<Service["machines"], "kinds" | "connect" | "send">, E>;
   readonly follows: Failing<Omit<Service["follows"], "create">, E> & {
     readonly create: (options: FollowOptions) => Effect.Effect<Store.Follow, E>;
   };
@@ -218,7 +221,10 @@ export const plainCalls = (
     events: Stream.Stream<A, unknown>,
     signal: AbortSignal | undefined,
   ) => AsyncGenerator<A>,
-): Pick<Nest, SharedKey> & { readonly providers: Omit<Nest["providers"], "kinds"> } => ({
+): Pick<Nest, Exclude<SharedKey, "machines">> & {
+  readonly providers: Omit<Nest["providers"], "kinds">;
+  readonly machines: Omit<Nest["machines"], "kinds" | "connect">;
+} => ({
   role: () => run(service.role),
   runs: {
     read: async (id) => Option.getOrUndefined(await run(service.runs.read(id))),
@@ -335,6 +341,14 @@ export const plainCalls = (
     addFromRegistry: (agent) => run(service.providers.addFromRegistry(agent)),
     page: () => run(service.providers.page),
     save: (change) => run(service.providers.save(change)),
+  },
+  machines: {
+    list: () => run(service.machines.list),
+    read: async (machine) => Option.getOrUndefined(await run(service.machines.read(machine))),
+    add: (name, input, addOptions = {}) => run(service.machines.add(name, input, addOptions)),
+    remove: (machine) => run(service.machines.remove(machine)),
+    status: (machine) => run(service.machines.status(machine)),
+    update: (machine, updateOptions = {}) => run(service.machines.update(machine, updateOptions)),
   },
   auth: {
     state: (harness) => run(service.auth.state(harness)),

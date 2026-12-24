@@ -19,6 +19,7 @@ export default defineConfig({
       "src/testing.ts",
       "src/schemas.ts",
       "src/remote.ts",
+      "src/ssh.ts",
       "src/bin.ts",
     ],
     dts: true,
@@ -29,7 +30,13 @@ export default defineConfig({
     // The private `@nest/*` packages are devDependencies: their code and types go into `dist/`.
     // The dependencies and peer dependencies (Effect) stay imports.
     deps: { alwaysBundle: [/^@nest\//] },
-    // The scripts the harnesses start as processes of their own, found beside the bundled code.
-    copy: ["../provider-acp/src/mcp-bridge.js", "../provider-pi/src/pi-extension.js"],
+    // The scripts the harnesses start as processes of their own, and those a machine is set up
+    // with over SSH: found beside the bundled code.
+    copy: [
+      "../provider-acp/src/mcp-bridge.js",
+      "../provider-pi/src/pi-extension.js",
+      "../machine-ssh/src/machine-find-node.sh",
+      "../machine-ssh/src/machine-up.js",
+    ],
   },
 });

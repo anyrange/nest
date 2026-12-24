@@ -11,6 +11,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 import * as Events from "./Events.ts";
+import { Access } from "./Machine.ts";
 import * as Settings from "./Settings.ts";
 import type * as Store from "./Store.ts";
 
@@ -21,6 +22,10 @@ export const TokenInfo = Schema.Struct({
   /** Whose it is, as it was made with. */
   label: Schema.String,
   createdAt: Schema.String,
+  /** What it lets its holder do. Left out: `full`. */
+  access: Schema.optionalKey(Access),
+  /** The machines it reaches through this Nest, by id, or `all` of them. Left out: none. */
+  machines: Schema.optionalKey(Schema.Union([Schema.Literal("all"), Schema.Array(Schema.String)])),
 });
 export type TokenInfo = typeof TokenInfo.Type;
 
@@ -34,10 +39,27 @@ const PREFIX = "tokens/";
 
 const hashOf = (token: string): string => createHash("sha256").update(token).digest("hex");
 
-/** Makes a token for a client, `label` saying whose it is. */
+/** What a token is made with. */
+export interface CreateOptions {
+  /** Whose it is. */
+  readonly label: string;
+  /** What it lets its holder do: `read`, `use`, or `full` (the default). */
+  readonly access?: Access | undefined;
+  /**
+   * The other machines it reaches through this Nest (`nest.machines`), by name or id, or `"all"`,
+   * those added later too. Default: none.
+   */
+  readonly machines?: "all" | ReadonlyArray<string> | undefined;
+}
+
+/** Whether a token reaches a machine through this Nest. */
+export const reaches = (token: TokenInfo, machine: string): boolean =>
+  token.machines === "all" || (token.machines ?? []).includes(machine);
+
+/** Makes a token for a client; `machines` by id. */
 export const create = Effect.fn("Nest.tokens.create")(function* (
   store: Store.Store["Service"],
-  options: { readonly label: string },
+  options: CreateOptions,
 ) {
   const secret = Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(TOKEN_BYTES)));
   const token = `nest_${secret.toString("base64url")}`;
@@ -46,6 +68,8 @@ export const create = Effect.fn("Nest.tokens.create")(function* (
     id: Events.makeId("tok"),
     label: options.label,
     createdAt: at,
+    ...(options.access === undefined ? {} : { access: options.access }),
+    ...(options.machines === undefined ? {} : { machines: options.machines }),
   };
   yield* store.transaction((tx) => tx.settings.set(PREFIX + hashOf(token), kept));
   return { ...kept, token: Redacted.make(token) } satisfies CreatedToken;
