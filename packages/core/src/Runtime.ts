@@ -15,6 +15,7 @@ import type * as Events from "./Events.ts";
 import type * as Harness from "./Harness.ts";
 import type * as Harnesses from "./Harnesses.ts";
 import type * as Limits from "./Limits.ts";
+import type * as Machines from "./Machines.ts";
 import type * as Models from "./Models.ts";
 import type * as Providers from "./Providers.ts";
 import type * as Store from "./Store.ts";
@@ -149,6 +150,8 @@ export interface Runtime {
   readonly dispatchTools: Map<string, ReadonlyArray<Tool.Tool>>;
   /** The toolkits, built-in and the host's, by name. */
   readonly toolkits: ReadonlyMap<string, Toolkit.Kit<Runtime>>;
+  /** The other machines this Nest reaches. */
+  readonly machines: Machines.Service;
   readonly store: Store.Store["Service"];
   /** What messages carry, by id. */
   readonly attachments: Attachments.Attachments;

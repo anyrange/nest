@@ -107,6 +107,7 @@ the package manager.
 | `Agent.ts`, `Tool.ts`, `ToolHost.ts`, `Skills.ts`     | Agents, tools, serving tools to a session, skills                                                                          |
 | `Toolkit.ts`, `Toolkits.ts`                           | The toolkit contract and the caller's scope; the built-in `orchestration` and `schedules` toolkits                         |
 | `Delegation.ts`                                       | What an agent inside a run may reach and start, its tree's limits, suspending a run that waits, notify                     |
+| `Elsewhere.ts`                                        | Child runs on other machines: the job that stands for one here                                                             |
 | `Job.ts`                                              | What a job is: an agent whose work is the host's code, its context and its steps                                           |
 | `Jobs.ts`                                             | Runs jobs in the worker: replays the finished steps, writes each new one, suspends a run whose steps all wait              |
 | `Schedules.ts`                                        | Schedules: making, changing, pausing, resuming, triggering and reading them                                                |
@@ -321,6 +322,23 @@ toolkits are mounted with its own tools when its session opens, and each call re
 again from the store (the session outlives the run). `@anyrange/nest/mcp` serves the client tools of every
 toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 [orchestration.md](../guide/orchestration.md).
+
+### A child on another machine
+
+`Elsewhere.ts` makes it a child run of this Nest, of a job named `<agent>@<machine>`, so that waiting,
+notifying, cancelling and restarts are what they are for any child, and nothing of the store or the
+worker knows of machines but one outbox row.
+
+- **The job dispatches there under its own ids**: its thread's as the `key`, its run's as the
+  `idempotencyKey`, `once`. A dispatch whose answer was lost, or a process that died, finds the same
+  run. No id of the machine's is needed to find it again.
+- **It is made when it is asked for by name**, from the runs the store holds, and is listed nowhere.
+  `Agents.resolve` refuses such a name from outside: only `Delegation` starts one, after it read the
+  parent's options.
+- **Its access is checked where it runs.** The parent's ceiling goes along as `ceiling`; the run there has
+  to say it recorded one, as an older Nest passes over a field it does not know.
+- **A cancel is an outbox row** (`machine.cancel`), written with the run's end, so one asked for while
+  the machine is away is not lost.
 
 ## Tool hosting and isolation
 

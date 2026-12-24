@@ -15,6 +15,7 @@ import * as Catalog from "./Catalog.ts";
 import * as Commands from "./Commands.ts";
 import * as Delegation from "./Delegation.ts";
 import { storedErrorMessage } from "./Errors.ts";
+import * as Elsewhere from "./Elsewhere.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as Models from "./Models.ts";
@@ -47,6 +48,17 @@ const ModelChoice = Schema.Struct({
   model: Schema.String,
   label: Schema.String,
   efforts: Schema.Array(Schema.String),
+});
+
+/** A machine an agent may start agents on. */
+const MachineChoice = Schema.Struct({
+  /** What `machine` takes. */
+  machine: Schema.String,
+  /** Those of the agents it may start that the machine has. */
+  agents: Schema.Array(Schema.String),
+  models: Schema.optional(Schema.Array(ModelChoice)),
+  /** Why it cannot be reached now. */
+  problem: Schema.optional(Schema.String),
 });
 
 export const RunStatus = Schema.Struct({
@@ -301,6 +313,11 @@ const ORCHESTRATION_INSTRUCTIONS = (scope: Toolkit.AgentCaller, options: unknown
           "Give an agent that edits files while others do `worktree: true`: a git worktree of its own at the commit you are at, without your uncommitted changes. Tell it to commit its work: its outcome names its branch and commits, for you to merge.",
         ]
       : []),
+    ...(Delegation.reachesMachines(orchestration)
+      ? [
+          "You can start an agent on another machine with `machine`: list_agents has those you reach, and which agents each has. It works on that machine's files, not on yours, and is waited for, messaged, steered and cancelled as any other.",
+        ]
+      : []),
   ];
   if (scope.depth >= scope.limits.maxDepth || agents.length === 0) {
     return `You have Nest's orchestration tools to read the runs and threads you started, to steer them (steer_run) and to cancel them. You cannot start more: this run is as deep as its tree goes.${reads}`;
@@ -341,14 +358,42 @@ const modelsFrom = (
         ).filter(({ model }) => Delegation.mayChoose(orchestration, model)),
   );
 
+/** The machines an agent may start agents on, each with those it has and what they may run on. */
+const machinesFor = (rt: Rt, orchestration: Delegation.Orchestration) =>
+  Effect.flatMap(
+    Elsewhere.reachAll(rt, (machine) => Delegation.mayReach(orchestration, machine)),
+    (found) =>
+      Effect.forEach(
+        found,
+        ({ machine, there, problem }) =>
+          Effect.gen(function* () {
+            if (there === undefined) {
+              return { machine, agents: [], ...(problem === undefined ? {} : { problem }) };
+            }
+            const agents = there.agents.filter((name) => orchestration.agents.has(name));
+            const models = Delegation.choosesModels(orchestration)
+              ? yield* Effect.map(Effect.option(there.catalog()), (entries) =>
+                  Option.match(entries, {
+                    onNone: () => undefined,
+                    onSome: (all) => modelsFrom(all, orchestration),
+                  }),
+                )
+              : undefined;
+            return { machine, agents, ...(models === undefined ? {} : { models }) };
+          }),
+        { concurrency: "unbounded" },
+      ),
+  );
+
 const listAgents = Toolkit.builtin({
   name: "list_agents",
   description:
-    "Lists the agents Nest can run: each one's name, description, the JSON Schema of its typed result, and of the creation data a new thread takes. Inside a run, the agents you may start, and, where you may choose what they run on, the models that can run now, each with its efforts.",
+    "Lists the agents Nest can run: each one's name, description, the JSON Schema of its typed result, and of the creation data a new thread takes. Inside a run, the agents you may start, and, where you may choose what they run on, the models that can run now, each with its efforts; and, where you may reach other machines, each with the agents you may start there.",
   input: Schema.Struct({}),
   output: Schema.Struct({
     agents: Schema.Array(AgentInfo),
     models: Schema.optional(Schema.Array(ModelChoice)),
+    machines: Schema.optional(Schema.Array(MachineChoice)),
   }),
   audience: "both",
   effect: "read",
@@ -360,8 +405,13 @@ const listAgents = Toolkit.builtin({
       orchestration === undefined || !Delegation.choosesModels(orchestration)
         ? Effect.succeed(undefined)
         : Effect.map(rt.catalog.list(), (entries) => modelsFrom(entries, orchestration));
-    return Effect.map(models, (choices) => ({
+    const machines =
+      orchestration === undefined || !Delegation.reachesMachines(orchestration)
+        ? Effect.succeed(undefined)
+        : machinesFor(rt, orchestration);
+    return Effect.map(Effect.all([models, machines], { concurrency: 2 }), ([choices, reached]) => ({
       ...(choices === undefined ? {} : { models: choices }),
+      ...(reached === undefined ? {} : { machines: reached }),
       agents: [...rt.agents.entries()].flatMap(([name, agent]) =>
         allowed !== undefined && !allowed.has(name)
           ? []
@@ -449,7 +499,7 @@ const startThreadClient = Toolkit.builtin({
 const startThreadAgent = Toolkit.builtin({
   name: "start_thread",
   description:
-    "Starts a thread of an agent you may start (see list_agents) with `message`, and returns at once with its run. To use its answer, call wait_children with the run and end your turn. With notify: true (only when your answer is your last message), you do not wait: when it ends, a new run of your thread starts with its outcome. Where the host allows it: model (harness/model, from list_agents) and effort choose what it runs on, instead of its own or yours; worktree: true gives it a git worktree of its own, from the commit you are at or from `base` (a commit, branch or tag).",
+    "Starts a thread of an agent you may start (see list_agents) with `message`, and returns at once with its run. To use its answer, call wait_children with the run and end your turn. With notify: true (only when your answer is your last message), you do not wait: when it ends, a new run of your thread starts with its outcome. Where the host allows it: model (harness/model, from list_agents) and effort choose what it runs on, instead of its own or yours; worktree: true gives it a git worktree of its own, from the commit you are at or from `base` (a commit, branch or tag); machine starts it on another machine (list_agents has them).",
   input: Schema.Struct({
     agent: Schema.String,
     message: NonEmpty,
@@ -459,6 +509,7 @@ const startThreadAgent = Toolkit.builtin({
     effort: Schema.optional(NonEmpty),
     worktree: Schema.optional(Schema.Boolean),
     base: Schema.optional(NonEmpty),
+    machine: Schema.optional(NonEmpty),
   }),
   output: Started,
   audience: "agent",

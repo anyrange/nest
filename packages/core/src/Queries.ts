@@ -45,6 +45,8 @@ export interface RunsListOptions {
   readonly parentRun?: string;
   /** The runs of a tree, by its root run (the root among them). */
   readonly rootRun?: string;
+  /** The runs dispatched with this key. */
+  readonly idempotencyKey?: string;
   readonly states?: ReadonlyArray<Events.RunState>;
   /** Dispatched at or after this ISO time. */
   readonly since?: string;
@@ -215,6 +217,7 @@ export const listRuns = (rt: Runtime, options: RunsListOptions = {}) =>
     ...(options.thread === undefined ? {} : { thread: options.thread }),
     ...(options.parentRun === undefined ? {} : { parentRun: options.parentRun }),
     ...(options.rootRun === undefined ? {} : { rootRun: options.rootRun }),
+    ...(options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
     ...(options.states === undefined ? {} : { states: options.states }),
     ...(options.since === undefined ? {} : { since: options.since }),
     ...(options.limit === undefined ? {} : { limit: countOf(options.limit) }),

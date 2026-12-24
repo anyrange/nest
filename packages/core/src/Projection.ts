@@ -689,14 +689,18 @@ const decodeUsage = Schema.decodeUnknownOption(Events.UsageTotals);
 const applyUsage = (view: View, stored: Events.Stored): void => {
   const run = stored.run === undefined ? undefined : view.run(stored.run);
   const usage = decodeUsage(stored.event);
-  if (run?.model === undefined || Option.isNone(usage)) {
+  // What a run on another machine used names its model: the run here has none (`Elsewhere`).
+  const named = stored.event["model"];
+  const model = typeof named === "string" ? named : run?.model;
+  if (run === undefined || model === undefined || Option.isNone(usage)) {
     return;
   }
   view.putRun({
     ...run,
+    ...(typeof named === "string" ? { usage: Events.addUsage(run.usage, usage.value) } : {}),
     usageByModel: {
       ...run.usageByModel,
-      [run.model]: Events.addUsage(run.usageByModel?.[run.model], usage.value),
+      [model]: Events.addUsage(run.usageByModel?.[model], usage.value),
     },
   });
 };

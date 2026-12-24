@@ -21,12 +21,13 @@ const lead = defineAgent({
       message: "started", // what send_message and steer_run reach (default), or "project"
       models: ["claude/opus", "codex"], // models it may choose for a child, or true (default none)
       worktrees: true, // whether it may give a child a git worktree of its own (default false)
+      machines: ["box"], // other machines it may start its agents on, or true (default none)
     },
   },
 });
 ```
 
-Every agent it names must exist, and none may have more access than the agent that starts it:
+Every agent it names must exist (unless it has `machines`: one may be there alone), and none may have more access than the agent that starts it:
 Nest refuses to start otherwise (`InvalidOptions`, `bad_toolkit`).
 
 This is for work a model divides. For steps your code knows beforehand, write a [job](jobs.md); an
@@ -34,19 +35,19 @@ agent may start one, named here as any agent is.
 
 ## The tools an agent gets
 
-| Tool            | Input                                                                                 | What it does                                                                                                  |
-| --------------- | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `list_agents`   | `{}`                                                                                  | The agents it may start, with their result and data schemas, and the models it may choose                     |
-| `start_thread`  | `agent`, `message`, optional `title`, `notify`, `model`, `effort`, `worktree`, `base` | Starts a thread of the agent, and returns its `run` and `thread` at once                                      |
-| `send_message`  | `thread`, `message`, optional `notify`, `model`, `effort`                             | Gives a thread this run's thread started its next message                                                     |
-| `steer_run`     | `run`, `message`, optional `idempotencyKey`                                           | Adds a message to the turn a run it started, or one of theirs, is in now ([below](#steering-what-it-started)) |
-| `wait_children` | `runs`, optional `mode`, `failFast`, `timeoutSeconds`, `inlineSeconds`                | Waits for runs it started (below)                                                                             |
-| `read_run`      | `run`, optional `events`                                                              | A run it started, or one of theirs: state, result, last events                                                |
-| `read_thread`   | `thread`                                                                              | A thread it started, or one of theirs (any of its project with `read`)                                        |
-| `list_threads`  | optional `agent`, `archived`                                                          | The threads it started, and theirs                                                                            |
-| `cancel_run`    | `run`, optional `reason`                                                              | Cancels a run it started, or one of theirs, with the runs they started                                        |
-| `notify_when`   | optional `runs`, `threads`, `signals`, `mode`, `message`, `timeoutSeconds`            | Starts a run of its own thread once those are over, whoever started them ([follows](follows.md#for-an-agent)) |
-| `cancel_notify` | `follow`                                                                              | Takes a `notify_when` back                                                                                    |
+| Tool            | Input                                                                                            | What it does                                                                                                  |
+| --------------- | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `list_agents`   | `{}`                                                                                             | The agents it may start, with their result and data schemas, and the models and machines it may choose        |
+| `start_thread`  | `agent`, `message`, optional `title`, `notify`, `model`, `effort`, `worktree`, `base`, `machine` | Starts a thread of the agent, and returns its `run` and `thread` at once                                      |
+| `send_message`  | `thread`, `message`, optional `notify`, `model`, `effort`                                        | Gives a thread this run's thread started its next message                                                     |
+| `steer_run`     | `run`, `message`, optional `idempotencyKey`                                                      | Adds a message to the turn a run it started, or one of theirs, is in now ([below](#steering-what-it-started)) |
+| `wait_children` | `runs`, optional `mode`, `failFast`, `timeoutSeconds`, `inlineSeconds`                           | Waits for runs it started (below)                                                                             |
+| `read_run`      | `run`, optional `events`                                                                         | A run it started, or one of theirs: state, result, last events                                                |
+| `read_thread`   | `thread`                                                                                         | A thread it started, or one of theirs (any of its project with `read`)                                        |
+| `list_threads`  | optional `agent`, `archived`                                                                     | The threads it started, and theirs                                                                            |
+| `cancel_run`    | `run`, optional `reason`                                                                         | Cancels a run it started, or one of theirs, with the runs they started                                        |
+| `notify_when`   | optional `runs`, `threads`, `signals`, `mode`, `message`, `timeoutSeconds`                       | Starts a run of its own thread once those are over, whoever started them ([follows](follows.md#for-an-agent)) |
+| `cancel_notify` | `follow`                                                                                         | Takes a `notify_when` back                                                                                    |
 
 Nest appends a paragraph to the agent's instructions on what they are for and its limits.
 
@@ -112,6 +113,47 @@ on Opus" or two children would edit the same files:
 
 A model costs what it costs: name the ones an agent may spend on, rather than `true`, where that
 matters.
+
+## A child on another machine
+
+With `machines`, an agent starts its agents on the [machines](../integrations/remote.md#one-nest-for-many-machines)
+this Nest reaches too: the tests on the Linux box, the build on the Mac.
+
+```ts
+await nest.machines.add("box", { kind: "ssh", settings: { host: "me@box.example" } });
+
+const lead = defineAgent({
+  name: "lead",
+  toolkits: { orchestration: { agents: ["tester"], machines: ["box"] } },
+});
+```
+
+`list_agents` then has `machines`: each one's name, those of `agents` it has, the models that can run
+there where the agent may choose one, and `problem` where it cannot be reached now.
+`start_thread({ agent: "tester", machine: "box", message })` starts one. It is a child like any other:
+waited for, notified of, given its next message, steered, read and cancelled with the same tools.
+
+- **The agent is the machine's own**, by the name given: its instructions, tools, models, sign-ins and
+  files, in that Nest's default project. It need not be an agent of this Nest. A host's `data`
+  function is told which machine as its second argument, `{ machine }`.
+- **It has no more access than its parent**: the parent's [ceiling](#runs-another-run-caused) goes with
+  it, and holds for what it starts there, and so does what is left of the tree's
+  [budget](runs-and-threads.md#a-budget). A machine whose Nest is too old to hold to it is refused:
+  update it.
+- **Here it is a run** of `tester@box`, in the parent's tree, with the outcome, the usage and the cost of
+  the one there. That one's transcript, files and worktree stay there: `nest.machines.connect("box")`
+  opens them.
+- **What it asks is asked here too**, as a question of that run, by whoever answers for this Nest. An
+  answer given on either side closes both.
+- **It outlives the connection.** A machine that is away is waited for, however long, and a restart of
+  this Nest finds the same run again: it is never begun twice. A cancel reaches the machine when it is
+  back.
+- One that is not there when a child is to start is tried for a minute; then the child fails, and the
+  parent hears why.
+- `worktree` and `base` are of the parent's repository, so they are refused with `machine`.
+
+Only an agent whose host said so starts one: a client cannot dispatch `tester@box`. It talks to the
+machine itself.
 
 ## Messages to the project's other threads
 

@@ -732,6 +732,10 @@ const windowOf = (usage: Events.UsageTotals) => ({
  * before used, so a later event of the same turn replaces the one before it.
  */
 const writeUsage = (run: TimelineRun, event: Of<"usage">): TimelineRun => {
+  if (event.model !== undefined) {
+    // Of a run on another machine: a whole for each model, not a turn's so far.
+    return { ...run, usage: Events.addUsage(run.usage, event) };
+  }
   const before = run.usageBefore;
   const usage: { -readonly [K in keyof Events.UsageTotals]: Events.UsageTotals[K] } = {
     ...run.usage,

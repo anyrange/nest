@@ -606,7 +606,8 @@ export const make = (
             return endOf(name, entry.end);
           }
           const starts = entry?.starts ?? 0;
-          if (starts > 0 && (options.onInterrupted === "report" || starts >= MAX_ATTEMPTS)) {
+          const most = options.attempts ?? MAX_ATTEMPTS;
+          if (starts > 0 && (options.onInterrupted === "report" || starts >= most)) {
             const message =
               options.onInterrupted === "report"
                 ? "its process stopped in the middle of it, and it is not to be done again."

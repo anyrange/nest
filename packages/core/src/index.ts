@@ -34,6 +34,7 @@ export type {
   Budget,
   Actor,
   Caller,
+  Ceiling,
   Machine,
   MachineAddOptions,
   MachineField,

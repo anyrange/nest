@@ -813,6 +813,8 @@ export type UsageLimit = typeof UsageLimit.Type;
  */
 export const Usage = Schema.Struct({
   type: Schema.Literal("usage"),
+  /** The model it is of, where that is not the one the run is on: for a run on another machine. */
+  model: Schema.optional(Schema.String),
   inputTokens: Schema.optional(Schema.Number),
   outputTokens: Schema.optional(Schema.Number),
   cachedReadTokens: Schema.optional(Schema.Number),

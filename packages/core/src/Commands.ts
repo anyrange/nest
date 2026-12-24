@@ -152,6 +152,12 @@ export interface DispatchOptions<D = unknown, E = unknown> {
    */
   readonly access?: Access.Level | Events.RunAccess;
   /**
+   * The most the run, and what it causes, may do, whatever its agent may: for a host that passes
+   * on what somebody else asks for. It lowers its agent's access, approvals and toolkits, and never
+   * raises them.
+   */
+  readonly ceiling?: Events.Ceiling;
+  /**
    * Tools for this run, beside the agent's. They run in this process, so only one that is the
    * store's worker takes them; a run another process takes up later fails without them.
    */
@@ -462,6 +468,9 @@ export const runsIn = (tx: Store.Tx, ids: ReadonlyArray<string>) =>
     (found) => found.flatMap((run) => (Option.isSome(run) ? [run.value] : [])),
   );
 
+/** Whether a run stands for one on another machine, by its agent's name (`Elsewhere`). */
+const isElsewhere = (agent: string) => agent.includes("@");
+
 /**
  * What follows a run's end, in the transaction that ended it: its own wait and resume rows go;
  * a cancel cascades to its descendants; a run waiting on it whose wait is now met is resumed (an
@@ -501,6 +510,14 @@ export const afterSettle = Effect.fnUntraced(function* (
     }
   }
   yield* tx.waits.clear(id);
+  // One that stands for a run on another machine: that one is cancelled too, once it hears of it.
+  if (run.state === "cancelled" && isElsewhere(run.agent)) {
+    yield* tx.outbox.add({
+      kind: "machine.cancel",
+      payload: { run: id },
+      dedupeKey: `machine:${id}`,
+    });
+  }
   if (run.state === "cancelled") {
     yield* cascade(tx, id);
   }
@@ -687,8 +704,10 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
   rt: Runtime,
   agentOrName: Agent.Any | string | undefined,
   options: DispatchOptions,
-  ceiling?: Events.Ceiling,
+  /** What the run that causes this one may do; `undefined` for a caller's own dispatch. */
+  cause?: Events.Ceiling,
 ): Effect.fn.Return<Plan, DispatchError> {
+  const ceiling = cause ?? options.ceiling;
   const named = yield* Agents.resolve(rt.agents, agentOrName);
   if (options.thread !== undefined && options.key !== undefined) {
     return yield* new InvalidDispatch({ reason: "thread_and_key", agent: named.name });
@@ -700,7 +719,7 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     ceiling,
   });
   const job = agent.job !== undefined;
-  const refused = job ? agentOnly(options, ceiling === undefined) : undefined;
+  const refused = job ? agentOnly(options, cause === undefined) : undefined;
   if (refused !== undefined) {
     return yield* new InvalidDispatch({
       reason: "not_an_agent",

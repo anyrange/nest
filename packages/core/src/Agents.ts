@@ -141,6 +141,15 @@ export const check = Effect.fnUntraced(function* (given: ReadonlyArray<Agent.Any
   return agents;
 });
 
+/** An agent `agents.get` made when it was asked for, given back. */
+const standInOf = (agents: ReadonlyMap<string, Named>, given: Agent.Any): Named | undefined => {
+  const { name } = Agent.specOf(given);
+  const found = name === undefined ? undefined : agents.get(name);
+  return found !== undefined && Agent.identityOf(found) === Agent.identityOf(given)
+    ? found
+    : undefined;
+};
+
 /** The agent by its name, or by the value (or a copy of it); the default one for none. */
 export const resolve = (
   agents: ReadonlyMap<string, Named>,
@@ -151,10 +160,13 @@ export const resolve = (
   }
   const found =
     typeof agentOrName === "string"
-      ? agents.get(agentOrName)
-      : [...agents.values()].find(
+      ? // One that stands for an agent of another machine (`Elsewhere`) is no name to dispatch by.
+        agentOrName.includes("@")
+        ? undefined
+        : agents.get(agentOrName)
+      : ([...agents.values()].find(
           (named) => Agent.identityOf(named) === Agent.identityOf(agentOrName),
-        );
+        ) ?? standInOf(agents, agentOrName));
   return found === undefined
     ? Effect.fail(
         new UnknownAgent({

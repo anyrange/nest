@@ -30,6 +30,17 @@ type Reads = Pick<Store.Reads, "settings"> & {
   readonly runs: Pick<Store.Reads["runs"], "count" | "get" | "list">;
 };
 
+/** What the runs of a tree used so far. */
+const usedBy = Effect.fnUntraced(function* (reads: Reads, rootRun: string) {
+  const { total } = sumOf(
+    yield* reads.runs.list({ rootRun }),
+    "model",
+    yield* Settings.all(reads, PRICES, Price),
+    () => "",
+  );
+  return { cost: total.cost ?? 0, tokens: total.totalTokens };
+});
+
 /** Why the tree of a run may start no other turn, once it has used its budget. */
 export const spentBy = Effect.fnUntraced(function* (reads: Reads, rootRun: string) {
   const root = Option.getOrUndefined(yield* reads.runs.get(rootRun));
@@ -37,18 +48,27 @@ export const spentBy = Effect.fnUntraced(function* (reads: Reads, rootRun: strin
   if (budget === undefined) {
     return undefined;
   }
-  const { total } = sumOf(
-    yield* reads.runs.list({ rootRun }),
-    "model",
-    yield* Settings.all(reads, PRICES, Price),
-    () => "",
-  );
-  const cost = total.cost ?? 0;
-  const tokens = total.totalTokens;
+  const { cost, tokens } = yield* usedBy(reads, rootRun);
   return cost >= (budget.cost ?? Number.POSITIVE_INFINITY) ||
     tokens >= (budget.tokens ?? Number.POSITIVE_INFINITY)
     ? new BudgetSpent({ rootRun, budget, spent: { cost, tokens } })
     : undefined;
+});
+
+/** More than nothing, as a budget is: a tree that has none left starts no run. */
+const rest = (limit: number, used: number) => Math.max(Number.EPSILON, limit - used);
+
+/** What a tree may still use, for a part of it that is counted elsewhere; none for no budget. */
+export const left = Effect.fnUntraced(function* (reads: Reads, rootRun: string) {
+  const budget = Option.getOrUndefined(yield* reads.runs.get(rootRun))?.budget;
+  if (budget === undefined) {
+    return undefined;
+  }
+  const spent = yield* usedBy(reads, rootRun);
+  return {
+    ...(budget.cost === undefined ? {} : { cost: rest(budget.cost, spent.cost) }),
+    ...(budget.tokens === undefined ? {} : { tokens: rest(budget.tokens, spent.tokens) }),
+  } satisfies Events.Budget;
 });
 
 /** Why a tree takes no further run: it has `maxRuns` of them, or has used its budget. */

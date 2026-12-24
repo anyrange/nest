@@ -20,6 +20,7 @@ import * as Agents from "./Agents.ts";
 import * as Commands from "./Commands.ts";
 import { withCauses } from "./errorText.ts";
 import * as Budget from "./Budget.ts";
+import * as Elsewhere from "./Elsewhere.ts";
 import * as Events from "./Events.ts";
 import type * as Harness from "./Harness.ts";
 import * as Lineups from "./Lineups.ts";
@@ -41,7 +42,7 @@ export const DEFAULT_MAX_SCHEDULES = 10;
 
 /** Makes a child thread's creation data from its parent's: the host's function. */
 // oxlint-disable-next-line quality/no-unknown-returns -- the child's creation data, which the child agent's schema decodes when its thread is made.
-export type DataFor = (parent: unknown) => unknown;
+export type DataFor = (parent: unknown, at: { readonly machine?: string }) => unknown;
 
 const isDataFor = (value: unknown): value is DataFor => typeof value === "function";
 
@@ -69,6 +70,8 @@ export interface Orchestration {
   readonly models: true | ReadonlyArray<string>;
   /** Whether it may give a child a git worktree of its own, from the commit it works at. */
   readonly worktrees: boolean;
+  /** The other machines it may start them on, by name; `true` for any. */
+  readonly machines: true | ReadonlyArray<string>;
 }
 
 const Limit = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -88,6 +91,7 @@ const OrchestrationShape = Schema.Struct({
   message: Schema.optional(Schema.Literals(["started", "project"])),
   models: Schema.optional(Schema.Union([Schema.Boolean, Schema.Array(Schema.String)])),
   worktrees: Schema.optional(Schema.Boolean),
+  machines: Schema.optional(Schema.Union([Schema.Boolean, Schema.Array(Schema.String)])),
 });
 const SchedulesShape = Schema.Struct({
   scope: Schema.optional(Schema.Literals(["thread", "project"])),
@@ -111,6 +115,7 @@ export const orchestrationOf = (raw: unknown): Orchestration => {
       message: "started",
       models: [],
       worktrees: false,
+      machines: [],
     };
   }
   const agents = new Map<string, DataFor | undefined>();
@@ -132,6 +137,7 @@ export const orchestrationOf = (raw: unknown): Orchestration => {
     message: raw.message ?? "started",
     models: raw.models === undefined || raw.models === false ? [] : raw.models,
     worktrees: raw.worktrees ?? false,
+    machines: raw.machines === undefined || raw.machines === false ? [] : raw.machines,
   };
 };
 
@@ -142,6 +148,14 @@ export const choosesModels = ({ models }: Orchestration): boolean =>
 /** Whether it may choose `model` (`harness/model`, or a harness for its own default). */
 export const mayChoose = ({ models }: Orchestration, model: string): boolean =>
   models === true || models.some((each) => each === model || model.startsWith(`${each}/`));
+
+/** Whether it may start anything on another machine. */
+export const reachesMachines = ({ machines }: Orchestration): boolean =>
+  machines === true || machines.length > 0;
+
+/** Whether it may start its agents on `machine`, by its name. */
+export const mayReach = ({ machines }: Orchestration, machine: string): boolean =>
+  machines === true || machines.includes(machine);
 
 /** The schedules toolkit's limit. */
 export const maxSchedulesOf = (raw: unknown): number =>
@@ -166,12 +180,16 @@ export const checkOrchestration = (
   context: Toolkit.CheckContext,
 ): string | undefined => {
   if (!isOrchestration(raw)) {
-    return "its options are { agents?: [names, or { agent, data }], maxDepth?, maxChildren?, maxRuns?, read?: started or project, message?: started or project, models?: true or [harness or harness/model], worktrees? }.";
+    return "its options are { agents?: [names, or { agent, data }], maxDepth?, maxChildren?, maxRuns?, read?: started or project, message?: started or project, models?: true or [harness or harness/model], worktrees?, machines?: true or [names] }.";
   }
   const own = context.access(context.agent);
   for (const entry of raw.agents ?? []) {
     const name = typeof entry === "string" ? entry : entry.agent;
     if (!context.agents.has(name)) {
+      // One another machine has: which ones do is known once it is asked.
+      if (raw.machines === true || (raw.machines !== false && (raw.machines?.length ?? 0) > 0)) {
+        continue;
+      }
       return `it may start ${name}, which is not an agent; agents: ${[...context.agents].join(", ")}.`;
     }
     if (typeof entry !== "string" && entry.data !== undefined && typeof entry.data !== "function") {
@@ -536,6 +554,8 @@ export interface ChildRequest {
   readonly worktree?: boolean | undefined;
   /** The commit, branch or tag its worktree starts from: by default the commit its parent is at. */
   readonly base?: string | undefined;
+  /** The machine a new thread is on, by its name, where the host lets the agent reach it. */
+  readonly machine?: string | undefined;
 }
 
 /** Why the agent may not choose what it asks for, in words. */
@@ -643,6 +663,93 @@ const worktreeFor = Effect.fnUntraced(function* (
     : Workspace.worktree(at);
 });
 
+/**
+ * What to dispatch for a child on another machine: the job that stands for it (`Elsewhere`), with
+ * what the machine is to be given. The agent, the machine and the model are checked here; whether
+ * the machine has the agent is found out there.
+ */
+const planElsewhere = Effect.fnUntraced(function* (
+  rt: Runtime,
+  scope: Toolkit.AgentCaller,
+  orchestration: Orchestration,
+  request: ChildRequest,
+  parent: Store.Run,
+  at: {
+    readonly agent: string;
+    /** By its name, or, for a thread that is there, its id. */
+    readonly machine: string;
+    readonly thread?: Store.Thread | undefined;
+  },
+) {
+  const { agent, thread } = at;
+  const machine = Option.getOrUndefined(yield* rt.machines.read(at.machine));
+  // One it may not reach is not told of, whether it is there or not.
+  if (machine === undefined || !mayReach(orchestration, machine.name)) {
+    const names = (yield* rt.machines.list)
+      .map(({ name }) => name)
+      .filter((name) => mayReach(orchestration, name));
+    return yield* Effect.fail(
+      `Refused: you may not start anything on ${thread === undefined ? at.machine : "the machine of that thread"}. You may on: ${names.join(", ") || "none"}.`,
+    );
+  }
+  if (!orchestration.agents.has(agent)) {
+    return yield* Effect.fail(
+      `Refused: you may not start ${agent}. You may start: ${[...orchestration.agents.keys()].join(", ") || "none"}.`,
+    );
+  }
+  const { model, effort } = request;
+  if (model !== undefined || effort !== undefined) {
+    if (!choosesModels(orchestration)) {
+      return yield* Effect.fail(
+        "Refused: you may not choose the model or effort of what you start.",
+      );
+    }
+    if (model !== undefined && !mayChoose(orchestration, model)) {
+      return yield* Effect.fail(
+        `Refused: you may not choose ${model}. list_agents has the models you may.`,
+      );
+    }
+  }
+  if (request.worktree === true || request.base !== undefined) {
+    return yield* Effect.fail(
+      "Refused: a worktree is of a repository on this machine. An agent on another works where its own host has it work.",
+    );
+  }
+  const make = orchestration.agents.get(agent);
+  const data =
+    thread !== undefined
+      ? undefined
+      : yield* Effect.try({
+          try: () => make?.(scope.data, { machine: machine.name }),
+          catch: (cause) =>
+            `The data for ${agent}'s thread could not be made: ${withCauses(cause)}`,
+        });
+  const standIn = rt.agents.get(thread?.agent ?? Elsewhere.nameOf(agent, machine.name));
+  if (standIn === undefined) {
+    return yield* Effect.fail(`There is no agent ${agent}.`);
+  }
+  return yield* Commands.prepare(
+    rt,
+    standIn,
+    {
+      ...(thread === undefined
+        ? { data: { machine: machine.id, agent } satisfies Elsewhere.ThreadData }
+        : { thread: thread.id }),
+      project: scope.project,
+      message: request.message,
+      ...(request.title === undefined ? {} : { title: request.title }),
+      runData: {
+        ...(request.title === undefined ? {} : { title: request.title }),
+        ...(data === undefined ? {} : { data }),
+        ...(model === undefined ? {} : { model }),
+        ...(effort === undefined ? {} : { effort }),
+      } satisfies Elsewhere.RunData,
+      actor: scope.actor,
+    },
+    causeOf(rt, parent)?.ceiling,
+  );
+});
+
 /** Fenced on the calling run's lease: a worker that lost the run does nothing more for it. */
 const isLive = Effect.fnUntraced(function* (tx: Store.Tx, rt: Runtime, run: string) {
   const live = yield* tx.runs.get(run);
@@ -685,93 +792,7 @@ export const startChild = (
         `Refused: this run is at depth ${scope.depth} of its tree, and the tree goes ${scope.limits.maxDepth} deep at most (maxDepth). Do the work yourself.`,
       );
     }
-    let agent: string;
-    let data: unknown;
-    /** The last run of the thread it goes on with. */
-    let last: Store.Run | undefined;
-    if (request.thread !== undefined) {
-      const thread = yield* messageableThread(rt, scope, orchestration, request.thread);
-      last =
-        thread.lastRun === undefined
-          ? undefined
-          : Option.getOrUndefined(yield* rt.store.runs.get(thread.lastRun));
-      agent = thread.agent;
-    } else if (request.agent !== undefined) {
-      agent = request.agent;
-    } else {
-      return yield* Effect.fail("Give the agent to start, or the thread to message.");
-    }
-    if (!orchestration.agents.has(agent)) {
-      return yield* Effect.fail(
-        `Refused: you may not start ${agent}. You may start: ${[...orchestration.agents.keys()].join(", ") || "none"}.`,
-      );
-    }
-    const named = rt.agents.get(agent);
-    if (named === undefined) {
-      return yield* Effect.fail(`There is no agent ${agent}.`);
-    }
-    const refusal = choiceRefusal(orchestration, named, request);
-    if (refusal !== undefined) {
-      return yield* Effect.fail(refusal);
-    }
-    const permissions = parent.permissions === "ask" ? "ask" : named.permissions;
-    // A child never has more access than its parent: an agent whose own is above it runs with
-    // the parent's instead, as its ceiling holds it, rather than being refused.
-    const clamped = exceeds(accessOf(named, permissions), scope.access)
-      ? clampedAccess(named, scope.access)
-      : undefined;
-    if (request.thread === undefined) {
-      const make = orchestration.agents.get(agent);
-      data = yield* Effect.try({
-        try: () => make?.(scope.data),
-        catch: (cause) => `The data for ${agent}'s thread could not be made: ${withCauses(cause)}`,
-      });
-    }
-    const cause = causeOf(rt, parent);
-    const own = yield* ownModels(rt, named);
-    const from = request.model === undefined ? inheritedFrom(named, own, parent, last) : undefined;
-    const { effort } = request;
-    const base = from === undefined ? undefined : modelsOf(from);
-    // An effort alone is for the model it would run on anyway, in place of the one that has; the
-    // others of the list are for when that one cannot run, and keep their own.
-    const models =
-      effort === undefined || request.model !== undefined
-        ? base
-        : (base ?? own).map((entry, index) =>
-            index > 0 ? entry : { model: nameOf(entry), effort },
-          );
-    const workspace =
-      request.worktree === true
-        ? yield* worktreeFor(rt, named, data, scope.workspace.path, request.base)
-        : undefined;
-    const prepared = yield* Commands.prepare(
-      rt,
-      agent,
-      {
-        ...(request.thread === undefined ? {} : { thread: request.thread }),
-        project: scope.project,
-        message: request.message,
-        ...(request.title === undefined ? {} : { title: request.title }),
-        ...(data === undefined ? {} : { data }),
-        ...(request.model === undefined
-          ? {}
-          : { model: request.model, ...(effort === undefined ? {} : { options: { effort } }) }),
-        ...(models === undefined ? {} : { models }),
-        ...(workspace === undefined ? {} : { workspace }),
-        ...(clamped === undefined ? {} : { access: clamped }),
-        permissions,
-        actor: scope.actor,
-      },
-      cause?.ceiling,
-    );
-    const settings = from?.modelOptions;
-    const plan: Commands.Plan =
-      settings === undefined || prepared.modelOptions !== undefined
-        ? prepared
-        : {
-            ...prepared,
-            modelOptions: effort === undefined ? settings : { ...settings, effort },
-          };
+    const plan = yield* planOf(rt, scope, orchestration, request, parent);
     return yield* rt.store.transaction((tx) =>
       Effect.gen(function* () {
         yield* isLive(tx, rt, scope.run);
@@ -803,6 +824,118 @@ export const startChild = (
     Effect.catch((error) => (typeof error === "string" ? Effect.fail(error) : failWith(error))),
   );
 
+/** What to dispatch for a child, once everything it asks for is found to be allowed. */
+const planOf = Effect.fnUntraced(function* (
+  rt: Runtime,
+  scope: Toolkit.AgentCaller,
+  orchestration: Orchestration,
+  request: ChildRequest,
+  parent: Store.Run,
+) {
+  let agent: string;
+  let data: unknown;
+  /** The last run of the thread it goes on with. */
+  let last: Store.Run | undefined;
+  if (request.thread !== undefined) {
+    const thread = yield* messageableThread(rt, scope, orchestration, request.thread);
+    const there = Elsewhere.partsOf(thread.agent);
+    if (there !== undefined) {
+      return yield* planElsewhere(rt, scope, orchestration, request, parent, {
+        agent: there.agent,
+        machine: Elsewhere.machineOf(thread) ?? there.machine,
+        thread,
+      });
+    }
+    last =
+      thread.lastRun === undefined
+        ? undefined
+        : Option.getOrUndefined(yield* rt.store.runs.get(thread.lastRun));
+    agent = thread.agent;
+  } else if (request.agent !== undefined) {
+    agent = request.agent;
+    if (request.machine !== undefined) {
+      return yield* planElsewhere(rt, scope, orchestration, request, parent, {
+        agent,
+        machine: request.machine,
+      });
+    }
+  } else {
+    return yield* Effect.fail("Give the agent to start, or the thread to message.");
+  }
+  if (!orchestration.agents.has(agent)) {
+    return yield* Effect.fail(
+      `Refused: you may not start ${agent}. You may start: ${[...orchestration.agents.keys()].join(", ") || "none"}.`,
+    );
+  }
+  const named = rt.agents.get(agent);
+  if (named === undefined) {
+    return yield* Effect.fail(
+      `There is no agent ${agent} on this machine: list_agents has the machines that have it.`,
+    );
+  }
+  const refusal = choiceRefusal(orchestration, named, request);
+  if (refusal !== undefined) {
+    return yield* Effect.fail(refusal);
+  }
+  const permissions = parent.permissions === "ask" ? "ask" : named.permissions;
+  // A child never has more access than its parent: an agent whose own is above it runs with
+  // the parent's instead, as its ceiling holds it, rather than being refused.
+  const clamped = exceeds(accessOf(named, permissions), scope.access)
+    ? clampedAccess(named, scope.access)
+    : undefined;
+  if (request.thread === undefined) {
+    const make = orchestration.agents.get(agent);
+    data = yield* Effect.try({
+      try: () => make?.(scope.data, {}),
+      catch: (cause) => `The data for ${agent}'s thread could not be made: ${withCauses(cause)}`,
+    });
+  }
+  const cause = causeOf(rt, parent);
+  const own = yield* ownModels(rt, named);
+  const from = request.model === undefined ? inheritedFrom(named, own, parent, last) : undefined;
+  const { effort } = request;
+  const base = from === undefined ? undefined : modelsOf(from);
+  // An effort alone is for the model it would run on anyway, in place of the one that has; the
+  // others of the list are for when that one cannot run, and keep their own.
+  const models =
+    effort === undefined || request.model !== undefined
+      ? base
+      : (base ?? own).map((entry, index) => (index > 0 ? entry : { model: nameOf(entry), effort }));
+  const workspace =
+    request.worktree === true
+      ? yield* worktreeFor(rt, named, data, scope.workspace.path, request.base)
+      : undefined;
+  const prepared = yield* Commands.prepare(
+    rt,
+    agent,
+    {
+      ...(request.thread === undefined ? {} : { thread: request.thread }),
+      project: scope.project,
+      message: request.message,
+      ...(request.title === undefined ? {} : { title: request.title }),
+      ...(data === undefined ? {} : { data }),
+      ...(request.model === undefined
+        ? {}
+        : { model: request.model, ...(effort === undefined ? {} : { options: { effort } }) }),
+      ...(models === undefined ? {} : { models }),
+      ...(workspace === undefined ? {} : { workspace }),
+      ...(clamped === undefined ? {} : { access: clamped }),
+      permissions,
+      actor: scope.actor,
+    },
+    cause?.ceiling,
+  );
+  const settings = from?.modelOptions;
+  const plan: Commands.Plan =
+    settings === undefined || prepared.modelOptions !== undefined
+      ? prepared
+      : {
+          ...prepared,
+          modelOptions: effort === undefined ? settings : { ...settings, effort },
+        };
+  return plan;
+});
+
 // --- steering ------------------------------------------------------------------------------------
 
 /**
@@ -814,6 +947,14 @@ const steerRefusal = (rt: Runtime, scope: Toolkit.AgentCaller, run: Store.Run) =
   const named = rt.agents.get(run.agent);
   if (named === undefined) {
     return `There is no agent ${run.agent}.`;
+  }
+  // One on another machine was started by an agent, so under no more than that one's access.
+  if (Elsewhere.partsOf(run.agent) !== undefined) {
+    return run.ceiling === undefined || exceeds(run.ceiling, scope.access)
+      ? `Refused: run ${run.id} may do more than you.`
+      : Access.fewerApprovals(run.ceiling.permissions, scope.access.permissions)
+        ? `Refused: run ${run.id} answers its own approvals, and yours are asked for.`
+        : undefined;
   }
   if (named.job !== undefined) {
     return `Refused: ${run.agent} is a job, which has no turn to steer. Steer a run it started: list_threads has their threads.`;
@@ -902,6 +1043,14 @@ export const steer = (
     const refusal = steerRefusal(rt, scope, run);
     if (refusal !== undefined) {
       return yield* Effect.fail(refusal);
+    }
+    if (Elsewhere.partsOf(run.agent) !== undefined) {
+      yield* rt.store.transaction((tx) => isLive(tx, rt, scope.run));
+      return yield* Elsewhere.steer(rt, run, {
+        message: request.message,
+        idempotencyKey: yield* steerKey(rt, scope, run.id, request),
+        actor: scope.actor,
+      });
     }
     return yield* Steers.ask(rt.store, run, {
       input: { kind: "steer", text: request.message },

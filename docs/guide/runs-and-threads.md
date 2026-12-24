@@ -85,6 +85,7 @@ typed, or its name.
 | `mode`             | `string`                             | The mode the harness works in (`plan`), instead of the agent's ([below](#what-a-session-is-given))                                                     |
 | `mcpServers`       | `McpServerConfig[]`                  | MCP servers for the harness's agent, over the agent's ([tools.md](tools.md#mcp-servers-of-your-own))                                                   |
 | `checkpoints`      | `boolean`                            | Keep the workspace's files before and after this run, instead of the agent's ([workspaces.md](workspaces.md#checkpoints))                              |
+| `ceiling`          | `Ceiling`                            | The most the run and what it causes may do, whatever its agent may: `{ level, network, shell, enforce, permissions, toolkits }`. It only ever lowers   |
 | `permissions`      | `"auto" \| "ask"`                    | Instead of the agent's                                                                                                                                 |
 | `turnTimeout`      | `number` (ms)                        | Instead of Nest's (30 minutes)                                                                                                                         |
 | `idleTimeout`      | `number` (ms)                        | How long a turn may go without a harness event, instead of the agent's or Nest's (10 minutes); `0` never                                               |

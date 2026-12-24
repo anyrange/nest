@@ -28,6 +28,7 @@ import * as Delegation from "./Delegation.ts";
 import { withCauses } from "./errorText.ts";
 import { storeCompactError, storeError, WorkerUnavailable } from "./Errors.ts";
 import type { RunError } from "./Errors.ts";
+import * as Elsewhere from "./Elsewhere.ts";
 import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
 import * as Jobs from "./Jobs.ts";
@@ -105,6 +106,7 @@ const KINDS: ReadonlyArray<string> = [
   "run.interrupt",
   Commands.COMPACT,
   "run.resume",
+  Elsewhere.CANCEL,
   "run.wake",
   "child.notify",
   Follows.TELL,
@@ -829,6 +831,22 @@ export const make = Effect.fnUntraced(function* (
     );
   };
 
+  /** The runs whose like on another machine is being cancelled. */
+  const cancelling = new Set<string>();
+  const cancelThere = (item: Store.OutboxItem, run: string) =>
+    Elsewhere.cancelThere(full(), run).pipe(
+      // Refused, or a machine this Nest reaches no more: nothing is to be done about it.
+      Effect.catch((error) =>
+        Effect.logWarning(
+          `Nest: run ${run} was cancelled, and the one on its machine may go on: ${withCauses(error)}`,
+        ),
+      ),
+      Effect.andThen(
+        logged(Store.retryTransient(asWorker((tx) => Effect.asVoid(tx.outbox.remove(item.id))))),
+      ),
+      Effect.ensuring(Effect.sync(() => cancelling.delete(run))),
+    );
+
   /**
    * Does an outbox row: a cancel; an interrupt; a compaction another process asked for; a resume
    * (of a paused run, or of one whose children have
@@ -931,6 +949,18 @@ export const make = Effect.fnUntraced(function* (
         return (yield* stop(payload.run, cancel))
           ? "done"
           : yield* cancelUnheld(payload.run, cancel);
+      }
+      if (item.kind === Elsewhere.CANCEL) {
+        const payload = Option.getOrUndefined(decodeResume(item.payload));
+        if (payload === undefined) {
+          return "done";
+        }
+        // Apart from the loop, as the machine may be away for long: the row stays until it knows.
+        if (!cancelling.has(payload.run)) {
+          cancelling.add(payload.run);
+          yield* Effect.forkIn(cancelThere(item, payload.run), runs);
+        }
+        return "held";
       }
       if (item.kind === "run.release") {
         const payload = decodeResume(item.payload);
