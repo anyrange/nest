@@ -158,8 +158,10 @@ const WRITE_KINDS = new Set(["edit", "delete", "move"]);
  *   directories and the agent's skills (a request that names none is allowed), and refuses the
  *   rest; a request of another kind that only reads a skill's files is allowed.
  * - `workspace` also allows edits, deletes and moves whose paths are all inside the session's
- *   directories. A command is refused: a harness that runs its shell in its own sandbox does not
- *   ask for it, and one that asks has no sandbox to keep it in the workspace.
+ *   directories.
+ * - At `read` and `workspace` a command is refused, as nothing would keep it in the workspace,
+ *   unless the harness vouches that it runs in its sandbox all the same (`sandboxed`). Claude Code
+ *   asks for commands it cannot analyse (a long one, a quoted `$(...)`), and sandboxes them too.
  */
 export const accessPolicy =
   (
@@ -192,16 +194,18 @@ export const accessPolicy =
       }
       return allInside(files, scope.cwd, [...scope.roots, ...skills]) ? ALLOW : OUTSIDE;
     }
+    if (request.kind === "execute") {
+      return request.sandboxed === true
+        ? ALLOW
+        : reject(`The agent has ${access.level} access, and nothing holds this command to it.`);
+    }
     if (access.level === "workspace" && WRITE_KINDS.has(request.kind)) {
       return !isCut(request.input) && files.length > 0 && allInside(files, scope.cwd, scope.roots)
         ? ALLOW
         : reject("The agent writes only inside its workspace.");
     }
     // Reading a skill is reading, whatever kind the harness gives it.
-    return !WRITE_KINDS.has(request.kind) &&
-      request.kind !== "execute" &&
-      files.length > 0 &&
-      allInside(files, scope.cwd, skills)
+    return !WRITE_KINDS.has(request.kind) && files.length > 0 && allInside(files, scope.cwd, skills)
       ? ALLOW
       : reject(`The agent has ${access.level} access.`);
   };

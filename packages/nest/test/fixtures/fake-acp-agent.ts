@@ -710,6 +710,34 @@ acp
       return { stopReason: "end_turn" };
     }
 
+    // Asks leave to run a command, as the Claude adapter does for one it cannot analyse.
+    if (command.startsWith("shell:")) {
+      const permission = await context.client.request(
+        acp.methods.client.session.requestPermission,
+        {
+          sessionId,
+          toolCall: {
+            toolCallId: "call-shell",
+            title: command.slice("shell:".length),
+            name: "Bash",
+            kind: "execute",
+            rawInput: { command: command.slice("shell:".length) },
+          },
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "reject", name: "Reject", kind: "reject_once" },
+          ],
+        } as acp.RequestPermissionRequest,
+      );
+      await say(
+        permission.outcome.outcome === "selected" && permission.outcome.optionId === "allow"
+          ? "ran"
+          : "refused",
+      );
+
+      return { stopReason: "end_turn" };
+    }
+
     // Asks leave to write a long file: its input is longer than an event keeps.
     if (command.startsWith("bigedit:")) {
       const path = command.slice("bigedit:".length);

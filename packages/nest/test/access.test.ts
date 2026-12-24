@@ -1,3 +1,7 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -185,6 +189,19 @@ describe("the auto policy, by level", () => {
     assert.strictEqual(policy(ask("read", { file_path: "/etc/passwd" })).outcome, "reject");
   });
 
+  it("a command its harness holds in a sandbox is allowed, where there is a shell", () => {
+    const held = { ...ask("execute", { command: "x" }, "Bash"), sandboxed: true };
+    const outcome = (settings: Access.Settings) =>
+      Policy.accessPolicy([], settings, scope)(held).outcome;
+    assert.strictEqual(outcome(access("workspace")), "allow_once");
+    assert.strictEqual(outcome(access("read")), "allow_once");
+    assert.strictEqual(outcome(access("none")), "reject");
+    assert.strictEqual(outcome({ ...access("workspace"), shell: false }), "reject");
+    // It vouches for commands only.
+    const edit = { ...ask("edit", { file_path: "/etc/hosts" }), sandboxed: true };
+    assert.strictEqual(Policy.accessPolicy([], access("workspace"), scope)(edit).outcome, "reject");
+  });
+
   it("a fetch follows the network", () => {
     assert.strictEqual(
       Policy.accessPolicy([], access("read", "auto", true), scope)(ask("fetch")).outcome,
@@ -209,6 +226,37 @@ describe("each harness's table", () => {
     assert.isFalse(Claude.table(true)(access("full", "auto", false)).held);
     assert.deepStrictEqual(Claude.table(true)(access("full")), { held: true, by: "none" });
     assert.deepInclude(Claude.table(true)(access("full", "ask")), { held: true, by: "prompts" });
+  });
+
+  it("Claude Code vouches for its shell's commands only where its sandbox surely holds them", () => {
+    const home = mkdtempSync(join(tmpdir(), "nest-claude-home-"));
+    const env = { CLAUDE_CONFIG_DIR: home };
+    const holds = Claude.holdsCommand(true, env);
+    assert.isTrue(holds(access("workspace"), "Bash"));
+    assert.isTrue(holds(access("read"), "Bash"));
+    assert.isFalse(holds(access("full"), "Bash"));
+    assert.isFalse(holds({ ...access("workspace"), shell: false }, "Bash"));
+    assert.isFalse(holds(access("workspace"), "Monitor"));
+    assert.isFalse(holds(access("workspace"), undefined));
+    assert.isFalse(Claude.holdsCommand(false, env)(access("workspace"), "Bash"));
+    // An administrator's settings win over Nest's: they may leave a command out of the sandbox.
+    const remote = join(home, "remote-settings.json");
+    writeFileSync(remote, JSON.stringify({ model: "opus" }));
+    assert.isTrue(holds(access("workspace"), "Bash"));
+    writeFileSync(remote, JSON.stringify({ sandbox: { excludedCommands: ["docker *"] } }));
+    assert.isFalse(holds(access("workspace"), "Bash"));
+    const elsewhere = { CLAUDE_CODE_MANAGED_SETTINGS_PATH: home };
+    assert.isFalse(Claude.holdsCommand(true, elsewhere)(access("workspace"), "Bash"));
+  });
+
+  it("Claude Code is told that a rule refuses, where no person does", () => {
+    const told = Claude.refusals(access("workspace"), true) ?? "";
+    assert.match(told, /refused by an automatic rule of this application\. No person saw it/);
+    assert.match(told, /changes files only in the workspace, has no network\./);
+    assert.match(told, /with the Write tool/);
+    assert.notInclude(Claude.refusals(access("read"), true) ?? "", "Write tool");
+    assert.isUndefined(Claude.refusals(access("workspace", "ask"), true));
+    assert.isUndefined(Claude.refusals(access("full"), true));
   });
 
   it("Claude Code's meta follows its table: tools, sandbox and settings", () => {

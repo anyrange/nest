@@ -445,6 +445,10 @@ toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
 
 ## Honest limits
 
+- **A harness that sandboxes its shell may still ask.** Claude Code asks for a command it cannot
+  analyse, and sandboxes it once allowed. The auto policy cannot tell that from a shell with no
+  sandbox, so the harness says so on the request (`sandboxed`), and only where it was seen to hold;
+  every other command is refused below `full`.
 - **A sandbox holds writes, not reads.** Claude Code's and Codex's sandboxes let a shell read the
   home directory (checked live on macOS). `shell: false` takes the shell away where the harness
   can (Claude Code, Pi); Codex cannot, and runs with its shell under `best`. Real separation needs
