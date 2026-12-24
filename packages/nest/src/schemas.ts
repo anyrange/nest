@@ -115,6 +115,7 @@ export {
   EnvInput as ProviderEnvInput,
   EnvValue as ProviderEnvValue,
   Field as ProviderField,
+  FormField as ProviderFormField,
   Kind as ProviderKind,
   ListedAgent,
   Provider,

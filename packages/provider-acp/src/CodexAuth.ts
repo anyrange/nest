@@ -78,16 +78,23 @@ const stopped = (peer: JsonRpc.Peer) =>
 export const make = (
   program: Codex.Program | undefined,
   spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+  /** Why it cannot start as it is set up, looked at before each start. */
+  refused: () => ReturnType<typeof failed> | undefined = () => undefined,
 ): Capability => {
   if (program === undefined) {
     return notInstalled("Codex");
   }
 
   const connect = (onNotification?: JsonRpc.Options["onNotification"]) =>
-    Codex.appServer(program, onNotification).pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-      Effect.mapError(() => failed("Codex could not start.")),
-    );
+    Effect.suspend(() => {
+      const issue = refused();
+      return issue === undefined
+        ? Codex.appServer(program, onNotification).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.mapError(() => failed("Codex could not start.")),
+          )
+        : Effect.fail(issue);
+    });
 
   const confirm = Effect.fnUntraced(function* (peer: JsonRpc.Peer, flow: Flow) {
     yield* flow.verifying;

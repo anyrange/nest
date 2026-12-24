@@ -16,6 +16,7 @@ import { afterEach, assert, describe, it, vi } from "vite-plus/test";
 import type { Nest } from "@nest/core";
 import { pastedCode, signInPage } from "@nest/provider-acp/AntigravityAuth";
 import { antigravity } from "../src/acp.ts";
+import type { AntigravityOptions } from "../src/acp.ts";
 import { createNest } from "../src/index.ts";
 import { FIXTURES } from "./helpers.ts";
 
@@ -23,7 +24,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-const setUp = (env: Readonly<Record<string, string>> = {}) => {
+const setUp = (
+  env: Readonly<Record<string, string>> = {},
+  signInMethod?: AntigravityOptions["signInMethod"],
+) => {
   const directory = mkdtempSync(join(tmpdir(), "nest-agy-"));
   const command = join(directory, "agy");
   const log = join(directory, "log");
@@ -43,7 +47,7 @@ const setUp = (env: Readonly<Record<string, string>> = {}) => {
     homeDir,
     token,
     signIn,
-    harness: antigravity({ command, homeDir, env: { FAKE_AGY_LOG: log, ...env } }),
+    harness: antigravity({ command, homeDir, signInMethod, env: { FAKE_AGY_LOG: log, ...env } }),
     /** The runs of it that were not for its version. */
     runs: () =>
       readFileSync(log, "utf8")
@@ -155,6 +159,37 @@ describe("antigravity()", () => {
       assert.deepInclude(await nest.auth.state("antigravity"), { methods: [], canSignOut: false });
       const settings = readFileSync(join(agy.homeDir, "antigravity-acp", "settings.json"), "utf8");
       assert.deepStrictEqual(JSON.parse(settings), { auth: { type: "gemini-api-key" } });
+    });
+  });
+
+  it("is signed in the way that was chosen, whatever keys it was given", async () => {
+    const agy = setUp({ GEMINI_API_KEY: "a-key" }, "google");
+    await using(agy, async (nest) => {
+      assert.strictEqual((await nest.catalog())[0]?.unavailable?.reason, "signed_out");
+      assert.deepStrictEqual(
+        (await nest.auth.state("antigravity")).methods.map(({ id }) => id),
+        ["google"],
+      );
+      agy.signIn();
+      assert.strictEqual((await nest.catalog({ refresh: true }))[0]?.auth, "signed_in");
+      assert.include(agy.runs().at(-1), '"GEMINI_API_KEY":null');
+    });
+    const keyed = setUp({ GEMINI_API_KEY: "a-key", GOOGLE_API_KEY: "b" }, "agent-platform");
+    await using(keyed, async (nest) => {
+      assert.strictEqual((await nest.catalog())[0]?.auth, "signed_in");
+      assert.include(keyed.runs().at(-1), '"GEMINI_API_KEY":null');
+      const settings = readFileSync(
+        join(keyed.homeDir, "antigravity-acp", "settings.json"),
+        "utf8",
+      );
+      assert.deepStrictEqual(JSON.parse(settings), { auth: { type: "agent-platform" } });
+    });
+    const keyless = setUp({}, "gemini-api-key");
+    await using(keyless, async (nest) => {
+      const [entry] = await nest.catalog();
+      assert.strictEqual(entry?.auth, "signed_out");
+      assert.match(entry?.unavailable?.message ?? "", /set GEMINI_API_KEY/);
+      assert.deepStrictEqual(keyless.runs(), []);
     });
   });
 

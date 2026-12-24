@@ -68,8 +68,14 @@ export const Provider = Schema.Struct({
   command: Schema.optional(Schema.String),
   args: Schema.optional(Schema.Array(Schema.String)),
   home: Schema.optional(Schema.String),
+  accountHome: Schema.optional(Schema.String),
+  signInMethod: Schema.optional(Schema.String),
   env: Schema.Record(Schema.String, ProviderRecord.EnvValue),
   switchAt: Schema.optional(Schema.Number),
+  /** Its accent, `#rrggbb`. */
+  color: Schema.optional(Schema.String),
+  /** The order a person put its models in, by the names it has for them: `models` is in it. */
+  modelOrder: Schema.optional(Schema.Array(Schema.String)),
 });
 export type Provider = typeof Provider.Type;
 
@@ -91,6 +97,13 @@ export const Page = Schema.Struct({
   favorites: Schema.Array(Schema.String),
   /** What is passed over after a limit, and until when. */
   cooldowns: Schema.Array(Cooldown),
+  /** The settings of every provider this Nest keeps, beside those in a provider's `fields`. */
+  takes: Schema.optional(Schema.Array(ProviderRecord.Common)),
+  /**
+   * When all of them were last asked what they are, as an ISO 8601 time: none has said it longer
+   * ago. Left out while one has not said it yet, and when none is on.
+   */
+  checkedAt: Schema.optional(Schema.String),
 });
 export type Page = typeof Page.Type;
 
@@ -150,6 +163,8 @@ export interface Parts {
   /** The providers that have not answered yet what they are. */
   readonly asking: ReadonlySet<string>;
   readonly signIns: ReadonlyArray<Auth.State>;
+  /** The plans that were read with their usage, by the provider. */
+  readonly plans: ReadonlyMap<string, string>;
   /** The providers whose program can be installed, with the newer version there is of it. */
   readonly installs: ReadonlyMap<string, string | undefined>;
   readonly lineups: Readonly<Record<string, ReadonlyArray<Models.Entry>>>;
@@ -179,8 +194,25 @@ const statusOf = (
     : { status: entry.unavailable.reason, message: entry.unavailable.message };
 };
 
+/** When the one asked longest ago was: ISO times of one zone are in order as text. */
+const checkedAtOf = ({ asking, catalog }: Parts): string | undefined =>
+  asking.size > 0 ? undefined : catalog.map(({ checkedAt }) => checkedAt).toSorted()[0];
+
+/** Who a provider is signed in as, with the plan its usage tells where the account does not. */
+const accountOf = (parts: Parts, entry: Catalog.Entry | undefined): Harness.Account | undefined => {
+  const plan = parts.plans.get(entry?.name ?? "");
+  return entry === undefined ||
+    entry.auth === "signed_out" ||
+    plan === undefined ||
+    entry.account?.plan !== undefined
+    ? entry?.account
+    : { ...entry.account, plan };
+};
+
 /** The page of what Nest has of each: one that is off has what was set up, and no more. */
 export const pageOf = (parts: Parts): Page => ({
+  takes: ProviderRecord.COMMON,
+  ...(checkedAtOf(parts) === undefined ? {} : { checkedAt: checkedAtOf(parts) }),
   providers: parts.providers.map((provider): Provider => {
     const {
       id: name,
@@ -192,6 +224,7 @@ export const pageOf = (parts: Parts): Page => ({
     } = provider;
     const entry = parts.catalog.find((each) => each.name === name);
     const update = parts.installs.get(name);
+    const account = accountOf(parts, entry);
     const signIn = parts.signIns.find((each) => each.harness === name);
     return {
       ...rest,
@@ -202,7 +235,7 @@ export const pageOf = (parts: Parts): Page => ({
       ...(entry?.version === undefined ? {} : { version: entry.version }),
       canInstall: parts.installs.has(name),
       ...(update === undefined ? {} : { update }),
-      ...(entry?.account === undefined ? {} : { account: entry.account }),
+      ...(account === undefined ? {} : { account }),
       models: (entry?.models ?? []).map((model) => modelOf(name, model)),
       ...(entry?.defaultModel === undefined ? {} : { defaultModel: Catalog.defaultRef(entry) }),
       ...(signIn === undefined ? {} : { signIn }),

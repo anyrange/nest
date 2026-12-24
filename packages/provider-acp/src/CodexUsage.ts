@@ -147,6 +147,8 @@ export interface ProbeOptions {
   readonly command: string | undefined;
   /** Put before Nest's arguments. */
   readonly args?: ReadonlyArray<string> | undefined;
+  /** Put after `app-server`. */
+  readonly serverArgs?: ReadonlyArray<string> | undefined;
   /** Added to Nest's own environment. */
   readonly env?: Readonly<Record<string, string>> | undefined;
   /** How long Codex has to start and answer. Default 30 seconds. */
@@ -170,7 +172,12 @@ export const probe = (
     );
   }
   return Effect.gen(function* () {
-    const peer = yield* Codex.appServer({ command, args: options.args, env: options.env });
+    const peer = yield* Codex.appServer({
+      command,
+      args: options.args,
+      serverArgs: options.serverArgs,
+      env: options.env,
+    });
     const answer = yield* peer.request("account/rateLimits/read", null);
     const now = yield* Clock.currentTimeMillis;
     return planUsageOf(answer, new Date(now).toISOString());

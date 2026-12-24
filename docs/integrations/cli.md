@@ -171,7 +171,8 @@ nest provider order <name>...
 The [providers](../guide/harnesses.md#providers-a-person-sets-up) kept in the project's store. The settings are
 `--label`, `--command`, `--arg` (repeat), `--home`, `--env NAME=value` (repeat), `--secret
 NAME=env:VARIABLE` (repeat: a variable of Nest's environment, or a reference of the config's
-`secrets`) and `--switch-at <percent>`. A secret's value is not taken here, where a shell would keep it.
+`secrets`), `--color <#rrggbb>`, `--model-order <model>` (repeat, first to last), `--switch-at <percent>`,
+`--account-home` (Codex) and `--sign-in-method` (Antigravity). A secret's value is not taken here, where a shell would keep it.
 
 ```sh
 nest provider add claude-work --kind claude --home ~/.claude-work --secret API_TOKEN=env:WORK_TOKEN

@@ -87,6 +87,8 @@ export interface Connection {
   readonly command?: string | undefined;
   readonly args?: ReadonlyArray<string> | undefined;
   readonly home?: string | undefined;
+  readonly accountHome?: string | undefined;
+  readonly signInMethod?: string | undefined;
   readonly env?: Readonly<Record<string, string>> | undefined;
 }
 
@@ -97,6 +99,16 @@ export interface KindDefinition {
   readonly fields: ReadonlyArray<Field>;
   /** Those it does not run without. */
   readonly required?: ReadonlyArray<Field>;
+  /**
+   * The words a form has for its settings (a label, a placeholder), and the options of its
+   * `signInMethod`: another value than one of those is refused.
+   */
+  readonly form?: ReadonlyArray<Record_.FormField>;
+  /**
+   * What is wrong with these settings, told to the person, before they are kept: `undefined` when
+   * nothing is. It is not given the variables, some of which are secret.
+   */
+  readonly check?: (settings: Omit<Connection, "env">) => Promise<string | undefined>;
   readonly make: (connection: Connection) => Harness.Definition;
   /** Its program, where Nest may install and update it. */
   readonly program?: Program;
@@ -196,6 +208,31 @@ export interface Options {
   readonly onChanged: (id: string, connection: boolean) => Effect.Effect<void>;
 }
 
+/** The settings only some kinds take. */
+const FIELDS = Record_.Field.literals;
+
+/** Of a record, the settings its harness is made from, but for its variables. */
+const connectionOf = (record: Saved): Omit<Connection, "env"> => {
+  const { command, args, home, accountHome, signInMethod } = record;
+  return {
+    ...(command === undefined ? {} : { command }),
+    ...(args === undefined ? {} : { args }),
+    ...(home === undefined ? {} : { home }),
+    ...(accountHome === undefined ? {} : { accountHome }),
+    ...(signInMethod === undefined ? {} : { signInMethod }),
+  };
+};
+
+/** Models in the order a person gave: those it leaves out after, as they were. */
+const arranged = (
+  models: ReadonlyArray<Harness.ModelInfo>,
+  order: ReadonlyArray<string> = [],
+): ReadonlyArray<Harness.ModelInfo> => {
+  const places = new Map(order.map((id, place) => [id, place]));
+  const placeOf = ({ id }: Harness.ModelInfo) => places.get(id) ?? places.size;
+  return places.size === 0 ? models : models.toSorted((a, b) => placeOf(a) - placeOf(b));
+};
+
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -220,6 +257,7 @@ const withSecrets = (id: string, effect: Effect.Effect<void, unknown>) =>
 
 const notFound = (id: string) => fail("not_found", id, `There is no provider ${id}.`);
 
+const isColor = Schema.is(Record_.Color);
 const decodeChanges = Schema.decodeUnknownEffect(Record_.Changes);
 
 /** A record without the settings that say nothing. */
@@ -242,7 +280,7 @@ interface Wanted {
   /** Goes up each time it is to be made anew. */
   readonly revision: number;
   readonly connection: string;
-  /** Where its sessions and its account are. */
+  /** Where its sessions are: a home of the account's own (`accountHome`) shares them. */
   readonly home: string;
 }
 
@@ -285,18 +323,16 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
     const revision = revisions.get(id) ?? 0;
     const kind = kindOf(id, record);
-    const { command, args, home, env } = record ?? {};
-    const runs =
-      kind !== undefined &&
-      (!base.has(id) || [command, args, home, env].some((each) => each !== undefined));
+    const set = FIELDS.map((field) => record?.[field]);
+    const runs = kind !== undefined && (!base.has(id) || set.some((each) => each !== undefined));
     if (!runs && !base.has(id)) {
       return undefined;
     }
     return {
       saved: runs,
       revision,
-      connection: runs ? JSON.stringify([kind, command, args, home, env]) : "",
-      home: JSON.stringify([kind, home]),
+      connection: runs ? JSON.stringify([kind, ...set]) : "",
+      home: JSON.stringify([kind, record?.home]),
     };
   };
   for (const id of base.keys()) {
@@ -330,9 +366,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       env[name] = value;
     }
     const definition = kind.make({
-      ...(record.command === undefined ? {} : { command: record.command }),
-      ...(record.args === undefined ? {} : { args: record.args }),
-      ...(record.home === undefined ? {} : { home: record.home }),
+      ...connectionOf(record),
       ...(Object.keys(env).length === 0 ? {} : { env }),
     });
     // A built-in one keeps its place after the host's.
@@ -431,9 +465,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ...(kind === undefined ? {} : { kind }),
       ...(record.from === undefined ? {} : { from: record.from }),
       ...(problem === undefined ? {} : { problem }),
-      ...(record.command === undefined ? {} : { command: record.command }),
-      ...(record.args === undefined ? {} : { args: record.args }),
-      ...(record.home === undefined ? {} : { home: record.home }),
+      ...connectionOf(record),
+      ...(record.color === undefined ? {} : { color: record.color }),
+      ...(record.modelOrder === undefined ? {} : { modelOrder: record.modelOrder }),
       ...(record.switchAt === undefined ? {} : { switchAt: record.switchAt }),
     };
   };
@@ -458,6 +492,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   /** The settings a record has after `changes`, with the secrets given among them kept. */
   const changed = Effect.fnUntraced(function* (id: string, before: Saved, given: Changes) {
+    if (typeof given.color === "string" && !isColor(given.color)) {
+      return yield* fail("invalid", id, "A color is six hexadecimal digits after a #: #d97757.");
+    }
     const changes = yield* decodeChanges(given).pipe(
       // Not what the schema says of it: it quotes what it was given, which may be a secret.
       Effect.mapError(() => fail("invalid", id, "The settings are not ones a provider takes.")),
@@ -465,7 +502,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const { env, ...rest } = changes;
     const kind = kindOf(id, before);
     const fields = fieldsOf(kind) ?? [];
-    for (const field of ["command", "args", "home", "env"] as const) {
+    for (const field of FIELDS) {
       if (changes[field] !== undefined && changes[field] !== null && !fields.includes(field)) {
         return yield* fail(
           "invalid",
@@ -475,6 +512,31 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             : `${kinds[kind]?.label ?? kind} takes no ${field}.`,
         );
       }
+    }
+    const definition = kind === undefined ? undefined : kinds[kind];
+    const ways = definition?.form?.find(({ field }) => field === "signInMethod")?.options;
+    const way = changes.signInMethod;
+    if (typeof way === "string" && ways?.every((option) => option.id !== way) === true) {
+      return yield* fail(
+        "invalid",
+        id,
+        `${definition?.label ?? id} is not signed in by ${way}. Ways: ${ways.map((option) => option.id).join(", ")}.`,
+      );
+    }
+    // Before a secret among them is kept.
+    const settings = connectionOf(
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `compact` drops every `null`.
+      compact({ ...before, ...rest } as Saved),
+    );
+    const isChanged = FIELDS.some((field) => field !== "env" && changes[field] !== undefined);
+    const wrong = isChanged
+      ? yield* Effect.tryPromise({
+          try: async () => definition?.check?.(settings),
+          catch: () => fail("invalid", id, "The settings could not be checked."),
+        })
+      : undefined;
+    if (wrong !== undefined) {
+      return yield* fail("invalid", id, wrong);
     }
     const next: Record<string, Record_.EnvValue> = { ...before.env };
     for (const [name, value] of Object.entries(env ?? {})) {
@@ -605,11 +667,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   );
 
   const service: Service = {
-    kinds: Object.entries(kinds).map(([id, { label, fields, required = [] }]) => ({
+    kinds: Object.entries(kinds).map(([id, { label, fields, required = [], form }]) => ({
       id,
       label,
       fields,
       required,
+      ...(form === undefined ? {} : { form }),
     })),
     list: Effect.andThen(
       sync,
@@ -675,7 +738,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         ...entry,
         label: record?.label ?? entry.label,
         ...(kind === undefined ? {} : { kind }),
-        models,
+        models: arranged(models, record?.modelOrder),
       };
     },
     labelOf: (id) => saved.get(id)?.label,

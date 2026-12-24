@@ -46,23 +46,46 @@ export const ListedAgent = Schema.Struct({
 });
 export type ListedAgent = typeof ListedAgent.Type;
 
+/** A color as a page has it: `#rrggbb`. */
+export const Color = Schema.String.check(Schema.isPattern(/^#[0-9a-fA-F]{6}$/));
+
 const Percent = Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
 
 /** What of a kind's settings a person may give: the rest of a form is every provider's. */
-export const Field = Schema.Literals(["command", "args", "home", "env"]);
+export const Field = Schema.Literals([
+  "command",
+  "args",
+  "home",
+  "accountHome",
+  "signInMethod",
+  "env",
+]);
 export type Field = typeof Field.Type;
+
+/** The settings of every provider, whatever it is and whoever gave it, that a page may offer. */
+export const Common = Schema.Literals(["color", "modelOrder", "switchAt"]);
+export type Common = typeof Common.Type;
+export const COMMON: ReadonlyArray<Common> = Common.literals;
 
 const settings = {
   /** What a person calls it. Default: its kind's name. */
   label: Schema.optional(Schema.String),
+  /** Its accent, `#rrggbb`, to tell it from others by. */
+  color: Schema.optional(Color),
   /** The program it runs, by name or path. Default: the one on this machine's `PATH`. */
   command: Schema.optional(Schema.String),
   /** The program's arguments, for a kind that takes them. */
   args: Schema.optional(Schema.Array(Schema.String)),
   /** A home of its own for its program, which keeps its account apart from another's. */
   home: Schema.optional(Schema.String),
+  /** A home that keeps this account's sign-in alone: all else is the `home`'s, shared with it. */
+  accountHome: Schema.optional(Schema.String),
+  /** How it is signed in, by the id of one of the options its kind gives (`Kind.form`). */
+  signInMethod: Schema.optional(Schema.String),
   /** Models a picker leaves out, by id. One named outright still runs. */
   hiddenModels: Schema.optional(Schema.Array(Schema.String)),
+  /** Its models first to last, by id: those left out come after, as the harness lists them. */
+  modelOrder: Schema.optional(Schema.Array(Schema.String)),
   customModels: Schema.optional(Schema.Array(CustomModel)),
   /**
    * With this much of its plan left, in percent, or less, a run tries the other models of its list
@@ -107,6 +130,20 @@ export const Provider = Schema.Struct({
 });
 export type Provider = typeof Provider.Type;
 
+/** What a form says of one setting of a kind. */
+export const FormField = Schema.Struct({
+  field: Field,
+  label: Schema.String,
+  description: Schema.optional(Schema.String),
+  /** What stands in it while it is empty: what is used then, or an example. */
+  placeholder: Schema.optional(Schema.String),
+  /** The values there are, for one that is chosen and not typed. */
+  options: Schema.optional(
+    Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String })),
+  ),
+});
+export type FormField = typeof FormField.Type;
+
 /** A kind of provider there may be more of: a program Nest can run, with an account of its own. */
 export const Kind = Schema.Struct({
   id: Schema.String,
@@ -115,6 +152,8 @@ export const Kind = Schema.Struct({
   fields: Schema.Array(Field),
   /** Those it does not run without. */
   required: Schema.Array(Field),
+  /** The words of each setting, as this kind uses it; one that is not here has none of its own. */
+  form: Schema.optional(Schema.Array(FormField)),
 });
 export type Kind = typeof Kind.Type;
 
@@ -137,12 +176,16 @@ const nullable = <S extends Schema.Top>(schema: S) => Schema.optional(Schema.Nul
 /** What `update` changes: a setting left out stays, and `null` takes it away. */
 export const Changes = Schema.Struct({
   label: nullable(Schema.String),
+  color: nullable(Color),
   command: nullable(Schema.String),
   args: nullable(Schema.Array(Schema.String)),
   home: nullable(Schema.String),
+  accountHome: nullable(Schema.String),
+  signInMethod: nullable(Schema.String),
   /** By name: those left out stay. */
   env: Schema.optional(Schema.Record(Schema.String, Schema.NullOr(EnvInput))),
   hiddenModels: nullable(Schema.Array(Schema.String)),
+  modelOrder: nullable(Schema.Array(Schema.String)),
   customModels: nullable(Schema.Array(CustomModel)),
   switchAt: nullable(Percent),
   enabled: Schema.optional(Schema.Boolean),

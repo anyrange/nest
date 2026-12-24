@@ -67,8 +67,10 @@ import * as ClaudeAuth from "./ClaudeAuth.ts";
 import * as ClaudeUsage from "./ClaudeUsage.ts";
 import * as Codex from "./Codex.ts";
 import * as CodexAuth from "./CodexAuth.ts";
+import * as CodexHome from "./CodexHome.ts";
 import * as CodexUsage from "./CodexUsage.ts";
 import * as JsonRpc from "./JsonRpc.ts";
+import * as LaunchArgs from "./LaunchArgs.ts";
 import * as Stderr from "./Stderr.ts";
 import { effortLabel, findable, onPath } from "./Paths.ts";
 
@@ -94,6 +96,11 @@ export interface ClaudeOptions extends Partial<AcpOptions> {
    */
   readonly homeDir?: string | undefined;
   /**
+   * What `claude` itself is started with for a session, as on its command line (`["--chrome"]`),
+   * where `args` is its adapter's. Not what a run or Nest says: its access, model or session.
+   */
+  readonly launchArgs?: ReadonlyArray<string> | undefined;
+  /**
    * Below `full`, whether an agent with subagents gets Claude Code's own (Explore, Plan and the
    * rest) instead of the one Nest defines, which has no more than the agent has. Claude Code
    * chooses their tools, and they reach every one of Nest's tools the session has. At `full`
@@ -109,6 +116,17 @@ export interface CodexOptions extends Partial<AcpOptions> {
    * by side.
    */
   readonly homeDir?: string | undefined;
+  /**
+   * A home for this account's sign-in alone: the sessions, the config and all else are `homeDir`'s
+   * (or `~/.codex`'s), by links to it made here. Two accounts then have the same threads. A folder
+   * that is new or empty, apart from the other.
+   */
+  readonly accountHomeDir?: string | undefined;
+  /**
+   * What `codex app-server` is started with (`["-c", "model_provider=azure"]`), where `args` is its
+   * adapter's. Not on Windows, where the adapter has no way to give it them.
+   */
+  readonly launchArgs?: ReadonlyArray<string> | undefined;
 }
 
 export interface AntigravityOptions extends Omit<Partial<AcpOptions>, "command"> {
@@ -120,6 +138,12 @@ export interface AntigravityOptions extends Omit<Partial<AcpOptions>, "command">
    * harnesses one each to run two accounts side by side.
    */
   readonly homeDir?: string | undefined;
+  /**
+   * How it is signed in: with a Google account, by Google's page, or on the key in its `env`,
+   * `GEMINI_API_KEY` (`gemini-api-key`) or `GOOGLE_API_KEY` (`agent-platform`). A key of another
+   * method is then left out. Default: on the key it is given, else with a Google account.
+   */
+  readonly signInMethod?: Antigravity.SignInMethod | undefined;
 }
 
 // What Nest reads of ACP's messages. The agent may send more; it is ignored.
@@ -3468,6 +3492,27 @@ const notInstalled = (label: string, program: string, variable: string): Discove
   source: "none",
 });
 
+/** What a preset says when it cannot run as it was set up, which `message` tells the person. */
+const notUsable = (message: string): Discovery => ({
+  installed: true,
+  auth: "unknown",
+  unavailable: { reason: "failed", message },
+  models: [],
+  source: "none",
+});
+
+/** Has the agent not start while `issue` says why it cannot. */
+const refusing = (label: string, issue: () => string | undefined): Pick<Preset, "before"> => ({
+  before: Effect.suspend(() => {
+    const detail = issue();
+    return detail === undefined
+      ? Effect.void
+      : Effect.fail(
+          new HarnessError({ kind: "provider", harness: label, reason: "start_failed", detail }),
+        );
+  }),
+});
+
 /** Any agent that speaks ACP over stdio, such as `acp({ command: "opencode", args: ["acp"] })`. */
 export const acp = (options: AcpOptions): Definition => define(make(options));
 
@@ -3521,6 +3566,21 @@ const homePath = (directory: string) =>
       : directory,
   );
 
+/** The homes of a Codex whose account has one of its own; `undefined` for one that has not. */
+export const codexHomes = (options: {
+  readonly homeDir?: string | undefined;
+  readonly accountHomeDir?: string | undefined;
+  readonly env?: Readonly<Record<string, string>> | undefined;
+}): CodexHome.Homes | undefined =>
+  options.accountHomeDir === undefined
+    ? undefined
+    : {
+        account: homePath(options.accountHomeDir),
+        shared: homePath(
+          options.homeDir ?? options.env?.["CODEX_HOME"] ?? process.env["CODEX_HOME"] ?? "~/.codex",
+        ),
+      };
+
 /**
  * Claude Code through its ACP adapter, signed in as `claude` is on this machine. Its sessions
  * show their thinking summarized (`CLAUDE_CODE_THINKING_DISPLAY`, unless set). Runs the
@@ -3537,11 +3597,15 @@ const homePath = (directory: string) =>
 export const claude = ({
   homeDir,
   builtinSubagents = false,
+  launchArgs = [],
   ...options
 }: ClaudeOptions = {}): Definition =>
   define(
     Effect.suspend(() => {
       const label = options.label ?? "Claude Code";
+      const wrong = LaunchArgs.claudeProblem(launchArgs);
+      const sessionMeta = Claude.sessionMeta(Claude.sandboxAvailable(), { builtinSubagents });
+      const extraArgs = LaunchArgs.claudeExtra(launchArgs);
       const env =
         homeDir === undefined
           ? options.env
@@ -3571,7 +3635,11 @@ export const claude = ({
           },
         },
         {
-          meta: Claude.sessionMeta(sandbox, { builtinSubagents }),
+          meta: (session) =>
+            launchArgs.length === 0
+              ? sessionMeta(session)
+              : Claude.withExtraArgs(sessionMeta(session), extraArgs),
+          ...refusing(label, () => wrong),
           allowsMode: Claude.allowsMode,
           subagents: Claude.hasSubagents,
           access: Claude.table(sandbox),
@@ -3596,9 +3664,11 @@ export const claude = ({
                   discover:
                     program === undefined
                       ? Effect.succeed(notInstalled(label, "claude", "CLAUDE_CODE_EXECUTABLE"))
-                      : Claude.discover(program).pipe(
-                          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-                        ),
+                      : wrong !== undefined
+                        ? Effect.succeed(notUsable(wrong))
+                        : Claude.discover(program, LaunchArgs.claudeArgs(launchArgs)).pipe(
+                            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                          ),
                   auth: ClaudeAuth.make(program, spawner),
                 }),
           })),
@@ -3616,12 +3686,18 @@ export const claude = ({
  * with a `command` of its own, `discover` and `auth` ask the adapter. All of them run with `env`
  * and in `homeDir`, so that two of these may be two accounts.
  */
-export const codex = ({ homeDir, ...options }: CodexOptions = {}): Definition =>
+export const codex = ({
+  homeDir,
+  accountHomeDir,
+  launchArgs = [],
+  ...options
+}: CodexOptions = {}): Definition =>
   define(
-    Effect.suspend(() => {
+    Effect.gen(function* () {
       const label = options.label ?? "Codex";
-      const home = homeDir === undefined ? undefined : homePath(homeDir);
-      if (home !== undefined) {
+      const homes = codexHomes({ homeDir, accountHomeDir, env: options.env });
+      const home = homes?.account ?? (homeDir === undefined ? undefined : homePath(homeDir));
+      if (home !== undefined && homes === undefined) {
         // Codex starts in no home that is not there. One that cannot be made, it says so itself.
         try {
           mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -3629,10 +3705,41 @@ export const codex = ({ homeDir, ...options }: CodexOptions = {}): Definition =>
           // As above.
         }
       }
-      const env = home === undefined ? options.env : { ...options.env, CODEX_HOME: home };
+      const env =
+        home === undefined
+          ? options.env
+          : {
+              // Its databases are the shared home's, unless the person has them elsewhere.
+              ...(homes === undefined || process.env["CODEX_SQLITE_HOME"] !== undefined
+                ? {}
+                : { CODEX_SQLITE_HOME: homes.shared }),
+              ...options.env,
+              CODEX_HOME: home,
+            };
       const executable = env?.["CODEX_PATH"] ?? process.env["CODEX_PATH"] ?? onPath("codex");
-      const program = executable === undefined ? undefined : { command: executable, env, label };
-      return preset(
+      const program =
+        executable === undefined
+          ? undefined
+          : { command: executable, env, label, serverArgs: launchArgs };
+      // The adapter runs the program `CODEX_PATH` names, and has no arguments for it.
+      const wrapped =
+        launchArgs.length === 0 || !LaunchArgs.canWrap()
+          ? undefined
+          : yield* LaunchArgs.wrapper(executable ?? "codex", launchArgs);
+      const wrong = () =>
+        LaunchArgs.codexProblem(launchArgs) ??
+        (launchArgs.length > 0 && wrapped === undefined
+          ? `${label} takes no arguments on this system.`
+          : homes === undefined
+            ? undefined
+            : CodexHome.prepare(homes));
+      /** Asks what `ask` does, once the account's home is what it is to be. */
+      const prepared = <A, E, R>(ask: Effect.Effect<A, E, R>, or: (issue: string) => A) =>
+        Effect.suspend(() => {
+          const issue = wrong();
+          return issue === undefined ? ask : Effect.succeed(or(issue));
+        });
+      return yield* preset(
         "@agentclientprotocol/codex-acp",
         "2.13.0",
         "codex-acp",
@@ -3642,6 +3749,7 @@ export const codex = ({ homeDir, ...options }: CodexOptions = {}): Definition =>
           env: {
             ...(executable === undefined ? {} : { CODEX_PATH: executable }),
             ...env,
+            ...(wrapped === undefined ? {} : { CODEX_PATH: wrapped.program }),
           },
         },
         {
@@ -3649,14 +3757,27 @@ export const codex = ({ homeDir, ...options }: CodexOptions = {}): Definition =>
           allowsMode: Codex.allowsMode,
           access: Codex.table,
           concern: Codex.concern,
+          ...refusing(label, () => {
+            const issue = wrong();
+            wrapped?.ensure();
+            return issue;
+          }),
           sessions: ADAPTER_SESSIONS,
         },
       ).pipe(
         Effect.flatMap((harness) =>
           Effect.map(ChildProcessSpawner.ChildProcessSpawner, (spawner): Harness => ({
             ...harness,
-            planUsage: CodexUsage.probe({ command: executable, env }).pipe(
-              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            planUsage: prepared(
+              CodexUsage.probe({ command: executable, env, serverArgs: launchArgs }).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              ),
+              (message) => ({
+                available: false,
+                checkedAt: new Date().toISOString(),
+                reason: "failed",
+                message,
+              }),
             ),
             // The machine's program says what the adapter runs, unless another adapter is given;
             // without one, Codex is not installed here.
@@ -3666,10 +3787,16 @@ export const codex = ({ homeDir, ...options }: CodexOptions = {}): Definition =>
                   discover:
                     program === undefined
                       ? Effect.succeed(notInstalled(label, "codex", "CODEX_PATH"))
-                      : Codex.discover(program).pipe(
-                          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                      : prepared(
+                          Codex.discover(program).pipe(
+                            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                          ),
+                          notUsable,
                         ),
-                  auth: CodexAuth.make(program, spawner),
+                  auth: CodexAuth.make(program, spawner, () => {
+                    const issue = wrong();
+                    return issue === undefined ? undefined : Auth.failed(issue);
+                  }),
                 }),
           })),
         ),
@@ -3684,7 +3811,11 @@ export const codex = ({ homeDir, ...options }: CodexOptions = {}): Definition =>
  * instead; one in Nest's own environment is not passed on. It asks before it acts, at every access,
  * and Nest answers by the session's. `command` is another `agy`.
  */
-export const antigravity = ({ homeDir, ...options }: AntigravityOptions = {}): Definition =>
+export const antigravity = ({
+  homeDir,
+  signInMethod,
+  ...options
+}: AntigravityOptions = {}): Definition =>
   define(
     Effect.suspend(() => {
       const label = options.label ?? "Antigravity";
@@ -3695,6 +3826,7 @@ export const antigravity = ({ homeDir, ...options }: AntigravityOptions = {}): D
         label,
         directory: homeDir === undefined ? Antigravity.defaultHome() : homePath(homeDir),
         env: options.env,
+        signInMethod,
       });
       return make(
         { mode: "default", ...options, label, command, args: Antigravity.argsOf(profile) },

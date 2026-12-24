@@ -1015,6 +1015,9 @@ describe("providers", () => {
     assert.include(await remote.providers.enable("work"), { enabled: true });
     assert.include(await remote.providers.check("work"), { name: "work", available: true });
     assert.notProperty(await remote.providers.update("work", { home: null }), "home");
+    const shown = { color: "#d97757", modelOrder: ["b", "a"] };
+    assert.deepInclude(await remote.providers.update("work", shown), shown);
+    assert.deepInclude(await there.providers.list().then((all) => all.at(-1)), shown);
     await remote.providers.reorder(["work", "s"]);
     assert.strictEqual((await remote.providers.list())[0]?.id, "work");
     assert.deepStrictEqual(await remote.providers.page(), await there.providers.page());

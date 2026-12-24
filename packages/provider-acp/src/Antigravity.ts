@@ -43,6 +43,22 @@ const REMOVED = [
 /** How a session is signed in: with a Google account, or with a key the provider was given. */
 export type Method = "oauth-personal" | "gemini-api-key" | "agent-platform";
 
+/** The same, by the names a person's choice of one is kept by. */
+export type SignInMethod = "google" | "gemini-api-key" | "agent-platform";
+
+const METHODS: Readonly<Record<SignInMethod, Method>> = {
+  google: "oauth-personal",
+  "gemini-api-key": "gemini-api-key",
+  "agent-platform": "agent-platform",
+};
+
+export const isSignInMethod = (name: string): name is SignInMethod => Object.hasOwn(METHODS, name);
+
+/** The variable of the provider's own that has the key of each method that runs on one. */
+const KEYS = { "gemini-api-key": "GEMINI_API_KEY", "agent-platform": "GOOGLE_API_KEY" } as const;
+
+const keyOf = (method: Method) => (method === "oauth-personal" ? undefined : KEYS[method]);
+
 export interface Profile {
   readonly command: string;
   /** Put before Nest's arguments. */
@@ -63,19 +79,27 @@ export const profileOf = (options: {
   readonly label: string;
   readonly directory: string;
   readonly env?: Readonly<Record<string, string>> | undefined;
+  /** Default: by the key among its variables, else a Google account. */
+  readonly signInMethod?: SignInMethod | undefined;
 }): Profile => {
-  const given = options.env ?? {};
+  const chosen = options.signInMethod === undefined ? undefined : METHODS[options.signInMethod];
+  // A key of another method than the chosen one would be what `agy` runs on.
+  const left = Object.values(KEYS).filter((name) => chosen !== undefined && name !== keyOf(chosen));
+  const given = Object.fromEntries(
+    Object.entries(options.env ?? {}).filter(([name]) => !left.some((key) => key === name)),
+  );
   return {
     command: options.command,
     args: options.args,
     label: options.label,
     directory: options.directory,
     method:
-      given["GEMINI_API_KEY"] !== undefined
+      chosen ??
+      (given["GEMINI_API_KEY"] !== undefined
         ? "gemini-api-key"
         : given["GOOGLE_API_KEY"] !== undefined
           ? "agent-platform"
-          : "oauth-personal",
+          : "oauth-personal"),
     env: {
       ...Object.fromEntries(REMOVED.map((name) => [name, undefined])),
       ...given,
@@ -112,9 +136,11 @@ export const prepare = ({ directory, method }: Profile): void => {
 export const signInFile = ({ directory }: Pick<Profile, "directory">): string =>
   join(directory, DATA, "antigravity-oauth-token");
 
-/** Whether a session would run on a sign-in that is the profile's own. */
-export const isSignedIn = (profile: Pick<Profile, "directory" | "method">): boolean =>
-  profile.method !== "oauth-personal" || existsSync(signInFile(profile));
+/** Whether a session would run on a sign-in, or a key, that is the profile's own. */
+export const isSignedIn = (profile: Pick<Profile, "directory" | "env" | "method">): boolean => {
+  const key = keyOf(profile.method);
+  return key === undefined ? existsSync(signInFile(profile)) : (profile.env[key] ?? "") !== "";
+};
 
 /** Why this version cannot be used, where it cannot. */
 export const tooOld = (label: string, version: string | undefined): string | undefined =>
@@ -151,12 +177,16 @@ export const discover = (
       return { ...without, auth: "unknown", unavailable: { reason: "failed", message } };
     }
     if (!isSignedIn(profile)) {
+      const key = keyOf(profile.method);
       return {
         ...without,
         auth: "signed_out",
         unavailable: {
           reason: "signed_out",
-          message: `${label} is not signed in here. Its sign-in in Nest is apart from your own \`agy\`'s.`,
+          message:
+            key === undefined
+              ? `${label} is not signed in here. Its sign-in in Nest is apart from your own \`agy\`'s.`
+              : `${label} has no key to run on: set ${key} among its variables.`,
         },
       };
     }

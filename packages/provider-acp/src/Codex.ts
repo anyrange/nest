@@ -260,6 +260,8 @@ export interface Program {
   readonly command: string;
   /** Put before Nest's arguments. */
   readonly args?: ReadonlyArray<string> | undefined;
+  /** Put after `app-server`. */
+  readonly serverArgs?: ReadonlyArray<string> | undefined;
   /** Added to Nest's own environment. */
   readonly env?: Readonly<Record<string, string>> | undefined;
   /** For messages. Default: `Codex`. */
@@ -277,7 +279,7 @@ export const appServer = Effect.fnUntraced(function* (
   const peer = yield* JsonRpc.connect({
     label: program.label ?? "Codex",
     command: program.command,
-    args: [...(program.args ?? []), "app-server"],
+    args: [...(program.args ?? []), "app-server", ...(program.serverArgs ?? [])],
     env: program.env ?? {},
     cwd: tmpdir(),
     onRequest: (method) =>
@@ -293,6 +295,23 @@ export const appServer = Effect.fnUntraced(function* (
   yield* peer.notify("initialized", undefined);
   return peer;
 });
+
+/** Its plans by the names ChatGPT sells them by, where that is not the word itself. */
+const PLANS: Readonly<Record<string, string>> = {
+  prolite: "Pro Lite",
+  edu: "Edu",
+  education: "Edu",
+  self_serve_business_usage_based: "Business",
+  enterprise_cbp_usage_based: "Enterprise",
+};
+
+/** A plan as a person knows it: `plus` is `ChatGPT Plus`. `undefined` for what is not one. */
+export const planName = (plan: string): string | undefined => {
+  const word = plan.trim();
+  return word === "" || word === "unknown"
+    ? undefined
+    : `ChatGPT ${PLANS[word] ?? `${word.charAt(0).toUpperCase()}${word.slice(1).replaceAll("_", " ")}`}`;
+};
 
 /** Codex's `account/read`: what it says of its account; `undefined` when Nest cannot read it. */
 export const account = (peer: JsonRpc.Peer) =>
@@ -340,7 +359,11 @@ export const discover = (
       return { listed, config, signedIn: yield* account(peer) };
     }).pipe(Effect.scoped, Effect.option);
     if (Option.isNone(answers)) {
-      return failed(`${label}'s app-server did not answer with its models.`, version);
+      const given = options.serverArgs ?? [];
+      return failed(
+        `${label}'s app-server did not answer with its models${given.length === 0 ? "" : `, started with ${given.join(" ")}`}.`,
+        version,
+      );
     }
     const { listed, config, signedIn } = answers.value;
     const pinned = Option.getOrUndefined(config)?.config;
@@ -362,10 +385,11 @@ export const discover = (
           : signedIn.requiresOpenaiAuth === true
             ? ("signed_out" as const)
             : ("unknown" as const);
-    const { email, planType: plan } = signedIn?.account ?? {};
+    const { email, planType } = signedIn?.account ?? {};
+    const plan = Predicate.isNotNullish(planType) ? planName(planType) : undefined;
     const who = {
       ...(Predicate.isNotNullish(email) ? { email } : {}),
-      ...(Predicate.isNotNullish(plan) ? { plan } : {}),
+      ...(plan === undefined ? {} : { plan }),
     };
     return {
       installed: true,

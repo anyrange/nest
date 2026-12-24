@@ -301,7 +301,7 @@ describe("the catalog", () => {
             installed: true,
             version: "0.9.1",
             auth: "signed_in",
-            account: { email: "someone@example.com" },
+            account: { email: "someone@example.com", plan: "ChatGPT Plus" },
             // The pinned model first; the hidden one left out; both pages read.
             models: ["gpt-pinned", "gpt-luna", "gpt-sol"],
             defaultModel: "gpt-pinned",
