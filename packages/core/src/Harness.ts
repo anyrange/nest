@@ -1056,6 +1056,12 @@ export const ModelInfo = Schema.Struct({
   description: Schema.optional(Schema.String),
   /** Its settings, as far as the harness tells them before a session. */
   options: Schema.Array(ModelSetting),
+  /** How many tokens it holds, where its harness said, or a run on it did. */
+  contextWindow: Schema.optional(Schema.Number),
+  /** A person left it out of the pickers; it still runs when it is named. */
+  hidden: Schema.optional(Schema.Boolean),
+  /** A person added it: its harness does not list it. */
+  custom: Schema.optional(Schema.Boolean),
 });
 export type ModelInfo = typeof ModelInfo.Type;
 
@@ -1079,6 +1085,15 @@ export type Unavailable = typeof Unavailable.Type;
 export const ModelsSource = Schema.Literals(["listing", "session", "none"]);
 export type ModelsSource = typeof ModelsSource.Type;
 
+/** The account a harness is signed in with, as it says: a person tells two of them apart by it. */
+export const Account = Schema.Struct({
+  email: Schema.optional(Schema.String),
+  organization: Schema.optional(Schema.String),
+  /** Its plan, in the harness's word: `max`, `pro`. */
+  plan: Schema.optional(Schema.String),
+});
+export type Account = typeof Account.Type;
+
 /**
  * What a harness says of itself without a model turn: whether it is installed and its version,
  * whether it is signed in, why it cannot run, and its models with their settings.
@@ -1087,6 +1102,7 @@ export const Discovery = Schema.Struct({
   installed: Schema.Boolean,
   version: Schema.optional(Schema.String),
   auth: Auth,
+  account: Schema.optional(Account),
   /** Why it cannot run, when it cannot, with a message for a person. */
   unavailable: Schema.optional(Schema.Struct({ reason: Unavailable, message: Schema.String })),
   models: Schema.Array(ModelInfo),

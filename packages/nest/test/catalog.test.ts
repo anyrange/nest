@@ -226,6 +226,7 @@ describe("the catalog", () => {
           installed: true,
           version: "2.1.0",
           auth: "signed_in",
+          account: { email: "someone@example.com", plan: "Claude Max" },
           models: [
             {
               id: "claude-opus-5-5",
@@ -300,6 +301,7 @@ describe("the catalog", () => {
             installed: true,
             version: "0.9.1",
             auth: "signed_in",
+            account: { email: "someone@example.com" },
             // The pinned model first; the hidden one left out; both pages read.
             models: ["gpt-pinned", "gpt-luna", "gpt-sol"],
             defaultModel: "gpt-pinned",

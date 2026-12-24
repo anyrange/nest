@@ -16,6 +16,7 @@ import type * as Harness from "./Harness.ts";
 import type * as Harnesses from "./Harnesses.ts";
 import type * as Limits from "./Limits.ts";
 import type * as Models from "./Models.ts";
+import type * as Providers from "./Providers.ts";
 import type * as Store from "./Store.ts";
 import type * as Timeline from "./Timeline.ts";
 import type * as Tool from "./Tool.ts";
@@ -135,6 +136,8 @@ export interface Runtime {
   readonly agents: ReadonlyMap<string, Agents.Named>;
   /** The harnesses, by name, each built on first use; they may change while Nest runs. */
   readonly harnesses: Harnesses.Harnesses;
+  /** The harnesses as people set them up, which the store keeps. */
+  readonly providers: Providers.Service;
   /** What the harnesses are and run: asked when something needs it, and kept a while. */
   readonly catalog: Catalog.Catalog["Service"];
   /** How much of their plans is used: asked when something needs it, and kept a minute. */

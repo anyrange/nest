@@ -27,6 +27,7 @@ import { jobBody } from "./adapter.ts";
 import type { JobContext, WorkspaceChoice, WorktreeOptions } from "./adapter.ts";
 
 export { createNest, NestError } from "./adapter.ts";
+export { secret } from "./ProviderRecord.ts";
 export type {
   AccessChoice,
   Actor,
@@ -44,10 +45,17 @@ export type {
   CompactionResult,
   CompactOptions,
   CooldownInfo,
+  CustomModel,
   DefaultModel,
   LimitsInfo,
   ModelList,
   ModelPrice,
+  NewProvider,
+  ProviderChanges,
+  ProviderEnvInput,
+  ProviderInfo,
+  ProviderKind,
+  Secrets,
   SettingsChange,
   UsageOptions,
   UsageRow,

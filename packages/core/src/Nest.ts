@@ -12,7 +12,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import type * as Scope from "effect/Scope";
-import type * as Stream from "effect/Stream";
+import * as Stream from "effect/Stream";
 
 import * as Agent from "./Agent.ts";
 import * as Agents from "./Agents.ts";
@@ -46,6 +46,8 @@ import * as Lineups from "./Lineups.ts";
 import * as Limits from "./Limits.ts";
 import type * as Models from "./Models.ts";
 import { accessOf } from "./Policy.ts";
+import type * as ProviderRecord from "./ProviderRecord.ts";
+import * as Providers from "./Providers.ts";
 import * as Queries from "./Queries.ts";
 import type { Runtime, Services } from "./Runtime.ts";
 import * as Schedules from "./Schedules.ts";
@@ -107,6 +109,18 @@ export interface Options {
    * model looks for an available one in. `Nest.harnesses` changes them while Nest runs.
    */
   readonly harnesses?: Harnesses.Given;
+  /**
+   * The kinds of harness a person may add more of (`Nest.providers`), by the name each is saved
+   * with: how one is made of a command, a home and variables. A built-in harness of a kind's name
+   * may be set up as one too. `nest` gives `claude`, `codex`, `pi` and `acp`.
+   */
+  readonly providerKinds?: Readonly<Record<string, Providers.KindDefinition>>;
+  /**
+   * Where the secrets of providers are kept: the system's keychain, a secret manager. The store
+   * has a reference to each alone. Without it, a provider's secret may be a variable of Nest's own
+   * environment (`{ secret: "env:NAME" }`).
+   */
+  readonly secrets?: Providers.PlainSecrets | Providers.Secrets;
   /**
    * The models of every agent that names none, in the order they are tried, or the name of a
    * saved list (`Nest.models`). They go before the saved list `default`. Default: that one, else
@@ -378,14 +392,15 @@ export class Nest extends Context.Service<
     };
     /**
      * Which of the things a settings page shows changed, as they do: the saved lists, the
-     * cooldowns and the prices by any process on the store, the catalog and the plans' limits by
+     * providers, the cooldowns and the prices by any process on the store, the catalog and the plans' limits by
      * this one. It says what to read again, and does not end.
      */
     readonly changes: Stream.Stream<Changes.Change, Store.StoreError>;
     /**
      * The harnesses, changed while Nest runs. A run in progress finishes on the harnesses it
      * started with; one that was replaced or removed stops when the last run and session on it
-     * have ended. This process's alone: the runs run on the worker's.
+     * have ended. This process's alone: the runs run on the worker's. `providers` has those a
+     * person sets up, which the store keeps for every process.
      */
     readonly harnesses: {
       /** Their names, in order: those given, then the built-in ones. */
@@ -398,13 +413,58 @@ export class Nest extends Context.Service<
       readonly set: (
         name: string,
         definition: Harness.Definition,
-      ) => Effect.Effect<void, InvalidOptions>;
+      ) => Effect.Effect<void, InvalidOptions | Store.StoreError>;
       /**
        * Removes a harness, as `false` in the options leaves out a built-in one. A run that names
        * it and has not started goes to its next model, or fails (`ModelsExhausted`, with an
        * attempt of kind `unknown_harness`).
        */
-      readonly remove: (name: string) => Effect.Effect<void, UnknownHarness>;
+      readonly remove: (name: string) => Effect.Effect<void, UnknownHarness | Store.StoreError>;
+    };
+    /**
+     * The harnesses as a person sets them up, kept in the store: more of a kind (`claude-work`),
+     * how each runs (its command, home, variables), which are off, their order, and what of their
+     * models a picker shows. Every process on the store has them by its next dispatch or run.
+     * What the host gave in code stays beneath: what is set here goes over it.
+     */
+    readonly providers: {
+      /** The kinds there may be more of, with the settings each takes. */
+      readonly kinds: ReadonlyArray<ProviderRecord.Kind>;
+      /** Every one, in order, those switched off too. The catalog has how each is. */
+      readonly list: Effect.Effect<ReadonlyArray<ProviderRecord.Provider>, Store.StoreError>;
+      /** Adds one, by the name models will use: `add("claude-work", { kind: "claude", home })`. */
+      readonly add: (
+        id: string,
+        settings: ProviderRecord.Added,
+      ) => Effect.Effect<ProviderRecord.Provider, Providers.ProviderError | Store.StoreError>;
+      /**
+       * Changes the settings given, `null` taking one away. A run in progress finishes as it
+       * started; the next one has the change.
+       */
+      readonly update: (
+        id: string,
+        changes: ProviderRecord.Changes,
+      ) => Effect.Effect<ProviderRecord.Provider, Providers.ProviderError | Store.StoreError>;
+      /** Removes one that was added; any other is as the host gave it again. */
+      readonly remove: (
+        id: string,
+      ) => Effect.Effect<void, Providers.ProviderError | Store.StoreError>;
+      readonly enable: (
+        id: string,
+      ) => Effect.Effect<ProviderRecord.Provider, Providers.ProviderError | Store.StoreError>;
+      /** Switches one off: nothing runs on it, and the catalog leaves it out. */
+      readonly disable: (
+        id: string,
+      ) => Effect.Effect<ProviderRecord.Provider, Providers.ProviderError | Store.StoreError>;
+      /** Their order: what lists them has it, and a dispatch with no model looks in it. */
+      readonly reorder: (ids: ReadonlyArray<string>) => Effect.Effect<void, Store.StoreError>;
+      /**
+       * Starts one anew, with its secrets read again, and asks it what it is: its catalog entry,
+       * or none for one that is off or cannot be made (`Provider.problem`).
+       */
+      readonly check: (
+        id: string,
+      ) => Effect.Effect<Option.Option<Catalog.Entry>, Providers.ProviderError | Store.StoreError>;
     };
     /** Whether this process is the store's worker now, or a client of it. */
     readonly role: Effect.Effect<"worker" | "client">;
@@ -868,8 +928,40 @@ const make = Effect.fnUntraced(function* (
   const tell = (kind: Changes.Kind) => () => {
     PubSub.publishUnsafe(told, kind);
   };
-  const catalog = Catalog.make(harnesses, { onRead: tell("catalog") });
-  const limits = yield* Limits.make(harnesses, tell("limits"));
+  // Has what holds a harness that went let go of it: nothing does before Nest has started.
+  let afterChange: ((id: string, connection: boolean) => Effect.Effect<void>) | undefined;
+  const providers = yield* Providers.make({
+    harnesses,
+    store,
+    given: definitions,
+    kinds: options.providerKinds ?? {},
+    secrets: options.secrets,
+    onChanged: (id, connection) =>
+      Effect.suspend(() => afterChange?.(id, connection) ?? Effect.void),
+  });
+  const synced = Effect.ignore(providers.sync);
+  const asked = Catalog.make(harnesses, { onRead: tell("catalog") });
+  const catalog = Catalog.Catalog.of({
+    list: (listOptions) =>
+      Effect.map(Effect.andThen(synced, asked.list(listOptions)), (entries) =>
+        entries.map(providers.overlay),
+      ),
+    get: (name, getOptions) =>
+      Effect.map(Effect.andThen(synced, asked.get(name, getOptions)), (entry) =>
+        entry === undefined ? undefined : providers.overlay(entry),
+      ),
+  });
+  const plans = yield* Limits.make(harnesses, tell("limits"));
+  const labelled = (one: Limits.Limits): Limits.Limits => ({
+    ...one,
+    label: providers.labelOf(one.harness) ?? one.label,
+  });
+  const limits: Limits.Service = {
+    list: (listOptions) =>
+      Effect.map(Effect.andThen(synced, plans.list(listOptions)), (all) => all.map(labelled)),
+    read: (name, readOptions) =>
+      Effect.map(Effect.andThen(synced, plans.read(name, readOptions)), labelled),
+  };
   const live = yield* PubSub.unbounded<Events.Live>();
   const worktrees = yield* Workspace.makeWorktrees;
   const base: Omit<Runtime, "local"> = {
@@ -903,6 +995,7 @@ const make = Effect.fnUntraced(function* (
     },
     agents,
     harnesses,
+    providers,
     catalog,
     limits,
     dispatchTools: new Map(),
@@ -940,6 +1033,9 @@ const make = Effect.fnUntraced(function* (
   const closeRetired = Effect.andThen(signIns.closeRetired, local.closeRetired).pipe(
     Effect.andThen(Effect.sync(tell("catalog"))),
   );
+  afterChange = (id, connection) =>
+    Effect.andThen(closeRetired, connection ? Effect.ignore(Cooldowns.clear(rt, id)) : Effect.void);
+  const setEnabled = (id: string, enabled: boolean) => providers.update(id, { enabled });
   const handle = (found: Store.Run) => handleOf(rt, found);
   const dispatchWith = (
     first: Agent.Any | string | Commands.DispatchOptions,
@@ -982,20 +1078,32 @@ const make = Effect.fnUntraced(function* (
     },
     changes: Changes.stream(store, told),
     harnesses: {
-      names: Effect.sync(harnesses.names),
-      // The idle sessions and the sign-in on the one that went end with it, so that it can stop.
-      set: (name, definition) =>
-        Effect.uninterruptible(Effect.andThen(harnesses.set(name, definition), closeRetired)),
-      remove: (name) =>
-        Effect.uninterruptible(Effect.andThen(harnesses.remove(name), closeRetired)),
+      names: Effect.andThen(synced, Effect.sync(harnesses.names)),
+      set: providers.setBase,
+      remove: providers.removeBase,
+    },
+    providers: {
+      kinds: providers.kinds,
+      list: providers.list,
+      add: providers.add,
+      update: providers.update,
+      remove: providers.remove,
+      enable: (id) => setEnabled(id, true),
+      disable: (id) => setEnabled(id, false),
+      reorder: providers.reorder,
+      check: (id) =>
+        Effect.map(
+          Effect.andThen(providers.restart(id), catalog.get(id, { refresh: true })),
+          Option.fromUndefinedOr,
+        ),
     },
     auth: {
-      state: signIns.state,
-      watch: signIns.watch,
-      signIn: signIns.signIn,
+      state: (name) => Effect.andThen(synced, signIns.state(name)),
+      watch: (name) => Stream.unwrap(Effect.as(synced, signIns.watch(name))),
+      signIn: (name, signInOptions) => Effect.andThen(synced, signIns.signIn(name, signInOptions)),
       respond: signIns.respond,
       cancel: signIns.cancel,
-      signOut: signIns.signOut,
+      signOut: (name) => Effect.andThen(synced, signIns.signOut(name)),
     },
     role: Effect.sync(() => (local.isWorker() ? "worker" : "client")),
     dispatch: dispatchWith as Nest["Service"]["dispatch"],
@@ -1075,7 +1183,7 @@ const make = Effect.fnUntraced(function* (
       diff: (id, diffOptions) => Threads.diffWorkspace(rt, id, diffOptions),
     },
     planUsage: (name) =>
-      harnesses.use(name).pipe(
+      Effect.andThen(synced, harnesses.use(name)).pipe(
         Effect.flatMap(
           ({ harness }) =>
             harness.planUsage ??

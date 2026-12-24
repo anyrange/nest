@@ -155,6 +155,28 @@ checkpoint excluded is never deleted: one in the way is `409` even with `force`.
 | `DELETE /prices?model`     |                                                                                                         | `204`                                                                              |
 | `GET /changes`             |                                                                                                         | Server-sent events (`change`, `{ kind }`): what of the above changed               |
 
+### Providers and sign-ins
+
+There only with `manage: true` (`http: { manage: true }`, `Http.routes({ manage: true })`, `nest serve --manage`), `404` without. Whoever may use them chooses the programs Nest starts, and so may run any on this machine, and chooses the account every run is on: turn it on where everyone with the token may do that. With it, `GET /catalog` also has each harness's `account`.
+
+| Method and path                | Body                                                                                                       | Response                                                                     |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `GET /provider-kinds`          |                                                                                                            | What may be added, with the settings each takes                              |
+| `GET /providers`               |                                                                                                            | [Every provider](../guide/harnesses.md#providers-a-person-sets-up), in order |
+| `POST /providers`              | `{ id, kind, ...settings }`; a secret is `env: { NAME: { secretValue } }`, or `{ secret }` for a reference | `201` the provider                                                           |
+| `PATCH /providers/:id`         | The settings to change, with `enabled`; `null` takes one away                                              | The provider                                                                 |
+| `DELETE /providers/:id`        |                                                                                                            | `204`                                                                        |
+| `POST /providers/:id/check`    | `{}`                                                                                                       | `{ entry }`: its catalog entry, asked now, or `null`                         |
+| `PUT /provider-order`          | `{ providers }`                                                                                            | `204`                                                                        |
+| `GET /auth/:harness`           |                                                                                                            | Its [sign-in's state](../guide/harnesses.md#signing-in-and-out)              |
+| `GET /auth/:harness/watch`     |                                                                                                            | Server-sent events (`state`): the state now, then each new one               |
+| `POST /auth/:harness/sign-in`  | `{ method?, browser? }`                                                                                    | The state                                                                    |
+| `POST /auth/:harness/respond`  | `{ flow, interaction, response }`                                                                          | The state                                                                    |
+| `POST /auth/:harness/cancel`   | `{ flow? }`                                                                                                | The state                                                                    |
+| `POST /auth/:harness/sign-out` | `{}`                                                                                                       | The state                                                                    |
+
+A body that is not what its route takes is refused in words that quote none of it. An app that lets some of its users do this gives `nest.providers` and `nest.auth` routes of its own, behind its own check of who is asking.
+
 ### Schedules
 
 | Method and path                          | Body                                                                                                                                                   | Response                                                 |
@@ -317,48 +339,12 @@ export default Layer.mergeAll(
 | `Http.runState(run)`       | `202 { run, thread, state }` until it ends, then its result or its error           |
 | `Http.serve(routes, opts)` | Node's HTTP server as a layer (`{ port, host }`), needing `Nest`                   |
 
-### Signing harnesses in
-
-Nest's routes cannot sign a harness in or out: whoever can chooses the account every run is on. An app gives [`nest.auth`](../guide/harnesses.md#signing-in-and-out) routes of its own, behind its own check of who is asking:
-
-```ts
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
-
-const harness = Effect.map(HttpRouter.params, ({ harness = "" }) => harness);
-const nest = Nest.Nest;
-
-const signInRoutes = Layer.mergeAll(
-  HttpRouter.add(
-    "GET",
-    "/harnesses/:harness/auth",
-    Nest.Http.respond(
-      Effect.gen(function* () {
-        const state = yield* (yield* nest).auth.state(yield* harness);
-        return HttpServerResponse.jsonUnsafe(state);
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "POST",
-    "/harnesses/:harness/auth/respond",
-    Nest.Http.respond(
-      Effect.gen(function* () {
-        const answer = yield* HttpServerRequest.schemaBodyJson(Nest.Auth.Answer);
-        return HttpServerResponse.jsonUnsafe(
-          yield* (yield* nest).auth.respond(yield* harness, answer),
-        );
-      }),
-    ),
-  ),
-  // `signIn` (its body is `Nest.Auth.SignInOptions`), `cancel` and `signOut` the same way.
-);
-```
-
 ### Statuses (`Http.respond`)
 
 | Error                                                                       | Status                                                                                                                   |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | `InvalidDispatch`, `InvalidAnswer`, a body or query that does not decode    | `400`                                                                                                                    |
+| `ProviderError`                                                             | `404` (`not_found`), `409` (`taken`), `501` (`no_secrets`), `502` (`secret_failed`), else `400`                          |
 | `UnknownAgent`, `UnknownRun`, `UnknownRequest`, `ThreadError` (`not_found`) | `404`                                                                                                                    |
 | `ThreadError` (`busy`, `deleted`), `ThreadKeyTaken`, `RunCancelled`         | `409`                                                                                                                    |
 | A body over 1 MiB, an attachment over its store's limit                     | `413`                                                                                                                    |

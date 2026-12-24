@@ -58,11 +58,14 @@ export interface Harnesses {
   readonly use: (name: string) => Effect.Effect<Held, UnknownHarness, Scope.Scope>;
   /**
    * Adds a harness after those the host gave, or replaces the one of its name in its place (a
-   * built-in one becomes the host's). Waits for the one it replaced to stop when no one holds it.
+   * built-in one becomes the host's, unless the definition is a `fallback`). Waits for the one it
+   * replaced to stop when no one holds it. `goesOn`: it keeps its sessions where that one did, so
+   * they are its own too (`Slot.owns`).
    */
   readonly set: (
     name: string,
     definition: Harness.Definition,
+    options?: { readonly goesOn?: boolean },
   ) => Effect.Effect<void, InvalidOptions>;
   /** Removes the harness of that name. Waits for it to stop when no one holds it. */
   readonly remove: (name: string) => Effect.Effect<void, UnknownHarness>;
@@ -72,6 +75,8 @@ export interface Harnesses {
    * when `slot` was itself replaced or removed.
    */
   readonly renew: (slot: Slot) => Effect.Effect<Slot | undefined>;
+  /** Has `names` give those in `order` first; `undefined` for the order they were given in. */
+  readonly arrange: (order: ReadonlyArray<string> | undefined) => void;
 }
 
 // The definitions the host did not give: `nest`'s built-in ones, which come after its own.
@@ -82,6 +87,9 @@ export const fallback = (definition: Harness.Definition): Harness.Definition => 
   fallbacks.add(definition);
   return definition;
 };
+
+/** Whether a definition is one the host did not give. */
+export const isFallback = (definition: Harness.Definition): boolean => fallbacks.has(definition);
 
 /** The definitions, checked, with those turned off (`false`) left out. */
 export const check = (
@@ -128,7 +136,13 @@ export const make = Effect.fnUntraced(function* (
   const builtin = new Map<string, Entry>();
   /** Every name a harness has had here, removed ones too. */
   const named = new Set<string>();
-  const names = () => [...own.keys(), ...builtin.keys()];
+  let arranged: ReadonlyArray<string> = [];
+  const names = () => {
+    const all = [...own.keys(), ...builtin.keys()];
+    return arranged.length === 0
+      ? all
+      : [...new Set([...arranged.filter((name) => all.includes(name)), ...all])];
+  };
   const current = (name: string) => own.get(name) ?? builtin.get(name);
   const unknown = (name: string) => new UnknownHarness({ harness: name, known: names() });
 
@@ -195,15 +209,20 @@ export const make = Effect.fnUntraced(function* (
     names,
     current,
     use: (name) => Effect.suspend(() => current(name)?.use ?? Effect.fail(unknown(name))),
-    set: Effect.fnUntraced(function* (name: string, definition: Harness.Definition) {
+    set: Effect.fnUntraced(function* (
+      name: string,
+      definition: Harness.Definition,
+      { goesOn = false }: { readonly goesOn?: boolean } = {},
+    ) {
       if (!Harness.isDefinition(definition)) {
         return yield* new InvalidOptions({ reason: "not_a_harness", name });
       }
       yield* check({ [name]: definition });
-      const entry = yield* slotOf(name, definition);
       const replaced = current(name);
-      own.set(name, entry);
-      builtin.delete(name);
+      const entry = yield* slotOf(name, definition, goesOn ? replaced : undefined);
+      const [to, from] = fallbacks.has(definition) ? [builtin, own] : [own, builtin];
+      to.set(name, entry);
+      from.delete(name);
       if (replaced !== undefined) {
         yield* replaced.retire;
       }
@@ -234,6 +253,9 @@ export const make = Effect.fnUntraced(function* (
       yield* before.retire;
       return entry;
     }, Effect.uninterruptible),
+    arrange: (order) => {
+      arranged = order ?? [];
+    },
   };
   return harnesses;
 });

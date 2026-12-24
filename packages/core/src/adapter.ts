@@ -35,6 +35,8 @@ import type * as Limits from "./Limits.ts";
 import type * as Lineups from "./Lineups.ts";
 import type * as Models from "./Models.ts";
 import * as NestCore from "./Nest.ts";
+import type * as ProviderRecord from "./ProviderRecord.ts";
+import type * as Providers from "./Providers.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
 import type * as Store from "./Store.ts";
@@ -306,6 +308,21 @@ export type ModelList = Models.List;
 export type CooldownInfo = Cooldowns.Cooldown;
 /** How much of its plan a harness has used (`nest.usage.limits`). */
 export type LimitsInfo = Limits.Limits;
+/** A provider as it is set up (`nest.providers`): `catalog()` has how it is. */
+export type ProviderInfo = ProviderRecord.Provider;
+/** A kind of provider there may be more of, with the settings it takes. */
+export type ProviderKind = ProviderRecord.Kind;
+/** What `nest.providers.add` takes: the kind, and its settings. */
+export type NewProvider = ProviderRecord.Added;
+/** What `nest.providers.update` changes: `null` takes a setting away. */
+export type ProviderChanges = ProviderRecord.Changes;
+/** A variable as it is given: its value, `secret(value)`, or `{ secret: "env:NAME" }`. */
+export type ProviderEnvInput = ProviderRecord.EnvInput;
+export type CustomModel = ProviderRecord.CustomModel;
+
+/** Where your app keeps secrets: the system's keychain, a secret manager. */
+export type Secrets = Providers.PlainSecrets;
+
 /** What a model costs, in US dollars for a million tokens. */
 export type ModelPrice = Usage.Price;
 /** What the runs used, summed (`nest.usage.totals`): in all, and by row. */
@@ -816,15 +833,16 @@ export interface Nest {
     clearPrice(model: string): Promise<void>;
   };
   /**
-   * Which of the things a settings page shows changed, as they do: the saved lists, the cooldowns
-   * and the prices by any process on the store, the catalog and the plans' limits by this one. It
+   * Which of the things a settings page shows changed, as they do: the saved lists, the providers,
+   * the cooldowns and the prices by any process on the store, the catalog and the plans' limits by this one. It
    * says what to read again. It does not end by itself.
    */
   changes(options?: { readonly signal?: AbortSignal }): AsyncIterableIterator<SettingsChange>;
   /**
    * The harnesses, changed while Nest runs. A run in progress finishes on the harnesses it
    * started with; one that was replaced or removed stops when the last run and session on it have
-   * ended. This process's alone: the runs run on the worker's.
+   * ended. This process's alone: the runs run on the worker's. `providers` has those a person sets
+   * up, which the store keeps for every process.
    */
   readonly harnesses: {
     /** Their names, in order: those given, then the built-in ones. */
@@ -875,6 +893,35 @@ export interface Nest {
     cancel(harness: string, options?: { readonly flow?: string }): Promise<AuthState>;
     /** Signs it out on this machine, for every program that shares its sign-in. */
     signOut(harness: string): Promise<AuthState>;
+  };
+  /**
+   * The harnesses as a person sets them up, kept in the store: more of a kind, how each runs, which
+   * are off, their order, and what of their models a picker shows. Every process on the store has
+   * them by its next dispatch or run. What `harnesses` gives in code stays beneath: what is set
+   * here goes over it. Each throws a `NestError` (`ProviderError`), whose message is fit for the
+   * person.
+   */
+  readonly providers: {
+    /** The kinds there may be more of, with the settings each takes: `claude`, `codex`, ... */
+    kinds(): ReadonlyArray<ProviderKind>;
+    /** Every one, in order, those switched off too. */
+    list(): Promise<ReadonlyArray<ProviderInfo>>;
+    /** Adds one, by the name models will use: `add("claude-work", { kind: "claude", home })`. */
+    add(id: string, settings: NewProvider): Promise<ProviderInfo>;
+    /** Changes the settings given. A run in progress finishes as it started. */
+    update(id: string, changes: ProviderChanges): Promise<ProviderInfo>;
+    /** Removes one that was added; any other is as your code gave it again. */
+    remove(id: string): Promise<void>;
+    enable(id: string): Promise<ProviderInfo>;
+    /** Switches one off: nothing runs on it, and the catalog leaves it out. */
+    disable(id: string): Promise<ProviderInfo>;
+    /** Their order: what lists them has it, and a dispatch with no model looks in it. */
+    reorder(ids: ReadonlyArray<string>): Promise<void>;
+    /**
+     * Starts one anew, with its secrets read again, and asks it what it is: its catalog entry, or
+     * `undefined` for one that is off or cannot be made (its `problem` says why).
+     */
+    check(id: string): Promise<CatalogEntry | undefined>;
   };
   /** A run by its id, whichever process dispatched it; `undefined` when there is none. */
   run(id: string): Promise<Run | undefined>;
@@ -1138,6 +1185,7 @@ export interface NestOptions extends Omit<
   | "harnesses"
   | "sessionIdleTimeout"
   | "attachments"
+  | "secrets"
 > {
   /**
    * The agents: presets a dispatch names. A dispatch that names none runs Nest's own agent,
@@ -1152,6 +1200,11 @@ export interface NestOptions extends Omit<
    * `nest.harnesses` changes them while Nest runs.
    */
   readonly harnesses?: Readonly<Record<string, HarnessDefinition | false>>;
+  /**
+   * Where your app keeps the secrets of its providers (`nest.providers`). Without it, one may be a
+   * variable of Nest's own environment (`{ secret: "env:NAME" }`).
+   */
+  readonly secrets?: Secrets;
   /** How long one turn may take, in milliseconds. Default 30 minutes. */
   readonly turnTimeout?: number;
   /**
@@ -1211,6 +1264,12 @@ export interface HttpOptions {
    * where it asks. Default `false`: refused (`400`).
    */
   readonly raiseAccess?: boolean;
+  /**
+   * Whether the routes may set up the providers and sign them in and out, and tell whose accounts
+   * they are. A provider's `command` is a program Nest starts: turn it on only where everyone who
+   * has the token may run any on this machine. Default `false`: they are not there (`404`).
+   */
+  readonly manage?: boolean;
   /** How often `GET /events` sends a `: keepalive` comment, in milliseconds. Default 15 s; `0` off. */
   readonly sseHeartbeatMillis?: number;
 }
@@ -1224,6 +1283,7 @@ export const httpOptionsOf = (options: HttpOptions = {}): Http.Options => ({
   allowedHosts: options.allowedHosts,
   allowedOrigins: options.allowedOrigins,
   raiseAccess: options.raiseAccess,
+  manage: options.manage,
   sseHeartbeatMillis: options.sseHeartbeatMillis,
 });
 
@@ -1747,6 +1807,17 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
       names: () => run(service.harnesses.names),
       set: (name, definition) => run(service.harnesses.set(name, definition)),
       remove: (name) => run(service.harnesses.remove(name)),
+    },
+    providers: {
+      kinds: () => service.providers.kinds,
+      list: () => run(service.providers.list),
+      add: (id, settings) => run(service.providers.add(id, settings)),
+      update: (id, changes) => run(service.providers.update(id, changes)),
+      remove: (id) => run(service.providers.remove(id)),
+      enable: (id) => run(service.providers.enable(id)),
+      disable: (id) => run(service.providers.disable(id)),
+      reorder: (ids) => run(service.providers.reorder(ids)),
+      check: async (id) => Option.getOrUndefined(await run(service.providers.check(id))),
     },
     auth: {
       state: (harness) => run(service.auth.state(harness)),

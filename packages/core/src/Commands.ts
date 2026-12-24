@@ -695,6 +695,10 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
       issues: `it takes no ${refused}`,
     });
   }
+  if (!job) {
+    // What another process changed of the providers is there before one is looked for.
+    yield* rt.providers.sync;
+  }
   const { models, options: modelOptions } = job
     ? { models: [], options: undefined }
     : yield* Agents.modelsFor(

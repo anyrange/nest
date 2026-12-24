@@ -13,6 +13,7 @@ import type * as Store from "./Store.ts";
 /**
  * - `models`: the saved lists of models.
  * - `favorites`: the models a person marked.
+ * - `providers`: the providers a person set up, and with them the catalog.
  * - `cooldowns`: a model hit its limit, or its cooldown ended.
  * - `prices`: the prices of models.
  * - `catalog`: a harness was asked anew, added or removed, by this process.
@@ -21,6 +22,7 @@ import type * as Store from "./Store.ts";
 export const Kind = Schema.Literals([
   "models",
   "favorites",
+  "providers",
   "cooldowns",
   "prices",
   "catalog",
@@ -37,6 +39,9 @@ const STORED: ReadonlyArray<readonly [Kind, string]> = [
   ["models", "models/"],
   ["favorites", "favorites"],
   ["prices", "prices/"],
+  // Both `providers/` and `provider-order`.
+  ["providers", "provider"],
+  ["catalog", "context-windows/"],
 ];
 
 const snapshot = (store: Store.Store["Service"]) =>

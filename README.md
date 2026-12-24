@@ -101,6 +101,17 @@ await nest.defaultModel.get(); // { model: "claude/claude-opus-5-5", options: { 
 await nest.defaultModel.clear();
 ```
 
+### `nest.providers`
+
+The harnesses as a person sets them up on a settings page, kept in the store: more accounts of one, any ACP agent, what each runs with, which are off, their order, and the models a picker shows. A secret stays in your keychain or secret manager: Nest keeps a reference to it. ([docs/guide/harnesses.md](docs/guide/harnesses.md#providers-a-person-sets-up))
+
+```ts
+await nest.providers.add("claude-work", { kind: "claude", home: "~/.claude-work" });
+await nest.providers.update("claude-work", { env: { API_TOKEN: secret(value) }, switchAt: 10 });
+await nest.providers.disable("codex");
+await nest.dispatch({ message: "Hello", model: "claude-work" });
+```
+
 ### `nest.models`, `nest.cooldowns` and `nest.usage`
 
 What a settings screen is made of: failover lists saved by a name (`models: "router"` on a dispatch or an agent), what is passed over after a usage limit, how much of each plan is used, and what the runs used and cost. `nest.changes()` says when to read them again. ([docs/guide/models.md](docs/guide/models.md#saved-lists))

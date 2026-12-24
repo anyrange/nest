@@ -94,6 +94,10 @@ Nest tries models in order. Failover triggers on these `HarnessError` kinds:
 - When a fallback model takes over, it is told the thread so far, with what the failed model had already said and done in this turn, and goes on from there. A fallback on a harness that has a session on the thread goes on in that session, and is told only what it missed ([Changing models on a thread](runs-and-threads.md#changing-models-on-a-thread)).
 - If every model fails, the run settles as `failed` with `reason: "models_exhausted"` (`ModelsExhausted` in `@anyrange/nest/effect`) and per-model `attempts`.
 
+### Leaving some of a plan
+
+A provider with `switchAt` is left before its limit: `nest.providers.update("claude", { switchAt: 10 })` has a run whose list has other models try those first while `claude` has 10% of its plan left, or less, by the fullest window that counts the model. The others failing, it is still tried, and a list of it alone runs on it as before. How much is left is read as the run starts, from the same minute's cache as `nest.usage.limits()`; a harness that cannot say in time is taken as it is.
+
 ## Rate-limit cooldowns and pausing
 
 When a model fails with `usage_limit`:
@@ -223,7 +227,7 @@ A plan's windows (each one's share used and reset time) are read outside a run w
 
 ## Keeping a settings page current
 
-`nest.changes()` is a feed of what changed of the things such a page shows: `{ kind }`, one of `models`, `favorites`, `cooldowns`, `prices`, `catalog` and `limits`. It says what to read again, not what it is now:
+`nest.changes()` is a feed of what changed of the things such a page shows: `{ kind }`, one of `models`, `favorites`, `providers` (the catalog changes with them), `cooldowns`, `prices`, `catalog` and `limits`. It says what to read again, not what it is now:
 
 ```ts
 for await (const { kind } of nest.changes({ signal })) {
