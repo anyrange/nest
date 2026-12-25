@@ -1,5 +1,6 @@
 node_modules
 .nest
+.perch
 *.log
 # read-only reference checkouts (Effect, t3code, Sandcastle, the AI SDK): `pnpm sync:repos` fetches them
 /.repos/
