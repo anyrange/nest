@@ -3,11 +3,13 @@
 // Code's takes them in a session's `_meta`; Codex's runs the program `CODEX_PATH` names, so that is
 // a script which adds them. What would keep Nest from talking to the program, or have it decide
 // what a run does (its access, its model, its session), is refused.
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import * as Effect from "effect/Effect";
+
+import { codeOf } from "./Paths.ts";
 
 const THE_RUN = "each run says that itself";
 const THE_PROTOCOL = "Nest talks to it another way";
@@ -89,7 +91,11 @@ const claudeFlags = (
   for (const arg of args) {
     if (!arg.startsWith("-")) {
       if (name === undefined) {
-        return { flags, problem: refused("Claude Code", `"${arg}"`, "an argument is a --flag") };
+        // Not said which: a value may be anyone's secret, and this is read in the catalog.
+        return {
+          flags,
+          problem: "Claude Code's launch arguments are flags, each with its values.",
+        };
       }
       if (isBare) {
         flags.pop();
@@ -99,7 +105,10 @@ const claudeFlags = (
       continue;
     }
     if (!/^--[A-Za-z]/.test(arg)) {
-      return { flags, problem: refused("Claude Code", arg, "write the flag's long name, --flag") };
+      return {
+        flags,
+        problem: refused("Claude Code", arg.slice(0, 2), "write the flag's long name, --flag"),
+      };
     }
     const [flag = "", value] = arg.slice(2).split("=", 2);
     const why = Object.hasOwn(CLAUDE_REFUSED, flag) ? CLAUDE_REFUSED[flag] : undefined;
@@ -137,19 +146,18 @@ export const codexProblem = (args: ReadonlyArray<string>): string | undefined =>
     }
   }
   return args[0]?.startsWith("-") === false
-    ? refused("Codex", `"${args[0]}"`, "an argument is a flag, such as -c")
+    ? "Codex's launch arguments start with a flag, such as -c."
     : undefined;
 };
 
 /** Whether a program can be given arguments by a script that stands for it. */
-export const canWrap = (platform: NodeJS.Platform = process.platform): boolean =>
-  platform !== "win32";
+export const canWrap = process.platform !== "win32";
 
 const quoted = (text: string) => `'${text.replaceAll("'", `'"'"'`)}'`;
 
 /**
  * A program that is `command` with `args` after those it is given. It goes with the scope; `ensure`
- * makes it again where the system cleared its temporary files away.
+ * makes it again where the system cleared its temporary files away, or says why it cannot.
  */
 export const wrapper = (command: string, args: ReadonlyArray<string>) =>
   Effect.map(
@@ -159,13 +167,20 @@ export const wrapper = (command: string, args: ReadonlyArray<string>) =>
     ),
     (directory) => {
       const program = join(directory, "codex");
-      const ensure = () => {
-        if (!existsSync(program)) {
+      const ensure = (): string | undefined => {
+        if (existsSync(program)) {
+          return undefined;
+        }
+        try {
+          mkdirSync(directory, { recursive: true, mode: 0o700 });
           writeFileSync(
             program,
             `#!/bin/sh\nexec ${quoted(command)} "$@" ${args.map(quoted).join(" ")}\n`,
           );
           chmodSync(program, 0o700);
+          return undefined;
+        } catch (error) {
+          return `The script that gives Codex its launch arguments could not be written to ${directory}${codeOf(error)}.`;
         }
       };
       return { program, ensure };

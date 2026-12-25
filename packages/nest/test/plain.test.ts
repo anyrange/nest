@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
+import { afterAll, assert, beforeAll, describe, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import {
@@ -27,10 +27,9 @@ import * as Mcp from "../src/mcp.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { HarnessFailure, scripted } from "../src/testing.ts";
 import type { Turn } from "../src/testing.ts";
+import { lastLine, untilWithin } from "./plain.ts";
 
 const FAKE_ACP = fileURLToPath(new URL("fixtures/fake-acp-agent.ts", import.meta.url));
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 
 /** The text of a run's or a steer's input. */
 const textOf = (input: unknown) =>
@@ -44,18 +43,7 @@ const aborted = (signal: AbortSignal) =>
     });
   });
 
-const until = async <A>(read: () => Promise<A>, done: (value: A) => boolean): Promise<A> => {
-  for (let tries = 0; tries < 200; tries++) {
-    const value = await read();
-    if (done(value)) {
-      return value;
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 10);
-    });
-  }
-  throw new Error("Timed out waiting.");
-};
+const until = untilWithin(2000);
 
 const lookUp = defineTool({
   name: "look_up",
@@ -99,16 +87,19 @@ const script = async (turn: Turn) => {
   if (command === "edit") {
     return (await turn.ask({ kind: "edit", title: "Edit README.md" }))?.outcome ?? "released";
   }
+  if (command === "submit") {
+    await turn.callTool("submit_result", { verdict: "approve", score: 3 });
+    return "Looks good.";
+  }
   if (command === "review") {
-    const names = (await turn.tools()).map(({ name }) => name);
     const found = await turn.callTool("look_up", { word: "nest" });
+    assert.strictEqual(found.text, "nest is in review's dictionary");
     await speak;
     turn.say("Looks ");
     turn.say("good.");
     await turn.callTool("submit_result", {
       verdict: "approve",
       score: 3,
-      names,
       found: found.text,
     });
     return "Looks good.";
@@ -147,10 +138,7 @@ describe("the plain API", () => {
       data: { repo: "acme/app" },
     });
     const settled = await run.wait();
-    assert.strictEqual(settled.status, "succeeded");
-    if (settled.status !== "succeeded") {
-      return;
-    }
+    assert(settled.status === "succeeded", settled.status);
     // Zod strips what its schema does not name.
     assert.deepStrictEqual(settled.output, { verdict: "approve", score: 3 });
     assert.strictEqual(settled.text, "Looks good.");
@@ -164,10 +152,7 @@ describe("the plain API", () => {
       data: { repo: "acme/app" },
     });
     const settled = await run.wait();
-    assert.strictEqual(settled.status, "succeeded");
-    if (settled.status !== "succeeded") {
-      return;
-    }
+    assert(settled.status === "succeeded", settled.status);
     assert.deepStrictEqual(settled.output, { verdict: "reject", score: 1 });
     assert.match(settled.text, /word/);
   });
@@ -176,10 +161,8 @@ describe("the plain API", () => {
     const silent = await (
       await nest.dispatch(review, { key: thread(), message: "hello", data: { repo: "x/y" } })
     ).wait();
-    assert.strictEqual(silent.status, "failed");
-    if (silent.status === "failed") {
-      assert.strictEqual(silent.reason, "no_result");
-    }
+    assert(silent.status === "failed", silent.status);
+    assert.strictEqual(silent.reason, "no_result");
   });
 
   it("streams a run's events as an AsyncIterable, deltas included", async () => {
@@ -231,10 +214,39 @@ describe("the plain API", () => {
     );
     controller.abort();
     const settled = await run.wait();
-    assert.strictEqual(settled.status, "cancelled");
-    if (settled.status === "cancelled") {
-      assert.deepStrictEqual(settled.by, { kind: "system", id: "nest" });
+    assert(settled.status === "cancelled", settled.status);
+    assert.deepStrictEqual(settled.by, { kind: "system", id: "nest" });
+  });
+
+  it("cancels a run whose signal aborts before its dispatch has come back", async () => {
+    const controller = new AbortController();
+    const dispatched = nest.dispatch(echo, { message: "wait", signal: controller.signal });
+    controller.abort();
+    assert.strictEqual((await (await dispatched).wait()).status, "cancelled");
+  });
+
+  it("tells what the host's own schema threw as a result is read again", async () => {
+    let broken = false;
+    const agent = defineAgent({
+      name: "breaking",
+      instructions: "Review.",
+      result: Review.refine(() => {
+        if (broken) {
+          throw new TypeError("the schema broke");
+        }
+        return true;
+      }),
+    });
+    const own = await createNest({ harnesses: { s: scripted(script).harness }, agents: [agent] });
+    const run = await own.dispatch(agent, { message: "submit" });
+    assert.strictEqual((await run.wait()).status, "succeeded");
+    broken = true;
+    const again = await (await own.run(run.id))?.wait();
+    assert.strictEqual(again?.status, "failed");
+    if (again?.status === "failed") {
+      assert.match(again.message, /the schema broke/);
     }
+    await own.close();
   });
 
   it("stops waiting, not the run, when wait's own signal aborts", async () => {
@@ -471,7 +483,8 @@ describe("nest/github's plain handler", () => {
     assert.strictEqual(ping.status, 200);
   });
 
-  it("answers 500, with nothing of the error, when handle throws", async () => {
+  it("answers 500, with nothing of the error, when handle throws, and prints it", async () => {
+    const printed = vi.spyOn(console, "error").mockImplementation(() => {});
     const github = GitHub.handler({
       secret,
       handle: async () => {
@@ -481,6 +494,8 @@ describe("nest/github's plain handler", () => {
     const response = await github(deliver(JSON.stringify({ action: "opened" })));
     assert.strictEqual(response.status, 500);
     assert.notInclude(await response.text(), "secret detail");
+    assert.include(String(printed.mock.calls[0]), "secret detail");
+    printed.mockRestore();
   });
 });
 
@@ -578,8 +593,9 @@ describe("what a review agent needs, plainly", () => {
 
       const reported = await plain.dispatch(reporting, { key: thread(), message: "work" });
       const done = await reported.wait();
-      assert.strictEqual(done.status === "succeeded" && done.text, "effort high");
-      assert.strictEqual(done.status === "succeeded" && done.usage?.totalTokens, 7);
+      assert(done.status === "succeeded", done.status);
+      assert.strictEqual(done.text, "effort high");
+      assert.strictEqual(done.usage?.totalTokens, 7);
       const status = await reported.status();
       assert.deepStrictEqual(
         status.problems.map(({ problem }) => problem),
@@ -742,8 +758,8 @@ describe("what a review agent needs, plainly", () => {
     try {
       const run = await plain.dispatch(echo, { key: thread(), message: "hello" });
       const settled = await run.wait();
-      assert.strictEqual(settled.status, "succeeded");
-      const said = settled.status === "succeeded" ? JSON.parse(settled.text) : {};
+      assert(settled.status === "succeeded", settled.status);
+      const said = JSON.parse(settled.text);
       assert.strictEqual(said.model, "opus");
       assert.strictEqual(said.effort, "high");
       const status = await run.status();
@@ -845,10 +861,8 @@ describe("steering and attachments, plainly", () => {
     try {
       const run = await taking.dispatch(echo, { key: thread(), message: "look", attachments });
       const settled = await run.wait();
-      const told = (settled.status === "succeeded" ? JSON.parse(settled.text) : {}) as {
-        prompt: string;
-        attachments: unknown;
-      };
+      assert(settled.status === "succeeded", settled.status);
+      const told = JSON.parse(settled.text);
       assert.deepStrictEqual(told.attachments, attachments);
       assert.notInclude(told.prompt, "Attached:");
       // The run's log keeps them.
@@ -860,13 +874,11 @@ describe("steering and attachments, plainly", () => {
         attachments,
       });
       const answered = await listed.wait();
-      const heard = (answered.status === "succeeded" ? JSON.parse(answered.text) : {}) as {
-        prompt: string;
-        attachments: unknown;
-      };
+      assert(answered.status === "succeeded", answered.status);
+      const heard = JSON.parse(answered.text);
       assert.deepStrictEqual(heard.attachments, []);
       assert.isTrue(
-        heard.prompt.endsWith(
+        String(heard.prompt).endsWith(
           "look\n\nAttached:\n- plan.md (text/markdown): docs/plan.md\n- Screenshot: https://example.com/shot.png",
         ),
       );
@@ -932,8 +944,8 @@ describe("rich tool results and kept attachments, plainly", () => {
         attachments: [{ id: kept.id }, { data: pixel, mediaType: "image/png" }],
       });
       const settled = await run.wait();
-      assert.strictEqual(settled.status, "succeeded");
-      const told = JSON.parse(settled.status === "succeeded" ? settled.text : "{}");
+      assert(settled.status === "succeeded", settled.status);
+      const told = JSON.parse(settled.text);
       assert.deepStrictEqual(told.outcome.content, [
         { type: "text", text: "The home page:" },
         { type: "image", data: pixel, mimeType: "image/png" },

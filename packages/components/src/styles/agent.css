@@ -97,13 +97,6 @@
   }
 }
 
-@keyframes agent-rise {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-}
-
 @keyframes agent-orbit {
   to {
     --agent-angle: 360deg;

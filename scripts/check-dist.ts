@@ -15,28 +15,26 @@ if (dist === undefined) {
   throw new Error("Usage: node scripts/check-dist.ts <dist>");
 }
 
-const PRIVATE = /(?:from\s*|import\s*\(\s*|require\s*\(\s*)["']@nest\/[^"']+["']/g;
+/** The modules `file` imports, statically or dynamically. */
+const importsOf = (file: string): Array<string> =>
+  [
+    ...readFileSync(file, "utf8").matchAll(
+      /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"']+)["']/g,
+    ),
+  ].flatMap((match) => (match[1] === undefined ? [] : [match[1]]));
 
 const leaks = readdirSync(dist, { recursive: true, encoding: "utf8" })
   .filter((file) => /\.(?:js|ts)$/.test(file))
   .flatMap((file) =>
-    readFileSync(join(dist, file), "utf8")
-      .split("\n")
-      .flatMap((line, index) =>
-        (line.match(PRIVATE) ?? []).map((found) => `${join(dist, file)}:${index + 1}  ${found}`),
-      ),
+    importsOf(join(dist, file))
+      .filter((specifier) => specifier.startsWith("@nest/"))
+      .map((specifier) => `${join(dist, file)}  ${specifier}`),
   );
 
 if (leaks.length > 0) {
   console.error(`dist imports private packages:\n${leaks.join("\n")}`);
   process.exit(1);
 }
-
-/** The modules `file` imports, statically or dynamically. */
-const importsOf = (file: string): Array<string> =>
-  [
-    ...readFileSync(file, "utf8").matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g),
-  ].flatMap((match) => (match[1] === undefined ? [] : [match[1]]));
 
 const BROWSER_ENTRIES = ["schemas.js", "remote.js"];
 const seen = new Set<string>();

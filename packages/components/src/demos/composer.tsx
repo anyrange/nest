@@ -5,7 +5,7 @@ import {
   PlusIcon,
   SlashIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { AccessPicker } from "@/components/nestcn/access-picker";
 import type { Access } from "@/components/nestcn/access-picker";
@@ -62,6 +62,15 @@ const triggers: ReadonlyArray<ComposerTrigger> = [
   { character: "/", atStart: true, search: matching(commands) },
 ];
 
+/** Gives back the memory of pictures no longer shown. */
+const release = (gone: ReadonlyArray<Attachment>) => {
+  for (const { url } of gone) {
+    if (url !== undefined) {
+      URL.revokeObjectURL(url);
+    }
+  }
+};
+
 function Full() {
   const [text, setText] = useState("");
   const [plan, setPlan] = useState(false);
@@ -74,25 +83,31 @@ function Full() {
     { id: "1", kind: "image", name: "branches.png", url: graph },
     { id: "2", kind: "file", name: "trace.log", detail: "84 KB" },
   ]);
+  const added = useRef(attachments.length);
+  const attach = (files: ReadonlyArray<File>) => {
+    const next = files.map((file) => ({
+      id: `${++added.current}`,
+      kind: file.type.startsWith("image/") ? ("image" as const) : ("file" as const),
+      name: file.name,
+      url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+    }));
+    setAttachments((was) => [...was, ...next]);
+  };
+  const attached = useRef(attachments);
+  useEffect(() => {
+    attached.current = attachments;
+  }, [attachments]);
+  useEffect(() => () => release(attached.current), []);
   return (
     <Composer
       value={text}
       onValueChange={setText}
       onSend={() => {
         setText("");
+        release(attachments);
         setAttachments([]);
       }}
-      onFiles={(files) =>
-        setAttachments((was) => [
-          ...was,
-          ...files.map((file, index) => ({
-            id: `${file.name}-${was.length + index}`,
-            kind: file.type.startsWith("image/") ? ("image" as const) : ("file" as const),
-            name: file.name,
-            url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-          })),
-        ])
-      }
+      onFiles={attach}
       sendable={text.trim() !== "" || attachments.length > 0}
       triggers={triggers}
       placeholder="Ask for something, @ a file, or / a command"
@@ -100,7 +115,10 @@ function Full() {
         attachments.length === 0 ? null : (
           <Attachments
             attachments={attachments}
-            onRemove={({ id }) => setAttachments((was) => was.filter((each) => each.id !== id))}
+            onRemove={(removed) => {
+              release([removed]);
+              setAttachments((was) => was.filter((each) => each.id !== removed.id));
+            }}
           />
         )
       }

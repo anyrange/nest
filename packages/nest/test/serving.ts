@@ -8,6 +8,21 @@ import { Readable } from "node:stream";
 import { assert } from "vite-plus/test";
 
 import { NestError } from "@nest/core";
+import type { Agent, DispatchOptions, Nest } from "@nest/core";
+
+/** `harnesses` with none of the built-in ones. */
+export const off = { claude: false, codex: false, antigravity: false, pi: false } as const;
+
+/** Dispatches, to Nest's own agent if none is given: what the run said, or how else it ended. */
+export const text = async (nest: Nest, options: DispatchOptions, agent?: Agent | string) => {
+  const run = await (agent === undefined
+    ? nest.dispatch(options)
+    : typeof agent === "string"
+      ? nest.dispatch(agent, options)
+      : nest.dispatch(agent, options));
+  const settled = await run.wait();
+  return settled.status === "succeeded" ? settled.text : settled.status;
+};
 
 /**
  * Serves `handle` on a port of this machine. `cut` breaks every connection, `stop` and `start` are
@@ -74,20 +89,10 @@ export const pause = (millis: number) =>
     setTimeout(resolve, millis);
   });
 
-export const until = async (done: () => boolean | Promise<boolean>) => {
-  for (let tries = 0; tries < 500; tries++) {
-    if (await done()) {
-      return;
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 10);
-    });
-  }
-  throw new Error("Timed out waiting.");
-};
-
-/** The error a call throws, as its tag and reason. */
-export const errorOf = async (promise: Promise<unknown>) => {
+/** The error a call throws, as its tag, its reason and its message. */
+export const errorOf = async (
+  promise: Promise<unknown>,
+): Promise<readonly [tag: string, reason: string | undefined, message: string]> => {
   try {
     await promise;
   } catch (error) {

@@ -26,16 +26,14 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 
-import type * as Agent from "./Agent.ts";
+import * as Agent from "./Agent.ts";
 import { AttachmentMeta } from "./Attachments.ts";
 import * as Auth from "./Auth.ts";
 import * as Catalog from "./Catalog.ts";
 import * as Changes from "./Changes.ts";
 import { Cooldown } from "./Cooldowns.ts";
 import type * as Commands from "./Commands.ts";
-import { EnvironmentDetails, HEADER, PROTOCOL } from "./Environment.ts";
-import type { Environment } from "./Environment.ts";
-import * as Environments from "./Environment.ts";
+import { Environment, EnvironmentDetails, HEADER, PROTOCOL } from "./Environment.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import { Limits } from "./Limits.ts";
@@ -46,7 +44,6 @@ import type * as Nest from "./Nest.ts";
 import * as ProviderRecord from "./ProviderRecord.ts";
 import * as ProvidersPage from "./ProvidersPage.ts";
 import type * as Queries from "./Queries.ts";
-import type * as Schemas from "./Schemas.ts";
 import { DiffResult } from "./Snapshots.ts";
 import * as Store from "./Store.ts";
 import * as UsageReport from "./UsageReport.ts";
@@ -224,7 +221,7 @@ const ErrorBody = Schema.Struct({
   reason: Schema.optional(Schema.String),
 });
 
-const Described = Schema.Union([EnvironmentDetails, Environments.Environment]);
+const Described = Schema.Union([EnvironmentDetails, Environment]);
 
 const Accepted = Schema.Struct({
   run: Schema.String,
@@ -375,8 +372,9 @@ const makeReconnects = Effect.map(Latch.make(false), (waiting) => {
   };
 });
 
-const refused = (tag: string, problem: string, detail: string) =>
-  new RemoteError({ reason: "refused", tag, problem, detail });
+/** A dispatch that cannot be sent. */
+const refused = (problem: string, detail: string) =>
+  new RemoteError({ reason: "refused", tag: "InvalidDispatch", problem, detail });
 
 const unreachable = (url: URL, cause?: unknown) =>
   new RemoteError({
@@ -412,11 +410,11 @@ const requestsTo = (
   /** Whether another Nest passes them on to a machine it reaches. */
   through = false,
 ) => {
-  const send = (method: Method, path: string, sent: Sent = {}, given = headers) =>
+  const send = (method: Method, path: string, sent: Sent = {}) =>
     http
       .execute(
         HttpClientRequest.make(method)(new URL(path, base)).pipe(
-          HttpClientRequest.setHeaders(given),
+          HttpClientRequest.setHeaders(headers),
           HttpClientRequest.setUrlParams(sent.query ?? {}),
           // JSON even where there is nothing to say: a server that hands a request on may give it a
           // body, and one of no type is refused.
@@ -502,9 +500,6 @@ const requestsTo = (
     /** Asks for something to be done that has nothing to say. */
     tell: (method: Method, path: string, sent?: Sent) =>
       Effect.raceFirst(Effect.asVoid(send(method, path, sent)), gone),
-    /** Asks without the token or the headers. */
-    askBare: <A>(schema: Schema.ConstraintDecoder<A>, path: string) =>
-      decoded(schema, send("GET", path, {}, {})),
   };
 };
 
@@ -530,6 +525,18 @@ const span = (input: Duration.Input | undefined): number | string | undefined =>
     ? input
     : Duration.toMillis(Duration.fromInputUnsafe(input));
 
+/** How far back a date can be, in milliseconds. */
+const FURTHEST = 8.64e15;
+
+/** `usage.totals`' `since` as a query has it: further back than any date is all there is. */
+const sinceQuery = (since: Duration.Input | string | undefined): string | undefined => {
+  if (since === undefined || typeof since === "string") {
+    return since;
+  }
+  const millis = Duration.toMillis(Duration.fromInputUnsafe(since));
+  return millis > FURTHEST ? undefined : `${millis} millis`;
+};
+
 /** What of a worktree's options is the server's to say: code, a credential, its directories. */
 const HOST_ONLY = ["auth", "directory", "mirrors", "mirrorTimeout"] as const;
 
@@ -538,7 +545,6 @@ const dispatchBody = (options: DispatchOptions): Effect.Effect<unknown, RemoteEr
   if ("tools" in options && options.tools !== undefined) {
     return Effect.fail(
       refused(
-        "InvalidDispatch",
         "tools_need_worker",
         "Tools given with a dispatch are code of this process, and the run is on another machine: give them to an agent or a toolkit there.",
       ),
@@ -551,7 +557,6 @@ const dispatchBody = (options: DispatchOptions): Effect.Effect<unknown, RemoteEr
   if (own.length > 0) {
     return Effect.fail(
       refused(
-        "InvalidDispatch",
         "invalid_workspace",
         `A worktree's ${own.join(", ")} cannot be given from another machine: give it to an agent there.`,
       ),
@@ -564,9 +569,6 @@ const dispatchBody = (options: DispatchOptions): Effect.Effect<unknown, RemoteEr
     maxPause: span(options.maxPause),
   });
 };
-
-const isCodec = (value: unknown): value is Schemas.Codec =>
-  Predicate.hasProperty(value, "decode") && typeof value.decode === "function";
 
 /** What a settled run came to, as `Nest.Run.await` gives it. */
 const resultOf = (
@@ -584,8 +586,8 @@ const resultOf = (
     ...(run.usage === undefined ? {} : { usage: run.usage }),
     ...(run.worktree === undefined ? {} : { worktree: run.worktree }),
   };
-  const codec = Predicate.hasProperty(agent, "result") ? agent.result : undefined;
-  return isCodec(codec)
+  const codec = agent === undefined ? undefined : Agent.specOf(agent).result;
+  return codec !== undefined
     ? codec.decode(run.output).pipe(
         Effect.map(({ value }) => ({ ...result, output: value })),
         Effect.mapError((issues) => {
@@ -597,20 +599,22 @@ const resultOf = (
     : Effect.succeed(result);
 };
 
-const isSettle = (event: Events.FeedEvent) =>
-  !Events.isLive(event) && Events.SETTLE_TYPES.includes(event.event.type);
+/** An address as a directory: paths are resolved from it, so it ends in a slash. */
+export const directoryOf = (given: string | URL): URL => {
+  const url = new URL(given);
+  url.search = "";
+  url.hash = "";
+  url.pathname = url.pathname.replace(/\/*$/, "/");
+  return url;
+};
 
 const baseOf = (given: string | URL): Effect.Effect<URL, RemoteError> =>
   Effect.try({
     try: () => {
-      const url = new URL(given);
+      const url = directoryOf(given);
       if (url.protocol !== "http:" && url.protocol !== "https:") {
         throw new TypeError("not http");
       }
-      // Paths are resolved from it, so it ends in a slash.
-      url.search = "";
-      url.hash = "";
-      url.pathname = url.pathname.replace(/\/*$/, "/");
       return url;
     },
     catch: (cause) =>
@@ -621,11 +625,17 @@ const baseOf = (given: string | URL): Effect.Effect<URL, RemoteError> =>
       }),
   });
 
+/** The caller's own headers, with nothing that lets this client in. */
+const bareHeadersOf = ({ headers = {} }: Options): Record<string, string> =>
+  Object.fromEntries(
+    Object.entries(headers).filter(([name]) => name.toLowerCase() !== "authorization"),
+  );
+
 const headersOf = (options: Options): Record<string, string> => ({
   ...options.headers,
   ...(options.token === undefined
     ? {}
-    : { authorization: `Bearer ${String(Redacted.value(options.token))}` }),
+    : { authorization: `Bearer ${Redacted.value(options.token)}` }),
 });
 
 /**
@@ -655,6 +665,13 @@ export const connect: (
     const app = options.app === undefined ? new URL("/", base) : yield* baseOf(options.app);
     const through = options.app !== undefined;
     const connecting = requestsTo(http, base, headers, Effect.void, Effect.never, through);
+    const bare = bareHeadersOf(options);
+    /** Who answers, asked without the token. */
+    const answering = requestsTo(http, base, bare, Effect.void, Effect.never, through).ask(
+      Environment,
+      "GET",
+      "environment",
+    );
 
     const unlessLate = <A>(effect: Effect.Effect<A, RemoteError>) =>
       Effect.timeoutOrElse(effect, {
@@ -684,11 +701,8 @@ export const connect: (
     const describe = (wanted: string | undefined) =>
       unlessLate(
         Effect.gen(function* () {
-          if (wanted !== undefined && Object.keys(headers).length > 0) {
-            yield* check(
-              yield* connecting.askBare(Environments.Environment, "environment"),
-              wanted,
-            );
+          if (wanted !== undefined && Object.keys(headers).length > Object.keys(bare).length) {
+            yield* check(yield* answering, wanted);
           }
           const found = yield* connecting.ask(Described, "GET", "environment");
           yield* check(found, wanted);
@@ -705,7 +719,7 @@ export const connect: (
     const connected = yield* describe(options.environment);
     const environment: Environment = { id: connected.id, protocol: connected.protocol };
     const gone = Effect.sleep(ANSWER_TIMEOUT).pipe(
-      Effect.andThen(connecting.askBare(Environments.Environment, "environment")),
+      Effect.andThen(answering),
       Effect.timeoutOrElse({
         duration: Duration.sum(ANSWER_TIMEOUT, SILENCE),
         orElse: () => Effect.fail(unreachable(base)),
@@ -861,9 +875,7 @@ export const connect: (
           Effect.gen(function* () {
             yield* describe(environment.id);
             return {
-              response: yield* unlessLate(
-                managed(connecting.send("GET", `auth/${segment(harness)}/watch`)),
-              ),
+              response: yield* unlessLate(managed(connecting.send("GET", auth(harness, "/watch")))),
             };
           }),
           readAs(Auth.State),
@@ -902,7 +914,7 @@ export const connect: (
               (yield* untilRead(runEvents(id))).filter(({ gseq }) => gseq > after),
             );
           }
-          return Stream.takeUntil(feed({ run: id, after }), isSettle);
+          return Stream.takeUntil(feed({ run: id, after }), Events.endsRun);
         }),
       );
 
@@ -984,9 +996,6 @@ export const connect: (
       ask(DiffResult, "GET", `${path}/diff`, { query: { ...query } });
     const meta = (id: string) =>
       orNone("AttachmentError")(ask(AttachmentMeta, "GET", attachment(id, "/meta")));
-    const readMachine = (id: string) =>
-      orNone("MachineError")(ask(Machine.Machine, "GET", `machines/${segment(id)}`));
-    const readThread = (id: string) => orNone("ThreadError")(ask(ThreadDetail, "GET", thread(id)));
 
     const updateProvider = (id: string, given: ProviderRecord.Changes) =>
       managed(ask(ProviderRecord.Provider, "PATCH", provider(id), { body: given }));
@@ -1031,8 +1040,6 @@ export const connect: (
           ask(Store.Schedule, "PATCH", schedule(id), { body: { ...changes, ...by } }),
         pause: (id) => ask(Store.Schedule, "POST", schedule(id, "/pause")),
         resume: (id) => ask(Store.Schedule, "POST", schedule(id, "/resume")),
-        enable: (id) => ask(Store.Schedule, "POST", schedule(id, "/resume")),
-        disable: (id) => ask(Store.Schedule, "POST", schedule(id, "/pause")),
         trigger: (id, by = {}) =>
           ask(Store.ScheduleExecution, "POST", schedule(id, "/trigger"), { body: by }),
         history: (id, page = {}) =>
@@ -1044,7 +1051,7 @@ export const connect: (
       threads: {
         list: (filter = {}) =>
           ask(Schema.Array(Store.Thread), "GET", "threads", { query: { ...filter } }),
-        read: readThread,
+        read: (id) => orNone("ThreadError")(ask(ThreadDetail, "GET", thread(id))),
         timeline: (id, page = {}) =>
           ask(ThreadTimeline, "GET", thread(id, "/timeline"), { query: { ...page } }),
         fork: (id, given = {}) => ask(Store.Thread, "POST", thread(id, "/fork"), { body: given }),
@@ -1158,10 +1165,7 @@ export const connect: (
           ask(UsageReport.Totals, "GET", "usage", {
             query: {
               ...rest,
-              since:
-                since === undefined || typeof since === "string"
-                  ? since
-                  : `${Duration.toMillis(Duration.fromInputUnsafe(since))} millis`,
+              since: sinceQuery(since),
             },
           }),
         prices: ask(Schema.Record(Schema.String, UsageReport.Price), "GET", "prices"),
@@ -1229,7 +1233,8 @@ export const connect: (
       machines: {
         kinds: managed(ask(Schema.Array(Machine.KindInfo), "GET", "machine-kinds")),
         list: ask(Schema.Array(Machine.Machine), "GET", "machines"),
-        read: readMachine,
+        read: (id) =>
+          orNone("MachineError")(ask(Machine.Machine, "GET", `machines/${segment(id)}`)),
         add: (name, input) =>
           managed(ask(Machine.Machine, "POST", "machines", { body: { ...input, name } })),
         remove: (id) => managed(tell("DELETE", `machines/${segment(id)}`)),

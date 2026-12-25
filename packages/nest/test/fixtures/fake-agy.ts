@@ -1,6 +1,6 @@
 // Antigravity's `agy`, without Google: `--version`, and `acp`, which is the fake ACP agent, or with
 // `--login` a sign-in whose code is `4/good`. As the real one, `acp` keeps its sign-in in the folder
-// it is given. FAKE_AGY_LOG gets its arguments and the environment a test asks after; FAKE_AGY_VERSION
+// it is given, if it is told to: else it would be in the keychain, and here nowhere. FAKE_AGY_LOG gets its arguments and the environment a test asks after; FAKE_AGY_VERSION
 // is its version.
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -26,6 +26,9 @@ if (args.includes("--version")) {
     if (line !== "4/good") {
       process.stderr.write(`couldn't log in with ${line}\n`);
       process.exit(1);
+    }
+    if (process.env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] === undefined) {
+      process.exit(0);
     }
     const data = join(args[args.indexOf("--gemini-dir") + 1] ?? "", "antigravity-acp");
     mkdirSync(data, { recursive: true });

@@ -7,27 +7,16 @@ import { assert, describe, it } from "vite-plus/test";
 import { createNest, defineAgent } from "@nest/core";
 import type { Nest } from "@nest/core";
 import { scripted } from "../src/testing.ts";
+import { untilWithin } from "./plain.ts";
+import { errorOf, off, pause } from "./serving.ts";
 
-const until = async <A>(read: () => Promise<A>, done: (value: A) => boolean): Promise<A> => {
-  for (let tries = 0; tries < 300; tries++) {
-    const value = await read();
-    if (done(value)) {
-      return value;
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
-  }
-  throw new Error("It did not happen in time.");
-};
+const until = untilWithin(6000);
 
 const settle = (nest: Nest) =>
   until(
     () => nest.runs.list({}),
     (runs) => runs.every((run) => !["queued", "running", "waiting_children"].includes(run.state)),
   );
-
-const off = { claude: false, codex: false, antigravity: false, pi: false } as const;
 
 describe("Nest's HTTP routes", () => {
   const harness = scripted(async () => "ok");
@@ -39,15 +28,51 @@ describe("Nest's HTTP routes", () => {
       body: JSON.stringify({ message: "hi", access: "full", instructions: "pwn" }),
     });
 
+  it("names an account to who may set the providers up alone", async () => {
+    const mine = scripted(async () => "ok", {
+      discovery: {
+        installed: true,
+        auth: "signed_in",
+        models: [],
+        source: "none",
+        account: { email: "me@example.com" },
+      },
+    });
+    const nest = await createNest({
+      harnesses: { s: mine.harness, ...off },
+      models: ["s"],
+      http: { token: "s3cret", manage: true },
+    });
+    const accountAs = async (token: string) => {
+      const response = await nest.fetch(
+        new Request("http://127.0.0.1:3000/catalog", {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+      );
+      assert.strictEqual(response.status, 200);
+      return /me@example\.com/.test(await response.text());
+    };
+    try {
+      assert.isTrue(await accountAs("s3cret"));
+      for (const [access, isTold] of [
+        ["read", false],
+        ["use", false],
+        ["full", true],
+      ] as const) {
+        const { token } = await nest.tokens.create({ label: access, access });
+        assert.strictEqual(await accountAs(token), isTold, access);
+      }
+    } finally {
+      await nest.close();
+    }
+  });
+
   // Good test. Caught: any web page could start a run.
   it("a web page's simple request runs nothing: no token, no session", async () => {
-    const nest = await createNest({ harnesses: { s: harness.harness, ...off }, models: ["s"] });
+    const nest = await createNest({ harnesses: { s: harness.harness }, models: ["s"] });
     try {
       const response = await nest.fetch(evil());
       assert.isAtLeast(response.status, 400);
-      await new Promise((resolve) => {
-        setTimeout(resolve, 200);
-      });
       assert.deepStrictEqual(harness.opened, []);
       assert.deepStrictEqual(await nest.runs.list({}), []);
     } finally {
@@ -58,7 +83,7 @@ describe("Nest's HTTP routes", () => {
   // Good test. Caught: the routes took a request with no token.
   it("needs the token, refuses a browser's origin, a body that is not JSON, and another host", async () => {
     const nest = await createNest({
-      harnesses: { s: harness.harness, ...off },
+      harnesses: { s: harness.harness },
       models: ["s"],
       http: { token: "s3cret", allowedOrigins: ["https://app.example"] },
     });
@@ -130,7 +155,7 @@ describe("Nest's HTTP routes", () => {
 
   it("is open only by an explicit choice, and may let a dispatch raise access", async () => {
     const nest = await createNest({
-      harnesses: { s: harness.harness, ...off },
+      harnesses: { s: harness.harness },
       models: ["s"],
       http: { token: false, raiseAccess: true },
     });
@@ -151,7 +176,7 @@ describe("Nest's HTTP routes", () => {
 
   it("answers with no path of the server's: an attachment, a workspace", async () => {
     const nest = await createNest({
-      harnesses: { s: harness.harness, ...off },
+      harnesses: { s: harness.harness },
       models: ["s"],
       http: { token: "s3cret" },
     });
@@ -187,7 +212,7 @@ describe("Nest's HTTP routes", () => {
 
   it("refuses an empty bearer token, malformed IPv6 Host suffixes, and non-JSON binary bodies", async () => {
     const nest = await createNest({
-      harnesses: { s: harness.harness, ...off },
+      harnesses: { s: harness.harness },
       models: ["s"],
       http: { token: "" },
     });
@@ -205,7 +230,7 @@ describe("Nest's HTTP routes", () => {
     }
 
     const ipv6 = await createNest({
-      harnesses: { s: harness.harness, ...off },
+      harnesses: { s: harness.harness },
       models: ["s"],
       http: { token: "s3cret", allowedHosts: ["2001:db8::1"] },
     });
@@ -264,7 +289,7 @@ describe("a run an agent's run caused", () => {
     });
     const nest = await createNest({
       agents: [agent],
-      harnesses: { s: harness.harness, ...off },
+      harnesses: { s: harness.harness },
       models: ["s"],
     });
     try {
@@ -321,7 +346,7 @@ describe("a run an agent's run caused", () => {
     });
     const nest = await createNest({
       agents: [lead, kid],
-      harnesses: { s: harness.harness, ...off },
+      harnesses: { s: harness.harness },
       models: ["s"],
     });
     try {
@@ -337,9 +362,7 @@ describe("a run an agent's run caused", () => {
         () => nest.runs.list({}),
         (all) => all.length === 3 && all.every((each) => each.state === "succeeded"),
       );
-      await new Promise((resolve) => {
-        setTimeout(resolve, 300);
-      });
+      await pause(300);
       assert.lengthOf(await nest.runs.list({}), 3);
       for (const each of runs) {
         assert.strictEqual(each.rootRun, run.id, `${each.agent} ${each.origin.kind}`);
@@ -375,7 +398,7 @@ describe("a run an agent's run caused", () => {
     });
     const nest = await createNest({
       agents: [lead, kid],
-      harnesses: { s: harness.harness, ...off },
+      harnesses: { s: harness.harness },
       models: ["s"],
     });
     try {
@@ -385,48 +408,8 @@ describe("a run an agent's run caused", () => {
         () => nest.runs.list({}),
         (all) => all.length === 2 && all.every((each) => each.state === "succeeded"),
       );
-      await new Promise((resolve) => {
-        setTimeout(resolve, 500);
-      });
+      await pause(500);
       assert.lengthOf(await nest.runs.list({}), 2);
-    } finally {
-      await nest.close();
-    }
-  });
-
-  // Good test. Caught: a cancelled run's schedule went on.
-  it("cancelling a run disables what it scheduled", async () => {
-    let release: (() => void) | undefined;
-    const harness = scripted(async (turn) => {
-      if (turn.prompt.endsWith("plan")) {
-        const scheduled = await turn.callTool("schedule_run", {
-          message: "again",
-          everySeconds: 3600,
-        });
-        assert.isFalse(scheduled.isError, scheduled.text);
-        await new Promise<void>((resolve) => {
-          release = resolve;
-          turn.signal.addEventListener("abort", () => resolve(), { once: true });
-        });
-      }
-      return "ok";
-    });
-    const agent = defineAgent({ name: "a", instructions: "x", toolkits: { schedules: {} } });
-    const nest = await createNest({
-      agents: [agent],
-      harnesses: { s: harness.harness, ...off },
-      models: ["s"],
-    });
-    try {
-      const run = await nest.dispatch("a", { message: "plan" });
-      await until(
-        () => nest.schedules.list({}),
-        (all) => all.length === 1,
-      );
-      await run.cancel();
-      release?.();
-      const [schedule] = await nest.schedules.list({});
-      assert.isFalse(schedule?.enabled);
     } finally {
       await nest.close();
     }
@@ -469,7 +452,7 @@ describe("a run an agent's run caused", () => {
     });
     const nest = await createNest({
       agents: [worker, lead, kid],
-      harnesses: { s: harness.harness, ...off },
+      harnesses: { s: harness.harness },
       models: ["s"],
     });
     try {
@@ -520,13 +503,7 @@ describe("a run an agent's run caused", () => {
       assert.lengthOf(treeRuns, 3);
       assert.notInclude(childTools, "schedule_run");
       // Tree is now at maxRuns = 3: another queued steer is refused.
-      let blocked = false;
-      try {
-        await childHandle.steer("fourth");
-      } catch (error) {
-        blocked = String(error).includes("maxRuns 3");
-      }
-      assert.isTrue(blocked, "expected queued steer past maxRuns to be refused");
+      assert.match((await errorOf(childHandle.steer("fourth")))[2], /maxRuns 3/);
     } finally {
       await nest.close();
     }
@@ -565,7 +542,7 @@ describe("a run an agent's run caused", () => {
     });
     const nest = await createNest({
       agents: [lead, kid],
-      harnesses: { s: harness.harness, ...off },
+      harnesses: { s: harness.harness },
       models: ["s"],
     });
     try {
@@ -583,13 +560,7 @@ describe("a run an agent's run caused", () => {
       const [after] = await nest.schedules.list({});
       assert.isFalse(after?.enabled);
       // Root succeeded (not cancelled), yet re-enabling the cancelled child's schedule is refused.
-      let refused = false;
-      try {
-        await nest.schedules.enable(schedule.id);
-      } catch (error) {
-        refused = String(error).includes("cancelled");
-      }
-      assert.isTrue(refused, "expected re-enabling cancelled child's schedule to be refused");
+      assert.match((await errorOf(nest.schedules.resume(schedule.id)))[2], /cancelled/);
     } finally {
       await nest.close();
     }

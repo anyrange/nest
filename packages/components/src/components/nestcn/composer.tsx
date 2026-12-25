@@ -67,8 +67,6 @@ const triggerAt = (
     : { trigger, start, query: word.slice(trigger.character.length) };
 };
 
-const NO_TRIGGERS: ReadonlyArray<ComposerTrigger> = [];
-
 export function Composer({
   value,
   onValueChange,
@@ -79,7 +77,7 @@ export function Composer({
   running = false,
   disabled = false,
   sendable,
-  triggers = NO_TRIGGERS,
+  triggers = [],
   attachments,
   start,
   end,
@@ -149,6 +147,15 @@ export function Composer({
     setFound([]);
   };
 
+  const openAt = (text: string, caret: number) => {
+    const next = triggerAt(text, caret, triggers);
+    // What was found for another trigger is nothing to pick from for this one.
+    if (next?.start !== open?.start || next?.trigger.character !== open?.trigger.character) {
+      setFound([]);
+    }
+    setOpen(next);
+  };
+
   const pick = (suggestion: ComposerSuggestion | undefined) => {
     if (open === undefined || suggestion === undefined) {
       return;
@@ -177,7 +184,7 @@ export function Composer({
       requestAnimationFrame(() => {
         area.current?.focus();
         area.current?.setSelectionRange(written.length, written.length);
-        setOpen(triggerAt(next, written.length, triggers));
+        openAt(next, written.length);
       });
     },
   }));
@@ -329,7 +336,7 @@ export function Composer({
         placeholder={placeholder ?? (running ? "Say something to steer it" : "Ask for something")}
         onChange={(event) => {
           onValueChange(event.target.value);
-          setOpen(triggerAt(event.target.value, event.target.selectionStart, triggers));
+          openAt(event.target.value, event.target.selectionStart);
         }}
         onBlur={close}
         onPaste={(event: ClipboardEvent) => {

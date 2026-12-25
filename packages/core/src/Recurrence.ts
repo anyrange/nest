@@ -18,16 +18,16 @@ export interface Timing {
 }
 
 /** A time this late is missed, where missed times are skipped: the worker was not there for it. */
-export const GRACE = 60_000;
+const GRACE = 60_000;
 
 /** The most missed times `catch-up` fires, the latest of them. */
-export const MAX_CATCH_UP = 100;
+const MAX_CATCH_UP = 100;
 
 /** The time zone of the process: what a cron expression given without one is read in. */
 export const localZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** Whether a name is a time zone of the IANA database (`Asia/Almaty`, `UTC`). */
-export const isZone = (name: string): boolean =>
+const isZone = (name: string): boolean =>
   /^[A-Za-z]/.test(name) && Option.isSome(DateTime.zoneMakeNamed(name));
 
 /**
@@ -57,34 +57,33 @@ export const problemOf = (cron: string, timezone: string): string | undefined =>
     : undefined;
 };
 
-/** The first time of the expression after `now`; none where it names a date that never comes. */
-const cronAfter = (cron: string, timezone: string | undefined, now: number) => {
+/** A time of the expression as `step` finds it; none where it names a date that never comes. */
+const cronTime = (
+  cron: string,
+  timezone: string | undefined,
+  step: (parsed: Cron.Cron) => Date,
+): number | undefined => {
   const parsed = parse(cron, timezone);
   if (parsed === undefined) {
     return undefined;
   }
   try {
-    return Cron.next(parsed, now).getTime();
+    return step(parsed).getTime();
   } catch {
     return undefined;
   }
 };
+
+/** The first time of the expression after `now`. */
+const cronAfter = (cron: string, timezone: string | undefined, now: number) =>
+  cronTime(cron, timezone, (parsed) => Cron.next(parsed, now));
 
 /** The last time of the expression at or before `now`. */
-const cronBefore = (cron: string, timezone: string | undefined, now: number) => {
-  const parsed = parse(cron, timezone);
-  if (parsed === undefined) {
-    return undefined;
-  }
-  try {
-    return Cron.prev(parsed, now + 1).getTime();
-  } catch {
-    return undefined;
-  }
-};
+const cronBefore = (cron: string, timezone: string | undefined, now: number) =>
+  cronTime(cron, timezone, (parsed) => Cron.prev(parsed, now + 1));
 
 /** The time after `now` an `every` schedule due at `due` fires next: once, however many it missed. */
-export const nextAfter = (due: number, every: number, now: number): number =>
+const nextAfter = (due: number, every: number, now: number): number =>
   due + every * (Math.floor(Math.max(0, now - due) / every) + 1);
 
 /** The first time after `now` of a timing whose times are counted from `due`, one of them. */

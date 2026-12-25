@@ -1,6 +1,7 @@
-// A harness that runs a coding agent over the Agent Client Protocol: one agent process per
-// harness, started on the first session and again if it dies, with every session of the
-// harness on it. The presets `claude` and `codex` run the ACP adapters of Claude Code and Codex.
+// A harness that runs a coding agent over the Agent Client Protocol: one agent process for each
+// kind of session it opens (with subagents or not, with questions or not), started on the first of
+// them and again if it dies. The presets `claude` and `codex` run the ACP adapters of Claude Code
+// and Codex, and `antigravity` its own ACP server.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
@@ -23,6 +24,7 @@ import {
   attachmentLines,
   attachmentName,
   bounded,
+  boundedText,
   classifyFailure,
   ContentBlock,
   contentText,
@@ -58,6 +60,7 @@ import type {
 import * as Access from "@nest/core/Access";
 import { debugTopics } from "@nest/core/JsonLines";
 import * as Models from "@nest/core/Models";
+import * as Stderr from "@nest/core/Stderr";
 import * as Auth from "@nest/core/Auth";
 import * as AcpAuth from "./AcpAuth.ts";
 import * as Antigravity from "./Antigravity.ts";
@@ -71,8 +74,8 @@ import * as CodexHome from "./CodexHome.ts";
 import * as CodexUsage from "./CodexUsage.ts";
 import * as JsonRpc from "./JsonRpc.ts";
 import * as LaunchArgs from "./LaunchArgs.ts";
-import * as Stderr from "./Stderr.ts";
-import { effortLabel, findable, onPath } from "./Paths.ts";
+import * as Workflows from "./Workflows.ts";
+import { effortLabel, findable, notUsable, onPath } from "./Paths.ts";
 
 export interface AcpOptions {
   readonly command: string;
@@ -363,7 +366,16 @@ const decodeExit = Schema.decodeUnknownOption(
   Schema.Struct({ terminal_exit: Schema.Struct({ terminal_id: Schema.String }) }),
 );
 const decodeTurnOrigin = Schema.decodeUnknownOption(
-  Schema.Struct({ "_claude/origin": Schema.Struct({ kind: Schema.String }) }),
+  Schema.Struct({
+    "_claude/origin": Schema.Struct({
+      kind: Schema.String,
+      /** The run of the task the turn is about. */
+      runId: Schema.optional(Schema.String),
+    }),
+  }),
+);
+const decodeSdkMessage = Schema.decodeUnknownOption(
+  Schema.Struct({ sessionId: Schema.String, message: Schema.Unknown }),
 );
 const decodeMonitor = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -374,6 +386,9 @@ const decodeMonitor = Schema.decodeUnknownOption(
 
 /** How long a request made in a turn the agent began by itself waits for one of Nest's to take it. */
 const ADOPT_WAIT = "30 seconds";
+
+/** How long a turn whose workflow ended waits for the agent to begin its answer to it. */
+const ANSWER_WAIT = 30_000;
 
 /** How long Claude Code's `Monitor` watches when it is not told. */
 const MONITOR_TIMEOUT = 300_000;
@@ -485,7 +500,6 @@ const ErrorData = Schema.Struct({ errorKind: Schema.optional(Schema.String) });
 const decodeErrorData = Schema.decodeUnknownOption(ErrorData);
 const decodePermissionParams = Schema.decodeUnknownEffect(PermissionParams);
 const decodeSessionNotification = Schema.decodeUnknownOption(SessionNotification);
-const decodeTextContent = Schema.decodeUnknownOption(TextContent);
 const decodeQuota = Schema.decodeUnknownOption(Quota);
 const decodeSubagentState = Schema.decodeUnknownOption(SubagentState);
 const decodeTextBlocks = Schema.decodeUnknownOption(Schema.Array(TextContent));
@@ -520,6 +534,18 @@ const CANCEL_WAIT = "5 seconds";
 const NO_BROWSER = "No browser is available here";
 
 /**
+ * What a harness says when its program is not on this machine. A preset's adapter alone would run
+ * a copy of its own, signed in to nothing, so the preset is taken as not installed too.
+ */
+const notInstalled = (label: string, detail: string): Discovery => ({
+  installed: false,
+  auth: "unknown",
+  unavailable: { reason: "not_installed", message: `${label} is not installed: ${detail}` },
+  models: [],
+  source: "none",
+});
+
+/**
  * An ACP failure as a `HarnessError`. The Claude adapter puts the SDK's failure kind in
  * `data.errorKind` (`rate_limit`, `billing_error`, ...); everything else falls back to the words
  * of the message and of the agent's last stderr lines, which stay in the cause.
@@ -532,9 +558,7 @@ export const harnessErrorOf = (
   if (error._tag === "HarnessError") {
     return error;
   }
-  const errorKind = decodeErrorData(error.data).pipe((data) =>
-    data._tag === "Some" ? data.value.errorKind : undefined,
-  );
+  const errorKind = Option.getOrUndefined(decodeErrorData(error.data))?.errorKind;
   const said = [error.text, error.data === undefined ? "" : JSON.stringify(error.data), stderr]
     .filter((part) => part !== "")
     .join(" ");
@@ -826,6 +850,8 @@ const OPTION_KINDS: Readonly<Record<Decision["outcome"], ReadonlyArray<string>>>
 interface Route {
   /** An update of the session, or of its subagent `agent`'s session. */
   readonly update: (update: Update, agent: string | undefined) => void;
+  /** A message of the Claude Agent SDK, as the Claude adapter passes it on. */
+  readonly sdk: (message: unknown) => void;
   readonly permit: SessionOptions["permit"];
   readonly ask: SessionOptions["ask"];
   readonly access: Access.Settings;
@@ -861,12 +887,6 @@ const withoutNulls = (value: unknown): unknown =>
         )
       : value;
 
-/** A text cut as `bounded` cuts a tool's output. */
-const cut = (text: string): string => {
-  const kept = bounded(text);
-  return typeof kept === "string" ? kept : text;
-};
-
 /** The most base64 an event keeps of an image, a sound or a file. */
 const MAX_DATA = 256 * 1024;
 
@@ -874,7 +894,7 @@ const MAX_DATA = 256 * 1024;
 const boundedBlock = (block: ContentBlock): ContentBlock => {
   switch (block.type) {
     case "text":
-      return { ...block, text: cut(block.text) };
+      return { ...block, text: boundedText(block.text) };
     case "image":
     case "audio":
       return block.data.length > MAX_DATA ? { type: "text", text: contentText([block]) } : block;
@@ -884,7 +904,7 @@ const boundedBlock = (block: ContentBlock): ContentBlock => {
         ? { type: "text", text: contentText([block]) }
         : text === undefined
           ? block
-          : { ...block, resource: { ...block.resource, text: cut(text) } };
+          : { ...block, resource: { ...block.resource, text: boundedText(text) } };
     }
     case "resource_link":
       return block;
@@ -916,8 +936,8 @@ const detailsOf = (update: Update) => {
       ? undefined
       : each(decodeDiff, update.content).map(({ path, oldText, newText }): Diff => ({
           path,
-          ...(Predicate.isNullish(oldText) ? {} : { oldText: cut(oldText) }),
-          ...(Predicate.isNullish(newText) ? {} : { newText: cut(newText) }),
+          ...(Predicate.isNullish(oldText) ? {} : { oldText: boundedText(oldText) }),
+          ...(Predicate.isNullish(newText) ? {} : { newText: boundedText(newText) }),
         }));
   const content =
     update.content === undefined
@@ -1549,6 +1569,25 @@ const HELD_MODES = new Set(["plan", "ask", "architect", "default", "readonly"]);
 const allowsMode = (mode: string, access: Access.Settings): boolean =>
   (access.level === "full" && access.permissions === "auto") || HELD_MODES.has(plain(mode));
 
+/**
+ * What a turn whose prompt was answered goes on for: the workflows its agent launched, what the
+ * agent says once each ends, and the answers to what it was sent since.
+ */
+interface Staying {
+  /** The runs of the workflows that ended and that the agent has yet to answer. */
+  readonly owed: Set<string>;
+  /** Whether the agent has begun a turn of its own, and until when that is waited for. */
+  begun: boolean;
+  until: number;
+  /** How many prompts it was sent since that it has not answered, and the answers. */
+  asked: number;
+  readonly answers: Array<Exit.Exit<typeof PromptResult.Type, HarnessError>>;
+  /** Sends it a prompt that is part of the turn. */
+  readonly send: (input: Input) => Effect.Effect<void>;
+  /** Done when any of it changes. */
+  changed: Deferred.Deferred<void>;
+}
+
 /** A turn as it ends: whether it was asked to, and the plan it was to make. */
 interface Ending {
   readonly asked: Deferred.Deferred<void>;
@@ -1556,7 +1595,42 @@ interface Ending {
   plan: string | undefined;
   /** Whether the plan was turned down, so that the agent stopped with it. */
   kept: boolean;
+  /** Whether it is being stopped, however. */
+  stopping: boolean;
+  staying: Staying | undefined;
 }
+
+const wake = (staying: Staying | undefined) => {
+  if (staying !== undefined) {
+    const { changed } = staying;
+    staying.changed = Deferred.makeUnsafe<void>();
+    Deferred.doneUnsafe(changed, Effect.void);
+  }
+};
+
+const sum = (x: number | null | undefined, y: number | null | undefined) => (x ?? 0) + (y ?? 0);
+
+/** Two prompts' answers as one turn's: the later one's end, and the tokens of both. */
+const joinResults = (
+  one: typeof PromptResult.Type,
+  other: typeof PromptResult.Type,
+): typeof PromptResult.Type => {
+  const [a, b] = [one.usage, other.usage];
+  if (a === null || a === undefined || b === null || b === undefined) {
+    return { ...other, usage: b ?? a };
+  }
+  return {
+    ...other,
+    usage: {
+      inputTokens: sum(a.inputTokens, b.inputTokens),
+      outputTokens: sum(a.outputTokens, b.outputTokens),
+      cachedReadTokens: sum(a.cachedReadTokens, b.cachedReadTokens),
+      cachedWriteTokens: sum(a.cachedWriteTokens, b.cachedWriteTokens),
+      thoughtTokens: sum(a.thoughtTokens, b.thoughtTokens),
+      totalTokens: sum(a.totalTokens, b.totalTokens),
+    },
+  };
+};
 
 const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(function* (
   options: AcpOptions,
@@ -1607,7 +1681,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       operation,
       cause: new Error(`${label}: ${why}`),
     });
-  /** A mode it may not take, or did not. */
+  /** An access it cannot hold, or a mode it may not take, or did not. */
   const refuse = (issue: string) =>
     new HarnessError({ kind: "provider", harness: label, reason: "access_not_held", issue });
 
@@ -1752,6 +1826,13 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           }
           return;
         }
+        if (method === Workflows.SDK_MESSAGE) {
+          const said = decodeSdkMessage(params);
+          if (Option.isSome(said)) {
+            routes.get(said.value.sessionId)?.sdk(said.value.message);
+          }
+          return;
+        }
         if (method !== "session/update") {
           return;
         }
@@ -1891,12 +1972,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
   ) {
     const concern = preset.concern?.(session);
     if (concern !== undefined && session.enforce !== "best") {
-      return yield* new HarnessError({
-        kind: "provider",
-        harness: label,
-        reason: "access_not_held",
-        issue: concern,
-      });
+      return yield* refuse(concern);
     }
     const { peer, capabilities, steering, router } = yield* ensure({
       subagents: preset.subagents?.(session) === true,
@@ -2062,6 +2138,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         // What the agent says its mode is as it sets it; nothing said, it took the one asked.
         let said: string | undefined;
         routes.set(id, {
+          sdk: () => undefined,
           update: (update) => {
             if (update.sessionUpdate === "current_mode_update" && update.currentModeId) {
               said = update.currentModeId;
@@ -2096,12 +2173,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       }
     }
     if (modeIssue !== undefined && session.enforce !== "best") {
-      return yield* new HarnessError({
-        kind: "provider",
-        harness: label,
-        reason: "access_not_held",
-        issue: modeIssue,
-      });
+      return yield* refuse(modeIssue);
     }
 
     const modelOption = state?.configOptions?.find(isModelOption);
@@ -2122,9 +2194,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           model: session.model,
         });
       }
-      const values = (modelOption.options ?? []).flatMap((entry) =>
-        "options" in entry ? entry.options : [entry],
-      );
+      const values = valuesOf(modelOption);
       const unknown = new HarnessError({
         kind: "provider",
         harness: label,
@@ -2185,6 +2255,23 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           entry.id === option.id ? { ...entry, currentValue: value } : entry,
         );
     });
+    /**
+     * Sets the reasoning effort, by the option the agent has for it. One the model does not have is
+     * not set: what to tell of it.
+     */
+    const setEffort = Effect.fnUntraced(function* (effort: string) {
+      const option = settable.find(isEffortOption);
+      const value = option?.type === "select" ? valueFor(option, effort) : undefined;
+      if (option === undefined || value === undefined) {
+        return option === undefined
+          ? `${label} has no effort setting for this model: effort ${effort} is not set.`
+          : `${label} has no effort ${effort} for this model (it has ${takes(option)}): it is not set.`;
+      }
+      if (option.currentValue !== value) {
+        yield* setOption(option, value);
+      }
+      return undefined;
+    });
 
     // What is told on the first turn, and what happens between two, on the next.
     const told: Array<SessionEvent> = [];
@@ -2214,20 +2301,10 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         notice: `${label} kept the model ${declined.kept}: it did not change to ${declined.asked}.`,
       });
     }
-    // The reasoning effort, by the option the agent has for it.
     if (session.effort !== undefined) {
-      const option = settable.find(isEffortOption);
-      const value = option?.type === "select" ? valueFor(option, session.effort) : undefined;
-      if (option === undefined || value === undefined) {
-        told.push({
-          type: "session.updated",
-          notice:
-            option === undefined
-              ? `${label} has no effort setting for this model: effort ${session.effort} is not set.`
-              : `${label} has no effort ${session.effort} for this model (it has ${takes(option)}): it is not set.`,
-        });
-      } else if (option.currentValue !== value) {
-        yield* setOption(option, value);
+      const notice = yield* setEffort(session.effort);
+      if (notice !== undefined) {
+        told.push({ type: "session.updated", notice });
       }
     }
     // The other settings, each by the option the agent has for it. A mode is set last, by what
@@ -2343,6 +2420,44 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       own?.updates.push([update, agent]);
     };
 
+    /** The workflows its agent launched. */
+    const workflows = Workflows.make();
+    const tellWorkflows = () => {
+      if (current !== undefined) {
+        for (const event of workflows.news(Date.now())) {
+          current.emit(event);
+        }
+      }
+    };
+
+    /** What an update of the agent's says of the turn of its own that a turn of Nest's waits for. */
+    const updateStaying = (update: Update) => {
+      const staying = ending?.staying;
+      if (staying === undefined) {
+        return;
+      }
+      const origin = Option.getOrUndefined(decodeTurnOrigin(update._meta))?.["_claude/origin"];
+      if (update.sessionUpdate === "usage_update" && origin !== undefined) {
+        if (origin.kind === "human") {
+          return;
+        }
+        // It ended: the next thing the agent says is another message.
+        current?.endText();
+        over = [];
+        if (origin.runId === undefined) {
+          staying.owed.clear();
+        } else {
+          staying.owed.delete(origin.runId);
+        }
+        staying.begun = false;
+        staying.until = Date.now() + ANSWER_WAIT;
+        wake(staying);
+      } else if (!staying.begun && staying.asked === 0 && BEGINS.has(update.sessionUpdate)) {
+        staying.begun = true;
+        wake(staying);
+      }
+    };
+
     /** Says it in the turn in progress, or in the next one. */
     const tell = (event: SessionEvent) => {
       if (current === undefined) {
@@ -2374,6 +2489,18 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       }
     };
 
+    /** Takes in what the session's options say it runs on now, and tells of a change. */
+    const takeSettings = () => {
+      const next = settingsOf(settable);
+      if (next.model !== undefined) {
+        model = next.model;
+      }
+      if (Object.keys(next).length > 0 && !sameSettings(next, settings)) {
+        settings = next;
+        tell({ type: "session.updated", ...settings });
+      }
+    };
+
     /** The session's compactions, by ID, as their updates left them. */
     const compactions = new Map<string, Compaction>();
 
@@ -2394,14 +2521,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
             enterMode(style);
             tell({ type: "session.updated", mode: style });
           }
-          const next = settingsOf(settable);
-          if (next.model !== undefined) {
-            model = next.model;
-          }
-          if (Object.keys(next).length > 0 && !sameSettings(next, settings)) {
-            settings = next;
-            tell({ type: "session.updated", ...settings });
-          }
+          takeSettings();
           return;
         }
         case "available_commands_update":
@@ -2437,6 +2557,9 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           updateSession(update);
         }
         onUpdate?.(update, agent);
+        if (agent === undefined) {
+          updateStaying(update);
+        }
         const origin = Option.getOrUndefined(decodeTurnOrigin(update._meta));
         if (
           ownEnds !== undefined &&
@@ -2446,6 +2569,18 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         ) {
           Deferred.doneUnsafe(ownEnds, Effect.void);
           ownEnds = undefined;
+        }
+      },
+      sdk: (message) => {
+        const ended = workflows.read(message);
+        tellWorkflows();
+        const staying = ending?.staying;
+        if (staying !== undefined) {
+          for (const { run } of ended) {
+            staying.owed.add(run);
+            staying.until = Date.now() + ANSWER_WAIT;
+          }
+          wake(staying);
         }
       },
       adopted: Effect.suspend(() =>
@@ -2482,10 +2617,6 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     const mayEnter = (mode: string) =>
       mode === baseMode || (preset.allowsMode ?? allowsMode)(mode, session.access);
 
-    /**
-     * Puts the session in a mode: one of the agent's, where its access allows it, or Codex's plan
-     * mode. Fails where it has none, may not, or the agent leaves it in another.
-     */
     /** Puts the open session on another model or effort, by the options it set them with. */
     const changeModel = Effect.fnUntraced(function* (wanted: {
       readonly model?: string | undefined;
@@ -2501,9 +2632,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
             model: wanted.model,
           });
         }
-        const values = (option.options ?? []).flatMap((entry) =>
-          "options" in entry ? entry.options : [entry],
-        );
+        const values = valuesOf(option);
         const value =
           preset.resolvesModels === true
             ? (values.find((entry) => entry.value === wanted.model)?.value ?? wanted.model)
@@ -2534,30 +2663,18 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       }
       if (wanted.effort !== undefined) {
         // As it opens: an effort the model does not have is said, and not set.
-        const option = settable.find(isEffortOption);
-        const value = option?.type === "select" ? valueFor(option, wanted.effort) : undefined;
-        if (option === undefined || value === undefined) {
-          tell({
-            type: "session.updated",
-            notice:
-              option === undefined
-                ? `${label} has no effort setting for this model: effort ${wanted.effort} is not set.`
-                : `${label} has no effort ${wanted.effort} for this model (it has ${takes(option)}): it is not set.`,
-          });
-        } else if (option.currentValue !== value) {
-          yield* setOption(option, value);
+        const notice = yield* setEffort(wanted.effort);
+        if (notice !== undefined) {
+          tell({ type: "session.updated", notice });
         }
       }
-      const next = settingsOf(settable);
-      if (next.model !== undefined) {
-        model = next.model;
-      }
-      if (Object.keys(next).length > 0 && !sameSettings(next, settings)) {
-        settings = next;
-        tell({ type: "session.updated", ...settings });
-      }
+      takeSettings();
     });
 
+    /**
+     * Puts the session in a mode: one of the agent's, where its access allows it, or Codex's plan
+     * mode. Fails where it has none, may not, or the agent leaves it in another.
+     */
     const changeMode = Effect.fnUntraced(function* (wanted: string) {
       if (broken !== undefined) {
         return yield* broken;
@@ -2650,15 +2767,39 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       before: number,
     ) => {
       let contextBefore = used;
+      /** Tells what a call printed, and its end where the update is it: whether it was. */
+      const tellOutput = (
+        update: Update,
+        item: string,
+        call: Call,
+        of: { readonly agent?: string },
+      ): boolean => {
+        const text = printedBy(call, update);
+        if (text !== "") {
+          turn.emit({ type: "tool.output.delta", item, ...of, text });
+        }
+        if (update.status !== "completed" && update.status !== "failed") {
+          return false;
+        }
+        tools.delete(item);
+        turn.emit({
+          type: "tool.completed",
+          item,
+          ...of,
+          title: call.title,
+          kind: call.kind,
+          status: update.status,
+          ...endOf(call),
+        });
+        return true;
+      };
       return (update: Update, agent: string | undefined) => {
         const of = agent === undefined ? {} : { agent };
         switch (update.sessionUpdate) {
           case "agent_message_chunk":
           case "agent_thought_chunk": {
             // What is not text (an image, a link) is mentioned where it stands.
-            const content = Option.orElse(decodeTextContent(update.content), () =>
-              readBlock(update.content),
-            );
+            const content = readBlock(update.content);
             if (Option.isSome(content)) {
               turn.text(
                 update.sessionUpdate === "agent_message_chunk" ? "message" : "reasoning",
@@ -2758,22 +2899,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
               ...(update.rawInput === undefined ? {} : { input: bounded(update.rawInput) }),
               ...shownDetails(details),
             });
-            const text = printedBy(call, update);
-            if (text !== "") {
-              turn.emit({ type: "tool.output.delta", item, ...of, text });
-            }
-            if (update.status === "completed" || update.status === "failed") {
-              tools.delete(item);
-              turn.emit({
-                type: "tool.completed",
-                item,
-                ...of,
-                title: call.title,
-                kind: call.kind,
-                status: update.status,
-                ...endOf(call),
-              });
-            }
+            tellOutput(update, item, call, of);
             return;
           }
           case "tool_call_update": {
@@ -2797,26 +2923,13 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
             const details = detailsOf(update);
             foldDetails(call, details);
             tools.set(item, call);
-            const text = printedBy(call, update);
-            if (text !== "") {
-              turn.emit({ type: "tool.output.delta", item, ...of, text });
-            }
-            if (update.status === "completed" || update.status === "failed") {
-              tools.delete(item);
-              turn.emit({
-                type: "tool.completed",
-                item,
-                ...of,
-                title: call.title,
-                kind: call.kind,
-                status: update.status,
-                ...endOf(call),
-              });
-            } else if (
-              Predicate.isNotNullish(update.title) ||
-              Predicate.isNotNullish(update.kind) ||
-              update.rawInput !== undefined ||
-              Object.keys(details).length > 0
+            const isEnded = tellOutput(update, item, call, of);
+            if (
+              !isEnded &&
+              (Predicate.isNotNullish(update.title) ||
+                Predicate.isNotNullish(update.kind) ||
+                update.rawInput !== undefined ||
+                Object.keys(details).length > 0)
             ) {
               turn.emit({
                 type: "tool.updated",
@@ -2932,8 +3045,78 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       );
 
     /**
+     * Goes on with a turn whose prompt was answered while workflows its agent launched work: the
+     * agent answers each once it ends, in a turn of its own, which is part of this one. What the
+     * agent is sent meanwhile (`steer`) is too.
+     */
+    const stay = Effect.fnUntraced(function* (
+      first: typeof PromptResult.Type,
+      turn: Turn,
+      end: Ending,
+    ) {
+      if (first.stopReason !== "end_turn" || workflows.running().length === 0) {
+        return first;
+      }
+      turn.endText();
+      const scope = yield* Effect.scope;
+      const staying: Staying = {
+        owed: new Set(),
+        begun: false,
+        until: 0,
+        asked: 0,
+        answers: [],
+        send: (input) =>
+          Effect.suspend(() => {
+            staying.asked += 1;
+            return request("session/prompt", { sessionId: id, prompt: contentOf(input) }).pipe(
+              Effect.flatMap(decode(PromptResult, "session/prompt")),
+              Effect.exit,
+              Effect.tap((answer) =>
+                Effect.sync(() => {
+                  staying.asked -= 1;
+                  staying.answers.push(answer);
+                  staying.begun = false;
+                  staying.until = Date.now() + ANSWER_WAIT;
+                  turn.endText();
+                  wake(staying);
+                }),
+              ),
+              Effect.forkIn(scope),
+              Effect.asVoid,
+            );
+          }),
+        changed: Deferred.makeUnsafe<void>(),
+      };
+      end.staying = staying;
+      let result = first;
+      for (;;) {
+        for (const answer of staying.answers.splice(0)) {
+          result = joinResults(result, yield* answer);
+          if (result.stopReason !== "end_turn") {
+            return result;
+          }
+        }
+        const { changed } = staying;
+        const isWorking = workflows.running().length > 0 || staying.asked > 0;
+        if (!isWorking && end.stopping) {
+          return { ...result, stopReason: "cancelled" };
+        }
+        if (isWorking || (staying.owed.size > 0 && staying.begun)) {
+          yield* Deferred.await(changed);
+          continue;
+        }
+        const left = staying.until - Date.now();
+        if (staying.owed.size === 0 || left <= 0) {
+          return result;
+        }
+        yield* Effect.timeoutOption(Deferred.await(changed), left);
+      }
+    });
+
+    /**
      * A turn that ends as `asking` does: the prompt's answer, or the end of the turn the agent
-     * began by itself. What the agent had said of one of those by then is the turn's.
+     * began by itself, and then with the workflows its agent launched (`stay`). What the agent had
+     * said of one of those by then is the turn's.
      */
     const turnUntil = (asking: Effect.Effect<unknown, HarnessError>) =>
       turn(
@@ -2945,6 +3128,8 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
               interrupted: false,
               plan: undefined,
               kept: false,
+              stopping: false,
+              staying: undefined,
             };
             yield* idle.withPermits(1)(
               Effect.sync(() => {
@@ -2975,10 +3160,16 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
               }
               yield* Deferred.succeed(taken, undefined);
             }
+            workflows.retell();
+            tellWorkflows();
             // The prompt runs in a fiber of the turn's own, so that interrupting the turn can
             // tell the agent to stop and wait for it to answer `cancelled`, as ACP asks: what
             // the agent says until then is this turn's, not the next one's.
-            const prompting = yield* Effect.forkScoped(asking);
+            const prompting = yield* asking.pipe(
+              Effect.flatMap(decode(PromptResult, "session/prompt")),
+              Effect.flatMap((answer) => Effect.raceFirst(stay(answer, current_, end), exited)),
+              Effect.forkScoped,
+            );
             /** Whether the agent did not answer the cancel `interrupt` sent it in time. */
             let unanswered = false;
             const result = yield* Effect.raceFirst(
@@ -2992,21 +3183,21 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
                     unanswered = true;
                   }),
                 ),
-                Effect.as({ stopReason: "cancelled" }),
+                Effect.as<typeof PromptResult.Type>({ stopReason: "cancelled" }),
               ),
             ).pipe(
               Effect.catchIf(
                 (error) => end.interrupted && error.kind === "cancelled",
-                () => Effect.succeed({ stopReason: "cancelled" }),
+                () => Effect.succeed<typeof PromptResult.Type>({ stopReason: "cancelled" }),
               ),
               Effect.onInterrupt(() =>
                 cancel.pipe(
                   // ACP: requests still waiting for an answer are answered `cancelled`.
                   Effect.andThen(current_.release),
+                  Effect.andThen(stopStaying(end)),
                   Effect.andThen(stopped(prompting)),
                 ),
               ),
-              Effect.flatMap(decode(PromptResult, "session/prompt")),
             );
             if (unanswered) {
               yield* Fiber.interrupt(prompting);
@@ -3062,6 +3253,13 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         ),
       );
 
+    /** The turn was cancelled: it waits for its workflows to stop, and for no answer to them. */
+    const stopStaying = (end: Ending) =>
+      Effect.sync(() => {
+        end.stopping = true;
+        wake(end.staying);
+      });
+
     const prompt = (input: Input) =>
       turnUntil(
         Effect.suspend(() => request("session/prompt", { sessionId: id, prompt: firstOf(input) })),
@@ -3073,6 +3271,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         const now = Date.now();
         return [
           ...[...left.values()].flatMap(({ title, until }) => (until > now ? [title] : [])),
+          ...workflows.running(),
           ...(own === undefined ? [] : ["a turn of its own"]),
         ];
       },
@@ -3094,7 +3293,8 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
      * Adds to the turn in progress through the steering extension. With `promptRequired` the agent
      * leaves an idle session alone, so a steer that comes too late is declined, for Nest to send
      * as the next message; one the agent answers with an error is declined too. With no answer that
-     * can be read (its process ended first), the turn may have it.
+     * can be read (its process ended first), the turn may have it. A turn that goes on for its
+     * workflows has an idle agent: it is sent a prompt, which is part of the turn.
      */
     const steer = (input: Input) =>
       Effect.gen(function* () {
@@ -3118,9 +3318,15 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           SteerResult,
           STEER_METHOD,
         )(answered.success).pipe(
-          Effect.map((answer) =>
-            answer.outcome === "promptRequired" ? ("declined" as const) : ("accepted" as const),
-          ),
+          Effect.flatMap((answer) => {
+            if (answer.outcome !== "promptRequired") {
+              return Effect.succeed("accepted" as const);
+            }
+            const staying = ending?.stopping === true ? undefined : ending?.staying;
+            return staying === undefined
+              ? Effect.succeed("declined" as const)
+              : Effect.as(staying.send(input), "accepted" as const);
+          }),
           Effect.orElseSucceed(() => "uncertain" as const),
         );
       });
@@ -3264,6 +3470,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           // ACP: requests still waiting for an answer are answered `cancelled`.
           Effect.andThen(turn.release),
           Effect.andThen(Deferred.succeed(end.asked, undefined)),
+          Effect.andThen(stopStaying(end)),
           Effect.asVoid,
         );
       });
@@ -3309,18 +3516,6 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       return openSession(session, setup).pipe(Effect.onError(() => setup.close ?? Effect.void));
     });
 
-  yield* Effect.addFinalizer(() =>
-    Effect.suspend(() => {
-      for (const live of lives.values()) {
-        live.router.routes.clear();
-      }
-      return Effect.forEach([...lives.values()], (live) => Scope.close(live.scope, Exit.void), {
-        concurrency: "unbounded",
-        discard: true,
-      });
-    }),
-  );
-
   /**
    * What the agent says of itself without a model turn. It is started (the process its sessions
    * then use); its version is `initialize`'s `agentInfo`; its sign-in `auth/status`, or what it
@@ -3332,16 +3527,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
    */
   const discover: Effect.Effect<Discovery> = Effect.gen(function* () {
     if (!findable(options.command)) {
-      return {
-        installed: false,
-        auth: "unknown",
-        unavailable: {
-          reason: "not_installed",
-          message: `${label} is not installed: Nest finds no \`${options.command}\` to run.`,
-        },
-        models: [],
-        source: "none",
-      } satisfies Discovery;
+      return notInstalled(label, `Nest finds no \`${options.command}\` to run.`);
     }
     const { peer, capabilities, version, router } = yield* ensure();
     const request = (method: string, params: unknown) =>
@@ -3409,16 +3595,9 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     } satisfies Discovery;
   }).pipe(
     Effect.catch((error: HarnessError) =>
-      Effect.succeed({
-        installed: true,
-        auth: "unknown",
-        unavailable: {
-          reason: "failed",
-          message: `${label} did not start, or did not say what it has: ${error.message}`,
-        },
-        models: [],
-        source: "none",
-      } satisfies Discovery),
+      Effect.succeed(
+        notUsable(`${label} did not start, or did not say what it has: ${error.message}`),
+      ),
     ),
   );
 
@@ -3476,30 +3655,6 @@ export const installedBin = (pkg: string, bin: string): string | undefined => {
   }
   return undefined;
 };
-
-/**
- * What a preset says when its program is not on this machine: the adapter alone would run a copy
- * of its own, signed in to nothing, so the harness is taken as not installed.
- */
-const notInstalled = (label: string, program: string, variable: string): Discovery => ({
-  installed: false,
-  auth: "unknown",
-  unavailable: {
-    reason: "not_installed",
-    message: `${label} is not installed: there is no \`${program}\` on PATH (or set ${variable}).`,
-  },
-  models: [],
-  source: "none",
-});
-
-/** What a preset says when it cannot run as it was set up, which `message` tells the person. */
-const notUsable = (message: string): Discovery => ({
-  installed: true,
-  auth: "unknown",
-  unavailable: { reason: "failed", message },
-  models: [],
-  source: "none",
-});
 
 /** Has the agent not start while `issue` says why it cannot. */
 const refusing = (label: string, issue: () => string | undefined): Pick<Preset, "before"> => ({
@@ -3636,9 +3791,12 @@ export const claude = ({
         },
         {
           meta: (session) =>
-            launchArgs.length === 0
-              ? sessionMeta(session)
-              : Claude.withExtraArgs(sessionMeta(session), extraArgs),
+            Claude.withWorkflows(
+              session,
+              launchArgs.length === 0
+                ? sessionMeta(session)
+                : Claude.withExtraArgs(sessionMeta(session), extraArgs),
+            ),
           ...refusing(label, () => wrong),
           allowsMode: Claude.allowsMode,
           subagents: Claude.hasSubagents,
@@ -3663,7 +3821,12 @@ export const claude = ({
               : {
                   discover:
                     program === undefined
-                      ? Effect.succeed(notInstalled(label, "claude", "CLAUDE_CODE_EXECUTABLE"))
+                      ? Effect.succeed(
+                          notInstalled(
+                            label,
+                            "there is no `claude` on PATH (or set CLAUDE_CODE_EXECUTABLE).",
+                          ),
+                        )
                       : wrong !== undefined
                         ? Effect.succeed(notUsable(wrong))
                         : Claude.discover(program, LaunchArgs.claudeArgs(launchArgs)).pipe(
@@ -3723,13 +3886,15 @@ export const codex = ({
           : { command: executable, env, label, serverArgs: launchArgs };
       // The adapter runs the program `CODEX_PATH` names, and has no arguments for it.
       const wrapped =
-        launchArgs.length === 0 || !LaunchArgs.canWrap()
+        launchArgs.length === 0 || !LaunchArgs.canWrap || executable === undefined
           ? undefined
-          : yield* LaunchArgs.wrapper(executable ?? "codex", launchArgs);
+          : yield* LaunchArgs.wrapper(executable, launchArgs);
       const wrong = () =>
         LaunchArgs.codexProblem(launchArgs) ??
         (launchArgs.length > 0 && wrapped === undefined
-          ? `${label} takes no arguments on this system.`
+          ? LaunchArgs.canWrap
+            ? `${label} takes launch arguments only where \`codex\` is on PATH (or set CODEX_PATH): the copy its adapter brings takes none.`
+            : `${label} takes no arguments on this system.`
           : homes === undefined
             ? undefined
             : CodexHome.prepare(homes));
@@ -3757,11 +3922,7 @@ export const codex = ({
           allowsMode: Codex.allowsMode,
           access: Codex.table,
           concern: Codex.concern,
-          ...refusing(label, () => {
-            const issue = wrong();
-            wrapped?.ensure();
-            return issue;
-          }),
+          ...refusing(label, () => wrong() ?? wrapped?.ensure()),
           sessions: ADAPTER_SESSIONS,
         },
       ).pipe(
@@ -3786,7 +3947,9 @@ export const codex = ({
               : {
                   discover:
                     program === undefined
-                      ? Effect.succeed(notInstalled(label, "codex", "CODEX_PATH"))
+                      ? Effect.succeed(
+                          notInstalled(label, "there is no `codex` on PATH (or set CODEX_PATH)."),
+                        )
                       : prepared(
                           Codex.discover(program).pipe(
                             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -3861,16 +4024,7 @@ export const antigravity = ({
                 ? Antigravity.discover(profile, harness.discover ?? Effect.never).pipe(
                     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                   )
-                : Effect.succeed({
-                    installed: false,
-                    auth: "unknown",
-                    unavailable: {
-                      reason: "not_installed",
-                      message: `${label} is not installed: there is no \`agy\` on PATH.`,
-                    },
-                    models: [],
-                    source: "none",
-                  } satisfies Discovery),
+                : Effect.succeed(notInstalled(label, "there is no `agy` on PATH.")),
             ),
             auth: findable(command)
               ? AntigravityAuth.make(profile, spawner)

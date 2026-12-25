@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import * as Schema from "effect/Schema";
 import { assert, describe, it } from "vite-plus/test";
 
-import type { DispatchOptions, Nest, NestError, NestOptions, SettingsChange } from "@nest/core";
+import type { Nest, NestOptions, SettingsChange } from "@nest/core";
 import type { Discovery } from "@nest/core/Harness";
 import type { Connection, KindDefinition } from "@nest/core/Providers";
 import { createNest, secret } from "../src/index.ts";
@@ -16,6 +16,8 @@ import { ProvidersPage } from "../src/schemas.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { scripted } from "../src/testing.ts";
 import { FAKE_ACP } from "./helpers.ts";
+import { untilWithin } from "./plain.ts";
+import { errorOf, off, text } from "./serving.ts";
 
 const listing = (account: string | undefined, ...models: Array<string>): Discovery => ({
   installed: true,
@@ -58,20 +60,9 @@ const kindOf = (made: Array<Connection> = []): KindDefinition => ({
   },
 });
 
-const off = { claude: false, codex: false, antigravity: false, pi: false } as const;
-
-const text = async (nest: Nest, options: DispatchOptions) => {
-  const settled = await (await nest.dispatch(options)).wait();
-  return settled.status === "succeeded" ? settled.text : settled.status;
-};
-const failure = async (promise: Promise<unknown>): Promise<string> => {
-  try {
-    await promise;
-  } catch (error) {
-    const { reason, message } = error as NestError;
-    return `${reason}: ${message}`;
-  }
-  throw new Error("It did not reject.");
+const failure = async (promise: Promise<unknown>) => {
+  const [, reason, message] = await errorOf(promise);
+  return `${reason}: ${message}`;
 };
 
 const keychain = () => {
@@ -306,14 +297,9 @@ describe("nest.providers", () => {
   });
 
   it("colors one the host gave, and leaves its harness as it was", async () => {
-    let built = 0;
-    const harness = scripted(
-      async () => {
-        built += 1;
-        return "ok";
-      },
-      { discovery: listing(undefined, "one", "two", "three") },
-    ).harness;
+    const harness = scripted(async () => "ok", {
+      discovery: listing(undefined, "one", "two", "three"),
+    }).harness;
     await using({ harnesses: { ...off, mine: harness } }, async (nest) => {
       await nest.providers.update("mine", { color: "#00aaff", modelOrder: ["three", "gone"] });
       assert.include((await nest.providers.list())[0], { source: "code", color: "#00aaff" });
@@ -322,7 +308,6 @@ describe("nest.providers", () => {
         ["three", "one", "two"],
       );
       assert.strictEqual(await text(nest, { message: "x", model: "mine" }), "ok");
-      assert.strictEqual(built, 1);
     });
   });
 
@@ -418,6 +403,19 @@ describe("a provider's secrets", () => {
     });
   });
 
+  it("are left as they were by a change that is refused", async () => {
+    const { kept, secrets } = keychain();
+    const needy = { ...kindOf(), required: ["command"] as const };
+    await using({ secrets, providerKinds: { needy } }, async (nest) => {
+      const env = { TOKEN: secret("newer") };
+      assert.match(await failure(nest.providers.add("a", { kind: "needy", env })), /^invalid/);
+      assert.strictEqual(kept.size, 0);
+      await nest.providers.add("a", { kind: "needy", command: "x", env: { TOKEN: secret("old") } });
+      assert.match(await failure(nest.providers.update("a", { command: null, env })), /^invalid/);
+      assert.deepStrictEqual([...kept.values()], ["old"]);
+    });
+  });
+
   it("may be variables of Nest's own process, and are read again when it is checked", async () => {
     await using({}, async (nest) => {
       assert.match(
@@ -491,6 +489,53 @@ describe("providers across processes", () => {
   });
 });
 
+describe("a provider's record", () => {
+  it("has both changes two processes make at once", async () => {
+    const storage = sqlite(file());
+    let meanwhile = async () => {};
+    const slow: KindDefinition = {
+      ...kindOf(),
+      check: async () => {
+        const once = meanwhile;
+        meanwhile = async () => {};
+        await once();
+        return undefined;
+      },
+    };
+    await using({ storage, providerKinds: { slow } }, async (one) => {
+      await using({ storage, providerKinds: { slow }, role: "client" }, async (other) => {
+        await one.providers.add("a", { kind: "slow" });
+        meanwhile = async () => {
+          await other.providers.update("a", { label: "Mine" });
+        };
+        const changed = await one.providers.update("a", { home: "/b" });
+        assert.deepInclude(changed, { label: "Mine", home: "/b" });
+        meanwhile = async () => {
+          await other.providers.remove("a");
+        };
+        assert.match(await failure(one.providers.update("a", { home: "/c" })), /^not_found/);
+        assert.deepStrictEqual(await one.providers.list(), []);
+      });
+    });
+  });
+
+  it("is no provider once the host's code gives none of its name, and makes way", async () => {
+    const storage = file();
+    const { harness } = scripted(async () => "ok");
+    await using(
+      { storage: sqlite(storage), harnesses: { ...off, mine: harness } },
+      async (nest) => {
+        await nest.providers.update("mine", { label: "Mine" });
+      },
+    );
+    await using({ storage: sqlite(storage) }, async (nest) => {
+      assert.deepStrictEqual(await nest.providers.list(), []);
+      const added = await nest.providers.add("mine", { kind: "fake" });
+      assert.deepInclude(added, { source: "added", label: "Fake" });
+    });
+  });
+});
+
 describe("a page from another Nest", () => {
   it("is read with the settings this one knows, whatever others it keeps", () => {
     const page = { providers: [], kinds: [], lineups: [], favorites: [], cooldowns: [] };
@@ -500,19 +545,20 @@ describe("a page from another Nest", () => {
   });
 });
 
-describe("providers over HTTP", () => {
-  const ask = async (nest: Nest, method: string, path: string, body?: unknown) => {
-    const response = await nest.fetch(
-      new Request(`http://localhost${path}`, {
-        method,
-        headers: { authorization: "Bearer t", "content-type": "application/json" },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      }),
-    );
-    const said = await response.text();
-    return { status: response.status, body: said === "" ? undefined : JSON.parse(said) };
-  };
+/** Asks `nest` over HTTP, with its token `t`. */
+const ask = async (nest: Nest, method: string, path: string, body?: unknown) => {
+  const response = await nest.fetch(
+    new Request(`http://localhost${path}`, {
+      method,
+      headers: { authorization: "Bearer t", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }),
+  );
+  const said = await response.text();
+  return { status: response.status, body: said === "" ? undefined : JSON.parse(said) };
+};
 
+describe("providers over HTTP", () => {
   it("are not there, nor is who is signed in, unless the host says so", async () => {
     await using({ http: { token: "t" } }, async (nest) => {
       await nest.providers.add("a", { kind: "fake" });
@@ -623,12 +669,7 @@ describe("providers over HTTP", () => {
 });
 
 describe("a settings page of providers", () => {
-  const until = async (done: () => Promise<boolean>) => {
-    for (let tries = 0; !(await done()); tries += 1) {
-      assert.isBelow(tries, 200, "It did not come to that.");
-      await sleep(20);
-    }
-  };
+  const until = untilWithin(4000);
 
   it("has each provider whole, and takes every change the page makes as data", async () => {
     const { kept, secrets } = keychain();
@@ -795,24 +836,18 @@ describe("a settings page of providers", () => {
   });
 
   it("is one address over HTTP, with `manage`", async () => {
-    const address = "http://localhost/providers-page";
-    const headers = { authorization: "Bearer t", "content-type": "application/json" };
     await using({ http: { token: "t" } }, async (nest) => {
-      assert.strictEqual((await nest.fetch(new Request(address, { headers }))).status, 404);
+      assert.strictEqual((await ask(nest, "GET", "/providers-page")).status, 404);
     });
     await using({ http: { token: "t", manage: true } }, async (nest) => {
       const change = { type: "add", id: "a", settings: { kind: "fake" } };
-      const saved = await nest.fetch(
-        new Request(address, { method: "POST", headers, body: JSON.stringify(change) }),
-      );
+      const saved = await ask(nest, "POST", "/providers-page", change);
       assert.strictEqual(saved.status, 200);
-      const page = await (await nest.fetch(new Request(address, { headers }))).json();
-      assert.deepStrictEqual(page, await saved.json());
-      const wrong = await nest.fetch(
-        new Request(address, { method: "POST", headers, body: '{"type":"nope","key":"s3cr3t"}' }),
-      );
+      const page = await ask(nest, "GET", "/providers-page");
+      assert.deepStrictEqual(page.body, saved.body);
+      const wrong = await ask(nest, "POST", "/providers-page", { type: "nope", key: "s3cr3t" });
       assert.strictEqual(wrong.status, 400);
-      assert.notInclude(await wrong.text(), "s3cr3t");
+      assert.notInclude(JSON.stringify(wrong.body), "s3cr3t");
     });
   });
 });

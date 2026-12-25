@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { withCauses } from "./errorText.ts";
 import { HarnessError } from "./Harness.ts";
 import * as Models from "./Models.ts";
 import * as Store from "./Store.ts";
@@ -19,10 +20,6 @@ const skippedOf = ({ ref }: Models.ModelRef, until: number): Models.Attempt => (
   until: new Date(until).toISOString(),
 });
 
-/**
- * Failover over the store's cooldowns: a model that hit its usage limit is recorded there until
- * it resets, so whichever process is the worker next skips it too.
- */
 const make = (cooldownMillis: number) =>
   Effect.gen(function* () {
     const store = yield* Store.Store;
@@ -39,12 +36,19 @@ const make = (cooldownMillis: number) =>
       ),
     );
     const cool = (cooldown: Store.Cooldown) =>
-      store.transaction((tx) => tx.cooldowns.set(cooldown)).pipe(Effect.ignore);
+      store
+        .transaction((tx) => tx.cooldowns.set(cooldown))
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `Nest: the cooldown of ${cooldown.model} was not kept: ${withCauses(error)}`,
+            ),
+          ),
+        );
 
     const run = Effect.fn("Failover.run")(function* <M extends Models.ModelRef, A, E, R>(
       models: ReadonlyArray<M>,
       attempt: (model: M) => Effect.Effect<A, E | HarnessError, R>,
-      onFailover?: (from: string, to: string, reason: string) => void,
     ): Effect.fn.Return<A, E | HarnessError | Models.ModelsExhausted, R> {
       const now = yield* Clock.currentTimeMillis;
       const coolingUntil = yield* coolingNow;
@@ -59,7 +63,7 @@ const make = (cooldownMillis: number) =>
       /** The harnesses whose account hit its limit in this run: their other models wait too. */
       const spent = new Map<string, number>();
 
-      for (const [index, model] of order.entries()) {
+      for (const model of order) {
         const spentUntil = spent.get(model.harness);
         if (spentUntil !== undefined) {
           attempts.push(skippedOf(model, spentUntil));
@@ -96,10 +100,6 @@ const make = (cooldownMillis: number) =>
           ...(until === undefined ? {} : { until: new Date(until).toISOString() }),
           cause: error,
         });
-        const next = order.slice(index + 1).find(({ harness }) => !spent.has(harness));
-        if (next !== undefined) {
-          onFailover?.(model.ref, next.ref, error.message);
-        }
       }
       return yield* new Models.ModelsExhausted({ attempts });
     });
@@ -117,8 +117,7 @@ const make = (cooldownMillis: number) =>
     return Models.Failover.of({ run, cooling });
   });
 
-/** Failover, with its cooldowns in the store in context. */
 export const layer = (
-  options: { readonly cooldownMillis?: number } = {},
+  cooldownMillis: number = Models.COOLDOWN_MILLIS,
 ): Layer.Layer<Models.Failover, never, Store.Store> =>
-  Layer.effect(Models.Failover, make(options.cooldownMillis ?? Models.COOLDOWN_MILLIS));
+  Layer.effect(Models.Failover, make(cooldownMillis));

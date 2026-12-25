@@ -1,16 +1,18 @@
 // What an agent's process wrote to stderr, as a failure may carry it (`HarnessError.detail`): its
-// end alone, as the core's `failureDetail` keeps it, without what looks like a credential. The
-// same as Pi's (`provider-pi/src/Stderr.ts`): the two packages share nothing but the core.
+// end alone, as `failureDetail` keeps it, without what looks like a credential.
 import * as Effect from "effect/Effect";
 
-import { failureDetail, HarnessError, MAX_DETAIL } from "@nest/core/Harness";
+import { failureDetail, HarnessError, MAX_DETAIL } from "./Harness.ts";
 
 /** The most of stderr read for a failure: its end, before it is cleaned and cut again. */
 const READ = MAX_DETAIL * 4;
 
-/** OSC sequences (a terminal's title, a link), which the core's cleaning leaves the text of. */
+/**
+ * A terminal's sequences: OSC (a title, a link), which `failureDetail` leaves the text of, and
+ * colours, which could stand within a credential and keep its pattern from matching.
+ */
 // oxlint-disable-next-line no-control-regex -- escape sequences are what it removes.
-const OSC = /\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)?/g;
+const ESCAPES = /\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)?|\u001B\[[0-?]*[ -/]*[@-~]/g;
 
 /** What looks like a credential: a known token's shape, or the value of a field named for one. */
 const SECRETS: ReadonlyArray<readonly [RegExp, string]> = [
@@ -32,36 +34,28 @@ const SECRETS: ReadonlyArray<readonly [RegExp, string]> = [
  * Stderr as a failure keeps it: no control codes or credentials, and its last `MAX_DETAIL`
  * characters. `undefined` for nothing left.
  */
-export const sanitize = (text: string): string | undefined => {
-  let clean = text.slice(-READ).replaceAll(OSC, "");
+const sanitize = (text: string): string | undefined => {
+  let clean = text.slice(-READ).replaceAll(ESCAPES, "");
   for (const [pattern, replacement] of SECRETS) {
     clean = clean.replaceAll(pattern, replacement);
   }
   return failureDetail(clean);
 };
 
-/** The code a process exited with, where the core's message says it (`exited (code 3)`). */
-const exitCodeOf = (error: HarnessError): number | undefined => {
-  const said = error.cause instanceof Error ? error.cause.message : "";
-  const code = /\bexited \(code (-?\d+)\)/.exec(said)?.[1];
-  return code === undefined ? undefined : Number(code);
-};
-
 /**
- * A failure of a process that ended, or did not start, with its exit code and the end of its
- * stderr (`stderr`, read now), where it does not have them already. Any other failure is as it was.
+ * A failure of a process that ended, or did not start, with the end of its stderr (`stderr`, read
+ * now), where it does not have it already. Any other failure is as it was.
  */
-export const diagnose =
+const diagnose =
   (stderr: Effect.Effect<string>) =>
   (error: HarnessError): Effect.Effect<HarnessError> => {
     if (
       (error.reason !== "exited" && error.reason !== "start_failed") ||
-      (error.exitCode !== undefined && error.detail !== undefined)
+      error.detail !== undefined
     ) {
       return Effect.succeed(error);
     }
     return Effect.map(stderr, (tail) => {
-      const exitCode = error.exitCode ?? exitCodeOf(error);
       const detail = error.detail ?? sanitize(tail);
       return new HarnessError({
         kind: error.kind,
@@ -69,7 +63,7 @@ export const diagnose =
         reason: error.reason,
         ...(error.operation === undefined ? {} : { operation: error.operation }),
         ...(error.cause === undefined ? {} : { cause: error.cause }),
-        ...(exitCode === undefined ? {} : { exitCode }),
+        ...(error.exitCode === undefined ? {} : { exitCode: error.exitCode }),
         ...(detail === undefined ? {} : { detail }),
       });
     });

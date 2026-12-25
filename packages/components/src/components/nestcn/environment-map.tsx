@@ -119,6 +119,8 @@ const place = (
   linked: ReadonlyArray<LinkedEnvironment>,
 ) => {
   const hosts = new Map<string, number>();
+  // There is room for one row under the titles, and the app stands beside it, with none there too.
+  const first = PAD + HEAD + HOST.height / 2;
   let top = PAD + HEAD;
   for (const { id, routes = [], links = [] } of environments) {
     const far = links.filter(({ to }) => linked.some((other) => other.id === to)).length;
@@ -146,12 +148,16 @@ const place = (
     far.set(id, y);
     next = y + FAR.step;
   }
-  const bottom = Math.max(top - HOST.gap, next - FAR.step + FAR.height / 2);
+  const bottom = Math.max(
+    first + HOST.height / 2,
+    top - HOST.gap,
+    next - FAR.step + FAR.height / 2,
+  );
   const middles = [...hosts.values()];
   return {
     hosts,
     far,
-    app: ((middles[0] ?? bottom / 2) + (middles.at(-1) ?? bottom / 2)) / 2,
+    app: ((middles[0] ?? first) + (middles.at(-1) ?? first)) / 2,
     width: (linked.length === 0 ? HOST.x + HOST.width : FAR.x + FAR.width) + PAD,
     height: bottom + PAD,
   };
@@ -280,7 +286,14 @@ export function EnvironmentMap({
                 const start = APP.x + APP.width;
                 // Without a route it is still reached somehow: one line, as it stands.
                 if (routes.length === 0) {
-                  const style = ROUTE[state === "connected" ? "in-use" : "offline"];
+                  const style =
+                    ROUTE[
+                      state === "connected"
+                        ? "in-use"
+                        : state === "connecting"
+                          ? "connecting"
+                          : "offline"
+                    ];
                   return (
                     <path
                       key={id}

@@ -11,13 +11,14 @@ import { join } from "node:path";
 import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { createNest, defineAgent, NestError } from "@nest/core";
+import { createNest, defineAgent } from "@nest/core";
 import type { FeedEvent, Nest } from "@nest/core";
-import { errorOf, pause, serve, until } from "./serving.ts";
+import { errorOf, pause, serve } from "./serving.ts";
 import { connectNest } from "../src/remote.ts";
 import type { RemoteNest } from "../src/remote.ts";
 import { HarnessFailure, scripted } from "../src/testing.ts";
 import type { Turn } from "../src/testing.ts";
+import { until } from "./plain.ts";
 
 const TOKEN = "host-secret";
 
@@ -262,9 +263,7 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
       }
     })();
     // The feed starts at the head there is when it is open.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 200);
-    });
+    await pause(200);
     await (await the().dispatch({ message: "hello", project: mine })).wait();
     await until(() => types.length === 2);
     stop.abort(new Error("seen enough"));
@@ -375,16 +374,12 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
       "not_found",
     ]);
     assert.strictEqual((await errorOf(the().planUsage("nothing")))[0], "UnknownHarness");
-    let missing: unknown;
-    try {
+    const follow = async () => {
       for await (const _ of the().runs.follow("run_none")) {
         // There is nothing to follow.
       }
-    } catch (error) {
-      missing = error;
-    }
-    assert.instanceOf(missing, NestError);
-    assert.propertyVal(missing, "tag", "UnknownRun");
+    };
+    assert.strictEqual((await errorOf(follow()))[0], "UnknownRun");
   });
 
   it("save models, tell usage and prices, and end cooldowns", async () => {
@@ -407,6 +402,10 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
     const { total } = await the().usage.totals({ since: 60_000, thread: run.thread });
     assert.include(total, { runs: 1, inputTokens: 5 });
     assert.strictEqual((await the().usage.totals({ thread: "thr_none" })).total.runs, 0);
+    // Since ever, and since before any date there is.
+    for (const since of [Infinity, 1e30]) {
+      assert.include((await the().usage.totals({ since, thread: run.thread })).total, { runs: 1 });
+    }
     assert.isNotEmpty(await the().usage.limits());
     // What the test of a usage limit left.
     const waiting = await the().cooldowns.list();
@@ -475,9 +474,7 @@ describe("a connection", () => {
     await server.stop();
     release();
     await until(async () => (await nest.runs.read(run.id))?.state === "succeeded");
-    await new Promise((resolve) => {
-      setTimeout(resolve, 600);
-    });
+    await pause(600);
     await server.start();
     await reading;
     assert.include(await settled, { status: "succeeded", output: "held on" });
@@ -493,7 +490,7 @@ describe("a connection", () => {
     const after = await box.eventsHead();
     const reading = (async () => {
       for await (const feed of box.events({ after, signal: stop.signal })) {
-        seen.push("event" in feed ? feed.event.type : "");
+        seen.push(feed.event.type);
       }
     })().catch(() => undefined);
     await (await box.dispatch({ message: "one" })).wait();
@@ -501,9 +498,7 @@ describe("a connection", () => {
     seen.length = 0;
     await server.stop();
     // By now the feed waits four seconds between its tries, and has only begun to.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 4500);
-    });
+    await pause(4500);
     await server.start();
     const back = Date.now();
     await box.dispatch({ message: "two" });
@@ -621,6 +616,31 @@ describe("a connection", () => {
     await other.close();
   });
 
+  it("tells a proxy before the server its headers, and only a known server its token", async () => {
+    const lacking: Array<string> = [];
+    const asked: Array<string | null> = [];
+    const remote = await connectNest({
+      url: server.url,
+      token: TOKEN,
+      environment: box.environment.id,
+      headers: { "x-gate": "open" },
+      fetch: async (input, init) => {
+        const { headers, url } = new Request(input, init);
+        if (headers.get("x-gate") !== "open") {
+          lacking.push(url);
+          return new Response("no", { status: 403 });
+        }
+        asked.push(headers.get("authorization"));
+        return fetch(input, init);
+      },
+    });
+    assert.deepStrictEqual(asked, [null, `Bearer ${TOKEN}`]);
+    const run = await remote.dispatch({ message: "hello" });
+    assert.include(await run.wait(), { status: "succeeded", output: "hello" });
+    assert.isEmpty(lacking);
+    await remote.close();
+  });
+
   it("says so where no Nest it can speak to answers", async () => {
     const page = await serve(async () => new Response("<html>hi</html>"));
     const newer = await serve(async () =>
@@ -663,6 +683,10 @@ describe("a connection", () => {
       refused = error;
     });
     assert.instanceOf(refused, TypeError);
+    // Where they are under a path of their own, its last slash may be left out.
+    const under = await connectNest({ url: server.url, token: TOKEN, app: `${server.url}/api` });
+    assert.strictEqual((await under.fetch("/projects")).status, 401);
+    await under.close();
   });
 
   it("refuses to send what only code beside the agent can be given", async () => {
@@ -747,7 +771,7 @@ describe("a network in between", () => {
     const types: Array<string> = [];
     const reading = (async () => {
       for await (const feed of run.events()) {
-        types.push("event" in feed ? feed.event.type : "");
+        types.push(feed.event.type);
       }
     })();
     await pause(100);

@@ -69,9 +69,6 @@ export const css = {
   "@keyframes agent-reveal": {
     from: { opacity: "0", filter: "blur(3px)" },
   },
-  "@keyframes agent-rise": {
-    from: { opacity: "0", transform: "translateY(4px)" },
-  },
   "@keyframes agent-orbit": {
     to: { "--agent-angle": "360deg" },
   },

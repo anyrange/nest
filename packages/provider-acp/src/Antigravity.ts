@@ -17,7 +17,7 @@ import { isNewer } from "@nest/core/Installs";
 import * as JsonLines from "@nest/core/JsonLines";
 
 /** The first `agy` that has every model for any ACP client: one before serves some editors only. */
-export const OLDEST = "1.5.1";
+const OLDEST = "1.5.1";
 
 /** Below the profile, where `agy acp` keeps its own things. */
 const DATA = "antigravity-acp";
@@ -51,8 +51,6 @@ const METHODS: Readonly<Record<SignInMethod, Method>> = {
   "gemini-api-key": "gemini-api-key",
   "agent-platform": "agent-platform",
 };
-
-export const isSignInMethod = (name: string): name is SignInMethod => Object.hasOwn(METHODS, name);
 
 /** The variable of the provider's own that has the key of each method that runs on one. */
 const KEYS = { "gemini-api-key": "GEMINI_API_KEY", "agent-platform": "GOOGLE_API_KEY" } as const;
@@ -104,8 +102,9 @@ export const profileOf = (options: {
       ...Object.fromEntries(REMOVED.map((name) => [name, undefined])),
       ...given,
       GEMINI_HOME: options.directory,
-      // Its sign-in goes in the profile, and not in the keychain, where it takes itself to be
-      // run from another machine; it then opens no browser on this one either.
+      // Its sign-in goes in the profile, and not in the keychain. One before 1.5.16 did so where it
+      // took itself to be run from another machine; it then opens no browser on this one either.
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
       SSH_CONNECTION: process.env["SSH_CONNECTION"] ?? "127.0.0.1 0 127.0.0.1 0",
       AGY_ACP_FORCE_FILE_STORAGE: "1",
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",

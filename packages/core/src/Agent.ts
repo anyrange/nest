@@ -455,7 +455,7 @@ const build = (
     result:
       options.result === undefined
         ? undefined
-        : Schemas.codecOf(options.result, `${what}'s result`),
+        : Schemas.inputCodecOf(options.result, `${what}'s result`),
     check: options.check,
     resultRetries: Math.max(0, Math.floor(options.resultRetries ?? 1)),
     skills: options.skills ?? [],

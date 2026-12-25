@@ -1,8 +1,10 @@
 // Small parts every view uses: a menu anchored to what opened it, a dialog, a confirm, keys.
 import { Check } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
+
+import { useAnchored } from "./Picker.tsx";
 
 export interface MenuItem {
   readonly key: string;
@@ -16,10 +18,7 @@ export interface MenuItem {
   readonly onSelect: () => void;
 }
 
-export type MenuEntry =
-  | MenuItem
-  | { readonly separator: true }
-  | { readonly label: string; readonly heading: true };
+export type MenuEntry = MenuItem | { readonly separator: true };
 
 const isItem = (entry: MenuEntry): entry is MenuItem => "onSelect" in entry;
 
@@ -45,32 +44,9 @@ export const Menu = ({
       items.findIndex((item) => item.checked === true),
     ),
   );
-  const [position, setPosition] = useState<{ left: number; top: number } | undefined>();
-
-  useLayoutEffect(() => {
-    const menu = ref.current;
-    if (menu === null) {
-      return;
-    }
-    const rect = anchor.getBoundingClientRect();
-    const height = menu.offsetHeight;
-    const menuWidth = menu.offsetWidth;
-    const below = rect.bottom + 6 + height < window.innerHeight - 8;
-    const top = below ? rect.bottom + 6 : Math.max(8, rect.top - 6 - height);
-    const left =
-      align === "end"
-        ? Math.max(8, rect.right - menuWidth)
-        : Math.min(rect.left, window.innerWidth - menuWidth - 8);
-    setPosition({ left, top });
-  }, [anchor, align]);
+  const position = useAnchored(anchor, ref, align, onClose);
 
   useEffect(() => {
-    const onDown = (event: MouseEvent) => {
-      const path = event.composedPath();
-      if (!path.some((target) => target === ref.current || target === anchor)) {
-        onClose();
-      }
-    };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -91,13 +67,9 @@ export const Menu = ({
         }
       }
     };
-    document.addEventListener("mousedown", onDown, true);
     document.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("mousedown", onDown, true);
-      document.removeEventListener("keydown", onKey, true);
-    };
-  }, [anchor, onClose, items, active]);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [onClose, items, active]);
 
   return createPortal(
     <div
@@ -113,13 +85,6 @@ export const Menu = ({
       {entries.map((entry, index) => {
         if ("separator" in entry) {
           return <hr key={`sep-${index}`} />;
-        }
-        if ("heading" in entry) {
-          return (
-            <div key={`h-${entry.label}`} className="menu-label">
-              {entry.label}
-            </div>
-          );
         }
         const at = items.indexOf(entry);
         return (
@@ -202,9 +167,14 @@ export const MenuButton = ({
 
 export const Dialog = ({
   children,
+  className = "dialog",
+  label,
   onClose,
 }: {
   readonly children: ReactNode;
+  readonly className?: string;
+  /** What it is, where no title in it says so. */
+  readonly label?: string;
   readonly onClose: () => void;
 }) => {
   useEffect(() => {
@@ -226,7 +196,7 @@ export const Dialog = ({
         }
       }}
     >
-      <div className="dialog" role="dialog" aria-modal="true">
+      <div className={className} role="dialog" aria-modal="true" aria-label={label}>
         {children}
       </div>
     </div>,
@@ -241,48 +211,31 @@ export const useConfirm = () => {
         readonly title: string;
         readonly body: string;
         readonly action: string;
-        readonly danger: boolean;
         readonly resolve: (yes: boolean) => void;
       }
     | undefined
   >();
   const confirm = useCallback(
-    (title: string, body: string, action: string, danger = true) =>
+    (title: string, body: string, action: string) =>
       new Promise<boolean>((resolve) => {
-        setAsking({ title, body, action, danger, resolve });
+        setAsking({ title, body, action, resolve });
       }),
     [],
   );
+  const answer = (yes: boolean) => {
+    asking?.resolve(yes);
+    setAsking(undefined);
+  };
   const element =
     asking === undefined ? null : (
-      <Dialog
-        onClose={() => {
-          asking.resolve(false);
-          setAsking(undefined);
-        }}
-      >
+      <Dialog onClose={() => answer(false)}>
         <h2>{asking.title}</h2>
         <p>{asking.body}</p>
         <div className="actions">
-          <button
-            type="button"
-            className="button ghost"
-            onClick={() => {
-              asking.resolve(false);
-              setAsking(undefined);
-            }}
-          >
+          <button type="button" className="button ghost" onClick={() => answer(false)}>
             Cancel
           </button>
-          <button
-            type="button"
-            autoFocus
-            className={`button ${asking.danger ? "danger" : "primary"}`}
-            onClick={() => {
-              asking.resolve(true);
-              setAsking(undefined);
-            }}
-          >
+          <button type="button" autoFocus className="button danger" onClick={() => answer(true)}>
             {asking.action}
           </button>
         </div>
@@ -291,20 +244,12 @@ export const useConfirm = () => {
   return { confirm, element };
 };
 
-export const isMac = navigator.platform.toLowerCase().includes("mac");
+const isMac = navigator.platform.toLowerCase().includes("mac");
 export const mod = isMac ? "⌘" : "Ctrl";
 
 /** Whether a key event has the platform's command key (⌘ on a Mac, Ctrl elsewhere). */
 export const hasMod = (event: KeyboardEvent | React.KeyboardEvent) =>
   isMac ? event.metaKey : event.ctrlKey;
-
-export const initials = (name: string) =>
-  name
-    .split(/\s+/)
-    .filter((part) => part !== "")
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("") || "?";
 
 /** Perch's mark: a bird on a branch, in a few strokes. */
 export const Mark = ({

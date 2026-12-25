@@ -21,20 +21,25 @@ export function useMicrophone(on: boolean): Microphone {
       return;
     }
     let live = true;
-    let stop = () => {};
+    const open: Array<() => void> = [];
+    const stop = () => {
+      for (const close of open.splice(0)) {
+        close();
+      }
+    };
     const listen = async () => {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const audio = new AudioContext();
-      stop = () => {
+      open.push(() => {
         for (const track of stream.getTracks()) {
           track.stop();
         }
-        void audio.close();
-      };
+      });
       if (!live) {
         stop();
         return;
       }
+      const audio = new AudioContext();
+      open.push(() => void audio.close());
       const analyser = audio.createAnalyser();
       analyser.fftSize = 512;
       audio.createMediaStreamSource(stream).connect(analyser);
@@ -48,13 +53,10 @@ export function useMicrophone(on: boolean): Microphone {
         setState({ level, stream, refused: false });
       };
       const timer = setInterval(read, 70);
-      const release = stop;
-      stop = () => {
-        clearInterval(timer);
-        release();
-      };
+      open.push(() => clearInterval(timer));
     };
     listen().catch(() => {
+      stop();
       if (live) {
         setState({ ...OFF, refused: true });
       }

@@ -4,11 +4,21 @@
 import { ChevronsUpDown, Monitor, MoreHorizontal, Plus, Server } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
-import { switchMachine } from "./actions.ts";
+import { addMachine, switchMachine } from "./actions.ts";
 import { api, ApiError } from "./lib/api.ts";
 import type { MachineInfo, MachineKind, MachineState } from "./lib/api.ts";
+import { machineName } from "./lib/model.ts";
 import { machine } from "./lib/persist.ts";
-import { fail, openSettings, refreshMachines, start, toast, useStore } from "./lib/store.ts";
+import {
+  fail,
+  openSettings,
+  refreshMachines,
+  setState,
+  start,
+  toast,
+  useStore,
+} from "./lib/store.ts";
+import type { NewMachine } from "./lib/store.ts";
 import { Card, Row } from "./Settings.tsx";
 import { MenuButton, useConfirm } from "./ui.tsx";
 
@@ -233,39 +243,15 @@ const MachineRow = ({
   );
 };
 
-const AddMachine = ({ kind }: { readonly kind: MachineKind }) => {
-  const [name, setName] = useState("");
-  const [settings, setSettings] = useState<Readonly<Record<string, string>>>({});
-  const [busy, setBusy] = useState(false);
-  const [wrong, setWrong] = useState<string | undefined>();
+const change = (part: Partial<NewMachine>) =>
+  setState((current) => ({ newMachine: { ...current.newMachine, ...part } }));
 
-  // `me@box.example.com` is called `box`, unless the person says.
-  const host = settings["host"] ?? "";
-  const guess =
-    host
-      .replace(/^ssh:\/\//, "")
-      .split("@")
-      .at(-1)
-      ?.split(/[.:]/)[0] ?? "";
+const AddMachine = ({ kind }: { readonly kind: MachineKind }) => {
+  const { name, settings, busy, wrong } = useStore((state) => state.newMachine);
+  const guess = machineName(settings["host"] ?? "");
   const ready = kind.fields.every(
     (field) => field.required !== true || (settings[field.name] ?? "").trim() !== "",
   );
-
-  const add = async () => {
-    setBusy(true);
-    setWrong(undefined);
-    try {
-      const added = await api.addMachine({ name: name.trim() || guess, kind: kind.id, settings });
-      setName("");
-      setSettings({});
-      await refreshMachines();
-      toast(`${added.name} is ready`);
-    } catch (error) {
-      setWrong(error instanceof Error ? error.message : String(error));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <form
@@ -273,7 +259,7 @@ const AddMachine = ({ kind }: { readonly kind: MachineKind }) => {
       onSubmit={(event) => {
         event.preventDefault();
         if (ready && !busy) {
-          void add();
+          void addMachine(kind.id);
         }
       }}
     >
@@ -290,7 +276,7 @@ const AddMachine = ({ kind }: { readonly kind: MachineKind }) => {
             spellCheck={false}
             autoCapitalize="off"
             onChange={(event) =>
-              setSettings((current) => ({ ...current, [field.name]: event.target.value }))
+              change({ settings: { ...settings, [field.name]: event.target.value } })
             }
           />
           {field.description === undefined ? null : <small>{field.description}</small>}
@@ -305,7 +291,7 @@ const AddMachine = ({ kind }: { readonly kind: MachineKind }) => {
           placeholder={guess === "" ? "box" : guess}
           disabled={busy}
           spellCheck={false}
-          onChange={(event) => setName(event.target.value)}
+          onChange={(event) => change({ name: event.target.value })}
         />
       </label>
       {wrong === undefined ? null : (

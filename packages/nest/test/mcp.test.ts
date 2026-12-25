@@ -1,5 +1,3 @@
-import { createServer } from "node:net";
-
 import { assert, describe, it } from "@effect/vitest";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
@@ -14,9 +12,7 @@ import * as Http from "@nest/core/Http";
 import * as McpServer from "../src/McpServer.ts";
 import * as ToolHost from "@nest/core/ToolHost";
 import { mcpClient, scriptedEffect } from "../src/testing.ts";
-import { PROJECT, projectLayer, rpcAnswer } from "./helpers.ts";
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
+import { PROJECT, projectLayer, rpcAnswer, freePort, lastLine } from "./helpers.ts";
 
 const harness = scriptedEffect((turn) =>
   Effect.gen(function* () {
@@ -45,18 +41,6 @@ const nest = projectLayer({
   root: PROJECT,
   config: { harnesses: { s: harness.harness }, models: ["s"] },
 });
-
-const freePort = Effect.promise(
-  () =>
-    new Promise<number>((resolve) => {
-      const server = createServer().listen(0, "127.0.0.1", () => {
-        const address = server.address();
-        server.close(() =>
-          resolve(typeof address === "object" && address !== null ? address.port : 0),
-        );
-      });
-    }),
-);
 
 /** `/mcp` with the token `secret`, on a loopback port, for the test's scope. */
 const serve = Effect.gen(function* () {

@@ -5,11 +5,11 @@
 // done twice, whichever worker does it.
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as Commands from "./Commands.ts";
 import * as Delegation from "./Delegation.ts";
+import type { DispatchError } from "./Errors.ts";
 import { withCauses } from "./errorText.ts";
 import * as Budget from "./Budget.ts";
 import * as Events from "./Events.ts";
@@ -27,7 +27,7 @@ import * as Store from "./Store.ts";
 export type Fired = "fired" | "skipped" | "disabled" | "retry";
 
 /** What a dispatch fails with that may pass: the catalog answers differently once it is asked again. */
-const TRANSIENT_DISPATCH = new Set([
+const TRANSIENT_DISPATCH: ReadonlySet<string> = new Set([
   "no_harness",
   "unknown_model",
   "access_not_held",
@@ -38,14 +38,35 @@ const TRANSIENT_DISPATCH = new Set([
 /**
  * Whether a dispatch's failure is the schedule's own (its agent is gone, its thread is another's
  * or deleted, what it asks is not valid), which disables it; any other (the store, a harness
- * removed, or whose discovery failed, for now) passes, and the worker tries it again.
+ * removed, or whose discovery failed, for now, a thread whose files are being put back) passes, and
+ * the worker tries it again.
  */
-export const isPermanent = (error: { readonly _tag: string }) =>
+export const isPermanent = (error: DispatchError): boolean =>
   error._tag === "UnknownAgent" ||
-  error._tag === "ThreadError" ||
-  (Predicate.isTagged(error, "InvalidDispatch") &&
-    Predicate.hasProperty(error, "reason") &&
-    !TRANSIENT_DISPATCH.has(String(error.reason)));
+  (error._tag === "ThreadError" && error.reason !== "busy") ||
+  (error._tag === "InvalidDispatch" && !TRANSIENT_DISPATCH.has(error.reason));
+
+/**
+ * What a firing that could not be done comes to. The store failing, or the lease lost, is the
+ * worker's to handle; what is the schedule's own goes to `fail`; anything else is tried again.
+ */
+const orRetry =
+  (what: string, fail: (why: string) => Effect.Effect<Fired, Store.StoreError | Store.LeaseLost>) =>
+  (
+    fired: Effect.Effect<Fired, DispatchError | Store.LeaseLost>,
+  ): Effect.Effect<Fired, Store.StoreError | Store.LeaseLost> =>
+    Effect.catch(fired, (error) => {
+      if (error._tag === "StoreError" || error._tag === "LeaseLost") {
+        return Effect.fail(error);
+      }
+      const why = withCauses(error);
+      return isPermanent(error)
+        ? fail(why)
+        : Effect.as(
+            Effect.logWarning(`Nest: ${what}; it is tried again: ${why}`),
+            "retry" as const,
+          );
+    });
 
 /** The thread a schedule's next run is on, when there is one already. */
 const threadOf = (reads: Pick<Store.Reads, "threads">, schedule: Store.Schedule) =>
@@ -156,8 +177,6 @@ const disable = (
  */
 const TURN_GRACE = 5000;
 
-const iso = (millis: number) => new Date(millis).toISOString();
-
 const treeOrigin = (schedule: Store.Schedule) => ({
   ...(schedule.ownerRun === undefined ? {} : { ownerRun: schedule.ownerRun }),
   ...(schedule.tree === undefined
@@ -176,7 +195,7 @@ const startRun = Effect.fnUntraced(function* (
     origin: {
       kind: "schedule",
       schedule: schedule.id,
-      scheduledFor: iso(execution.scheduledFor),
+      scheduledFor: Executions.iso(execution.scheduledFor),
       execution: execution.id,
       ...treeOrigin(schedule),
     },
@@ -193,7 +212,7 @@ const startRun = Effect.fnUntraced(function* (
     state: "running",
     runs: [...execution.runs, run.id],
     ...(schedule.timeout === undefined ? {} : { timeout: schedule.timeout }),
-    startedAt: execution.startedAt ?? iso(tx.now),
+    startedAt: execution.startedAt ?? Executions.iso(tx.now),
   });
   const started: Store.Schedule = { ...schedule, lastRunAt: tx.now, lastRun: run.id };
   yield* tx.schedules.put(started);
@@ -214,7 +233,7 @@ const newExecution = (
   state: "queued",
   runs: [],
   startAt: tx.now,
-  createdAt: iso(tx.now),
+  createdAt: Executions.iso(tx.now),
 });
 
 /** The schedule moved on: to its next time, or to its end. */
@@ -282,90 +301,68 @@ export const fire = (
           }),
         ),
       );
-    const later = (why: string) =>
-      Effect.as(
-        Effect.logWarning(`Nest: schedule ${schedule.id} did not fire; it is tried again: ${why}`),
-        "retry" as const,
-      );
-    const plan = yield* Effect.result(prepare(rt, schedule, `schedule:${schedule.id}:${due}`));
-    if (plan._tag === "Failure") {
-      const why = withCauses(plan.failure);
-      return yield* isPermanent(plan.failure) ? fail(why) : later(why);
-    }
-    const fired = yield* Effect.result(
-      Store.keyNotTaken(
-        rt.store.transaction((tx) =>
-          Effect.gen(function* () {
-            yield* Store.holdsWorker(tx, owner);
-            const current = yield* stillDue(tx, schedule);
-            if (current === undefined) {
-              return "skipped" as const;
-            }
-            const block = yield* blockOf(tx, current);
-            if (block !== undefined) {
-              return yield* disable(tx, current, block.reason, block.detail);
-            }
-            const decision = Recurrence.decide(
-              Schedules.timingOf(current),
-              due,
-              tx.now,
-              current.misfire ?? "once",
-              current.until,
-            );
-            if (decision.missed !== undefined) {
-              yield* Executions.skip(tx, current, {
-                scheduledFor: decision.missed,
-                reason: "missed",
-              });
-            }
-            if (decision.fire === undefined) {
-              yield* advance(tx, current, decision.next);
-              return "skipped" as const;
-            }
-            const scheduledFor = decision.fire;
-            const overlap = current.overlap ?? "allow";
-            const open = overlap === "allow" ? [] : yield* Executions.openOf(tx, current.id);
-            const refused =
-              open.length === 0
-                ? undefined
-                : overlap === "skip"
-                  ? ("overlap" as const)
-                  : open.filter(({ state }) => state === "queued").length >= Schedules.MAX_QUEUED
-                    ? ("queue_full" as const)
-                    : undefined;
-            if (refused !== undefined) {
-              yield* Executions.skip(tx, current, { scheduledFor, reason: refused });
-              yield* advance(tx, current, decision.next);
-              return "skipped" as const;
-            }
-            const counted = { ...current, executions: (current.executions ?? 0) + 1 };
-            const execution = newExecution(tx, current, scheduledFor);
-            if (open.length > 0) {
-              yield* tx.schedules.putExecution(execution);
-              yield* advance(tx, counted, decision.next);
+    return yield* prepare(rt, schedule, `schedule:${schedule.id}:${due}`).pipe(
+      Effect.flatMap((plan) =>
+        Store.keyNotTaken(
+          rt.store.transaction((tx) =>
+            Effect.gen(function* () {
+              yield* Store.holdsWorker(tx, owner);
+              const current = yield* stillDue(tx, schedule);
+              if (current === undefined) {
+                return "skipped" as const;
+              }
+              const block = yield* blockOf(tx, current);
+              if (block !== undefined) {
+                return yield* disable(tx, current, block.reason, block.detail);
+              }
+              const decision = Recurrence.decide(
+                current,
+                due,
+                tx.now,
+                current.misfire ?? "once",
+                current.until,
+              );
+              if (decision.missed !== undefined) {
+                yield* Executions.skip(tx, current, {
+                  scheduledFor: decision.missed,
+                  reason: "missed",
+                });
+              }
+              if (decision.fire === undefined) {
+                yield* advance(tx, current, decision.next);
+                return "skipped" as const;
+              }
+              const scheduledFor = decision.fire;
+              const overlap = current.overlap ?? "allow";
+              const open = overlap === "allow" ? [] : yield* Executions.openOf(tx, current.id);
+              const refused =
+                open.length === 0
+                  ? undefined
+                  : overlap === "skip"
+                    ? ("overlap" as const)
+                    : open.filter(({ state }) => state === "queued").length >= Schedules.MAX_QUEUED
+                      ? ("queue_full" as const)
+                      : undefined;
+              if (refused !== undefined) {
+                yield* Executions.skip(tx, current, { scheduledFor, reason: refused });
+                yield* advance(tx, current, decision.next);
+                return "skipped" as const;
+              }
+              const counted = { ...current, executions: (current.executions ?? 0) + 1 };
+              const execution = newExecution(tx, current, scheduledFor);
+              if (open.length > 0) {
+                yield* tx.schedules.putExecution(execution);
+                yield* advance(tx, counted, decision.next);
+                return "fired" as const;
+              }
+              yield* advance(tx, yield* startRun(tx, plan, counted, execution), decision.next);
               return "fired" as const;
-            }
-            yield* advance(
-              tx,
-              yield* startRun(tx, plan.success, counted, execution),
-              decision.next,
-            );
-            return "fired" as const;
-          }),
+            }),
+          ),
         ),
       ),
+      orRetry(`schedule ${schedule.id} did not fire`, fail),
     );
-    if (fired._tag === "Success") {
-      return fired.success;
-    }
-    // The store failing, or the lease lost, is the worker's to handle; anything else is the
-    // schedule's.
-    const failure = fired.failure;
-    if (failure._tag === "StoreError" || failure._tag === "LeaseLost") {
-      return yield* Effect.fail(failure);
-    }
-    const why = withCauses(failure);
-    return yield* isPermanent(failure) ? fail(why) : later(why);
   });
 
 /** An execution that waits for its run, with its schedule. */
@@ -438,47 +435,27 @@ export const start = (
           }),
         ),
       );
-    const later = (why: string) =>
-      Effect.as(
-        Effect.logWarning(
-          `Nest: execution ${execution.id} of schedule ${schedule.id} did not start; it is tried again: ${why}`,
-        ),
-        "retry" as const,
-      );
-    const plan = yield* Effect.result(
-      prepare(rt, schedule, `schedule:${execution.id}:${execution.runs.length}`),
-    );
-    if (plan._tag === "Failure") {
-      const why = withCauses(plan.failure);
-      return yield* isPermanent(plan.failure) ? fail(why) : later(why);
-    }
-    const started = yield* Effect.result(
-      Store.keyNotTaken(
-        rt.store.transaction((tx) =>
-          Effect.gen(function* () {
-            const found = yield* read(tx);
-            if (found === undefined) {
-              return "skipped" as const;
-            }
-            const block = yield* blockOf(tx, found.current);
-            if (block !== undefined) {
-              return yield* disable(tx, found.current, block.reason, block.detail);
-            }
-            yield* startRun(tx, plan.success, found.current, found.now);
-            return "fired" as const;
-          }),
+    return yield* prepare(rt, schedule, `schedule:${execution.id}:${execution.runs.length}`).pipe(
+      Effect.flatMap((plan) =>
+        Store.keyNotTaken(
+          rt.store.transaction((tx) =>
+            Effect.gen(function* () {
+              const found = yield* read(tx);
+              if (found === undefined) {
+                return "skipped" as const;
+              }
+              const block = yield* blockOf(tx, found.current);
+              if (block !== undefined) {
+                return yield* disable(tx, found.current, block.reason, block.detail);
+              }
+              yield* startRun(tx, plan, found.current, found.now);
+              return "fired" as const;
+            }),
+          ),
         ),
       ),
+      orRetry(`execution ${execution.id} of schedule ${schedule.id} did not start`, fail),
     );
-    if (started._tag === "Success") {
-      return started.success;
-    }
-    const failure = started.failure;
-    if (failure._tag === "StoreError" || failure._tag === "LeaseLost") {
-      return yield* Effect.fail(failure);
-    }
-    const why = withCauses(failure);
-    return yield* isPermanent(failure) ? fail(why) : later(why);
   });
 
 const decodeNotify = Schema.decodeUnknownOption(Executions.NotifyPayload);
@@ -499,7 +476,7 @@ const tell = (
   return [
     `Schedule ${name} ${execution.state}${execution.reason === undefined ? "" : ` (${execution.reason})`}${tries}.`,
     ...(execution.error === undefined ? [] : [`Error: ${execution.error}`]),
-    `It was ${execution.trigger === "manual" ? "triggered" : "due"} at ${iso(execution.scheduledFor)}, for agent ${schedule.agent}${run === undefined ? "" : `; its run is ${run.id}, on thread ${run.thread}`}.`,
+    `It was ${execution.trigger === "manual" ? "triggered" : "due"} at ${Executions.iso(execution.scheduledFor)}, for agent ${schedule.agent}${run === undefined ? "" : `; its run is ${run.id}, on thread ${run.thread}`}.`,
     ...(schedule.stopped?.reason === "failures"
       ? [`It is suspended: ${schedule.stopped.detail ?? ""} It fires again once it is resumed.`]
       : failures > 1
@@ -591,7 +568,7 @@ export const notify = (rt: Runtime, item: Store.OutboxItem) =>
             origin: {
               kind: "schedule",
               schedule: schedule.id,
-              scheduledFor: iso(execution.scheduledFor),
+              scheduledFor: Executions.iso(execution.scheduledFor),
               execution: execution.id,
               notify: true,
               ...treeOrigin(schedule),

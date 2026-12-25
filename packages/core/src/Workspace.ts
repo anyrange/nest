@@ -3,7 +3,7 @@
 // its store and removes. The agent's harness runs its own tools there; a tool or a result check of
 // the application's runs commands there with `exec`, on the host.
 import { createHash, randomUUID } from "node:crypto";
-import { link, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { link, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
 
@@ -140,7 +140,7 @@ export interface DiffOptions {
   readonly excludePaths?: ReadonlyArray<string> | undefined;
 }
 
-/** What `diff` and the checkpoints need of the host. */
+/** What `diff`, the checkpoints and worktrees need of the host. */
 export type Services = ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path;
 
 // --- choices -----------------------------------------------------------------------------------
@@ -163,8 +163,8 @@ export type GitAuth =
   | Effect.Effect<GitCredential, WorkspaceError>
   | (() => Effect.Effect<GitCredential, WorkspaceError>);
 
-/** A worktree's options, as an agent gives them: a dispatch gives the same, but no `auth`. */
-export interface WorktreeOptions {
+/** The options both shapes take alike: no Effect type here. */
+export interface PlainWorktreeOptions {
   readonly kind: "worktree";
   /**
    * The repository: a path, or a URL to clone. A URL is kept as a bare mirror under `mirrors`
@@ -172,12 +172,6 @@ export interface WorktreeOptions {
    * helpers or the environment, never from the URL. Default: the repository Nest runs in.
    */
   readonly repository?: string | undefined;
-  /**
-   * The credential for a repository by an `http(s)` URL, asked for before each clone or fetch of
-   * its mirror. It reaches git only in that one command's environment, as an `Authorization`
-   * header: never in its arguments, the URL, the mirror's config, the worktree or the store.
-   */
-  readonly auth?: GitAuth | undefined;
   /** The commit, branch or tag a new worktree starts from, when a run gives no ref. Default `HEAD`. */
   readonly base?: string | undefined;
   /** `thread` (the default): until it is removed. `run`: removed when each run settles. */
@@ -186,6 +180,16 @@ export interface WorktreeOptions {
   readonly directory?: string | undefined;
   /** Where mirrors of repositories by URL go. Default `$NEST_HOME/repos` (`~/.nest/repos`). */
   readonly mirrors?: string | undefined;
+}
+
+/** A worktree's options, as an agent gives them: a dispatch gives the same, but no `auth`. */
+export interface WorktreeOptions extends PlainWorktreeOptions {
+  /**
+   * The credential for a repository by an `http(s)` URL, asked for before each clone or fetch of
+   * its mirror. It reaches git only in that one command's environment, as an `Authorization`
+   * header: never in its arguments, the URL, the mirror's config, the worktree or the store.
+   */
+  readonly auth?: GitAuth | undefined;
   /** How long one clone or fetch of a mirror may take. Default 30 minutes. */
   readonly mirrorTimeout?: Duration.Input | undefined;
 }
@@ -244,7 +248,7 @@ export const idOf = (agent: string, thread: string): string => {
     .replaceAll(/^-+|-+$/g, "")
     .slice(0, 12);
   const hash = createHash("sha256").update(`${agent}\u0000${thread}`).digest("hex");
-  return `${agent}-${slug === "" ? "t" : slug.toLowerCase()}-${hash.slice(0, 8)}`;
+  return `${agent}-${slug === "" ? "t" : slug}-${hash.slice(0, 8)}`;
 };
 
 // --- commands ----------------------------------------------------------------------------------
@@ -265,18 +269,11 @@ const MIRROR_REFSPECS = [
   "+refs/pull/*:refs/pull/*",
 ] as const;
 
-/** The mirror layout's version, kept in its config (`nest.layout`): one made before has none. */
-const MIRROR_LAYOUT = "2";
-
 interface RunOptions {
   readonly cwd?: string | undefined;
   /** `undefined` removes a variable the command would otherwise inherit. */
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
   readonly timeout?: Duration.Input | undefined;
-  /** Maximum characters of output kept; `Infinity` keeps all output. Default `MAX_OUTPUT`. */
-  readonly maxOutput?: number | undefined;
-  /** Text written to the process's standard input before closing it. */
-  readonly stdin?: string | undefined;
 }
 
 type Spawner = ChildProcessSpawner.ChildProcessSpawner["Service"];
@@ -291,17 +288,13 @@ export const run = (
   Effect.scoped(
     Effect.gen(function* () {
       const [command = "", ...args] = argv;
-      const maxOutput = options.maxOutput ?? MAX_OUTPUT;
       const handle = yield* spawner
         .spawn(
           ChildProcess.make(command, args, {
             ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
             env: childEnv(options.env),
             extendEnv: true,
-            stdin:
-              options.stdin === undefined
-                ? "ignore"
-                : Stream.make(new TextEncoder().encode(options.stdin)),
+            stdin: "ignore",
             forceKillAfter: Duration.seconds(2),
           }),
         )
@@ -317,8 +310,8 @@ export const run = (
         Stream.runForEach((chunk) =>
           Effect.sync(() => {
             output += chunk;
-            if (output.length > maxOutput * 2) {
-              output = output.slice(-maxOutput);
+            if (output.length > MAX_OUTPUT * 2) {
+              output = output.slice(-MAX_OUTPUT);
               truncated = true;
             }
           }),
@@ -329,8 +322,8 @@ export const run = (
         Effect.andThen(handle.exitCode.pipe(Effect.option)),
         Effect.timeoutOption(options.timeout ?? DEFAULT_TIMEOUT),
       );
-      if (output.length > maxOutput) {
-        output = output.slice(-maxOutput);
+      if (output.length > MAX_OUTPUT) {
+        output = output.slice(-MAX_OUTPUT);
         truncated = true;
       }
       const exitCode = Option.flatten(finished);
@@ -341,30 +334,6 @@ export const run = (
         timedOut: Option.isNone(finished),
       };
     }),
-  );
-
-/** Runs a command that must succeed, and gives its output. */
-export const check = (
-  spawner: Spawner,
-  workspace: string,
-  argv: ReadonlyArray<string>,
-  options: RunOptions = {},
-): Effect.Effect<string, WorkspaceError> =>
-  run(spawner, workspace, argv, options).pipe(
-    Effect.flatMap((result) =>
-      result.exitCode === 0
-        ? Effect.succeed(result.output.trim())
-        : Effect.fail(
-            new WorkspaceError({
-              workspace,
-              reason: "command_failed",
-              command: argv[0] ?? "",
-              cause: new Error(
-                `${argv.join(" ")} ${result.timedOut ? "timed out" : `exited with ${result.exitCode}`}: ${result.output.trim()}`,
-              ),
-            }),
-          ),
-    ),
   );
 
 /** A workspace on the host at `path`, whose `exec` runs `sh -c` there. */
@@ -506,7 +475,6 @@ export interface Made {
   readonly details: Readonly<Record<string, string>>;
 }
 
-/** Makes, finds and removes worktrees, with one clone or fetch of a mirror at a time. */
 /** What a run did in a worktree: `Worktrees.report`. */
 export interface WorkReport {
   readonly branch?: string;
@@ -517,6 +485,7 @@ export interface WorkReport {
 /** The most commits a report lists. */
 const REPORTED_COMMITS = 100;
 
+/** Makes, finds and removes worktrees, with one clone or fetch of a mirror at a time. */
 export interface Worktrees {
   readonly acquire: (request: AcquireRequest) => Effect.Effect<Made, WorkspaceError>;
   /**
@@ -565,24 +534,37 @@ const mirroredRef = (ref: string): string | undefined => {
   return undefined;
 };
 
-export const makeWorktrees: Effect.Effect<
-  Worktrees,
-  never,
-  ChildProcessSpawner.ChildProcessSpawner | FileSystem.FileSystem | Path.Path
-> = Effect.gen(function* () {
+export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const mirrorLocks = new Map<string, Semaphore.Semaphore>();
   const home = () => process.env["NEST_HOME"] ?? path.join(homedir(), ".nest");
 
+  /** Runs git for its stdout alone: what it warns of, or traces, is no part of its answer. */
   const git = (
     id: string,
     cwd: string,
     args: ReadonlyArray<string>,
-    env: Readonly<Record<string, string | undefined>> = {},
-    timeout?: Duration.Input,
-  ) => check(spawner, id, ["git", "-C", cwd, ...args], { env: { ...GIT_ENV, ...env }, timeout });
+    options: Pick<GitOptions, "env" | "stdin" | "timeout"> = {},
+  ) =>
+    runGit(cwd, args, { ...options, userConfig: true }).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.map(({ stdout }) => stdout.trim()),
+      Effect.mapError(
+        ({ cause }) =>
+          new WorkspaceError({ workspace: id, reason: "command_failed", command: "git", cause }),
+      ),
+    );
+  /** Whether a ref names a commit there. */
+  const resolves = (id: string, repo: string, ref: string) =>
+    git(id, repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+  /** What is not committed, whatever the user's configuration has `git status` leave out. */
+  const statusOf = (id: string, worktree: string) =>
+    git(id, worktree, ["status", "--porcelain", "--untracked-files=normal"]);
   const exists = (id: string, file: string) =>
     fs
       .exists(file)
@@ -593,8 +575,10 @@ export const makeWorktrees: Effect.Effect<
       .pipe(Effect.mapError((cause) => new WorkspaceError({ workspace: id, reason: "io", cause })));
 
   /**
-   * Serializes mirror setup, migration and fetches across processes sharing `$NEST_HOME/repos`,
-   * so concurrent `git config` / `fetch` calls cannot collide on git's `config.lock`.
+   * Serializes the clones and fetches of a mirror across processes sharing `$NEST_HOME/repos`, so
+   * they cannot collide on git's own locks. The lock file has its holder's pid and a token of its
+   * own, and its time is refreshed while it is held: it is taken over once the holder has died, or
+   * has not refreshed it for `staleMs`.
    */
   const withMirrorFileLock = <A, E, R>(
     id: string,
@@ -604,147 +588,108 @@ export const makeWorktrees: Effect.Effect<
     body: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E | WorkspaceError, R> => {
     const lockFile = `${target}.lock`;
+    const mine = `${process.pid}\n${randomUUID()}\n`;
     const timeoutMs = Math.max(Duration.toMillis(Duration.fromInputUnsafe(timeout)), 10_000);
     const staleMs = timeoutMs + 60_000;
-    const acquire = Effect.gen(function* () {
-      yield* makeDirectory(id, mirrors);
-      const deadline = Date.now() + timeoutMs;
-      while (true) {
+    const attempt = Effect.tryPromise({
+      try: async () => {
         const tmp = `${lockFile}.${randomUUID()}`;
-        const acquired = yield* Effect.tryPromise({
-          try: async () => {
-            await writeFile(tmp, `${process.pid}\n`, "utf8");
-            try {
-              await link(tmp, lockFile);
-              return true;
-            } catch (error) {
-              if (Predicate.hasProperty(error, "code") && error.code === "EEXIST") {
-                return false;
-              }
-              throw error;
-            } finally {
-              await unlink(tmp).catch(() => undefined);
-            }
-          },
-          catch: (cause) => new WorkspaceError({ workspace: id, reason: "io", cause }),
-        });
-        if (acquired) {
-          return lockFile;
+        await writeFile(tmp, mine, "utf8");
+        try {
+          await link(tmp, lockFile);
+          return true;
+        } catch (error) {
+          if (Predicate.hasProperty(error, "code") && error.code === "EEXIST") {
+            return false;
+          }
+          throw error;
+        } finally {
+          await unlink(tmp).catch(() => undefined);
         }
-        yield* Effect.tryPromise({
-          try: async () => {
-            const [info, raw] = await Promise.all([stat(lockFile), readFile(lockFile, "utf8")]);
-            const pid = Number.parseInt(raw.trim(), 10);
-            const dead = Number.isInteger(pid) && pid > 0 && !isProcessAlive(pid);
-            const expired = Date.now() - info.mtimeMs > staleMs;
-            if (dead || expired) {
-              await unlink(lockFile);
-            }
-          },
-          catch: () => undefined,
-        }).pipe(Effect.ignore);
-        if (Date.now() >= deadline) {
-          return yield* new WorkspaceError({
-            workspace: id,
-            reason: "io",
-            cause: new Error(`Timed out waiting for mirror lock ${lockFile}.`),
-          });
-        }
-        yield* Effect.sleep(Duration.millis(25 + Math.floor(Math.random() * 50)));
-      }
+      },
+      catch: (cause) => new WorkspaceError({ workspace: id, reason: "io", cause }),
     });
-    return Effect.acquireUseRelease(
-      acquire,
-      () => body,
-      (file) => Effect.promise(() => unlink(file).catch(() => undefined)),
+    const clearStale = Effect.promise(async () => {
+      const [info, seen] = await Promise.all([stat(lockFile), readFile(lockFile, "utf8")]);
+      const pid = Number.parseInt(seen, 10);
+      const dead = pid > 0 && !isProcessAlive(pid);
+      if (!dead && Date.now() - info.mtimeMs <= staleMs) {
+        return;
+      }
+      // Moved aside before it is removed: another process may have cleared it since it was read,
+      // and what stands there now be the lock of a live one, which is then put back.
+      const aside = `${lockFile}.${randomUUID()}`;
+      await rename(lockFile, aside);
+      if ((await readFile(aside, "utf8")) !== seen) {
+        await link(aside, lockFile).catch(() => undefined);
+      }
+      await unlink(aside);
+    }).pipe(Effect.ignoreCause);
+    const whenMine = (operation: () => Promise<void>) =>
+      Effect.promise(async () => {
+        if ((await readFile(lockFile, "utf8")) === mine) {
+          await operation();
+        }
+      }).pipe(Effect.ignoreCause);
+    const refresh = whenMine(() => utimes(lockFile, new Date(), new Date())).pipe(
+      Effect.delay("20 seconds"),
+      Effect.forever,
+    );
+    return Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        yield* makeDirectory(id, mirrors);
+        const deadline = Date.now() + timeoutMs;
+        while (!(yield* attempt)) {
+          yield* clearStale;
+          if (Date.now() >= deadline) {
+            return yield* new WorkspaceError({
+              workspace: id,
+              reason: "io",
+              cause: new Error(`Timed out waiting for mirror lock ${lockFile}.`),
+            });
+          }
+          yield* restore(Effect.sleep(Duration.millis(25 + Math.floor(Math.random() * 50))));
+        }
+        return yield* restore(Effect.raceFirst(body, refresh)).pipe(
+          Effect.ensuring(whenMine(() => unlink(lockFile))),
+        );
+      }),
     );
   };
 
-  /**
-   * Fetches a mirror in its layout (`MIRROR_REFSPECS`), and moves one made by an older Nest (a
-   * `clone --mirror`, or a bare clone) to it first: its refspecs replaced, and once fetched, its
-   * branches other than Nest's own removed, since the remote's are under `refs/remotes/origin/`.
-   */
+  /** Fetches a mirror; a `fresh` one, which `clone --bare` just made, is first given its layout. */
   const fetchMirror = Effect.fnUntraced(function* (
     id: string,
     target: string,
-    env: Readonly<Record<string, string | undefined>>,
-    timeout: Duration.Input,
+    options: Pick<GitOptions, "env" | "timeout">,
+    fresh = false,
   ) {
-    const layout = yield* git(id, target, ["config", "--get", "nest.layout"]).pipe(
-      Effect.orElseSucceed(() => ""),
-    );
-    if (layout !== MIRROR_LAYOUT) {
-      yield* git(id, target, ["config", "--unset-all", "remote.origin.mirror"]).pipe(Effect.ignore);
+    if (fresh) {
       const [first, ...rest] = MIRROR_REFSPECS;
       yield* git(id, target, ["config", "--replace-all", "remote.origin.fetch", first]);
       for (const refspec of rest) {
         yield* git(id, target, ["config", "--add", "remote.origin.fetch", refspec]);
       }
+      // The branches the clone made as its own, which are the remote's: deleted in one
+      // `update-ref` transaction rather than with a git for each.
+      const heads = yield* git(id, target, ["for-each-ref", "--format=%(refname)", "refs/heads/"]);
+      yield* git(id, target, ["update-ref", "--stdin", "-z"], {
+        stdin: heads
+          .split("\n")
+          .filter((ref) => ref !== "")
+          .map((ref) => `delete ${ref}\0\0`)
+          .join(""),
+      });
     }
-    yield* git(id, target, ["fetch", "--prune", "--quiet", "origin"], env, timeout).pipe(
+    yield* git(id, target, ["fetch", "--prune", "--quiet", "origin"], options).pipe(
       Effect.retry({ while: isHalfMade, schedule: Schedule.spaced("100 millis"), times: 50 }),
     );
-    // Keep `refs/remotes/origin/HEAD` resolving to a commit: map the mirror's own `HEAD` during
-    // migration if that remote branch exists, and ask the remote (`remote set-head --auto`)
-    // whenever `refs/remotes/origin/HEAD` is missing or broken (e.g. default branch renamed).
-    if (layout !== MIRROR_LAYOUT) {
-      const head = yield* git(id, target, ["symbolic-ref", "--quiet", "HEAD"]).pipe(
-        Effect.orElseSucceed(() => ""),
-      );
-      if (head.startsWith("refs/heads/") && !head.startsWith("refs/heads/nest/")) {
-        const remoteHead = `refs/remotes/origin/${head.slice("refs/heads/".length)}`;
-        const remoteExists = yield* git(id, target, [
-          "rev-parse",
-          "--verify",
-          "--quiet",
-          `${remoteHead}^{commit}`,
-        ]).pipe(
-          Effect.as(true),
-          Effect.orElseSucceed(() => false),
-        );
-        if (remoteExists) {
-          yield* git(id, target, ["symbolic-ref", "refs/remotes/origin/HEAD", remoteHead]).pipe(
-            Effect.ignore,
-          );
-        }
-      }
-    }
-    const originHeadOk = yield* git(id, target, [
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      "refs/remotes/origin/HEAD^{commit}",
-    ]).pipe(
-      Effect.as(true),
-      Effect.orElseSucceed(() => false),
-    );
-    if (!originHeadOk) {
-      yield* git(id, target, ["remote", "set-head", "origin", "--auto"], env, timeout).pipe(
+    // The remote is asked for its default branch when `refs/remotes/origin/HEAD` is missing, or
+    // names a branch that is gone (the default one renamed).
+    if (!(yield* resolves(id, target, "refs/remotes/origin/HEAD"))) {
+      yield* git(id, target, ["remote", "set-head", "origin", "--auto"], options).pipe(
         Effect.ignore,
       );
-    }
-    if (layout !== MIRROR_LAYOUT) {
-      // Repositories with many branches can exceed `MAX_OUTPUT`; keep every ref name intact so
-      // migration never truncates a line mid-ref, and delete them in one `update-ref --stdin`
-      // transaction instead of spawning git per branch.
-      const heads = yield* check(
-        spawner,
-        id,
-        ["git", "-C", target, "for-each-ref", "--format=%(refname)", "refs/heads/"],
-        { env: GIT_ENV, maxOutput: Number.POSITIVE_INFINITY },
-      );
-      const stale = heads
-        .split("\n")
-        .filter((ref) => ref !== "" && !ref.startsWith("refs/heads/nest/"));
-      if (stale.length > 0) {
-        const commands = stale.map((ref) => `delete ${ref}\0\0`).join("");
-        yield* check(spawner, id, ["git", "-C", target, "update-ref", "--stdin", "-z"], {
-          env: GIT_ENV,
-          stdin: commands,
-        });
-      }
-      yield* git(id, target, ["config", "nest.layout", MIRROR_LAYOUT]);
     }
   });
 
@@ -765,10 +710,10 @@ export const makeWorktrees: Effect.Effect<
       });
     }
     const auth = options.auth;
-    const withAuth =
-      auth === undefined
-        ? Effect.succeed({})
-        : credentialOf(id, auth).pipe(Effect.map((credential) => authEnv(url, credential)));
+    const withAuth: Effect.Effect<Record<string, string | undefined>, WorkspaceError> = auth ===
+    undefined
+      ? Effect.succeed({})
+      : credentialOf(id, auth).pipe(Effect.map((credential) => authEnv(url, credential)));
     const timeout = options.mirrorTimeout ?? MIRROR_TIMEOUT;
     const mirrors = path.resolve(options.mirrors ?? path.join(home(), "repos"));
     const target = path.join(mirrors, mirrorName(url));
@@ -785,19 +730,15 @@ export const makeWorktrees: Effect.Effect<
         timeout,
         Effect.gen(function* () {
           if (yield* exists(id, target)) {
-            yield* fetchMirror(id, target, yield* withAuth, timeout);
+            yield* fetchMirror(id, target, { env: yield* withAuth, timeout });
             return;
           }
-          yield* makeDirectory(id, mirrors);
           // Cloned beside its place and moved there once complete, so a clone that fails never
           // leaves a part of a mirror a later run would take for one.
           const partial = `${target}.partial-${randomUUID()}`;
-          const env = yield* withAuth;
-          yield* check(spawner, id, ["git", "clone", "--bare", "--quiet", "--", url, partial], {
-            env: { ...GIT_ENV, ...env },
-            timeout,
-          }).pipe(
-            Effect.andThen(fetchMirror(id, partial, env, timeout)),
+          const access = { env: yield* withAuth, timeout };
+          yield* git(id, mirrors, ["clone", "--bare", "--quiet", "--", url, partial], access).pipe(
+            Effect.andThen(fetchMirror(id, partial, access, true)),
             Effect.andThen(
               fs
                 .rename(partial, target)
@@ -847,35 +788,14 @@ export const makeWorktrees: Effect.Effect<
     return { repo, prefix: "" };
   });
 
-  /**
-   * The commit a ref names. In a mirror, a name the remote has (`main`, `HEAD`, `refs/heads/main`)
-   * is its `refs/remotes/origin/` one: the mirror keeps no branch of the remote's as its own.
-   * A name a branch and a tag share is the branch's: git alone would take the tag.
-   */
-  const commitOf = (id: string, repo: string, ref: string, mirrored = false) => {
-    if (ref.startsWith("-")) {
-      return Effect.fail(new WorkspaceError({ workspace: id, reason: "invalid_ref", name: ref }));
-    }
-    const resolve = (name: string) =>
-      git(id, repo, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`]);
-    const branch = ref.startsWith("refs/")
-      ? undefined
-      : `${mirrored ? "refs/remotes/origin" : "refs/heads"}/${ref}`;
-    const fallback = mirrored ? mirroredRef(ref) : undefined;
-    const asGiven =
-      fallback === undefined
-        ? resolve(ref)
-        : resolve(ref).pipe(
-            Effect.catch((error) => resolve(fallback).pipe(Effect.mapError(() => error))),
-          );
-    return (
-      branch === undefined ? asGiven : resolve(branch).pipe(Effect.catch(() => asGiven))
-    ).pipe(
+  const commitOf = (id: string, repo: string, ref: string, mirrored: boolean) =>
+    resolveRef(repo, ref, mirrored).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.mapError(
-        (cause) => new WorkspaceError({ workspace: id, reason: "invalid_ref", name: ref, cause }),
+        ({ cause }) =>
+          new WorkspaceError({ workspace: id, reason: "invalid_ref", name: ref, cause }),
       ),
     );
-  };
 
   const acquire = Effect.fn("Workspace.acquire")(function* (request: AcquireRequest) {
     const { id, ref, options } = request;
@@ -896,12 +816,12 @@ export const makeWorktrees: Effect.Effect<
     if (stored?.["path"] !== undefined) {
       const worktree = stored["path"];
       if (!(yield* exists(id, worktree))) {
-        // Removed by hand: made again on its branch, or at its commit.
+        // Removed by hand: made again at the run's ref, or on its branch, or at its commit.
         yield* git(id, repo, ["worktree", "prune"]);
         yield* git(
           id,
           repo,
-          stored["branch"] !== undefined
+          commit === undefined && stored["branch"] !== undefined
             ? ["worktree", "add", worktree, stored["branch"]]
             : [
                 "worktree",
@@ -943,12 +863,7 @@ export const makeWorktrees: Effect.Effect<
     }
     const baseCommit = yield* commitOf(id, repo, base, mirrored);
     const branch = `nest/${id}`;
-    const branchExists = yield* run(
-      spawner,
-      id,
-      ["git", "-C", repo, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`],
-      { env: GIT_ENV },
-    ).pipe(Effect.map((result) => result.exitCode === 0));
+    const branchExists = yield* resolves(id, repo, `refs/heads/${branch}`);
     yield* git(
       id,
       repo,
@@ -972,7 +887,7 @@ export const makeWorktrees: Effect.Effect<
       return;
     }
     if (yield* exists(id, worktree)) {
-      const status = yield* git(id, worktree, ["status", "--porcelain"]);
+      const status = yield* statusOf(id, worktree);
       if (status !== "" && !force) {
         return yield* new WorkspaceError({
           workspace: id,
@@ -983,10 +898,11 @@ export const makeWorktrees: Effect.Effect<
       yield* git(id, repo, ["worktree", "remove", ...(force ? ["--force"] : []), worktree]);
     }
     yield* git(id, repo, ["worktree", "prune"]);
-    // The branch goes too when nothing was committed on it; otherwise it keeps the work.
+    // The branch goes too when nothing was committed on it; otherwise, or when git cannot tell, it
+    // keeps the work.
     if (branch !== undefined && baseCommit !== undefined) {
       const ahead = yield* git(id, repo, ["rev-list", "--count", `${baseCommit}..${branch}`]).pipe(
-        Effect.orElseSucceed(() => "0"),
+        Effect.orElseSucceed(() => undefined),
       );
       if (ahead === "0") {
         yield* git(id, repo, ["branch", "-D", branch]).pipe(Effect.ignore);
@@ -1002,7 +918,7 @@ export const makeWorktrees: Effect.Effect<
     if (worktree === undefined || !(yield* exists(id, worktree))) {
       return "";
     }
-    return yield* git(id, worktree, ["status", "--porcelain"]);
+    return yield* statusOf(id, worktree);
   });
 
   const report = Effect.fn("Workspace.report")(function* (
@@ -1013,6 +929,7 @@ export const makeWorktrees: Effect.Effect<
     const log = yield* git(id, worktree, [
       "log",
       "--reverse",
+      "--no-show-signature",
       `--max-count=${REPORTED_COMMITS}`,
       "--format=%H%x09%s",
       `${start}..HEAD`,
@@ -1027,7 +944,7 @@ export const makeWorktrees: Effect.Effect<
     const branch = yield* git(id, worktree, ["symbolic-ref", "--quiet", "--short", "HEAD"]).pipe(
       Effect.orElseSucceed(() => ""),
     );
-    const status = yield* git(id, worktree, ["status", "--porcelain"]);
+    const status = yield* statusOf(id, worktree);
     return {
       ...(branch === "" ? {} : { branch }),
       commits,
@@ -1044,25 +961,6 @@ export const makeWorktrees: Effect.Effect<
 
 const MAX_PATCH_BYTES = 256_000;
 const MAX_STDERR = 8000;
-
-/**
- * Variables that point git at another repository or index, or change how it reads paths: Nest may
- * itself be started by a git hook, which sets them.
- */
-const GIT_REPOSITORY_ENV: Readonly<Record<string, undefined>> = {
-  GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-  GIT_COMMON_DIR: undefined,
-  GIT_DIR: undefined,
-  GIT_GLOB_PATHSPECS: undefined,
-  GIT_ICASE_PATHSPECS: undefined,
-  GIT_INDEX_FILE: undefined,
-  GIT_LITERAL_PATHSPECS: undefined,
-  GIT_NAMESPACE: undefined,
-  GIT_NOGLOB_PATHSPECS: undefined,
-  GIT_OBJECT_DIRECTORY: undefined,
-  GIT_PREFIX: undefined,
-  GIT_WORK_TREE: undefined,
-};
 
 /**
  * The user's configuration that would let a command on a copied index run their hooks, disturb the
@@ -1086,6 +984,8 @@ export interface GitOptions {
   /** The exit codes that are answers rather than failures. Default only `0`. */
   readonly exitCodes?: ReadonlyArray<number> | undefined;
   readonly timeout?: Duration.Input | undefined;
+  /** Keeps the user's configuration, and so their hooks. Default `false`: `GIT_CONFIG` is over it. */
+  readonly userConfig?: boolean | undefined;
 }
 
 export interface GitOutput {
@@ -1107,18 +1007,22 @@ export const runGit = (
   return Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const handle = yield* spawner.spawn(
-      ChildProcess.make("git", ["-C", dir, ...GIT_CONFIG, ...args], {
-        // Without optional locks, reading never rewrites the user's index.
-        env: childEnv({
-          ...GIT_REPOSITORY_ENV,
-          ...GIT_ENV,
-          GIT_OPTIONAL_LOCKS: "0",
-          ...options.env,
-        }),
-        extendEnv: true,
-        stdin: options.stdin === undefined ? "ignore" : Stream.succeed(Buffer.from(options.stdin)),
-        forceKillAfter: Duration.seconds(2),
-      }),
+      ChildProcess.make(
+        "git",
+        ["-C", dir, ...(options.userConfig === true ? [] : GIT_CONFIG), ...args],
+        {
+          // Without optional locks, reading never rewrites the user's index.
+          env: childEnv({
+            ...GIT_ENV,
+            GIT_OPTIONAL_LOCKS: "0",
+            ...options.env,
+          }),
+          extendEnv: true,
+          stdin:
+            options.stdin === undefined ? "ignore" : Stream.succeed(Buffer.from(options.stdin)),
+          forceKillAfter: Duration.seconds(2),
+        },
+      ),
     );
     let stderr = "";
     const errors = yield* handle.stderr.pipe(
@@ -1189,17 +1093,40 @@ export const sharedRepository = (dir: string) =>
     ),
   );
 
-/** The commit a ref names, or a `WorkspaceError` with the reason `invalid_ref`. */
-export const commitAt = (root: string, ref: string) => {
+/**
+ * The commit a ref names, or a `WorkspaceError` with the reason `invalid_ref`. A name a branch and
+ * a tag share is the branch's: git alone would take the tag. In a mirror (`mirrored`), a name the
+ * remote has (`main`, `HEAD`, `refs/heads/main`) is its `refs/remotes/origin/` one: the mirror
+ * keeps no branch of the remote's as its own.
+ */
+const resolveRef = (root: string, ref: string, mirrored: boolean) => {
   const invalid = (cause?: unknown) =>
     new WorkspaceError({ workspace: root, reason: "invalid_ref", name: ref, cause });
-  return ref === "" || ref.startsWith("-")
-    ? Effect.fail(invalid())
-    : runGit(root, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).pipe(
-        Effect.map(({ stdout }) => stdout.trim()),
-        Effect.mapError(invalid),
-      );
+  if (ref === "" || ref.startsWith("-")) {
+    return Effect.fail(invalid());
+  }
+  const resolve = (name: string) =>
+    runGit(root, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`]).pipe(
+      Effect.map(({ stdout }) => stdout.trim()),
+    );
+  const fallback = mirrored ? mirroredRef(ref) : undefined;
+  const asGiven =
+    fallback === undefined
+      ? resolve(ref)
+      : resolve(ref).pipe(
+          Effect.catch((error) => resolve(fallback).pipe(Effect.mapError(() => error))),
+        );
+  return (
+    ref.startsWith("refs/")
+      ? asGiven
+      : resolve(`${mirrored ? "refs/remotes/origin" : "refs/heads"}/${ref}`).pipe(
+          Effect.catch(() => asGiven),
+        )
+  ).pipe(Effect.mapError(invalid));
 };
+
+/** The commit a ref names, or a `WorkspaceError` with the reason `invalid_ref`. */
+export const commitAt = (root: string, ref: string) => resolveRef(root, ref, false);
 
 /** The commit `HEAD` is at: none in a repository without commits. */
 export const headCommit = (root: string) =>
@@ -1207,14 +1134,18 @@ export const headCommit = (root: string) =>
     Effect.map(({ stdout }) => (stdout === "" ? undefined : stdout.trim())),
   );
 
+/** `excludePaths`, from the root: without `./` before one or `/` after it, and none that is empty. */
+export const excludedPaths = (excludePaths: ReadonlyArray<string>): ReadonlyArray<string> =>
+  excludePaths.flatMap((given) => {
+    const excluded = given.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+    return excluded === "" ? [] : [excluded];
+  });
+
 /** The pathspecs, from the root, of everything but `excludePaths`. */
 export const everythingBut = (excludePaths: ReadonlyArray<string> = []): ReadonlyArray<string> => [
   "--",
   ".",
-  ...excludePaths.flatMap((given) => {
-    const excluded = given.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
-    return excluded === "" ? [] : [`:(top,exclude,literal)${excluded}`];
-  }),
+  ...excludedPaths(excludePaths).map((excluded) => `:(top,exclude,literal)${excluded}`),
 ];
 
 /** The paths of git's `-z` output. */

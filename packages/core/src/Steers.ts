@@ -20,6 +20,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
 import { withCauses } from "./errorText.ts";
 import { InvalidDispatch, ThreadError } from "./Errors.ts";
@@ -27,11 +28,12 @@ import * as Budget from "./Budget.ts";
 import * as Events from "./Events.ts";
 import type { SteerAnswer } from "./Harness.ts";
 import * as Store from "./Store.ts";
+import type * as Workspace from "./Workspace.ts";
 
 /**
  * How long a steer may take, in milliseconds: `answer` for a harness to say whether it took one,
  * after which it is `uncertain`; `patience` for a worker to take up a pending one, after which its
- * caller queues it instead (a busy worker, or one of an older Nest, which knows no steers);
+ * caller queues it instead (a busy worker);
  * `check` between a waiting caller's looks at whether the worker is still there.
  */
 export interface Tuning {
@@ -104,23 +106,70 @@ const fullTree = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run) {
 const isCaused = (run: Store.Run) =>
   run.ceiling !== undefined || run.origin.kind !== "caller" || run.rootRun !== run.id;
 
-const RollbackHoldPayload = Schema.Struct({
+// --- rollback reservations -----------------------------------------------------------------------
+
+/**
+ * The kind of the outbox row a rollback holds while it puts files back: no worker claims it, and
+ * while it is there, no run of its thread is dispatched, and no run of its thread or of its
+ * workspace starts. It holds until `expiresAt`, should its process stop before it lets go.
+ */
+export const ROLLBACK = "thread.rollback";
+
+export const RollbackHold = Schema.Struct({
   thread: Schema.String,
+  /** The directory whose files go back, its symbolic links resolved. */
   path: Schema.optional(Schema.String),
+  /** Epoch milliseconds. */
   expiresAt: Schema.Number,
 });
-const decodeRollbackHold = Schema.decodeUnknownOption(RollbackHoldPayload);
+export type RollbackHold = typeof RollbackHold.Type;
 
-/** Whether `thread` is currently held by an in-progress rollback. */
-const isRollingBack = (tx: Store.Tx, thread: string) =>
-  Effect.map(tx.outbox.list({ kind: "thread.rollback" }), (rows) =>
-    rows.some((row) =>
-      Option.exists(
-        decodeRollbackHold(row.payload),
-        (hold) => hold.thread === thread && hold.expiresAt > tx.now,
-      ),
+const decodeHold = Schema.decodeUnknownOption(RollbackHold);
+
+/** The key of a thread's rollback row: one rollback of a thread at a time. */
+export const rollbackKey = (thread: string) => `rollback:${thread}`;
+
+/** The rollbacks under way, as the store has them at `now`. */
+export const rollbackHolds = (reads: Pick<Store.Reads, "outbox">, now: number) =>
+  Effect.map(reads.outbox.list({ kind: ROLLBACK }), (rows) =>
+    rows.flatMap((row) =>
+      Option.toArray(decodeHold(row.payload)).filter((hold) => hold.expiresAt > now),
     ),
   );
+
+/** Whether a rollback of `thread` is under way. */
+export const isRollingBack = (tx: Store.Tx, thread: string) =>
+  Effect.map(rollbackHolds(tx, tx.now), (holds) => holds.some((hold) => hold.thread === thread));
+
+// --- the run a steer becomes ---------------------------------------------------------------------
+
+/** Whether a choice is a worktree, by its options or by id. */
+export const isWorktree = (choice: Workspace.Choice | Events.WorkspaceChoice) =>
+  choice === "worktree" || (typeof choice === "object" && !("path" in choice));
+
+/** What a run that goes on from another has of it: all its dispatch gave but its ref and tools. */
+export const settingsOf = (run: Store.Run) =>
+  Struct.pick(run, [
+    "models",
+    "permissions",
+    "cwd",
+    "restrictCwd",
+    "workspace",
+    "turnTimeout",
+    "idleTimeout",
+    "maxPause",
+    "toolkits",
+    "instructions",
+    "instructionsMode",
+    "context",
+    "runData",
+    "mode",
+    "modelOptions",
+    "mcpServers",
+    "checkpoints",
+    "access",
+    "ceiling",
+  ]);
 
 /**
  * Writes a run that says `steer` as its thread's next message, held to all that `run` was: its
@@ -134,10 +183,7 @@ const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, stee
   const id = Events.makeRunId();
   const thread = Option.getOrUndefined(yield* tx.threads.get(run.thread));
   // As for any next message: on at the ref of the thread's last run that had one.
-  const inWorktree =
-    run.workspace === undefined ||
-    run.workspace === "worktree" ||
-    (typeof run.workspace === "object" && !("path" in run.workspace));
+  const inWorktree = run.workspace === undefined || isWorktree(run.workspace);
   const ref = inWorktree && thread !== undefined ? yield* lastRefOf(tx, thread) : undefined;
   const caused = isCaused(run);
   const { input } = steer;
@@ -153,26 +199,8 @@ const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, stee
         ? run.origin
         : { kind: "caller", ...(steer.by === undefined ? {} : { actor: steer.by }) },
       input: input.kind === "steer" ? { ...input, kind: "message" } : input,
-      models: run.models,
-      permissions: run.permissions,
-      ...(run.cwd === undefined ? {} : { cwd: run.cwd }),
-      ...(run.restrictCwd === true ? { restrictCwd: true } : {}),
-      ...(run.workspace === undefined ? {} : { workspace: run.workspace }),
+      ...settingsOf(run),
       ...(ref === undefined ? {} : { ref }),
-      ...(run.turnTimeout === undefined ? {} : { turnTimeout: run.turnTimeout }),
-      ...(run.idleTimeout === undefined ? {} : { idleTimeout: run.idleTimeout }),
-      ...(run.maxPause === undefined ? {} : { maxPause: run.maxPause }),
-      ...(run.toolkits === undefined ? {} : { toolkits: run.toolkits }),
-      ...(run.instructions === undefined ? {} : { instructions: run.instructions }),
-      ...(run.instructionsMode === undefined ? {} : { instructionsMode: run.instructionsMode }),
-      ...(run.context === undefined ? {} : { context: run.context }),
-      ...(run.runData === undefined ? {} : { runData: run.runData }),
-      ...(run.mode === undefined ? {} : { mode: run.mode }),
-      ...(run.modelOptions === undefined ? {} : { modelOptions: run.modelOptions }),
-      ...(run.mcpServers === undefined ? {} : { mcpServers: run.mcpServers }),
-      ...(run.checkpoints === undefined ? {} : { checkpoints: run.checkpoints }),
-      ...(run.access === undefined ? {} : { access: run.access }),
-      ...(run.ceiling === undefined ? {} : { ceiling: run.ceiling }),
       ...(caused && run.limits !== undefined ? { limits: run.limits } : {}),
       ...(caused && run.notify === true ? { notify: true } : {}),
     }),

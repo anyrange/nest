@@ -6,10 +6,8 @@ import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as Agent from "@nest/core/Agent";
@@ -21,6 +19,7 @@ import { memory } from "@nest/core/storage/memory";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Outcome, Script, ScriptedTurn } from "../src/testing.ts";
+import { lastLine, untilWithin } from "./helpers.ts";
 
 const file = () => join(mkdtempSync(join(tmpdir(), "nest-follows-")), "nest.db");
 const storages: ReadonlyArray<readonly [string, () => Storage.Storage]> = [
@@ -40,8 +39,6 @@ const typed = Agent.make({
   result: Schema.Struct({ ok: Schema.Boolean }),
   toolkits: { orchestration: { agents: ["worker"], read: "project" } },
 });
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 
 /** Workers whose message starts with `slow` wait for the gate; the boss does what `lead` says. */
 const setUp = (
@@ -72,12 +69,7 @@ const setUp = (
   });
 
 /** Reads until it is `done`, a while at most. */
-const until = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  read.pipe(
-    Effect.filterOrFail(done, () => "not yet" as const),
-    Effect.retry({ schedule: Schedule.spaced(Duration.millis(20)), times: 400 }),
-    Effect.orDie,
-  );
+const until = untilWithin("8 seconds");
 
 const told = (id: string) =>
   Effect.flatMap(Nest.Nest, (nest) =>
@@ -222,6 +214,33 @@ for (const [kind, storage] of storages) {
             Option.getOrThrow(yield* nest.follows.read(dropped.id)).state,
             "dropped",
           );
+        }).pipe(Effect.provide(provided));
+      }),
+    );
+
+    it.live("a thread that is about to be told something is not over yet", () =>
+      Effect.gen(function* () {
+        const { gate, nest: provided } = yield* setUp(storage());
+        yield* Effect.gen(function* () {
+          const nest = yield* Nest.Nest;
+          const me = yield* nest.dispatch("boss", { message: "hello" });
+          const you = yield* nest.dispatch("boss", { message: "hello" });
+          yield* Effect.all([me.await, you.await]);
+          const work = yield* nest.dispatch("worker", { message: "slow" });
+          // The end of one run is all that both wait for: the last of them first.
+          const last = yield* nest.follows.create({
+            runs: [work.id],
+            threads: [me.thread],
+            thread: you.thread,
+          });
+          const first = yield* nest.follows.create({ runs: [work.id], thread: me.thread });
+          yield* Deferred.succeed(gate, undefined);
+          const followUp = yield* told(first.id);
+          assert.include(textOf(yield* told(last.id)), followUp.id);
+          const endless = yield* Effect.flip(
+            nest.follows.create({ signals: ["x"], thread: me.thread, timeout: 1e300 }),
+          );
+          assert.deepInclude(endless, { _tag: "FollowError", reason: "invalid" });
         }).pipe(Effect.provide(provided));
       }),
     );

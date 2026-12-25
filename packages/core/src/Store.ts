@@ -15,6 +15,7 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import * as Backoff from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -22,6 +23,7 @@ import * as Stream from "effect/Stream";
 
 import * as Access from "./Access.ts";
 import * as Events from "./Events.ts";
+import { frozen } from "./frozen.ts";
 import * as Harness from "./Harness.ts";
 import * as Models from "./Models.ts";
 import * as Projection from "./Projection.ts";
@@ -285,6 +287,9 @@ export const Run = Schema.Struct({
    * is only what a run that succeeded says of itself. None in a run from before Nest kept it.
    */
   usageByModel: Schema.optional(Schema.Record(Schema.String, Events.UsageTotals)),
+  /** The thread's context window as it left it, once it has ended: where a rollback goes back to. */
+  contextUsed: Schema.optional(Schema.Number),
+  contextSize: Schema.optional(Schema.Number),
   /** What it did in its worktree: commits, branch, changes left uncommitted. */
   worktree: Schema.optional(Events.WorktreeReport),
   /** How many of its requests wait for an answer. */
@@ -512,7 +517,7 @@ export const Schedule = Schema.Struct({
     }),
   ),
   enabled: Schema.Boolean,
-  /** Why it is not enabled; none for one that is (or that an older Nest disabled). */
+  /** Why it is not enabled; none for one that is. */
   stopped: Schema.optional(
     Schema.Struct({
       /**
@@ -768,14 +773,19 @@ export interface ExecutionFilter {
   readonly limit?: number;
 }
 
-/** Which events: after a `gseq` (0, the default, is from the start), of a project, thread or run. */
-export interface EventFilter {
-  readonly after?: number | undefined;
+/** Whose events, and of which types. */
+export interface EventScope {
   readonly project?: string | undefined;
   /** A thread's own events and its runs'. */
   readonly thread?: string | undefined;
   readonly run?: string | undefined;
+  /** Only these event types. */
   readonly types?: ReadonlyArray<string> | undefined;
+}
+
+/** Which events: after a `gseq` (0, the default, is from the start), of a project, thread or run. */
+export interface EventFilter extends EventScope {
+  readonly after?: number | undefined;
 }
 
 // --- the service -------------------------------------------------------------------------------
@@ -800,11 +810,8 @@ export interface RunReads {
   /** How many runs match: a run's children, a tree's runs, for the limits. */
   readonly count: (filter: RunFilter) => Read<number>;
   readonly lease: (run: string) => Read<Option.Option<RunLease>>;
-  /** Run leases: of an owner, or those expired by now (a worker's to recover). */
-  readonly leases: (filter?: {
-    readonly owner?: string;
-    readonly expired?: boolean;
-  }) => Read<ReadonlyArray<RunLease>>;
+  /** Run leases, of an owner where one is given, whether or not they ran out. */
+  readonly leases: (filter?: { readonly owner?: string }) => Read<ReadonlyArray<RunLease>>;
 }
 
 export interface RunWrites {
@@ -854,8 +861,6 @@ export interface OutboxReads {
   readonly get: (id: string) => Read<Option.Option<OutboxItem>>;
   readonly byKey: (dedupeKey: string) => Read<Option.Option<OutboxItem>>;
   readonly list: (filter?: { readonly kind?: string }) => Read<ReadonlyArray<OutboxItem>>;
-  /** When a row is next claimable: its `runAt`, or its lease's end. */
-  readonly nextDue: Read<Option.Option<number>>;
 }
 
 export interface OutboxWrites {
@@ -866,11 +871,10 @@ export interface OutboxWrites {
     readonly runAt?: number;
     readonly dedupeKey?: string;
   }) => Read<{ readonly item: OutboxItem; readonly added: boolean }>;
-  /** Leases the rows due now and not leased (or whose lease expired), earliest first. */
+  /** Leases the rows due now and not leased (or whose lease expired), earliest first: a page. */
   readonly claim: (claim: {
     readonly owner: string;
     readonly lease: Duration.Input;
-    readonly limit?: number;
     readonly kinds?: ReadonlyArray<string>;
   }) => Read<ReadonlyArray<OutboxItem>>;
   /** Removes a row `owner` holds the lease of; false when it holds none. */
@@ -934,8 +938,6 @@ export interface SignalReads {
   }) => Read<Option.Option<Signal>>;
   /** In the order they came. */
   readonly list: (filter: SignalFilter) => Read<ReadonlyArray<Signal>>;
-  /** The `seq` of the last one that came; 0 before the first. */
-  readonly last: Read<number>;
 }
 
 export interface SignalWrites {
@@ -1124,26 +1126,16 @@ export const isTransient = (error: unknown): error is StoreError =>
   Predicate.hasProperty(error, "reason") &&
   (error.reason === "busy" || error.reason === "failed");
 
-const RETRY_FIRST = 10;
-const RETRY_MOST = 1000;
-
 /**
  * Runs `effect` again while it fails with a transient store error, pausing 10 ms doubling to a
  * second: for a write that must not be dropped. It ends when it succeeds, fails otherwise, or is
  * interrupted (its worker stopped, or lost the lease it wrote under).
  */
-export const retryTransient = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> => {
-  const attempt = (pause: number): Effect.Effect<A, E, R> =>
-    Effect.catch(effect, (error) =>
-      isTransient(error)
-        ? Effect.andThen(
-            Effect.sleep(Duration.millis(pause)),
-            Effect.suspend(() => attempt(Math.min(pause * 2, RETRY_MOST))),
-          )
-        : Effect.fail(error),
-    );
-  return attempt(RETRY_FIRST);
-};
+export const retryTransient = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  Effect.retry(effect, {
+    while: isTransient,
+    schedule: Backoff.min([Backoff.exponential("10 millis"), Backoff.spaced("1 second")]),
+  });
 
 /** The stores whose transaction the current fiber is in: a nested one would wait for itself. */
 const Within = Context.Reference<ReadonlySet<object>>("nest/Store/Within", {
@@ -1197,10 +1189,7 @@ export interface Ops {
   readonly clearProjections: () => void;
 
   readonly runLease: (run: string) => RunLease | undefined;
-  readonly runLeases: (filter: {
-    readonly owner?: string;
-    readonly expiredBy?: number;
-  }) => ReadonlyArray<RunLease>;
+  readonly runLeases: (filter: { readonly owner?: string }) => ReadonlyArray<RunLease>;
   readonly putRunLease: (lease: RunLease) => void;
   readonly deleteRunLease: (run: string) => void;
 
@@ -1218,8 +1207,6 @@ export interface Ops {
     limit: number,
     kinds: ReadonlyArray<string> | undefined,
   ) => ReadonlyArray<OutboxItem>;
-  /** The least of each row's `runAt`, or its lease's end when later. */
-  readonly nextOutbox: () => number | undefined;
   readonly putOutbox: (item: OutboxItem) => void;
   readonly deleteOutbox: (id: string) => void;
 
@@ -1240,7 +1227,6 @@ export interface Ops {
 
   readonly signalById: (project: string, id: string) => Signal | undefined;
   readonly signals: (filter: SignalFilter) => ReadonlyArray<Signal>;
-  readonly lastSignal: () => number;
   readonly insertSignal: (signal: Omit<Signal, "seq">) => number;
   readonly pruneSignals: (before: string) => void;
 
@@ -1282,7 +1268,6 @@ export interface Driver {
    * `events` checks it every `pollInterval` while it waits for new events.
    */
   readonly changes?: () => number;
-  readonly close: () => void;
   /** The files the backend keeps the store in, as absolute paths: the store's `ownedPaths`. */
   readonly ownedPaths?: ReadonlyArray<string>;
 }
@@ -1348,6 +1333,9 @@ export const corrupt = (what: string, cause?: unknown): Error =>
   new Failure("corrupt", `a stored ${what} does not decode`, { cause });
 
 const millisOf = (ttl: Duration.Input) => Duration.toMillis(Duration.fromInputUnsafe(ttl));
+/** How long a store's transactions wait for another process's write lock. */
+export const busyMillisOf = (options: Options): number =>
+  millisOf(options.busyTimeout ?? DEFAULT_BUSY);
 const isoOf = (millis: number) => new Date(millis).toISOString();
 
 /** The fold's view of the projections, over a driver's rows. */
@@ -1368,18 +1356,15 @@ const viewOf = (ops: Ops): Projection.View => ({
 
 /** An event's fields as JSON: what a backend stores, the same in each. */
 const jsonFields = (fields: Events.Fields): Events.Fields => {
-  const text = JSON.stringify(fields);
-  if (text === undefined) {
-    throw new Failure("invalid", "an event is not JSON");
-  }
-  const read: unknown = JSON.parse(text);
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- not a copy, but the fields as JSON has them: no `undefined`, a date as its text.
+  const read: unknown = JSON.parse(JSON.stringify(fields));
   if (!Events.isFields(read)) {
-    throw corrupt("event");
+    throw new Failure("invalid", "an event is not JSON");
   }
   return read;
 };
 
-/** After these, no subagent of the run's harness works: its turn, or the run, has ended. */
+/** After these, no subagent or workflow of the run's harness works: its turn, or the run, has ended. */
 const ENDS_SUBAGENTS: ReadonlySet<string> = new Set([
   "turn.completed",
   "attempt.failed",
@@ -1388,9 +1373,9 @@ const ENDS_SUBAGENTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * What ends the subagents that a run's last events left running, written before `event` where
- * no subagent works after it: however the turn or the run ended (a cancel, a worker that died),
- * none of them looks as if it ran on.
+ * What ends the subagents and workflows that a run's last events left running, written before
+ * `event` where none works after it: however the turn or the run ended (a cancel, a worker that
+ * died), none of them looks as if it ran on.
  */
 const subagentEnds = (
   ops: Ops,
@@ -1403,17 +1388,28 @@ const subagentEnds = (
   const running = new Map<unknown, boolean>();
   const told = ops.events({
     run: stream.id,
-    types: ["subagent.updated"],
+    types: ["subagent.updated", "workflow.updated"],
     after: 0,
     limit: Number.MAX_SAFE_INTEGER,
   });
+  const workflows = new Map<unknown, unknown>();
   for (const { event: earlier } of told) {
+    if (earlier.type === "workflow.updated") {
+      const { workflow, state } = earlier;
+      workflows.set(workflow, state ?? workflows.get(workflow) ?? "running");
+      continue;
+    }
     const { agent, state } = earlier;
     running.set(agent, state === undefined ? (running.get(agent) ?? true) : state !== "idle");
   }
-  return [...running].flatMap(([agent, still]) =>
-    still ? [{ type: "subagent.updated", agent, state: "idle", stopReason: "cancelled" }] : [],
-  );
+  return [
+    ...[...running].flatMap(([agent, still]) =>
+      still ? [{ type: "subagent.updated", agent, state: "idle", stopReason: "cancelled" }] : [],
+    ),
+    ...[...workflows].flatMap(([workflow, state]) =>
+      state === "running" ? [{ type: "workflow.updated", workflow, state: "cancelled" }] : [],
+    ),
+  ];
 };
 
 /**
@@ -1496,15 +1492,7 @@ const readsOver = (
       list: (filter = {}) => sync("runs.list", () => ops().runs(filter)),
       count: (filter) => sync("runs.count", () => ops().countRuns(filter)),
       lease: (run) => sync("runs.lease", () => Option.fromUndefinedOr(ops().runLease(run))),
-      leases: (filter = {}) =>
-        timed("runs.leases", (millis) =>
-          ops()
-            .runLeases({
-              ...(filter.owner === undefined ? {} : { owner: filter.owner }),
-              ...(filter.expired === true ? { expiredBy: millis } : {}),
-            })
-            .filter((lease) => filter.expired !== false || lease.expiresAt > millis),
-        ),
+      leases: (filter = {}) => sync("runs.leases", () => ops().runLeases(filter)),
     },
     waits: {
       get: (run) => sync("waits.get", () => Option.fromUndefinedOr(ops().wait(run))),
@@ -1524,7 +1512,6 @@ const readsOver = (
       get: (id) => sync("outbox.get", () => Option.fromUndefinedOr(ops().outboxItem(id))),
       byKey: (key) => sync("outbox.byKey", () => Option.fromUndefinedOr(ops().outboxByKey(key))),
       list: (filter = {}) => sync("outbox.list", () => ops().outbox(filter)),
-      nextDue: sync("outbox.nextDue", () => Option.fromUndefinedOr(ops().nextOutbox())),
     },
     schedules: {
       get: (id) => sync("schedules.get", () => Option.fromUndefinedOr(ops().schedule(id))),
@@ -1543,7 +1530,6 @@ const readsOver = (
       byId: ({ project, id }) =>
         sync("signals.byId", () => Option.fromUndefinedOr(ops().signalById(project, id))),
       list: (filter) => sync("signals.list", () => ops().signals(filter)),
-      last: sync("signals.last", () => ops().lastSignal()),
     },
     workspaces: {
       get: (id) => sync("workspaces.get", () => Option.fromUndefinedOr(ops().workspace(id))),
@@ -1677,10 +1663,10 @@ const txOver = (
           ops.putOutbox(item);
           return { item, added: true };
         }),
-      claim: ({ owner, lease, limit, kinds }) =>
+      claim: ({ owner, lease, kinds }) =>
         sync("outbox.claim", () => {
           const expiresAt = now + millisOf(lease);
-          return ops.dueOutbox(now, limit ?? PAGE, kinds).map((item) => {
+          return ops.dueOutbox(now, PAGE, kinds).map((item) => {
             const claimed: OutboxItem = {
               ...item,
               lease: { owner, expiresAt },
@@ -1822,7 +1808,7 @@ export const make = Effect.fnUntraced(function* (
   options: Options = {},
 ): Effect.fn.Return<Store["Service"], never, Scope.Scope> {
   const pollMillis = millisOf(options.pollInterval ?? DEFAULT_POLL);
-  const busyMillis = millisOf(options.busyTimeout ?? DEFAULT_BUSY);
+  const busyMillis = busyMillisOf(options);
   const lock = yield* Semaphore.make(1);
   /** This store, as `Within` names it. */
   const token = {};
@@ -1832,7 +1818,6 @@ export const make = Effect.fnUntraced(function* (
     lock.withPermits(1)(
       Effect.sync(() => {
         open = false;
-        driver.close();
         wakeAll(Effect.void);
       }),
     ),
@@ -1907,7 +1892,8 @@ export const make = Effect.fnUntraced(function* (
     try {
       catchUp();
     } catch {
-      // Its transaction is committed, whatever this read says: the feeds read it themselves.
+      // The transaction is committed, whatever this read says: the feeds look again, and the next
+      // poll reads what this could not.
       wakeAll(Effect.void);
     }
   };
@@ -1962,8 +1948,13 @@ export const make = Effect.fnUntraced(function* (
       });
     });
 
-  /** Takes the write lock, waiting for another process's in turns rather than blocking. */
-  const begin = Effect.fnUntraced(function* () {
+  /**
+   * Takes the write lock, waiting for another process's in turns rather than blocking. Only the
+   * wait is interrupted (`restore`): one that has the lock says so, to be committed or rolled back.
+   */
+  const begin = Effect.fnUntraced(function* (
+    restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+  ) {
     const start = yield* Clock.currentTimeMillis;
     let pause = 1;
     while (true) {
@@ -1980,7 +1971,7 @@ export const make = Effect.fnUntraced(function* (
       if ((yield* Clock.currentTimeMillis) - start >= busyMillis) {
         return yield* new StoreError({ operation: "transaction", reason: "busy" });
       }
-      yield* Effect.sleep(Duration.millis(pause));
+      yield* restore(Effect.sleep(Duration.millis(pause)));
       pause = Math.min(pause * 2, 50);
     }
   });
@@ -2006,7 +1997,7 @@ export const make = Effect.fnUntraced(function* (
         : lock.withPermits(1)(
             Effect.uninterruptibleMask((restore) =>
               Effect.gen(function* () {
-                const ops = yield* restore(begin());
+                const ops = yield* begin(restore);
                 let active = true;
                 const inTx = <B>(operation: string, body: () => B): Read<B> =>
                   Effect.suspend(() =>
@@ -2162,7 +2153,10 @@ const committed = <V>(table: Table<V>) => ({
   values: () => table.rows.values(),
 });
 
-const copy = <A>(value: A): A => structuredClone(value);
+const copy = <A>(value: A): A => frozen(structuredClone(value));
+
+/** The order of two texts as SQLite has it: by their characters, not by a language's rules. */
+const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 const limited = <A>(rows: Array<A>, limit: number | undefined) =>
   limit === undefined ? rows : rows.slice(0, limit);
@@ -2178,7 +2172,11 @@ const matchesRun = (run: Run, filter: RunFilter) =>
   (filter.supersede === undefined || run.supersede === filter.supersede) &&
   (filter.since === undefined || run.createdAt >= filter.since);
 
-const matchesEvent = (event: Events.Stored, filter: EventFilter) =>
+/** Whether an event, stored or live, is one a filter asks for, wherever the filter starts. */
+export const matchesEvent = (
+  event: Events.FeedEvent,
+  filter: Omit<EventFilter, "after">,
+): boolean =>
   (filter.project === undefined || event.project === filter.project) &&
   (filter.thread === undefined || event.thread === filter.thread) &&
   (filter.run === undefined || event.run === filter.run) &&
@@ -2200,10 +2198,6 @@ const firstAfter = (events: ReadonlyArray<Events.Stored>, after: number) => {
   }
   return low;
 };
-
-/** When an outbox row is next claimable. */
-const dueAt = (item: OutboxItem) =>
-  item.lease === undefined ? item.runAt : Math.max(item.runAt, item.lease.expiresAt);
 
 const signalKey = (project: string, id: string) => JSON.stringify([project, id]);
 
@@ -2314,7 +2308,7 @@ const makeMemoryDriver = (): Driver => {
         limited(
           sorted(
             threads,
-            (a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id),
+            (a, b) => compareText(b.updatedAt, a.updatedAt) || compareText(a.id, b.id),
           ).filter(
             (thread) =>
               (filter.project === undefined || thread.project === filter.project) &&
@@ -2332,7 +2326,7 @@ const makeMemoryDriver = (): Driver => {
       putRun: (run) => runs.set(run.id, copy(run)),
       request: (id) => view(requests).get(id),
       requests: (filter) =>
-        sorted(requests, (a, b) => a.createdAt.localeCompare(b.createdAt)).filter(
+        sorted(requests, (a, b) => compareText(a.createdAt, b.createdAt)).filter(
           (request) =>
             (filter.project === undefined || request.project === filter.project) &&
             (filter.thread === undefined || request.thread === filter.thread) &&
@@ -2355,26 +2349,23 @@ const makeMemoryDriver = (): Driver => {
         ),
       putSteer: (steer) => steers.set(steer.id, copy(steer)),
       clearProjections: () => {
-        for (const id of Array.from(view(threads).values(), (row) => row.id)) {
-          threads.delete(id);
-        }
-        for (const id of Array.from(view(runs).values(), (row) => row.id)) {
-          runs.delete(id);
-        }
-        for (const id of Array.from(view(requests).values(), (row) => row.id)) {
-          requests.delete(id);
-        }
-        for (const id of Array.from(view(steers).values(), (row) => row.id)) {
-          steers.delete(id);
+        const projected: ReadonlyArray<Table<{ readonly id: string }>> = [
+          threads,
+          runs,
+          requests,
+          steers,
+        ];
+        for (const table of projected) {
+          for (const { id } of view(table).values()) {
+            table.delete(id);
+          }
         }
       },
 
       runLease: (run) => view(runLeases).get(run),
       runLeases: (filter) =>
         [...view(runLeases).values()].filter(
-          (lease) =>
-            (filter.owner === undefined || lease.owner === filter.owner) &&
-            (filter.expiredBy === undefined || lease.expiresAt <= filter.expiredBy),
+          (lease) => filter.owner === undefined || lease.owner === filter.owner,
         ),
       putRunLease: (lease) => runLeases.set(lease.run, copy(lease)),
       deleteRunLease: (run) => runLeases.delete(run),
@@ -2403,20 +2394,12 @@ const makeMemoryDriver = (): Driver => {
             .toSorted((a, b) => a.runAt - b.runAt),
           limit,
         ),
-      nextOutbox: () => {
-        let next: number | undefined;
-        for (const item of view(outbox).values()) {
-          const due = dueAt(item);
-          next = next === undefined ? due : Math.min(next, due);
-        }
-        return next;
-      },
       putOutbox: (item) => outbox.set(item.id, copy(item)),
       deleteOutbox: (id) => outbox.delete(id),
 
       schedule: (id) => view(schedules).get(id),
       schedules: (filter) =>
-        sorted(schedules, (a, b) => a.createdAt.localeCompare(b.createdAt)).filter(
+        sorted(schedules, (a, b) => compareText(a.createdAt, b.createdAt)).filter(
           (schedule) =>
             (filter.project === undefined || schedule.project === filter.project) &&
             (filter.thread === undefined || schedule.thread === filter.thread) &&
@@ -2444,7 +2427,7 @@ const makeMemoryDriver = (): Driver => {
       },
       execution: (id) => view(executions).get(id),
       executions: (filter) => {
-        const found = sorted(executions, (a, b) => a.createdAt.localeCompare(b.createdAt)).filter(
+        const found = [...view(executions).values()].filter(
           (execution) =>
             (filter.schedule === undefined || execution.schedule === filter.schedule) &&
             (filter.states === undefined || filter.states.includes(execution.state)),
@@ -2455,7 +2438,7 @@ const makeMemoryDriver = (): Driver => {
 
       follow: (id) => view(follows).get(id),
       follows: (filter) =>
-        sorted(follows, (a, b) => a.createdAt.localeCompare(b.createdAt)).filter(
+        [...view(follows).values()].filter(
           (follow) =>
             (filter.project === undefined || follow.project === filter.project) &&
             (filter.thread === undefined || follow.thread === filter.thread) &&
@@ -2481,7 +2464,6 @@ const makeMemoryDriver = (): Driver => {
           ),
           filter.limit,
         ),
-      lastSignal: () => view(signalSeqs).get("last") ?? 0,
       insertSignal: (signal) => {
         const seq = (view(signalSeqs).get("last") ?? 0) + 1;
         signalSeqs.set("last", seq);
@@ -2498,7 +2480,7 @@ const makeMemoryDriver = (): Driver => {
 
       workspace: (id) => view(workspaces).get(id),
       workspaces: (filter) =>
-        sorted(workspaces, (a, b) => a.id.localeCompare(b.id)).filter(
+        sorted(workspaces, (a, b) => compareText(a.id, b.id)).filter(
           (record) =>
             (filter.thread === undefined || record.thread === filter.thread) &&
             (filter.project === undefined || record.project === filter.project),
@@ -2507,7 +2489,7 @@ const makeMemoryDriver = (): Driver => {
       deleteWorkspace: (id) => workspaces.delete(id),
 
       cooldowns: (now) =>
-        sorted(cooldowns, (a, b) => a.model.localeCompare(b.model)).filter(
+        sorted(cooldowns, (a, b) => compareText(a.model, b.model)).filter(
           (cooldown) => cooldown.until > now,
         ),
       putCooldown: (cooldown) => cooldowns.set(cooldown.model, copy(cooldown)),
@@ -2515,7 +2497,7 @@ const makeMemoryDriver = (): Driver => {
 
       setting: (key) => view(settings).get(key),
       settings: (prefix) =>
-        sorted(settings, (a, b) => (a.key < b.key ? -1 : 1)).filter(({ key }) =>
+        sorted(settings, (a, b) => compareText(a.key, b.key)).filter(({ key }) =>
           key.startsWith(prefix),
         ),
       putSetting: (setting) => settings.set(setting.key, copy(setting)),
@@ -2554,7 +2536,6 @@ const makeMemoryDriver = (): Driver => {
         table.draft = undefined;
       }
     },
-    close: () => undefined,
   };
 };
 

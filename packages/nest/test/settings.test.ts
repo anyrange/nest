@@ -9,12 +9,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { assert, describe, it } from "vite-plus/test";
 
 import { defineAgent } from "@nest/core";
-import type { DispatchOptions, Nest, SettingsChange } from "@nest/core";
+import type { SettingsChange } from "@nest/core";
 import type { Discovery, PlanUsage } from "@nest/core/Harness";
 import { createNest } from "../src/index.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { HarnessFailure, scripted } from "../src/testing.ts";
 import type { ScriptedOptions, Turn } from "../src/testing.ts";
+import { errorOf, off, text } from "./serving.ts";
 
 const effort = {
   id: "effort",
@@ -33,20 +34,7 @@ const listing = (...models: Array<string>): Discovery => ({
 const said = async (turn: Turn) => `${turn.model ?? "?"} ${turn.effort ?? "-"}`;
 const harness = (options: ScriptedOptions, script = said) => scripted(script, options).harness;
 
-const off = { claude: false, codex: false, antigravity: false, pi: false } as const;
-
-const text = async (nest: Nest, options: DispatchOptions, agent = "default") => {
-  const settled = await (await nest.dispatch(agent, options)).wait();
-  return settled.status === "succeeded" ? settled.text : settled.status;
-};
-const rejection = async (promise: Promise<unknown>) => {
-  try {
-    await promise;
-  } catch (error) {
-    return (error as Error).message;
-  }
-  throw new Error("It did not reject.");
-};
+const rejection = async (promise: Promise<unknown>) => (await errorOf(promise))[2];
 
 const plan = (fiveHour: number, resetsAt?: string): PlanUsage => ({
   available: true,
@@ -256,7 +244,7 @@ describe("nest.cooldowns", () => {
       assert.strictEqual(first, second);
       assert.closeTo(Date.parse(first ?? ""), resetsAt.getTime(), 1000);
       // As the store has it, for a process that did not run it.
-      assert.deepStrictEqual((await nest.run(run.id).then((it) => it?.wait())) ?? failed, failed);
+      assert.deepStrictEqual(await (await nest.run(run.id))?.wait(), failed);
 
       limited = false;
       const later = await nest.schedules.create({

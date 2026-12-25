@@ -1,15 +1,7 @@
 // What may be done with a thread between its runs: a copy of it (in the harness's own copy of the
 // session, or told what was said), a smaller context, going back to an earlier run with its
 // files, what its runs changed, the thread as a chat shows it, and another title.
-import { execFileSync } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,63 +15,52 @@ import * as Stream from "effect/Stream";
 import * as Agent from "@nest/core/Agent";
 import type * as Events from "@nest/core/Events";
 import * as Nest from "@nest/core/Nest";
+import * as Storage from "@nest/core/Storage";
+import * as Store from "@nest/core/Store";
 import * as Timeline from "@nest/core/Timeline";
 import { sqlite } from "@nest/core/storage/sqlite";
 import * as Workspace from "@nest/core/Workspace";
 import { pi } from "@nest/provider-pi/Pi";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedOptions } from "../src/testing.ts";
-import { FAKE_PI, withoutTimeLimit } from "./helpers.ts";
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
-
-const git = (cwd: string, ...args: Array<string>) =>
-  execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+import {
+  answered,
+  echo,
+  FAKE_PI,
+  git,
+  lastLine,
+  repository,
+  withNest,
+  withoutTimeLimit,
+} from "./helpers.ts";
 
 /** A repository with one commit, of `app.txt`. */
-const repository = () => {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), "nest-threads-")));
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "nest@example.com");
-  git(repo, "config", "user.name", "Nest");
-  writeFileSync(join(repo, "app.txt"), "v0\n");
-  git(repo, "add", ".");
-  git(repo, "commit", "-q", "-m", "init");
-  return repo;
-};
+const withApp = () => repository({ "app.txt": "v0\n" });
 
-const echo = Agent.make({ name: "echo", instructions: "Echo." });
+/** An agent that works in `repo`, with a checkpoint before and after each run. */
+const keeperOf = (repo: string) =>
+  Agent.make({
+    name: "keeper",
+    instructions: "Write.",
+    workspace: { path: repo },
+    checkpoints: true,
+  });
+
+/** Writes its message to `app.txt`, in the directory it works in. */
+const writing = () =>
+  scriptedEffect((turn) =>
+    Effect.sync(() => {
+      const line = lastLine(turn.prompt);
+      writeFileSync(join(turn.cwd, "app.txt"), `${line}\n`);
+      return `${turn.session} wrote ${line}`;
+    }),
+  );
 
 /** Says its session, and what the session heard before: the last line of each message. */
 const remembering: Script = (turn) =>
   Effect.succeed(
     `${turn.session}: ${[...turn.history, turn.prompt].map((prompt) => lastLine(prompt)).join(" | ")}`,
   );
-
-const withNest =
-  (
-    harness: ReturnType<typeof scriptedEffect>,
-    options: Partial<Nest.Options> = {},
-    agents: ReadonlyArray<Agent.Any> = [],
-  ) =>
-  <A, E>(effect: Effect.Effect<A, E, Nest.Nest>) =>
-    Effect.provide(
-      effect,
-      layer({
-        agents: [echo, ...agents],
-        harnesses: { s: harness.harness },
-        models: ["s"],
-        ...options,
-      }),
-    );
-
-/** Dispatches, and waits for the answer: its text, and the run's ids. */
-const answered = (nest: Nest.Nest["Service"], agent: string, options: Nest.DispatchOptions) =>
-  Effect.gen(function* () {
-    const run = yield* nest.dispatch(agent, options);
-    const result = yield* run.await;
-    return { text: result.text, thread: run.thread, run: run.id };
-  });
 
 const threadOf = (nest: Nest.Nest["Service"], id: string) =>
   Effect.map(nest.threads.read(id), (detail) => Option.getOrThrow(detail).thread);
@@ -305,27 +286,11 @@ describe("threads.compact", () => {
 
 // Checkpoints are git commits: the tests that make several are given longer under load.
 describe("threads.rollback", () => {
-  /** Writes its message to `app.txt`, in the directory it works in. */
-  const writing = () =>
-    scriptedEffect((turn) =>
-      Effect.sync(() => {
-        const line = lastLine(turn.prompt);
-        writeFileSync(join(turn.cwd, "app.txt"), `${line}\n`);
-        return `${turn.session} wrote ${line}`;
-      }),
-    );
-
   it.live(
     "takes the last run back, and its files with it; the next run begins anew",
     () => {
-      const repo = repository();
+      const repo = withApp();
       const harness = writing();
-      const keeper = Agent.make({
-        name: "keeper",
-        instructions: "Write.",
-        workspace: { path: repo },
-        checkpoints: true,
-      });
       return Effect.gen(function* () {
         const nest = yield* Nest.Nest;
         const first = yield* answered(nest, "keeper", { message: "v1" });
@@ -378,7 +343,7 @@ describe("threads.rollback", () => {
         // Deleting the thread lets its checkpoints go.
         yield* nest.threads.remove(first.thread);
         assert.strictEqual(git(repo, "for-each-ref", "refs/nest"), "");
-      }).pipe(withNest(harness, {}, [keeper]));
+      }).pipe(withNest(harness, {}, [keeperOf(repo)]));
     },
     60_000,
   );
@@ -386,14 +351,8 @@ describe("threads.rollback", () => {
   it.live(
     "to a run, or refuses one it does not know",
     () => {
-      const repo = repository();
+      const repo = withApp();
       const harness = writing();
-      const keeper = Agent.make({
-        name: "keeper",
-        instructions: "Write.",
-        workspace: { path: repo },
-        checkpoints: true,
-      });
       return Effect.gen(function* () {
         const nest = yield* Nest.Nest;
         const first = yield* answered(nest, "keeper", { message: "v1" });
@@ -406,13 +365,13 @@ describe("threads.rollback", () => {
           nest.threads.rollback(first.thread, { toRun: "run_nope" }),
         );
         assert.strictEqual(unknown._tag, "UnknownRun");
-      }).pipe(withNest(harness, {}, [keeper]));
+      }).pipe(withNest(harness, {}, [keeperOf(repo)]));
     },
     60_000,
   );
 
   it.live("without checkpoints, the conversation goes back and the files stay", () => {
-    const repo = repository();
+    const repo = withApp();
     const harness = writing();
     const plain = Agent.make({ name: "plain", instructions: "Write.", workspace: { path: repo } });
     return Effect.gen(function* () {
@@ -436,7 +395,7 @@ describe("threads.rollback, beside other work", () => {
   it.live(
     "refuses while another thread works in the same directory, and holds the thread meanwhile",
     () => {
-      const repo = repository();
+      const repo = withApp();
       let release: (() => void) | undefined;
       const harness = scriptedEffect((turn) => {
         const line = lastLine(turn.prompt);
@@ -449,12 +408,6 @@ describe("threads.rollback, beside other work", () => {
               "held",
             )
           : Effect.succeed(line);
-      });
-      const keeper = Agent.make({
-        name: "keeper",
-        instructions: "Write.",
-        workspace: { path: repo },
-        checkpoints: true,
       });
       return Effect.gen(function* () {
         const nest = yield* Nest.Nest;
@@ -479,30 +432,27 @@ describe("threads.rollback, beside other work", () => {
         // Its hold is gone with it: the thread takes its next message.
         const next = yield* answered(nest, "keeper", { thread: first.thread, message: "v3" });
         assert.strictEqual(next.text, "v3");
-      }).pipe(withNest(harness, {}, [keeper]));
+      }).pipe(withNest(harness, {}, [keeperOf(repo)]));
     },
     60_000,
   );
 
-  it.live(
-    "a checkpoint says where it was taken, and never holds Nest's own files",
-    () => {
-      const repo = repository();
+  it.live.each([
+    ["SQLite", sqlite],
+    [
+      "a storage of the host's",
+      (file: string) => {
+        writeFileSync(file, "its own");
+        return Storage.make("own", false, Store.layerMemory(), undefined, [file]);
+      },
+    ],
+  ] as const)(
+    "a checkpoint says where it was taken, and never holds Nest's own files (%s)",
+    ([, storage]) => {
+      const repo = withApp();
       mkdirSync(join(repo, ".nest"));
       const database = join(repo, ".nest", "nest.db");
-      const harness = scriptedEffect((turn) =>
-        Effect.sync(() => {
-          const line = lastLine(turn.prompt);
-          writeFileSync(join(turn.cwd, "app.txt"), `${line}\n`);
-          return line;
-        }),
-      );
-      const keeper = Agent.make({
-        name: "keeper",
-        instructions: "Write.",
-        workspace: { path: repo },
-        checkpoints: true,
-      });
+      const harness = writing();
       return Effect.gen(function* () {
         const nest = yield* Nest.Nest;
         const first = yield* answered(nest, "keeper", { message: "v1" });
@@ -522,7 +472,7 @@ describe("threads.rollback, beside other work", () => {
         // The store is as it was: it still reads, and has the rollback.
         assert.deepStrictEqual((yield* threadOf(nest, first.thread)).rolledBackRuns?.length, 1);
         assert.isTrue(existsSync(database));
-      }).pipe(withNest(harness, { storage: sqlite(database) }, [keeper]));
+      }).pipe(withNest(harness, { storage: storage(database) }, [keeperOf(repo)]));
     },
     60_000,
   );
@@ -532,7 +482,7 @@ describe("workspaces.diff", () => {
   it.live(
     "what a worktree has that is not committed",
     () => {
-      const repo = repository();
+      const repo = withApp();
       const harness = scriptedEffect((turn) =>
         Effect.sync(() => {
           writeFileSync(join(turn.cwd, "app.txt"), "changed\n");
@@ -709,6 +659,10 @@ describe("threads.timeline and threads.rename", () => {
       );
       const kinds = whole.runs[0]?.items.map((item) => item.kind) ?? [];
       assert.includeMembers(kinds, ["plan", "message"]);
+
+      // A limit is taken as a whole number, and one below 1 gives none.
+      assert.lengthOf(yield* nest.threads.list({ limit: 1.5 }), 1);
+      assert.lengthOf(yield* nest.threads.list({ limit: -1 }), 0);
 
       // The newest first, a page at a time.
       const page = yield* nest.threads.timeline(first.thread, { limit: 1 });

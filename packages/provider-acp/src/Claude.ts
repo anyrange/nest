@@ -12,28 +12,23 @@ import * as Schema from "effect/Schema";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Access from "@nest/core/Access";
-import type {
-  Account,
-  Discovery,
-  ModelInfo,
-  ModelSetting,
-  SessionOptions,
-} from "@nest/core/Harness";
+import type { Account, Discovery, ModelInfo, SessionOptions } from "@nest/core/Harness";
 import * as JsonLines from "@nest/core/JsonLines";
 
 import * as ClaudeUsage from "./ClaudeUsage.ts";
-import { effortLabel, onPath } from "./Paths.ts";
+import { effortLabel, FAST_MODE, notUsable, onPath } from "./Paths.ts";
+import { MESSAGES } from "./Workflows.ts";
 
 // --- access ------------------------------------------------------------------------------------
 
 /** Claude Code's tools that read and search, by the names its `tools` option takes. */
-export const READ_TOOLS = ["Read", "Grep", "Glob", "TodoWrite"] as const;
+const READ_TOOLS = ["Read", "Grep", "Glob", "TodoWrite"] as const;
 /** Its shell and the tool that stops a background shell: in the sandbox. */
 export const SHELL_TOOLS = ["Bash", "TaskStop"] as const;
 /** Its tools that change files. */
-export const WRITE_TOOLS = ["Edit", "Write", "NotebookEdit"] as const;
+const WRITE_TOOLS = ["Edit", "Write", "NotebookEdit"] as const;
 /** Its tools that reach the network themselves, outside the sandbox. */
-export const WEB_TOOLS = ["WebFetch", "WebSearch"] as const;
+const WEB_TOOLS = ["WebFetch", "WebSearch"] as const;
 
 /**
  * Whether Claude Code's sandbox can start here: Seatbelt (`sandbox-exec`) on macOS, bubblewrap
@@ -109,7 +104,7 @@ export const table =
   };
 
 /** The tools a session at `access` has, by Claude Code's names. */
-export const toolsFor = (access: Access.Settings, sandbox: boolean): ReadonlyArray<string> => {
+const toolsFor = (access: Access.Settings, sandbox: boolean): ReadonlyArray<string> => {
   const web = access.network ? WEB_TOOLS : [];
   switch (access.level) {
     case "none":
@@ -128,21 +123,26 @@ export const toolsFor = (access: Access.Settings, sandbox: boolean): ReadonlyArr
   }
 };
 
+/** The folders of this machine an administrator's settings for Claude Code are in. */
+const SYSTEM = {
+  settings:
+    process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code",
+  preferences: "/Library/Managed Preferences",
+};
+
 /** Where an administrator's settings for Claude Code are, on this machine or as it last fetched them. */
 const managedFiles = (
   env: Readonly<Record<string, string | undefined>>,
+  { settings, preferences }: typeof SYSTEM,
 ): { readonly read: ReadonlyArray<string>; readonly opaque: ReadonlyArray<string> } => {
-  const folder =
-    process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code";
-  const preferences = "/Library/Managed Preferences";
   const plist = "com.anthropic.claudecode.plist";
   return {
     read: [
-      join(folder, "managed-settings.json"),
+      join(settings, "managed-settings.json"),
       join(env["CLAUDE_CONFIG_DIR"] ?? join(homedir(), ".claude"), "remote-settings.json"),
     ],
     opaque: [
-      join(folder, "managed-settings.d"),
+      join(settings, "managed-settings.d"),
       ...(process.platform === "darwin"
         ? [join(preferences, plist), join(preferences, userInfo().username, plist)]
         : []),
@@ -155,11 +155,14 @@ const managedFiles = (
  * Nest opens it with, and may turn the sandbox off, leave commands out of it, or have some asked
  * for. What cannot be read is taken to.
  */
-const isManaged = (env: Readonly<Record<string, string | undefined>>): boolean => {
+const isManaged = (
+  env: Readonly<Record<string, string | undefined>>,
+  system: typeof SYSTEM,
+): boolean => {
   if (env["CLAUDE_CODE_MANAGED_SETTINGS_PATH"] !== undefined) {
     return true;
   }
-  const { read, opaque } = managedFiles(env);
+  const { read, opaque } = managedFiles(env, system);
   return (
     opaque.some((path) => existsSync(path)) ||
     read.some((path) => {
@@ -181,15 +184,16 @@ const isManaged = (env: Readonly<Record<string, string | undefined>>): boolean =
  * about 10,000 characters ("Parser aborted"), or with a quoted `$(...)` or variable from one. It
  * asks for the analysis, not for a way out. Seen with Claude Code 2.1.357 on macOS, its API played
  * by a script: each such command, allowed, could not write outside the workspace (nor in it at
- * `read`) or reach a host, also when it asked for `dangerouslyDisableSandbox`.
+ * `read`) or reach a host, also when it asked for `dangerouslyDisableSandbox`. `system` is for
+ * tests: this machine may have an administrator's settings.
  */
 export const holdsCommand =
-  (sandbox: boolean, env: Readonly<Record<string, string | undefined>>) =>
+  (sandbox: boolean, env: Readonly<Record<string, string | undefined>>, system = SYSTEM) =>
   (access: Access.Settings, tool: string | undefined): boolean =>
     tool === "Bash" &&
     access.level !== "full" &&
     toolsFor(access, sandbox).includes("Bash") &&
-    !isManaged(env);
+    !isManaged(env, system);
 
 /**
  * What a session is told of refusals. The adapter answers every one with "User refused permission
@@ -296,6 +300,15 @@ const mcpRule = (server: string) => `mcp__${server.replaceAll(/[^a-zA-Z0-9_-]/g,
 /** The folder of a skill, which a session at `read` or `workspace` may read too. */
 const skillFolder = (path: string) => (basename(path) === "SKILL.md" ? dirname(path) : path);
 
+/** A session's `_meta`, as the Claude adapter reads it. */
+interface Meta {
+  readonly claudeCode: {
+    /** The Agent SDK's options. */
+    readonly options?: object;
+    readonly emitRawSDKMessages?: typeof MESSAGES;
+  };
+}
+
 /**
  * The Claude adapter's options for a session, in its `_meta.claudeCode.options`, which it passes
  * to the Claude Agent SDK. At `full`, none: Claude Code as the machine's user has it; with no
@@ -331,12 +344,10 @@ export const sessionMeta =
         /** Whether the session may be put in plan mode after it opens. */
         readonly plans?: boolean | undefined;
       },
-  ): { readonly claudeCode: { readonly options: object } } | undefined => {
+  ): Meta | undefined => {
     const { access } = session;
     const subagents = hasSubagents(session);
     if (access.level === "full") {
-      // As the machine's user has it. With no shell, nothing that runs a command either: no
-      // settings file (its hooks run commands), no MCP server but Nest's (a stdio one is one).
       const disallowedTools = [
         ...(access.shell ? [] : SHELL_TOOLS),
         ...(session.subagents === false ? SUBAGENT_TOOLS : []),
@@ -401,11 +412,23 @@ export const sessionMeta =
 
 /** A session's `_meta` with arguments for Claude Code's own command line. */
 export const withExtraArgs = (
-  meta: ReturnType<ReturnType<typeof sessionMeta>>,
+  meta: Meta | undefined,
   extraArgs: Readonly<Record<string, null>>,
-): object => ({
+): Meta => ({
   claudeCode: { options: { ...meta?.claudeCode.options, extraArgs } },
 });
+
+/**
+ * A session's `_meta` that has the adapter pass on what the Agent SDK says of its workflows, for a
+ * session whose agent may launch one: at `full`, unless it was given no subagents.
+ */
+export const withWorkflows = (
+  session: Pick<SessionOptions, "access" | "subagents">,
+  meta: Meta | undefined,
+): Meta | undefined =>
+  session.access.level !== "full" || session.subagents === false
+    ? meta
+    : { claudeCode: { ...meta?.claudeCode, emitRawSDKMessages: MESSAGES } };
 
 // --- discovery ---------------------------------------------------------------------------------
 
@@ -474,15 +497,6 @@ type Listed = NonNullable<Initialized["models"]>[number];
 
 /** The row that points at the model Claude Code runs by itself. */
 const DEFAULT = "default";
-
-/** Faster answers from the same model, as a setting: what the adapter's `fast` option sets. */
-const FAST_MODE: ModelSetting = {
-  id: "fastMode",
-  label: "Fast mode",
-  kind: "boolean",
-  role: "speed",
-  values: [],
-};
 
 /**
  * A row of `initialize` as the model `id`, with its efforts, and fast mode where it has it. No
@@ -554,15 +568,6 @@ export const modelsOf = (
   };
 };
 
-const failed = (message: string, installed: boolean, version?: string): Discovery => ({
-  installed,
-  ...(version === undefined ? {} : { version }),
-  auth: "unknown",
-  unavailable: { reason: "failed", message },
-  models: [],
-  source: "none",
-});
-
 /** The `claude` to ask. */
 export interface Program {
   readonly command: string;
@@ -596,7 +601,7 @@ export const signedIn = (
  */
 export const discover = (
   options: Program,
-  /** What its sessions are started with besides: one it does not know, it says so of here. */
+  /** What its sessions are started with besides: with one it does not know, it fails here. */
   args: ReadonlyArray<string> = [],
 ): Effect.Effect<Discovery, never, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
@@ -606,12 +611,13 @@ export const discover = (
       (ask) => ask({ subtype: "initialize" }),
     ).pipe(Effect.option);
     if (Option.isNone(answer) || !answer.value.ok) {
-      const given = args.length === 0 ? "" : `, started with ${args.join(" ")}`;
-      return failed(`${label} did not start to say what it has${given}.`, true);
+      // Without the arguments themselves, which may hold a secret.
+      const given = args.length === 0 ? "" : ", with its launch arguments";
+      return notUsable(`${label} did not start to say what it has${given}.`);
     }
     const initialized = decodeInitialized(answer.value.value);
     if (Option.isNone(initialized)) {
-      return failed(`${label} answered with something Nest cannot read.`, true);
+      return notUsable(`${label} answered with something Nest cannot read.`);
     }
     const { claude_code_version: version, models = [], account } = initialized.value;
     const auth = signedInBy(account)

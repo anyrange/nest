@@ -68,7 +68,7 @@ A run in a worktree reports, when it ends, what it did there: the commits made s
 took the worktree (`sha` and `subject`, oldest first, the last 100 at most), the branch it was on
 (none when detached at a ref), and whether it left changes it did not commit. It is on the run's
 end event (`run.succeeded`, `run.failed`, `run.cancelled`) as `worktree`, and so on the run's
-record (`run.status()`, `nest.runs.get`), its result (`await`, `wait()`), `GET /runs/:id` and the
+record (`run.status()`, `nest.runs.read`), its result (`await`, `wait()`), `GET /runs/:id` and the
 dispatch route's answer, MCP's `read_run` and `wait_run`, and `nest run` (a line per commit on
 stderr; in `--json`). An agent that waited for the run, or started it with `notify`, reads it in the
 run's outcome:
@@ -116,8 +116,6 @@ await nest.dispatch(review, {
   `refs/pull/<n>/head`. A branch name (`main`) or `HEAD` is the remote's. The worktrees' own
   branches (`nest/<id>`) are the mirror's only `refs/heads/*`, which no fetch touches, so a
   thread's commits stay on its branch while other threads fetch the same URL.
-- A mirror an older Nest made with `clone --mirror` (whose `fetch --prune` deleted the worktrees'
-  branches) is moved to this layout at its next fetch, keeping the `nest/*` branches it still has.
 - From the CLI: `nest run --ref <ref>`.
 
 ### Private repositories (`auth`)
@@ -152,27 +150,9 @@ reason is `auth`; its message does not repeat what `auth` failed with (that is t
 ## Running commands from your code
 
 Your own code, a tool or a result check, gets the run's workspace: its `path`, and `exec` to run a
-shell command there on the host. It is your process running a command, not the agent:
-
-```ts
-const readFileAt = defineTool({
-  name: "read_file_at",
-  description: "Reads a file as it was at a commit.",
-  input: z.object({ commit: z.string(), path: z.string() }),
-  run: async ({ commit, path }, { workspace }) => {
-    // What the model chose goes in `env`, never in the command's text.
-    const shown = await workspace.exec('git show "$COMMIT:$FILE"', {
-      env: { COMMIT: commit, FILE: path },
-    });
-
-    if (shown.exitCode !== 0) {
-      throw new Error(shown.output);
-    }
-
-    return shown.output;
-  },
-});
-```
+shell command there on the host. It is your process running a command, not the agent. What a model
+chose goes in `env`, never in the command's text: [tools.md](tools.md#the-runs-workspace) has an
+example.
 
 `exec(command, { cwd?, env?, timeoutMillis? })` runs `sh -c command` (2 minutes by default) and
 resolves to `{ exitCode, output, truncated, timedOut }`, with the last 32,000 characters of its
@@ -251,12 +231,9 @@ await nest.threads.rollback(run.thread); // its files, and the thread, as before
   and deletes every file made since, tracked or untracked, that git does not ignore. Those were
   captured by the checkpoints after it, so they can be had back by rolling forward to one, but
   they are gone from the workspace. Diff first (`nest.threads.diff`) to see what would go.
-- What it will not lose without `force` is what no checkpoint holds: an ignored file, or a
-  repository nested in this one, in the way of a file it must write or delete. Then it is refused
-  (`CheckpointError`, `unsafe_restore`, naming them in its `cause`, with nothing changed);
-  `force: true` deletes them. A path the checkpoint excluded is never deleted, forced or not: one
-  in the way is `unsafe_restore` even with `force`. Over HTTP, `unsafe_restore` is `409`, and its
-  message names no path.
+- What no checkpoint holds (an ignored file, a repository nested in this one) is not lost without
+  `force`: a rollback it is in the way of is refused
+  ([the rules](runs-and-threads.md#rolling-a-thread-back)).
 - The refs are in the repository for good, so deleting the thread (`nest.threads.remove`) deletes
   its checkpoints too. A worktree's are in its repository's mirror, which its worktrees share.
 

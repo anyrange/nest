@@ -30,8 +30,6 @@ const PLACES = [
   "apps/web/public/favicon.ico",
   "apps/web/app/favicon.ico",
   "docs/public/logo.svg",
-  "docs/assets/favicon-32.png",
-  "docs/assets/icon-dark.svg",
   "docs/assets/logo.svg",
   ".github/logo.svg",
   "build/icon.png",

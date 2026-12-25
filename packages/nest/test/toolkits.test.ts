@@ -1,6 +1,6 @@
 // A host's own toolkit, defined with the plain API (no Effect import here): its tools served to an
 // agent that switches it on, each call checked against the live run; its client tools served
-// over `nest/mcp`; its cleanup when the run ends. And the plain API's schedules and children.
+// over `nest/mcp`; its cleanup when the run ends. And the plain API's schedules.
 import { assert, describe, it } from "vite-plus/test";
 import { z } from "zod";
 
@@ -9,19 +9,7 @@ import type { CallerScope } from "@nest/core";
 import * as Mcp from "../src/mcp.ts";
 import { scripted } from "../src/testing.ts";
 import type { Outcome } from "../src/testing.ts";
-
-const until = async <A>(read: () => Promise<A>, done: (value: A) => boolean): Promise<A> => {
-  for (let tries = 0; tries < 250; tries++) {
-    const value = await read();
-    if (done(value)) {
-      return value;
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
-  }
-  throw new Error("It did not happen in time.");
-};
+import { until } from "./plain.ts";
 
 /** Resolves with the error `promise` rejects with, which must match `pattern`. */
 const rejects = async (promise: Promise<unknown>, pattern: RegExp) => {
@@ -183,6 +171,44 @@ describe("a host's toolkit, plainly", () => {
     }
   });
 
+  it("a release that fails is run again, and does not keep another toolkit's from running", async () => {
+    let tries = 0;
+    const ran = Promise.withResolvers<void>();
+    const again = Promise.withResolvers<void>();
+    const flaky = defineToolkit({
+      name: "flaky",
+      tools: [],
+      release: async () => {
+        tries += 1;
+        if (tries === 1) {
+          throw new Error("the network is down");
+        }
+        again.resolve();
+      },
+    });
+    const steady = defineToolkit({ name: "steady", tools: [], release: async () => ran.resolve() });
+    const nest = await createNest({
+      agents: [
+        defineAgent({
+          name: "both",
+          instructions: "Go.",
+          toolkits: { flaky: true, steady: true },
+        }),
+      ],
+      harnesses: { s: scripted(async () => "Done.").harness },
+      models: ["s"],
+      toolkits: [flaky, steady],
+    });
+    try {
+      await (await nest.dispatch("both", { message: "go" })).wait();
+      await ran.promise;
+      await again.promise;
+      assert.strictEqual(tries, 2);
+    } finally {
+      await nest.close();
+    }
+  });
+
   it("refuses to start with a toolkit whose name is taken, or an agent's options it refuses", async () => {
     const harness = scripted(async () => "never");
     await rejects(
@@ -206,8 +232,8 @@ describe("a host's toolkit, plainly", () => {
   });
 });
 
-describe("schedules and children, plainly", () => {
-  it("creates, lists and removes schedules; lists a run's children", async () => {
+describe("schedules, plainly", () => {
+  it("creates, lists and removes schedules", async () => {
     const harness = scripted(async (turn) => turn.prompt.split("\n").at(-1) ?? "");
     const nest = await createNest({
       agents: [defineAgent({ name: "echo", instructions: "Echo." })],
@@ -231,7 +257,7 @@ describe("schedules and children, plainly", () => {
         every: "1 hour",
       });
       assert.strictEqual(every.every, 3_600_000);
-      assert.strictEqual((await nest.schedules.disable(every.id)).enabled, false);
+      assert.strictEqual((await nest.schedules.pause(every.id)).enabled, false);
       await nest.schedules.remove(every.id);
       assert.deepStrictEqual(
         (await nest.schedules.list()).map((each) => each.id),
@@ -241,7 +267,6 @@ describe("schedules and children, plainly", () => {
         nest.schedules.create({ agent: "echo", message: "x", every: "often" }),
         /at least a second/,
       );
-      assert.deepStrictEqual(await nest.runs.children(runs[0]?.id ?? ""), []);
     } finally {
       await nest.close();
     }

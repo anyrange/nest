@@ -1,19 +1,15 @@
 // What a worker does when its store fails, is slow, or is taken from it: each test puts a fault
 // into the store (`faulty`), or a second process on it, and checks that nothing is lost, written
 // twice, or written by a worker that no longer holds the run.
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 
 import { assert, describe, it } from "@effect/vitest";
-import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
-import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -23,7 +19,7 @@ import type * as Events from "@nest/core/Events";
 import { HarnessError } from "@nest/core/Harness";
 import type { Discovery } from "@nest/core/Harness";
 import * as Harness from "@nest/core/Harness";
-import * as Nest from "@nest/core/Nest";
+import type * as Nest from "@nest/core/Nest";
 import * as Store from "@nest/core/Store";
 import * as Worker from "@nest/core/Worker";
 import * as Workspace from "@nest/core/Workspace";
@@ -32,10 +28,20 @@ import { acp } from "../src/acp.ts";
 import { pi } from "../src/pi.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
-import { FAKE_ACP, FAKE_PI, FIXTURES, faulty } from "./helpers.ts";
+import {
+  awaitRunWithin,
+  echo,
+  FAKE_ACP,
+  FAKE_PI,
+  faulty,
+  killedWorker,
+  lastLine,
+  open,
+  repository,
+  untilWithin,
+} from "./helpers.ts";
 import type { Faulty } from "./helpers.ts";
 
-const echo = Agent.make({ name: "echo", instructions: "Echo." });
 /** Reported, not resumed, when its worker dies in the middle of a turn. */
 const reporter = Agent.make({ name: "reporter", instructions: "Report.", onInterrupted: "report" });
 const lead = Agent.make({
@@ -49,7 +55,6 @@ const planner = Agent.make({
   toolkits: { schedules: { maxSchedules: 1 } },
 });
 
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-durability-")), "nest.db");
 const busy = (operation: string) => new Store.StoreError({ operation, reason: "busy" });
 
@@ -63,23 +68,8 @@ const nestOn = (harness: ReturnType<typeof scriptedEffect>, options: Partial<Nes
     ...options,
   });
 
-/** Builds a Nest in the test's scope: it closes when the test ends. */
-const open = (nest: ReturnType<typeof nestOn>) =>
-  Effect.map(Layer.build(nest), (context) => Context.get(context, Nest.Nest));
-
 /** `effect` again every 20 ms until `done`, failing after `within`. */
-const until = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  done: (value: A) => boolean,
-  within: Duration.Input = "15 seconds",
-) =>
-  effect.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced("20 millis") }),
-    Effect.timeoutOrElse({
-      duration: within,
-      orElse: () => Effect.die(new Error("The condition was not met in time.")),
-    }),
-  );
+const until = untilWithin("15 seconds");
 
 const stateOf = (nest: Nest.Nest["Service"], id: string) =>
   Effect.map(nest.runs.read(id), (run) => Option.getOrThrow(run).state);
@@ -87,15 +77,7 @@ const stateOf = (nest: Nest.Nest["Service"], id: string) =>
 const typesOf = (events: ReadonlyArray<Events.Stored>) => events.map(({ event }) => event.type);
 
 /** A run's await, failing after `within` rather than hanging the test. */
-const awaitRun = (nest: Nest.Nest["Service"], id: string, within: Duration.Input = "15 seconds") =>
-  Effect.flatMap(nest.run(id), (run) =>
-    Option.getOrThrow(run).await.pipe(
-      Effect.timeoutOrElse({
-        duration: within,
-        orElse: () => Effect.die(new Error(`Run ${id} did not end in time.`)),
-      }),
-    ),
-  );
+const awaitRun = awaitRunWithin("15 seconds");
 
 /** Puts `before` ahead of each append it answers for: to fail it, or hold it. */
 const onAppend = (
@@ -412,6 +394,93 @@ describe("a write that must not be dropped is tried again", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("a run cancelled as its pause is being written ends cancelled", () =>
+    Effect.gen(function* () {
+      const faults = faulty(memory());
+      const nest = yield* open(nestOn(limitedOnce(60_000), { storage: faults.storage }));
+      const pausing = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      onAppend(faults, (_stream, types) =>
+        types.includes("run.paused")
+          ? Effect.andThen(Deferred.succeed(pausing, undefined), Deferred.await(gate))
+          : undefined,
+      );
+      const run = yield* nest.dispatch("echo", { message: "x" });
+      yield* Deferred.await(pausing);
+      const cancelling = yield* Effect.forkChild(run.cancel({ reason: "enough" }));
+      yield* Effect.sleep("50 millis");
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(cancelling);
+      assert.strictEqual(yield* stateOf(nest, run.id), "cancelled");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("a store that does not answer once does not stop a run at a tool call", () =>
+    Effect.gen(function* () {
+      const faults = faulty(memory());
+      let failed = 0;
+      const harness = scriptedEffect((turn) =>
+        Effect.gen(function* () {
+          faults.reads = (reads) => ({
+            ...reads,
+            runs: {
+              ...reads.runs,
+              lease: (run) =>
+                Effect.suspend(() => {
+                  failed += 1;
+                  return failed === 1 ? Effect.fail(busy("runs.lease")) : reads.runs.lease(run);
+                }),
+            },
+          });
+          return (yield* turn.callTool("list_schedules", {})).isError ? "refused" : "listed";
+        }),
+      );
+      const nest = yield* open(nestOn(harness, { storage: faults.storage }));
+      const run = yield* nest.dispatch("planner", { message: "x" });
+      assert.strictEqual((yield* awaitRun(nest, run.id)).text, "listed");
+      assert.isAbove(failed, 1);
+      assert.strictEqual(harness.prompts.length, 1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("what a tool call had come to is kept when its turn is cancelled", () =>
+    Effect.gen(function* () {
+      const said = yield* Deferred.make<void>();
+      const harness = scriptedEffect((turn) =>
+        Effect.gen(function* () {
+          turn.emit({ type: "usage", inputTokens: 100, outputTokens: 20 });
+          turn.emit({ type: "usage", contextUsed: 5 });
+          turn.emit({ type: "tool.started", item: "t", kind: "execute", title: "Terminal" });
+          turn.emit({ type: "tool.updated", item: "t", title: "make", input: { command: "make" } });
+          turn.emit({ type: "tool.output.delta", item: "t", text: "compiling " });
+          turn.emit({ type: "tool.output.delta", item: "t", text: "a.c" });
+          turn.emit({ type: "message.delta", item: "m", text: "Building" });
+          yield* Deferred.succeed(said, undefined);
+          return yield* Effect.never;
+        }),
+      );
+      const nest = yield* open(nestOn(harness));
+      const run = yield* nest.dispatch("echo", { message: "build" });
+      yield* Deferred.await(said);
+      // Read meanwhile, the turn's usage is what both reports said.
+      const read = Effect.map(nest.threads.timeline(run.thread), ({ runs }) => runs[0]);
+      const live = yield* until(read, (now) => (now?.items.length ?? 0) > 1);
+      assert.deepInclude(live?.usage, { inputTokens: 100, outputTokens: 20, contextUsed: 5 });
+      yield* run.cancel();
+      const ended = (yield* nest.export({ run: run.id })).find(
+        ({ event }) => event.type === "tool.completed",
+      );
+      assert.deepInclude(ended?.event, {
+        item: "t",
+        title: "make",
+        kind: "execute",
+        status: "failed",
+        input: { command: "make" },
+        output: "compiling a.c",
+      });
+    }).pipe(Effect.scoped),
+  );
+
   it.live("an attempt's start, refused once, is still recorded", () =>
     Effect.gen(function* () {
       const faults = faulty(memory());
@@ -457,21 +526,9 @@ describe("leases are given back", () => {
       Effect.gen(function* () {
         const database = fresh();
         // A worker in its own process, killed once its runs are running: its leases stay.
-        const runs = yield* Effect.callback<{ echo: string; writer: string }, Error>((resume) => {
-          const child = spawn(process.execPath, [`${FIXTURES}worker.ts`, database, "300"], {
-            stdio: ["ignore", "pipe", "inherit"],
-          });
-          const lines = createInterface({ input: child.stdout });
-          lines.once("line", (line) => {
-            child.kill("SIGKILL");
-            resume(Effect.succeed(JSON.parse(line) as { echo: string; writer: string }));
-          });
-          child.once("exit", (code, signal) => {
-            if (signal !== "SIGKILL") {
-              resume(Effect.fail(new Error(`The worker exited with ${code}.`)));
-            }
-          });
-        });
+        const runs = JSON.parse(
+          yield* Effect.promise(() => killedWorker("worker.ts", database, "300")),
+        ) as { echo: string; writer: string };
         const reader = faulty(sqlite(database));
         const client = yield* open(nestOn(echoing(), { storage: reader.storage, role: "client" }));
         yield* until(
@@ -585,16 +642,8 @@ describe("what is checked is checked where it is written", () => {
     () =>
       Effect.gen(function* () {
         const database = fresh();
-        const repo = mkdtempSync(join(tmpdir(), "nest-zombie-repo-"));
+        const repo = repository({ "a.txt": "one\n" });
         const home = mkdtempSync(join(tmpdir(), "nest-zombie-home-"));
-        const { execFileSync } = yield* Effect.promise(() => import("node:child_process"));
-        const { writeFileSync } = yield* Effect.promise(() => import("node:fs"));
-        execFileSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
-        execFileSync("git", ["-C", repo, "config", "user.email", "nest@example.com"]);
-        execFileSync("git", ["-C", repo, "config", "user.name", "Nest"]);
-        writeFileSync(join(repo, "a.txt"), "one\n");
-        execFileSync("git", ["-C", repo, "add", "."]);
-        execFileSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
 
         const agent = Agent.make({
           name: "builder",
@@ -647,10 +696,8 @@ describe("what is checked is checked where it is written", () => {
 
         const faultsA = faulty(sqlite(database));
         const nestA = yield* open(
-          layer({
+          nestOn(harnessA, {
             agents: [agent],
-            harnesses: { s: harnessA.harness },
-            models: ["s"],
             storage: faultsA.storage,
             role: "worker",
             lease: 400,
@@ -672,10 +719,8 @@ describe("what is checked is checked where it is written", () => {
         });
         yield* Effect.sleep("500 millis");
         const nestB = yield* open(
-          layer({
+          nestOn(harnessB, {
             agents: [agent],
-            harnesses: { s: harnessB.harness },
-            models: ["s"],
             storage: sqlite(database),
             role: "worker",
             lease: 5000,

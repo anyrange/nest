@@ -116,7 +116,7 @@ export function ThreadLine({
   actions?: ReactNode;
   onSelect?: ((thread: Thread) => void) | undefined;
 }) {
-  const { title, status, unread = false, meta } = thread;
+  const { title, status, unread, meta } = thread;
   const marked = status !== "stopped" && (status !== "done" || unread);
   return (
     <div
@@ -210,16 +210,7 @@ export function ThreadRow({
   onSelect?: ((thread: Thread) => void) | undefined;
 }) {
   const now = useNow(true, 30_000);
-  const {
-    title,
-    agent,
-    status,
-    activity,
-    updatedAt,
-    unread = false,
-    pinned = false,
-    meta,
-  } = thread;
+  const { title, agent, status, activity, updatedAt, unread, pinned, meta } = thread;
   const live = status === "running" || status === "waiting";
   // A dot says there is something to know: one that is done and read has none.
   const dot = status === "done" && !unread ? undefined : status;
@@ -255,7 +246,7 @@ export function ThreadRow({
               className={cn(
                 "flex shrink-0 items-baseline gap-2",
                 actions !== undefined &&
-                  "group-focus-within/thread:opacity-0 group-hover/thread:opacity-0",
+                  "group-focus-within/thread:opacity-0 group-hover/thread:opacity-0 pointer-coarse:opacity-0",
               )}
             >
               {pinned ? (

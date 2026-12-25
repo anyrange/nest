@@ -1,14 +1,13 @@
 // Several processes on one store: a worker that runs the runs, clients that write commands for it
 // and read what it stores, a worker that dies and the one that takes over. Each Nest here plays a
 // process; two on one SQLite file share the store, as two processes would.
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 
 import { assert, describe, it } from "@effect/vitest";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -22,9 +21,7 @@ import * as Nest from "@nest/core/Nest";
 import type * as Project from "../src/project/index.ts";
 import { scriptedEffect } from "../src/testing.ts";
 import type { Script } from "../src/testing.ts";
-import { FIXTURES, PROJECT, projectLayer } from "./helpers.ts";
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
+import { PROJECT, projectLayer, killedWorker, lastLine, withNest } from "./helpers.ts";
 
 const script: Script = (turn) =>
   Effect.gen(function* () {
@@ -78,9 +75,9 @@ const until = <A, E, R>(effect: Effect.Effect<A, E, R>, done: (value: A) => bool
 
 /** Runs `effect` in a client of the store in `database`. */
 const asClient =
-  (database: string, overrides: Partial<Project.Config> = {}) =>
+  (database: string) =>
   <A, E>(effect: Effect.Effect<A, E, Nest.Nest>) =>
-    effect.pipe(Effect.provide(on(database, { role: "client", ...overrides })));
+    effect.pipe(Effect.provide(on(database, { role: "client" })));
 
 describe("a worker and its clients on one store", () => {
   it.live("a client's dispatch runs on the worker; the client reads what it stores", () => {
@@ -253,7 +250,7 @@ describe("a worker and its clients on one store", () => {
         id: "cli",
       });
       assert.strictEqual((yield* Effect.flip(queued.await))._tag, "RunCancelled");
-      // Neither ran: the queued one never started a turn.
+      // The queued one never started a turn.
       assert.notInclude(
         (yield* (yield* Nest.Nest).export({ run: queued.id })).map(({ event }) => event.type),
         "turn.started",
@@ -354,21 +351,9 @@ describe("a worker that dies", () => {
       const database = fresh();
       return Effect.gen(function* () {
         // The worker, in its own process, killed once both its runs are running.
-        const runs = yield* Effect.callback<{ echo: string; writer: string }, Error>((resume) => {
-          const child = spawn(process.execPath, [`${FIXTURES}worker.ts`, database, "1500"], {
-            stdio: ["ignore", "pipe", "inherit"],
-          });
-          const lines = createInterface({ input: child.stdout });
-          lines.once("line", (line) => {
-            child.kill("SIGKILL");
-            resume(Effect.succeed(JSON.parse(line) as { echo: string; writer: string }));
-          });
-          child.once("exit", (code, signal) => {
-            if (signal !== "SIGKILL") {
-              resume(Effect.fail(new Error(`The worker exited with ${code}.`)));
-            }
-          });
-        });
+        const runs = JSON.parse(
+          yield* Effect.promise(() => killedWorker("worker.ts", database, "1500")),
+        ) as { echo: string; writer: string };
         yield* Effect.gen(function* () {
           const nest = yield* Nest.Nest;
           // Its lease holds a while: this process starts as a client, and takes over once it runs out.
@@ -405,7 +390,7 @@ describe("a worker that dies", () => {
                   harness: "s",
                   reason: "failed",
                   // In seconds since the epoch, as harnesses report it.
-                  resetsAt: (Date.now() + 600) / 1000,
+                  resetsAt: (Date.now() + 2000) / 1000,
                 }),
               )
             : Effect.succeed(`after the reset: ${lastLine(turn.prompt)}`);
@@ -420,10 +405,10 @@ describe("a worker that dies", () => {
           return run.id;
         }).pipe(Effect.provide(on(database, { ...pausing, role: "worker" })));
         // That worker stopped while the run was paused; the next one resumes it at its reset.
-        yield* Effect.sleep("700 millis");
         yield* Effect.gen(function* () {
           const nest = yield* Nest.Nest;
           const run = Option.getOrThrow(yield* nest.run(id));
+          assert.strictEqual((yield* run.status).state, "paused");
           assert.strictEqual((yield* run.await).text, "after the reset: hello");
           const types = (yield* nest.export({ run: id })).map(({ event }) => event.type);
           assert.includeMembers(types, ["run.paused", "run.resumed", "run.succeeded"]);
@@ -435,6 +420,24 @@ describe("a worker that dies", () => {
 });
 
 describe("thread identity", () => {
+  it.live("a time limit that is none is refused, by its name", () =>
+    Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      for (const [name, given] of [
+        ["maxPause", "Infinity"],
+        ["idleTimeout", "soon"],
+        ["turnTimeout", -1],
+      ] as const) {
+        const refused = yield* Effect.flip(
+          nest.dispatch("echo", { message: "x", [name]: given as Duration.Input }),
+        );
+        assert.deepInclude(refused, { _tag: "InvalidDispatch", reason: "invalid_time" });
+        assert.include(refused.message, name);
+      }
+      assert.deepStrictEqual(yield* nest.runs.list(), []);
+    }).pipe(withNest(scriptedEffect(() => Effect.succeed("done")))),
+  );
+
   it.live("a key is the agent's own in its project; a thread id names its agent", () =>
     Effect.gen(function* () {
       const nest = yield* Nest.Nest;

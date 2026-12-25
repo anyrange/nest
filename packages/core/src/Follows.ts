@@ -21,9 +21,10 @@ export const Payload = Schema.Struct({ follow: Schema.String });
 const KEPT = 7 * 24 * 60 * 60 * 1000;
 
 /** The most things one follow waits for. */
-export const MAX_TARGETS = 64;
+const MAX_TARGETS = 64;
 
-const OPEN = Events.RunState.literals.filter((state) => !Events.isSettled(state));
+/** The states of a run that has not ended. */
+export const OPEN = Events.RunState.literals.filter((state) => !Events.isSettled(state));
 
 const isoOf = (millis: number) => new Date(millis).toISOString();
 
@@ -85,6 +86,9 @@ export const make = Effect.fnUntraced(function* (tx: Store.Tx, options: MakeOpti
     if (Option.isNone(yield* tx.threads.get(id))) {
       return yield* invalid(`there is no thread ${id}.`);
     }
+  }
+  if (options.until !== undefined && Number.isNaN(new Date(options.until).getTime())) {
+    return yield* invalid("its timeout is past the last date there is.");
   }
   const heard: Array<Store.Heard> = [];
   if (options.after !== undefined) {
@@ -210,7 +214,7 @@ const meet = Effect.fnUntraced(function* (tx: Store.Tx, follow: Store.Follow, ti
     endedAt: isoOf(tx.now),
   };
   yield* tx.follows.put(met);
-  yield* forget(tx, follow.id);
+  yield* dropRow(tx, `${EXPIRE}:${follow.id}`);
   yield* tx.outbox.add({
     kind: TELL,
     payload: { follow: follow.id },
@@ -219,11 +223,33 @@ const meet = Effect.fnUntraced(function* (tx: Store.Tx, follow: Store.Follow, ti
   return met;
 });
 
-/** Takes away the row for its time. */
-const forget = Effect.fnUntraced(function* (tx: Store.Tx, id: string) {
-  const row = yield* tx.outbox.byKey(`${EXPIRE}:${id}`);
+/** Takes away the outbox row of a key, if there is one. */
+export const dropRow = Effect.fnUntraced(function* (tx: Store.Tx, key: string) {
+  const row = yield* tx.outbox.byKey(key);
   if (Option.isSome(row)) {
     yield* tx.outbox.remove(row.value.id);
+  }
+});
+
+/**
+ * Meets those of `waiting` that are met. One that is met gives its thread something to do, so those
+ * that wait for that thread are judged after it, and wait on.
+ */
+const meetAll = Effect.fnUntraced(function* (
+  tx: Store.Tx,
+  waiting: ReadonlyArray<Store.Follow>,
+  busyNow: ReadonlySet<string>,
+) {
+  const busy = new Set(busyNow);
+  let met = yield* Effect.filter(waiting, (follow) => isMet(tx, follow, busy));
+  for (let [first] = met; first !== undefined; [first] = met) {
+    const next =
+      met.find((follow) => !met.some((other) => follow.threads.includes(other.thread))) ?? first;
+    yield* meet(tx, next);
+    busy.add(next.thread);
+    met = yield* Effect.filter(met, (follow) =>
+      follow === next ? Effect.succeed(false) : isMet(tx, follow, busy),
+    );
   }
 });
 
@@ -238,11 +264,7 @@ export const look = Effect.fnUntraced(function* (tx: Store.Tx) {
   const busy = waiting.some((follow) => follow.threads.length > 0)
     ? yield* busyThreads(tx)
     : new Set<string>();
-  for (const follow of waiting) {
-    if (yield* isMet(tx, follow, busy)) {
-      yield* meet(tx, follow);
-    }
-  }
+  yield* meetAll(tx, waiting, busy);
 });
 
 /** Has the follows of its project that wait for a signal hear it: each the first of its name. */
@@ -255,14 +277,12 @@ export const hear = Effect.fnUntraced(function* (tx: Store.Tx, signal: Store.Sig
   if (waiting.length === 0) {
     return;
   }
-  const busy = yield* busyThreads(tx);
-  for (const follow of waiting) {
-    const next = { ...follow, heard: [...follow.heard, heardOf(signal)] };
-    yield* tx.follows.put(next);
-    if (yield* isMet(tx, next, busy)) {
-      yield* meet(tx, next);
-    }
-  }
+  const heard = waiting.map((follow) => ({
+    ...follow,
+    heard: [...follow.heard, heardOf(signal)],
+  }));
+  yield* Effect.forEach(heard, tx.follows.put, { discard: true });
+  yield* meetAll(tx, heard, yield* busyThreads(tx));
 });
 
 /** Its time is up: it tells what has come so far. */
@@ -273,7 +293,7 @@ export const expire = Effect.fnUntraced(function* (tx: Store.Tx, id: string) {
   }
 });
 
-/** Ends one that tells nobody. False when it had ended. */
+/** Ends one that tells nobody, unless it had ended. */
 export const end = Effect.fnUntraced(function* (
   tx: Store.Tx,
   follow: Store.Follow,
@@ -281,7 +301,7 @@ export const end = Effect.fnUntraced(function* (
   reason: string | undefined,
 ) {
   if (follow.state !== "waiting" && follow.state !== "met") {
-    return false;
+    return;
   }
   yield* tx.follows.put({
     ...follow,
@@ -289,12 +309,8 @@ export const end = Effect.fnUntraced(function* (
     ...(reason === undefined ? {} : { reason }),
     endedAt: isoOf(tx.now),
   });
-  yield* forget(tx, follow.id);
-  const row = yield* tx.outbox.byKey(`${TELL}:${follow.id}`);
-  if (Option.isSome(row)) {
-    yield* tx.outbox.remove(row.value.id);
-  }
-  return true;
+  yield* dropRow(tx, `${EXPIRE}:${follow.id}`);
+  yield* dropRow(tx, `${TELL}:${follow.id}`);
 });
 
 /** Cancels the follows of runs that were cancelled. */

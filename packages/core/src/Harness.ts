@@ -87,8 +87,8 @@ const KIND_TEXT: Readonly<Record<FailureKind, string>> = {
 
 /**
  * A harness could not finish: the kind is all that failover reads. The message is built from the
- * fields alone; what the harness or its provider said (its error, its stderr) is kept in `cause`,
- * for logs, never for a client.
+ * fields alone, `detail` among them: the end of what the harness or its provider said, cleaned. All
+ * it said (its error, its stderr) is kept in `cause`, for logs, never for a client.
  */
 export class HarnessError extends Schema.TaggedError<HarnessError>()("HarnessError", {
   kind: FailureKind,
@@ -375,13 +375,9 @@ export const attachmentName = (attachment: Attachment): string => {
   if ("id" in attachment) {
     return attachment.id;
   }
-  const where = "path" in attachment ? attachment.path : attachment.url;
-  return (
-    where
-      .replace(/[?#].*$/, "")
-      .split(/[\\/]/)
-      .findLast((part) => part !== "") ?? where
-  );
+  // In a path, `#` and `?` are characters of the name.
+  const where = "path" in attachment ? attachment.path : attachment.url.replace(/[?#].*$/, "");
+  return where.split(/[\\/]/).findLast((part) => part !== "") ?? where;
 };
 
 /** How many bytes a base64 string holds. */
@@ -596,7 +592,14 @@ const textEvents = <K extends string>(kind: K) =>
       offset,
     }),
     /** The whole text: what a log keeps, as deltas are for watching it come. */
-    Schema.Struct({ type: Schema.Literal(`${kind}.completed`), item, agent, text: Schema.String }),
+    Schema.Struct({
+      type: Schema.Literal(`${kind}.completed`),
+      item,
+      agent,
+      text: Schema.String,
+      /** When it began (ISO), which Nest adds: what came meanwhile is after it. */
+      startedAt: Schema.optional(Schema.String),
+    }),
   ] as const;
 
 /** The assistant's message, a piece at a time. */
@@ -752,6 +755,61 @@ export const SubagentUpdated = Schema.Struct({
   error: Schema.optional(Schema.String),
 });
 
+/** An agent a workflow runs, by its `index` in it. */
+export const WorkflowAgent = Schema.Struct({
+  index: Schema.Number,
+  label: Schema.String,
+  /** The `index` of the phase it is in. */
+  phase: Schema.optional(Schema.Number),
+  state: Schema.Literals(["queued", "running", "completed", "failed", "cancelled"]),
+  /** Its answer is one an earlier run of the workflow kept. */
+  cached: Schema.optional(Schema.Boolean),
+  model: Schema.optional(Schema.String),
+  /** How often it was begun, where more than once. */
+  attempt: Schema.optional(Schema.Number),
+  /** The start of what it was asked, of what it answered, and why it failed. */
+  prompt: Schema.optional(Schema.String),
+  result: Schema.optional(Schema.String),
+  error: Schema.optional(Schema.String),
+  /** The last tool it called, with what it was called for. */
+  latest: Schema.optional(Schema.String),
+  tokens: Schema.optional(Schema.Number),
+  toolCalls: Schema.optional(Schema.Number),
+  /** Unix milliseconds. */
+  startedAt: Schema.optional(Schema.Number),
+  durationMs: Schema.optional(Schema.Number),
+});
+export type WorkflowAgent = typeof WorkflowAgent.Type;
+
+export const WorkflowPhase = Schema.Struct({ index: Schema.Number, title: Schema.String });
+export type WorkflowPhase = typeof WorkflowPhase.Type;
+
+/** How a workflow goes, or ended. */
+export const WorkflowState = Schema.Literals(["running", "completed", "failed", "cancelled"]);
+
+/**
+ * A workflow the session's agent launched (Claude Code's `Workflow` tool): a script that runs many
+ * agents in phases. A later one replaces the fields it has; of `agents` it has only those that
+ * changed, each whole. The turn goes on until its workflows end and its agent has answered them.
+ * One still `running` when its turn or run ends is written `cancelled` by the store.
+ */
+export const WorkflowUpdated = Schema.Struct({
+  type: Schema.Literal("workflow.updated"),
+  workflow: Schema.String,
+  /** The tool call that launched it. */
+  launch: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  phases: Schema.optional(Schema.Array(WorkflowPhase)),
+  agents: Schema.optional(Schema.Array(WorkflowAgent)),
+  state: Schema.optional(WorkflowState),
+  error: Schema.optional(Schema.String),
+  /** What its agents used together. */
+  tokens: Schema.optional(Schema.Number),
+  toolCalls: Schema.optional(Schema.Number),
+});
+export type WorkflowUpdated = typeof WorkflowUpdated.Type;
+
 /** The agent asked leave for something, and waits for the answer. */
 export const PermissionRequested = Schema.Struct({
   type: Schema.Literal("permission.requested"),
@@ -852,6 +910,7 @@ export const SessionEvent = Schema.Union([
   CommandsUpdated,
   CompactionCompleted,
   SubagentUpdated,
+  WorkflowUpdated,
   PermissionRequested,
   PermissionResolved,
   PermissionCancelled,
@@ -889,7 +948,8 @@ export const bounded = (value: unknown): unknown => {
 /** How many pieces of a tool call's answer, and how many of its changes, an event keeps. */
 const MAX_PIECES = 50;
 
-const boundedText = (text: string): string => {
+/** A text cut as `bounded` cuts one. */
+export const boundedText = (text: string): string => {
   const cut = bounded(text);
   return typeof cut === "string" ? cut : text;
 };
@@ -934,7 +994,7 @@ export const boundedDiffs = (diffs: ReadonlyArray<ToolDiff>): ReadonlyArray<Tool
   }));
 
 /** Whether an event only shows text as it comes; the `completed` event that follows has it all. */
-export const isDelta = (event: SessionEvent): boolean =>
+export const isDelta = (event: { readonly type: string }): boolean =>
   event.type === "message.delta" ||
   event.type === "reasoning.delta" ||
   event.type === "tool.output.delta";
@@ -944,8 +1004,8 @@ export const isDelta = (event: SessionEvent): boolean =>
 /** One of a plan's usage windows, as its harness read it. */
 export const UsageWindow = Schema.Struct({
   /**
-   * Which window: `five_hour`, `seven_day`, or `seven_day_<model>` for a model's own weekly
-   * window (`seven_day_fable`).
+   * Which window: `five_hour`, `seven_day`, `seven_day_<model>` for a model's own weekly window
+   * (`seven_day_fable`), or Codex's `monthly` and `monthly_credits`.
    */
   id: Schema.String,
   /** The name the provider gives the window, where it gives one: `Fable`. */
@@ -975,8 +1035,8 @@ export type ExtraUsage = typeof ExtraUsage.Type;
 /**
  * Why a harness has no plan usage to tell.
  *
- * - `unsupported`: the harness cannot read its plan's usage (one other than Claude Code, or a
- *   Claude Code too old to say).
+ * - `unsupported`: the harness cannot read its plan's usage (one other than Claude Code and
+ *   Codex, or one of them too old to say).
  * - `no_plan`: it is signed in without a plan that has usage limits (an API key, Bedrock, Vertex).
  * - `failed`: it could not answer this time: it did not start, or not in time.
  */
@@ -1648,7 +1708,9 @@ const AUTH =
  * Reads a failure's kind from its text. No harness protocol names a usage limit, so the words
  * are all there is to go on.
  */
-export const classifyFailure = (message: string): Exclude<FailureKind, "cancelled" | "timeout"> => {
+export const classifyFailure = (
+  message: string,
+): Extract<FailureKind, "usage_limit" | "auth" | "provider"> => {
   if (USAGE_LIMIT.test(message)) {
     return "usage_limit";
   }

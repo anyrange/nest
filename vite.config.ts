@@ -1,5 +1,7 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import { defineConfig } from "vite-plus";
@@ -7,11 +9,7 @@ import { defineConfig } from "vite-plus";
 // `taste/` holds design canvases kept as they were extracted, not code of the project.
 const ignored = [
   ".repos/**",
-  "**/.nest/**",
   "**/.perch/**",
-  "playground/*/web/dist/**",
-  "pnpm-lock.yaml",
-  "patches/**",
   "taste/**",
   // Written by TanStack Router's plugin.
   "**/routeTree.gen.ts",
@@ -67,7 +65,6 @@ export default defineConfig({
           "packages/*/bench/**",
           "playground/*/server/**",
           "playground/*/scripts/**",
-          "playground/*/electron/**",
         ],
         rules: { "no-console": "off" },
       },
@@ -91,21 +88,21 @@ export default defineConfig({
     options: { typeAware: true, typeCheck: true },
   },
   // The registry's components name each other as they do in an app they are copied to.
-  resolve: { alias: { "@": new URL("packages/components/src", import.meta.url).pathname } },
+  resolve: { alias: { "@": fileURLToPath(new URL("packages/components/src", import.meta.url)) } },
   test: {
     include: [
       "packages/*/test/**/*.test.{ts,tsx}",
       "examples/*/test/**/*.test.ts",
       "playground/*/test/**/*.test.ts",
     ],
-    // @effect/vitest reads the suite being collected from the runner. Loaded by Node, outside
-    // the runner's module graph, it gets a second copy of the runner that has no suite.
-    server: { deps: { inline: ["@effect/vitest"] } },
     testTimeout: 30_000,
     env: {
       PATH: testPath.join(delimiter),
+      // Where Nest keeps worktrees, mirrors and agents unless told: never the developer's own
+      // `~/.nest`. The real path, as git tells it: macOS's temporary directory is behind a link.
+      NEST_HOME: join(realpathSync(tmpdir()), `nest-home-${process.pid}`),
       // Tests start Node on the TypeScript source over and over: the CLI, workers, fake agents.
-      NODE_COMPILE_CACHE: new URL("node_modules/.cache/nest-tests", import.meta.url).pathname,
+      NODE_COMPILE_CACHE: fileURLToPath(new URL("node_modules/.cache/nest-tests", import.meta.url)),
     },
   },
 });

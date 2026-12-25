@@ -1,10 +1,7 @@
 // Jobs in the plain API, as a user of `nest` writes them: no Effect import here.
-import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { assert, describe, it } from "vite-plus/test";
@@ -15,6 +12,7 @@ import type { Nest, NestOptions } from "@nest/core";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { scripted } from "../src/testing.ts";
 import { nestOf, produce as produceIn } from "./fixtures/job.ts";
+import { killedWorker, lastLine, until } from "./plain.ts";
 
 const writer = defineAgent({
   name: "writer",
@@ -23,7 +21,7 @@ const writer = defineAgent({
 });
 
 const scripts = scripted(async (turn) => {
-  await turn.callTool("submit_result", { lines: [turn.prompt.split("\n").at(-1) ?? ""] });
+  await turn.callTool("submit_result", { lines: [lastLine(turn.prompt)] });
   return "Written.";
 });
 
@@ -38,17 +36,6 @@ const VERDICT = {
       ],
     },
   ],
-};
-
-const until = async <A>(read: () => Promise<A>, done: (value: A) => boolean): Promise<A> => {
-  for (let tries = 0; tries < 500; tries++) {
-    const value = await read();
-    if (done(value)) {
-      return value;
-    }
-    await sleep(10);
-  }
-  throw new Error("Timed out waiting.");
 };
 
 /** Does `work` on a Nest with these agents, and closes it. */
@@ -148,14 +135,7 @@ describe("defineJob", () => {
   it("goes on in another process after its own was killed, doing again only the step cut off", async () => {
     const dir = mkdtempSync(join(tmpdir(), "nest-plain-jobs-"));
     const [database, log] = [join(dir, "nest.db"), join(dir, "log")];
-    const worker = spawn(
-      process.execPath,
-      [join(import.meta.dirname, "fixtures", "job.ts"), database, log],
-      { stdio: ["ignore", "pipe", "inherit"] },
-    );
-    const [run] = (await once(createInterface({ input: worker.stdout }), "line")) as [string];
-    worker.kill("SIGKILL");
-    await once(worker, "exit");
+    const run = await killedWorker("job.ts", database, log);
     // Its lease holds a while yet: this process takes over once it runs out.
     const nest = await nestOf(database, produceIn(log), log);
     try {

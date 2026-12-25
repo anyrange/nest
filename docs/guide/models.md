@@ -18,6 +18,8 @@ or a failover list, each entry with its own effort (`models: ["claude/claude-opu
 4. the saved list `default` (`nest.models`, or its first alone through `nest.defaultModel` and `nest model set`), with the dispatch's effort in place of the saved one if it gave one;
 5. else the default model of the first harness the catalog finds available, in Nest's order (yours, then `claude`, `codex`, `antigravity`, `pi`), with the dispatch's effort if it gave one.
 
+A dispatch that gives `options` and no model has its effort before those of whichever list it runs on. A model of the list that does not take it is passed over while another is left.
+
 `model` and `models` together are refused; so are `options` beside `models`. Each named model is checked against the catalog when the run is dispatched:
 
 - a harness Nest does not have fails with `InvalidDispatch` (`unknown_harness`), listing Nest's harnesses;
@@ -201,7 +203,7 @@ defineAgent({
 - **ACP**: sets the session's `thought_level` / `effort` / `reasoning_effort` config option.
 - **Pi**: passes `--thinking <level>` (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
 - An effort the catalog says the model does not take is refused at dispatch. Where the catalog cannot say, and the model turns out not to take it, the turn runs at the default and emits a `session.updated` event with a `notice`.
-- A model list has no string form for an effort: `claude/claude-opus-5-5:high` names a model called `opus:high`. A list read from a string (an environment variable) is parsed into `{ model, effort }` by the caller.
+- A model list has no string form for an effort: `claude/claude-opus-5-5:high` names a model called `claude-opus-5-5:high`. A list read from a string (an environment variable) is parsed into `{ model, effort }` by the caller.
 
 What a run actually ran on is in `run.status().settings` (`{ model?, modelName?, effort?, effortName? }`, from its last attempt's `session.updated`): the values the agent names the model and effort by, and the names it shows for them, such as `Opus 5.5` and `Medium`. The ACP harnesses fill all four; Pi says only the effort it was given.
 
@@ -219,7 +221,7 @@ await nest.dispatch({
 
 | Option        | Type                                          | What it sets                                                                                                                             |
 | ------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `effort`      | `string`                                      | The reasoning effort ([below](#reasoning-effort))                                                                                        |
+| `effort`      | `string`                                      | The reasoning effort ([above](#reasoning-effort))                                                                                        |
 | `mode`        | `string`                                      | The session's mode (`plan`): the dispatch's `mode` by a longer name ([runs-and-threads.md](runs-and-threads.md#what-a-session-is-given)) |
 | `fastMode`    | `boolean`                                     | Faster answers from the same model, where its harness sells them                                                                         |
 | `serviceTier` | `string`                                      | The provider's service tier, as it names it (`flex`, `priority`)                                                                         |

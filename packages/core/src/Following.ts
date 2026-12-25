@@ -26,7 +26,7 @@ const KEPT = 7 * 24 * 60 * 60 * 1000;
 
 const MAX_NAME = 256;
 /** The most a signal carries, as JSON, in characters. */
-export const MAX_PAYLOAD = 64 * 1024;
+const MAX_PAYLOAD = 64 * 1024;
 
 export interface SignalOptions {
   /** What it carries: JSON. */
@@ -60,7 +60,7 @@ export const signal = Effect.fn("Nest.signal")(function* (
   if (problem !== undefined) {
     return yield* new SignalError({ issues: problem });
   }
-  const size = payload === undefined ? 0 : (JSON.stringify(payload)?.length ?? 0);
+  const size = payload === undefined ? 0 : JSON.stringify(payload).length;
   if (size > MAX_PAYLOAD) {
     return yield* new SignalError({
       issues: `its payload has ${size} characters of JSON, and ${MAX_PAYLOAD} at most fit: send where the rest is.`,
@@ -101,8 +101,8 @@ export const signal = Effect.fn("Nest.signal")(function* (
 
 // --- follows -------------------------------------------------------------------------------------
 
-/** What `nest.follows.create` takes: what is waited for, and the thread that is told. */
-export interface CreateOptions {
+/** The options both shapes take alike: no Effect type here. */
+export interface PlainCreateOptions {
   /** Runs, to end: with success or not. */
   readonly runs?: ReadonlyArray<string> | undefined;
   /** Threads, to have nothing left to do: no run of theirs, nor one a run of theirs caused. */
@@ -115,9 +115,13 @@ export interface CreateOptions {
   readonly thread: string;
   /** What the message says before what came: what to do then. */
   readonly message?: string | undefined;
+  readonly actor?: Events.Actor | undefined;
+}
+
+/** What `nest.follows.create` takes: what is waited for, and the thread that is told. */
+export interface CreateOptions extends PlainCreateOptions {
   /** How long it waits at most: the thread is then told what has come so far. */
   readonly timeout?: Duration.Input | undefined;
-  readonly actor?: Events.Actor | undefined;
 }
 
 /** `create`'s options as the plain API and HTTP give them: a timeout of milliseconds or words. */
@@ -235,7 +239,7 @@ const wordsOf = Effect.fnUntraced(function* (reads: Store.Reads | Store.Tx, foll
       waits.push(`signal ${name}`);
     } else {
       came.push(
-        `- signal ${name}, at ${heard.at}${heard.payload === undefined ? "" : `: ${quoted(JSON.stringify(heard.payload) ?? "")}`}`,
+        `- signal ${name}, at ${heard.at}${heard.payload === undefined ? "" : `: ${quoted(JSON.stringify(heard.payload))}`}`,
       );
     }
   }
@@ -346,9 +350,8 @@ export const tell = (rt: Runtime, item: Store.OutboxItem) =>
           });
           for (const each of met) {
             yield* tx.follows.put({ ...each, state: "told", run: run.id });
-            const row = yield* tx.outbox.byKey(`${Follows.TELL}:${each.id}`);
-            if (each.id !== follow.id && Option.isSome(row)) {
-              yield* tx.outbox.remove(row.value.id);
+            if (each.id !== follow.id) {
+              yield* Follows.dropRow(tx, `${Follows.TELL}:${each.id}`);
             }
           }
           return "done" as const;

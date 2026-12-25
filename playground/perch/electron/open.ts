@@ -52,8 +52,8 @@ export const checkedPath = (path: unknown): string | undefined =>
     : undefined;
 
 /**
- * `url` as one whose bytes the window may ask to open: the backend's own attachment route, at
- * `backend`, or a `data:` URL. Anything else is `undefined`.
+ * `url` as one whose bytes the window may ask to open: the attachment route of the backend at
+ * `backend` or of a machine it reaches, or a `data:` URL. Anything else is `undefined`.
  */
 export const checkedFileUrl = (url: unknown, backend: string): string | undefined => {
   if (typeof url !== "string") {
@@ -70,7 +70,8 @@ export const checkedFileUrl = (url: unknown, backend: string): string | undefine
   } catch {
     return undefined;
   }
-  return parsed.origin === base.origin && /^\/nest\/attachments\/[^/]+$/.test(parsed.pathname)
+  return parsed.origin === base.origin &&
+    /^(\/nest\/machines\/[^/]+\/app)?\/nest\/attachments\/[^/]+$/.test(parsed.pathname)
     ? parsed.href
     : undefined;
 };

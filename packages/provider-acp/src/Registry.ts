@@ -1,7 +1,7 @@
 // The official registry of agents that speak ACP (Antigravity, OpenCode, Copilot, ...), for a person
 // to add one from: what is in it, and how one is run on this machine. One is run by `npx` or
 // `uvx`, at the version the registry names, or is a program that is downloaded, checked against the
-// registry's sum, and kept in Nest's own folder.
+// registry's sum where it gives one (it does not for every agent), and kept in Nest's own folder.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -11,6 +11,7 @@ import * as NodePath from "node:path";
 import { promisify } from "node:util";
 
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import type * as Providers from "@nest/core/Providers";
@@ -111,6 +112,24 @@ const get = async (url: string, what: string, timeout: number) => {
   return response;
 };
 
+/** Windows has no `unzip`, and a `tar` that reads a zip, which one put before it on PATH may not. */
+const unzip = (archive: string, into: string) =>
+  process.platform === "win32"
+    ? run(
+        NodePath.join(process.env["SystemRoot"] ?? String.raw`C:\Windows`, "System32", "tar.exe"),
+        ["-xf", archive, "-C", into],
+      )
+    : run("unzip", ["-q", "-o", archive, "-d", into]);
+
+/** The program a failure to start says is not on this machine. */
+const missingOf = (error: unknown): string | undefined =>
+  Predicate.hasProperty(error, "code") &&
+  error.code === "ENOENT" &&
+  Predicate.hasProperty(error, "syscall") &&
+  Predicate.isString(error.syscall)
+    ? /^spawn (.+)$/.exec(error.syscall)?.[1]
+    : undefined;
+
 /** Downloads a build into `into`, a folder of its own, and gives the path of its program there. */
 const download = async (entry: Entry, build: Binary, into: string): Promise<string> => {
   const command = NodePath.resolve(into, build.cmd);
@@ -138,7 +157,7 @@ const download = async (entry: Entry, build: Binary, into: string): Promise<stri
     await writeFile(archive, bytes);
     if (ARCHIVE.test(name)) {
       await (/\.zip$/i.test(name)
-        ? run("unzip", ["-q", "-o", archive, "-d", temporary])
+        ? unzip(archive, temporary)
         : run("tar", ["-xf", archive, "-C", temporary]));
       await rm(archive);
     } else if (archive !== program) {
@@ -151,15 +170,27 @@ const download = async (entry: Entry, build: Binary, into: string): Promise<stri
     await rename(temporary, into);
     return command;
   } catch (error) {
-    throw new Error(`${entry.name} could not be unpacked.`, { cause: error });
+    const missing = missingOf(error);
+    throw new Error(
+      `${entry.name} could not be unpacked${missing === undefined ? "" : `: ${missing} is not installed`}.`,
+      { cause: error },
+    );
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
 };
 
-/** Leaves the version there now and the one before it, which a run may still be on. */
-const prune = async (dir: string, now: string) => {
-  const others = (await readdir(dir)).filter((name) => name !== now && !name.endsWith(".part"));
+/**
+ * Leaves the version there now, the one before it, which a run may still be on, and those whose
+ * program is one of `inUse`.
+ */
+const prune = async (dir: string, now: string, inUse: ReadonlyArray<string>) => {
+  const others = (await readdir(dir)).filter(
+    (name) =>
+      name !== now &&
+      !name.endsWith(".part") &&
+      !inUse.some((command) => command.startsWith(NodePath.join(dir, name) + NodePath.sep)),
+  );
   const aged = await Promise.all(
     others.map(async (name) => ({ name, at: (await stat(NodePath.join(dir, name))).mtimeMs })),
   );
@@ -195,7 +226,7 @@ export const acpRegistry = (options: RegistryOptions = {}): Providers.Registry =
 
   return {
     list: async () => (await entries()).map(listed),
-    resolve: async (id) => {
+    resolve: async (id, inUse = []) => {
       const entry = (await entries()).find((each) => each.id === id);
       if (entry === undefined) {
         return undefined;
@@ -218,7 +249,7 @@ export const acpRegistry = (options: RegistryOptions = {}): Providers.Registry =
       const own = NodePath.join(dir(), entry.id);
       const version = entry.version ?? "latest";
       const command = await download(entry, build, NodePath.join(own, version));
-      await prune(own, version);
+      await prune(own, version, inUse);
       return { agent: listed(entry), command, args: build.args ?? [], env: build.env ?? {} };
     },
     remove: async (id) => {

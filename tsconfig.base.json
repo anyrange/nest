@@ -2,7 +2,6 @@
   "compilerOptions": {
     "target": "ESNext",
     "module": "NodeNext",
-    "moduleResolution": "NodeNext",
     "lib": ["ESNext"],
     "types": ["node"],
     "noEmit": true,
@@ -13,8 +12,6 @@
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "noImplicitOverride": true,
-    "resolveJsonModule": true,
-    "allowJs": false,
     "skipLibCheck": true
   }
 }

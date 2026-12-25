@@ -3,7 +3,6 @@
 // never a clock, so a rebuild from the same events gives the same rows. A rule an event breaks is
 // a problem the backend turns into an error, and its transaction rolls back.
 import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
 import * as Events from "./Events.ts";
@@ -52,7 +51,7 @@ const RUN_TYPES =
 const EITHER_TYPES: ReadonlySet<string> = new Set(["compaction.completed", "compaction.failed"]);
 
 /** How many of a thread's checkpoints its row has: the newest. Its events have them all. */
-export const MAX_CHECKPOINTS = 200;
+const MAX_CHECKPOINTS = 200;
 
 /**
  * The thread and run an event belongs to, from its stream: a thread's first event and a run's
@@ -146,13 +145,6 @@ const restatus = (view: View, id: string, at?: string): void => {
     view.putThread({ ...thread, status, ...(at === undefined ? {} : { updatedAt: at }) });
   }
 };
-
-const SETTLES = {
-  "run.succeeded": "succeeded",
-  "run.failed": "failed",
-  "run.cancelled": "cancelled",
-  "run.interrupted": "interrupted",
-} as const satisfies Record<string, Events.SettledState>;
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
@@ -251,35 +243,32 @@ const rollBack = (
   }
   delete next.contextUsed;
   delete next.contextSize;
+  // A run from before Nest kept the window it left has only what its own usage says.
   foldContext(next, target?.usage);
+  foldContext(next, target);
   next.status = statusOf(view, next);
   return undefined;
 };
 
-/**
- * Where a checkpoint was taken, as far as its event says: the workspace, its directory and the
- * repository that holds the ref. An older event says none of it.
- */
-const whereOf = (
-  event: typeof Events.CheckpointCaptured.Type,
-): { workspace?: string; path?: string; repository?: string } => {
-  const where: { workspace?: string; path?: string; repository?: string } = {};
-  for (const key of ["workspace", "path", "repository"] as const) {
-    const value = Predicate.hasProperty(event, key) ? event[key] : undefined;
-    if (typeof value === "string") {
-      where[key] = value;
-    }
+type Context = Pick<Events.UsageTotals, "contextUsed" | "contextSize">;
+
+/** A thread's or a run's context window, with what was told of it since. */
+const foldContext = (next: Mutable<Context>, told: Context | undefined): void => {
+  if (told?.contextUsed !== undefined) {
+    next.contextUsed = told.contextUsed;
   }
-  return where;
+  if (told?.contextSize !== undefined) {
+    next.contextSize = told.contextSize;
+  }
 };
 
-/** The context window as a run's last turn left it, for what it says of it. */
-const foldContext = (next: Mutable<Thread>, usage: Events.UsageTotals | undefined): void => {
-  if (usage?.contextUsed !== undefined) {
-    next.contextUsed = usage.contextUsed;
-  }
-  if (usage?.contextSize !== undefined) {
-    next.contextSize = usage.contextSize;
+/** The thread's context window, as one of its runs tells it. */
+const tellContext = (view: View, id: string, told: Context): void => {
+  const thread = view.thread(id);
+  if (thread !== undefined && (told.contextUsed ?? told.contextSize) !== undefined) {
+    const next: Mutable<Thread> = { ...thread };
+    foldContext(next, told);
+    view.putThread(next);
   }
 };
 
@@ -362,14 +351,22 @@ const applyThread = (
           ...(event.turn === undefined ? {} : { turn: event.turn }),
           ...(event.when === undefined ? {} : { when: event.when }),
           ...(event.commit === undefined ? {} : { commit: event.commit }),
-          ...whereOf(event),
+          ...(event.workspace === undefined ? {} : { workspace: event.workspace }),
+          ...(event.path === undefined ? {} : { path: event.path }),
+          ...(event.repository === undefined ? {} : { repository: event.repository }),
           at,
         },
       ].slice(-MAX_CHECKPOINTS);
       break;
-    case "compaction.completed":
+    case "compaction.completed": {
+      // Between runs, so the last one is left with the smaller window too.
       foldContext(next, { contextUsed: event.afterTokens });
+      const last = thread.lastRun === undefined ? undefined : view.run(thread.lastRun);
+      if (last !== undefined && event.afterTokens !== undefined) {
+        view.putRun({ ...last, contextUsed: event.afterTokens });
+      }
       break;
+    }
     case "thread.rolled_back": {
       const problem = rollBack(view, thread, next, event);
       if (problem !== undefined) {
@@ -492,7 +489,6 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
       : allowed !== undefined && !allowed.includes(run.state)
         ? invalid(`run ${run.id} is ${run.state}: ${event.type} cannot follow`)
         : undefined;
-  let settled = false;
   switch (event.type) {
     case "attempt.started": {
       const problem = lifecycle(["queued", "running"]);
@@ -573,8 +569,7 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
       if (problem !== undefined) {
         return problem;
       }
-      settled = true;
-      next.state = SETTLES[event.type];
+      next.state = Events.SETTLED_BY[event.type];
       next.endedAt = at;
       next.openRequests = 0;
       if (event.type !== "run.interrupted" && event.worktree !== undefined) {
@@ -592,6 +587,7 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
         }
         if (event.usage !== undefined) {
           next.usage = event.usage;
+          tellContext(view, run.thread, event.usage);
         }
       } else if (event.type === "run.failed") {
         next.error = event.error;
@@ -606,9 +602,13 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
           next.supersededBy = event.supersededBy;
         }
       }
+      foldContext(next, view.thread(run.thread));
       cancelOpen(view, run.id, at);
       break;
     }
+    case "compaction.completed":
+      tellContext(view, run.thread, { contextUsed: event.afterTokens });
+      break;
     case "problem.reported":
       next.problems = [
         ...run.problems,
@@ -671,15 +671,7 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
       break;
   }
   view.putRun(next);
-  if (event.type === "run.succeeded") {
-    const thread = view.thread(run.thread);
-    if (thread !== undefined && event.usage !== undefined) {
-      const told: Mutable<Thread> = { ...thread };
-      foldContext(told, event.usage);
-      view.putThread(told);
-    }
-  }
-  restatus(view, run.thread, settled ? at : undefined);
+  restatus(view, run.thread, Events.isSettled(next.state) ? at : undefined);
   return undefined;
 };
 
@@ -692,7 +684,11 @@ const applyUsage = (view: View, stored: Events.Stored): void => {
   // What a run on another machine used names its model: the run here has none (`Elsewhere`).
   const named = stored.event["model"];
   const model = typeof named === "string" ? named : run?.model;
-  if (run === undefined || model === undefined || Option.isNone(usage)) {
+  if (run === undefined || Option.isNone(usage)) {
+    return;
+  }
+  tellContext(view, run.thread, usage.value);
+  if (model === undefined) {
     return;
   }
   view.putRun({

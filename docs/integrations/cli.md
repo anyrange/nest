@@ -50,7 +50,7 @@ import { loadProject } from "@anyrange/nest/project";
 const nest = await createNest(await loadProject("."));
 ```
 
-In `@anyrange/nest/effect`, `load(root)` and `loadApp(root)` are Effects failing with `ProjectError`.
+For Effect, `load(root)` and `loadApp(root)` of `@anyrange/nest/project` are Effects failing with `ProjectError`.
 
 ## Workers and clients
 
@@ -75,30 +75,30 @@ nest run [options] [agent] <message...>
 The first word is the agent when it names one of the project's agents and is not the whole
 message; otherwise the message goes to Nest's own agent. `--agent <name>` says it outright.
 
-| Flag                  | Description                                                                       |
-| --------------------- | --------------------------------------------------------------------------------- |
-| `--thread <id>`       | Go on with this thread, by its id. Default: a new one                             |
-| `--key <key>`         | Go on with the agent's thread of this key, or start one with it                   |
-| `--project <name>`    | The project a new thread is in                                                    |
-| `--title <text>`      | The title of a new thread. Default: the message                                   |
-| `--agent <name>`      | The agent. Default: the first word, if it names one, else Nest's own              |
-| `--model <m>`         | A model (`harness/model`, from `nest catalog`); repeat for a failover list        |
-| `--effort <e>`        | The model's effort, one the catalog lists for it                                  |
-| `--instructions <t>`  | Instructions for this run, after the agent's                                      |
-| `--access <level>`    | `none`, `read`, `workspace` or `full`, in place of the agent's                    |
-| `--no-shell`          | Take the harness's own shell away; its file tools stay                            |
-| `--no-network`        | Take the network away from the harness's own tools                                |
-| `--enforce <how>`     | `strict` refuses a harness that cannot hold the access; `best` runs with a notice |
-| `--permissions <how>` | `auto` answers by the access; `ask` waits for `nest answer`                       |
-| `--workspace <w>`     | `current` (the root), `worktree` (a worktree of the thread's own), or a directory |
-| `--worktree <id>`     | Work in this worktree, by its id (`nest workspace ls`)                            |
-| `--ref <ref>`         | The commit, branch or tag the run's worktree is put at                            |
-| `--cwd <dir>`         | Where the agent works, from its workspace                                         |
-| `--data <json>`       | The creation data of a new thread, as JSON                                        |
-| `--run-data <json>`   | This run's own data, as JSON                                                      |
-| `--attach <path       | url>`                                                                             | A file or URL the message refers to; repeat for more |
-| `--supersede <key>`   | Cancel the thread's unfinished runs sent with this key                            |
-| `--json`              | Print the whole run as JSON                                                       |
+| Flag                   | Description                                                                       |
+| ---------------------- | --------------------------------------------------------------------------------- |
+| `--thread <id>`        | Go on with this thread, by its id. Default: a new one                             |
+| `--key <key>`          | Go on with the agent's thread of this key, or start one with it                   |
+| `--project <name>`     | The project a new thread is in                                                    |
+| `--title <text>`       | The title of a new thread. Default: the message                                   |
+| `--agent <name>`       | The agent. Default: the first word, if it names one, else Nest's own              |
+| `--model <m>`          | A model (`harness/model`, from `nest catalog`); repeat for a failover list        |
+| `--effort <e>`         | The model's effort, one the catalog lists for it                                  |
+| `--instructions <t>`   | Instructions for this run, after the agent's                                      |
+| `--access <level>`     | `none`, `read`, `workspace` or `full`, in place of the agent's                    |
+| `--no-shell`           | Take the harness's own shell away; its file tools stay                            |
+| `--no-network`         | Take the network away from the harness's own tools                                |
+| `--enforce <how>`      | `strict` refuses a harness that cannot hold the access; `best` runs with a notice |
+| `--permissions <how>`  | `auto` answers by the access; `ask` waits for `nest answer`                       |
+| `--workspace <w>`      | `current` (the root), `worktree` (a worktree of the thread's own), or a directory |
+| `--worktree <id>`      | Work in this worktree, by its id (`nest workspace ls`)                            |
+| `--ref <ref>`          | The commit, branch or tag the run's worktree is put at                            |
+| `--cwd <dir>`          | Where the agent works, from its workspace                                         |
+| `--data <json>`        | The creation data of a new thread, as JSON                                        |
+| `--run-data <json>`    | This run's own data, as JSON                                                      |
+| `--attach <path\|url>` | A file or URL the message refers to; repeat for more                              |
+| `--supersede <key>`    | Cancel the thread's unfinished runs sent with this key                            |
+| `--json`               | Print the whole run as JSON                                                       |
 
 - What the run does goes to stderr, with the thread's and the run's ids first; the answer goes to
   stdout (JSON for a typed agent, its text otherwise), so it pipes:
@@ -173,6 +173,8 @@ The [providers](../guide/harnesses.md#providers-a-person-sets-up) kept in the pr
 NAME=env:VARIABLE` (repeat: a variable of Nest's environment, or a reference of the config's
 `secrets`), `--color <#rrggbb>`, `--model-order <model>` (repeat, first to last),
 `--account-home` (Codex) and `--sign-in-method` (Antigravity). A secret's value is not taken here, where a shell would keep it.
+`--unset` takes a variable away by its name, or a setting by its flag's: `label`, `command`, `arg`
+(all of them), `home`, `account-home`, `sign-in-method`, `color` or `model-order`.
 
 ```sh
 nest provider add claude-work --kind claude --home ~/.claude-work --secret API_TOKEN=env:WORK_TOKEN
@@ -225,9 +227,8 @@ nest serve [--port 3000] [--host 127.0.0.1] [--root .] [--token <token> | --no-a
 ```
 
 - `--port` falls back to `$PORT`, then `3000`.
-- The token is `--token`, else `$NEST_TOKEN` (`$NEST_MCP_TOKEN`, its old name, is read with a
-  warning), else one generated for this process and printed on stderr with a `curl` that uses
-  it. Every request sends it as `Authorization: Bearer <token>`.
+- The token is `--token`, else `$NEST_TOKEN`, else one generated for this process and printed on
+  stderr with a `curl` that uses it. Every request sends it as `Authorization: Bearer <token>`.
 - `--no-auth` takes requests with no token, on a loopback `--host` only; it refuses any other.
 - `--allowed-host` adds a `Host` requests may name, beside the loopback ones and `--host`;
   `--allowed-origin` lets a browser page at that origin call it (none by default);

@@ -65,43 +65,50 @@ typed, or its name.
 
 ### `dispatch` options
 
-| Option             | Type                                 | Description                                                                                                                                            |
-| ------------------ | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `message`          | `string`                             | Required. The message                                                                                                                                  |
-| `thread`           | `string`                             | The thread, by its id                                                                                                                                  |
-| `key`              | `string`                             | The thread by a key of yours: the one that has it, or a new one that takes it                                                                          |
-| `project`          | `string`                             | The project a new thread is in, and where a key is looked up. Default: Nest's `project`                                                                |
-| `attachments`      | `Array<Attachment>`                  | Files, URLs, stored ids or bytes the message carries ([below](#attachments))                                                                           |
-| `title`            | `string`                             | The thread's title when this dispatch creates it. Default: the message's first line                                                                    |
-| `data`             | the agent's `data` input             | Creation data, recorded when this dispatch creates the thread and ignored after                                                                        |
-| `runData`          | the agent's `runData` input          | This run's own data, for its tools and its check ([agents.md](agents.md#a-runs-own-data-rundata))                                                      |
-| `workspace`        | `WorkspaceChoice`                    | Where this run works, instead of the thread's or the agent's ([workspaces.md](workspaces.md))                                                          |
-| `ref`              | `string`                             | The commit, branch or tag the run's worktree is put at                                                                                                 |
-| `cwd`              | `string`                             | Where the agent works, from the workspace                                                                                                              |
-| `models`           | `Array<string \| { model, effort }>` | Instead of the agent's models                                                                                                                          |
-| `instructions`     | `string`                             | Added after the agent's own                                                                                                                            |
-| `instructionsMode` | `"append" \| "replace"`              | What the instructions do to the harness's own system prompt, instead of the agent's ([below](#what-a-session-is-given))                                |
-| `context`          | `string`                             | What you know of the moment, for this message alone ([below](#what-a-session-is-given))                                                                |
-| `mode`             | `string`                             | The mode the harness works in (`plan`), instead of the agent's ([below](#what-a-session-is-given))                                                     |
-| `mcpServers`       | `McpServerConfig[]`                  | MCP servers for the harness's agent, over the agent's ([tools.md](tools.md#mcp-servers-of-your-own))                                                   |
-| `checkpoints`      | `boolean`                            | Keep the workspace's files before and after this run, instead of the agent's ([workspaces.md](workspaces.md#checkpoints))                              |
-| `ceiling`          | `Ceiling`                            | The most the run and what it causes may do, whatever its agent may: `{ level, network, shell, enforce, permissions, toolkits }`. It only ever lowers   |
-| `permissions`      | `"auto" \| "ask"`                    | Instead of the agent's                                                                                                                                 |
-| `turnTimeout`      | `number` (ms)                        | Instead of Nest's (30 minutes)                                                                                                                         |
-| `idleTimeout`      | `number` (ms)                        | How long a turn may go without a harness event, instead of the agent's or Nest's (10 minutes); `0` never                                               |
-| `maxPause`         | `number` (ms)                        | How long the run may wait in all for a usage limit to reset, instead of Nest\'s (6 hours); `0` fails it at once ([auto-resume](models.md#auto-resume)) |
-| `budget`           | `{ cost?, tokens? }`                 | What the run and all it leads to may use ([below](#a-budget))                                                                                          |
-| `idempotencyKey`   | `string`                             | A second dispatch with the same key gets the first one's run ([below](#idempotency))                                                                   |
-| `idempotency`      | `"retry" \| "once"`                  | How long the key's run holds it. Default `retry`                                                                                                       |
-| `supersede`        | `string`                             | Cancels the thread's unfinished runs dispatched with the same key ([below](#supersede))                                                                |
-| `actor`            | `Actor`                              | Who dispatches it. Default: Nest's `actor`                                                                                                             |
-| `toolkits`         | `{ [name]: options \| boolean }`     | Toolkits switched on (JSON options, or `true`) or off (`false`) for this run ([toolkits.md](toolkits.md))                                              |
-| `signal`           | `AbortSignal`                        | Aborting it cancels the run                                                                                                                            |
+| Option             | Type                                              | Description                                                                                                                                           |
+| ------------------ | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `message`          | `string`                                          | Required. The message                                                                                                                                 |
+| `thread`           | `string`                                          | The thread, by its id                                                                                                                                 |
+| `key`              | `string`                                          | The thread by a key of yours: the one that has it, or a new one that takes it                                                                         |
+| `project`          | `string`                                          | The project a new thread is in, and where a key is looked up. Default: Nest's `project`                                                               |
+| `attachments`      | `Array<Attachment>`                               | Files, URLs, stored ids or bytes the message carries ([below](#attachments))                                                                          |
+| `title`            | `string`                                          | The thread's title: a new thread's, or another one for a thread there is. Default for a new one: the message's first line                             |
+| `data`             | the agent's `data` input                          | Creation data, recorded when this dispatch creates the thread and ignored after                                                                       |
+| `runData`          | the agent's `runData` input                       | This run's own data, for its tools and its check ([agents.md](agents.md#a-runs-own-data-rundata))                                                     |
+| `workspace`        | `WorkspaceChoice`                                 | Where this run works, instead of the thread's or the agent's ([workspaces.md](workspaces.md))                                                         |
+| `ref`              | `string`                                          | The commit, branch or tag the run's worktree is put at                                                                                                |
+| `cwd`              | `string`                                          | Where the agent works, from the workspace                                                                                                             |
+| `model`            | `string`                                          | The one model to run on (`harness/model`, or a harness for its default), instead of the agent's ([models.md](models.md#the-model-a-dispatch-runs-on)) |
+| `options`          | `{ effort?, ... }`                                | The model's settings ([models.md](models.md#model-settings))                                                                                          |
+| `models`           | `Array<string \| { model, effort }>`, `string`    | A failover list instead of the agent's models, or the name of a [saved one](models.md#saved-lists)                                                    |
+| `instructions`     | `string`                                          | Added after the agent's own                                                                                                                           |
+| `instructionsMode` | `"append" \| "replace"`                           | What the instructions do to the harness's own system prompt, instead of the agent's ([below](#what-a-session-is-given))                               |
+| `context`          | `string`                                          | What you know of the moment, for this message alone ([below](#what-a-session-is-given))                                                               |
+| `mode`             | `string`                                          | The mode the harness works in (`plan`), instead of the agent's ([below](#what-a-session-is-given))                                                    |
+| `mcpServers`       | `McpServerConfig[]`                               | MCP servers for the harness's agent, over the agent's ([tools.md](tools.md#mcp-servers-of-your-own))                                                  |
+| `checkpoints`      | `boolean`                                         | Keep the workspace's files before and after this run, instead of the agent's ([workspaces.md](workspaces.md#checkpoints))                             |
+| `ceiling`          | `Ceiling`                                         | The most the run and what it causes may do, whatever its agent may: `{ level, network, shell, enforce, permissions, toolkits }`. It only ever lowers  |
+| `access`           | `Level`, `{ level?, network?, shell?, enforce? }` | What the harness's own tools may do, instead of the agent's ([agents.md](agents.md#access-and-permissions))                                           |
+| `permissions`      | `"auto" \| "ask"`                                 | Instead of the agent's                                                                                                                                |
+| `turnTimeout`      | `number` (ms)                                     | Instead of Nest's (30 minutes)                                                                                                                        |
+| `idleTimeout`      | `number` (ms)                                     | How long a turn may go without a harness event, instead of the agent's or Nest's (10 minutes); `0` never                                              |
+| `maxPause`         | `number` (ms)                                     | How long the run may wait in all for a usage limit to reset, instead of Nest's (6 hours); `0` fails it at once ([auto-resume](models.md#auto-resume)) |
+| `budget`           | `{ cost?, tokens? }`                              | What the run and all it leads to may use ([below](#a-budget))                                                                                         |
+| `idempotencyKey`   | `string`                                          | A second dispatch with the same key gets the first one's run ([below](#idempotency))                                                                  |
+| `idempotency`      | `"retry" \| "once"`                               | How long the key's run holds it. Default `retry`                                                                                                      |
+| `supersede`        | `string`                                          | Cancels the thread's unfinished runs dispatched with the same key ([below](#supersede))                                                               |
+| `actor`            | `Actor`                                           | Who dispatches it. Default: Nest's `actor`                                                                                                            |
+| `toolkits`         | `{ [name]: options \| boolean }`                  | Toolkits switched on (JSON options, or `true`) or off (`false`) for this run ([toolkits.md](toolkits.md))                                             |
+| `tools`            | `Tool[]`                                          | Tools for this run, beside the agent's. Refused in a process that is not the store's worker                                                           |
+| `notify`           | `{ thread, message? }`                            | A thread to tell once the run has ended ([follows.md](follows.md#a-dispatch-that-tells-a-thread))                                                     |
+| `signal`           | `AbortSignal`                                     | Aborting it cancels the run                                                                                                                           |
 
 An `Actor` is `{ kind: "user" | "agent" | "service" | "system", id, label? }`. It is recorded on
 a dispatch, a cancel, an answer and a change to a thread. A run records its `origin`
 (`{ kind: "caller", actor }` for a dispatch; `agent` for a child another run started, `schedule`
-for a schedule's, `child` for a delivered `notify`), its `previousRun` on the thread, its
+for a schedule's, `child` for what came of a child started with `notify`, `follow` for what a
+[follow](follows.md) or a dispatch's `notify` tells, `background` for a turn the agent began itself when
+[work it left running](harnesses.md#work-an-agent-leaves-running) ended), its `previousRun` on the thread, its
 `input`, and its place in a tree of runs: `parentRun`, `rootRun`, `depth`.
 
 ### Errors and `Settled`
@@ -109,7 +116,7 @@ for a schedule's, `child` for a delivered `notify`), its `previousRun` on the th
 - `dispatch()` throws a `NestError` at once for misuse (`error.tag`: `UnknownAgent`,
   `InvalidDispatch`, `ThreadError`; `error.reason` says which).
 - `run.wait()` never throws for what the run came to. It returns `Settled`:
-  - `succeeded`: `{ status, output, text, model, usage? }`
+  - `succeeded`: `{ status, output, text, model, usage?, worktree? }`
   - `failed`: `{ status, reason, message, attempts, error }`, with `reason` one of
     `models_exhausted`, `no_result`, `harness`, `invalid_dispatch`, `thread`, `workspace`, `storage`,
     `job`, `budget`
@@ -477,16 +484,18 @@ shows it, from the stored events (and, read in the worker's process during a tur
 has said so far of a message, reasoning or a tool's output the store does not have yet): its runs,
 oldest first, each with its prompt and attachments,
 its state, model, effort and mode, its usage, and its `items` in order: `message`, `reasoning`,
-`tool` (with its output, locations, diffs and content), `subagent`, `plan`, `request`,
+`tool` (with its output, locations, diffs and content), `subagent`, `workflow`, `plan`, `request`,
 `compaction`, `checkpoint`, `steer`, `handoff`, `problem` and, for a [job](jobs.md), `step`. Runs taken back by a rollback are
 left out.
 
 - With `limit`, the newest runs; `hasMore` says there are older ones, which `beforeRun: nextCursor`
-  reads. `totalRuns` counts them all.
+  reads. `totalRuns` counts them all. The newest page has every run that has not ended, whatever
+  the limit, so that its events have a run to go to.
 - `after` is the `gseq` of the last event folded in. `applyEvent(timeline, event)` folds one more,
   stored or live, so a client keeps it current from `nest.events({ thread, after })`. It is pure,
   and is in `@anyrange/nest/schemas` (with `buildTimeline`), which loads in a browser, as well as
-  in `@anyrange/nest/effect` (`Timeline.applyEvent`).
+  in `@anyrange/nest/effect` (`Timeline.applyEvent`). A page read with a `limit` is read again after
+  a rollback: the runs before it are not in what the client holds.
 - A delta is placed by its `offset`: one the timeline has already (a feed that overlaps the read,
   a reconnect that sends it again) adds nothing, and one that overlaps the end adds the rest.
 - A run's `error` is the error encoded (`_tag` and its fields) with its `message`, so a client
@@ -537,7 +546,7 @@ it was after `toRun`, or at a `checkpoint`; with neither, to before its last run
   `busy`), and where what no checkpoint holds is in the way of a file it must write or delete: an
   ignored file, or a repository nested in the workspace (`CheckpointError`, `unsafe_restore`).
   `force` cancels those runs and deletes those files. A path the checkpoint excluded is never
-  deleted, even with `force`.
+  deleted: one in the way is `unsafe_restore` even with `force`.
 - It returns `{ thread, runs, run?, checkpoint? }`: the runs taken back, the last run the thread
   still has, and the checkpoint its files went back to. A `toRun` or `checkpoint` the thread does
   not have is `UnknownRun` or `CheckpointError` (`missing_checkpoint`).
@@ -647,8 +656,7 @@ how its last run ended. The schedule itself has `nextRunAt`, `lastRunAt`, `lastR
 - `pause` also ends what waited: a time in the queue is `skipped`, a retry stays `failed`. A run
   under way goes on. A paused schedule may still be triggered.
 - `resume` starts one that stopped, whatever stopped it, with no failures counted; its next time is
-  counted from now. One past `until` or `maxExecutions` needs a later limit first. `enable` and `disable`
-  are the same two, by their first names.
+  counted from now. One past `until` or `maxExecutions` needs a later limit first.
 - `update` changes what is given, and `null` takes a setting away. One of `at`, `every` and `cron`
   replaces when it fires, and one of `context`, `thread` and `key` the thread. The agent stays. A run
   under way is not changed; what waits runs with the new settings.
@@ -701,20 +709,12 @@ run of it no other led to, a schedule's say; a dispatch lowers it, and cannot ra
 ## Runs started by runs
 
 With the `orchestration` toolkit an agent starts threads of other agents, waits for them (its run
-suspends as `waiting_children`), reads and cancels them: [orchestration.md](orchestration.md).
+suspends as `waiting_children`), reads and cancels them. What a child may do, and what it runs on: [orchestration.md](orchestration.md).
 `nest.runs.children(id)` lists a run's children, and `nest.runs.list({ parentRun })` or
 `{ rootRun }` a run's children or its whole tree.
 
 Where your code decides the order instead of a model, a [job](jobs.md) starts agents, does work of its
 own and waits for people, and goes on where it was after its process stopped.
-
-- A child of an agent with no `models` of its own runs on its parent's: the parent's list, the
-  model the parent runs on now first, with each one's effort and the parent's model settings
-  (`mode`, `fastMode`, ...), not on Nest's default model. An agent with models of its own keeps
-  them.
-- A child never has more access than its parent. A child agent whose own access is above the
-  parent's runs at the parent's instead (the lower level; the network and a shell only where both
-  have them), rather than being refused, and its `permissions` are `ask` where the parent's are.
 
 ## Requests
 

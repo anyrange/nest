@@ -3,24 +3,25 @@
 
 export interface AnsiSpan {
   readonly text: string;
-  /** One of the eight colors, by name; a bright one is the same name. */
+  /** One of the eight colors, by name; a bright one is the same name, and bright black is `gray`. */
   readonly color?: AnsiColor | undefined;
   readonly bold?: boolean | undefined;
   readonly dim?: boolean | undefined;
   readonly underline?: boolean | undefined;
 }
 
-export type AnsiColor =
-  | "black"
-  | "red"
-  | "green"
-  | "yellow"
-  | "blue"
-  | "magenta"
-  | "cyan"
-  | "white";
-
-const COLORS = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"] as const;
+const COLORS = [
+  "black",
+  "red",
+  "green",
+  "yellow",
+  "blue",
+  "magenta",
+  "cyan",
+  "white",
+  "gray",
+] as const;
+export type AnsiColor = (typeof COLORS)[number];
 
 type Style = Omit<AnsiSpan, "text">;
 
@@ -46,9 +47,11 @@ const applyCodes = (style: Style, codes: ReadonlyArray<number>): Style => {
       next = { ...next, color: COLORS[code - 30] };
     } else if (code >= 90 && code <= 97) {
       // Bright black is what tools print their asides in.
-      next = code === 90 ? { ...next, dim: true } : { ...next, color: COLORS[code - 90] };
+      next = { ...next, color: code === 90 ? "gray" : COLORS[code - 90] };
     } else if (code === 38 || code === 48) {
-      // A 256-color or true-color value: skipped with its arguments, which are not codes.
+      // A 256-color or true-color value: skipped with its arguments, which are not codes. It still
+      // ends the text color before it.
+      next = code === 38 ? { ...next, color: undefined } : next;
       index += codes[index + 1] === 5 ? 2 : codes[index + 1] === 2 ? 4 : 0;
     }
   }
@@ -57,7 +60,7 @@ const applyCodes = (style: Style, codes: ReadonlyArray<number>): Style => {
 
 const ESCAPE =
   // oxlint-disable-next-line no-control-regex -- the escapes a terminal is sent are what it finds
-  /\u001B(?:\[([\d;:?]*)([ -/]*[@-~])|\][^\u0007\u001B]*(?:\u0007|\u001B\\)|[@-Z\\-_])/g;
+  /\u001B(?:\[([\d;:?]*)([ -/]*[@-~])|\][^\u0007\u001B]*(?:\u0007|\u001B\\)|[ -/]*[0-Z\\^-~])/g;
 
 /** What is left on a line after its carriage returns: the last thing drawn. */
 const settleLine = (line: string) => {

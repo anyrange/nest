@@ -99,6 +99,8 @@ describe("the registry", () => {
     expect(dependenciesOf('className="bg-series-2"').registry).toEqual([
       "anyrange/nest/series-tokens",
     ]);
-    expect(dependenciesOf('className="bg-card alive"; const live = 1').registry).toEqual([]);
+    expect(
+      dependenciesOf('<b aria-live="polite" className="bg-card alive" />; const live = 1').registry,
+    ).toEqual([]);
   });
 });

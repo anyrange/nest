@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -16,21 +15,9 @@ import * as TestConsole from "effect/testing/TestConsole";
 import type * as Store from "@nest/core/Store";
 
 import { cli } from "../src/cli.ts";
-import { PROJECT, withoutTimeLimit } from "./helpers.ts";
+import { PROJECT, freePort, withoutTimeLimit } from "./helpers.ts";
 
 const run = (args: ReadonlyArray<string>) => Command.runWith(cli, { version: "0.0.0" })([...args]);
-
-const freePort = Effect.promise(
-  () =>
-    new Promise<number>((resolve) => {
-      const server = createServer().listen(0, "127.0.0.1", () => {
-        const address = server.address();
-        server.close(() =>
-          resolve(typeof address === "object" && address !== null ? address.port : 0),
-        );
-      });
-    }),
-);
 
 // The project's store is a SQLite file in it: each run of the suite starts with none.
 beforeAll(() => {
@@ -299,6 +286,26 @@ describe("cli", () => {
         }),
       );
 
+      it.effect("refuses options that contradict each other, or are not NAME=value, once", () =>
+        Effect.gen(function* () {
+          const root = ["--root", PROJECT];
+          const both = yield* Effect.flip(
+            run(["run", "hi", "--worktree=main", "--workspace=/tmp", ...root]),
+          );
+          assert.match(String(both), /--worktree or --workspace, not both/);
+          const folder = yield* Effect.flip(
+            run(["machine", "add", "box", "--url=https://x", "--directory=/a", ...root]),
+          );
+          assert.match(String(folder), /--directory goes with --ssh/);
+          yield* Effect.flip(run(["provider", "add", "p", "--kind=pi", "--env=nothing", ...root]));
+          const lines = (yield* TestConsole.errorLines).map(String);
+          assert.lengthOf(
+            lines.filter((line) => line.includes("NAME=")),
+            1,
+          );
+        }),
+      );
+
       it.effect("serve reads PORT as config, and refuses one that is not a port", () =>
         Effect.gen(function* () {
           const error = yield* Effect.flip(
@@ -349,15 +356,13 @@ describe("cli", () => {
         }),
       );
 
-      it.effect("serve takes NEST_TOKEN, or its old name NEST_MCP_TOKEN with a warning", () =>
+      it.effect("serve takes NEST_TOKEN, and does not print it", () =>
         Effect.gen(function* () {
           const port = yield* freePort;
           const server = yield* Effect.forkChild(
             run(["serve", "--root", PROJECT, "--port", String(port)]).pipe(
               Effect.provide(
-                ConfigProvider.layer(
-                  ConfigProvider.fromEnv({ env: { NEST_MCP_TOKEN: "old-secret" } }),
-                ),
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: { NEST_TOKEN: "old-secret" } })),
               ),
             ),
           );
@@ -378,9 +383,6 @@ describe("cli", () => {
           });
           assert.strictEqual(response.status, 404);
           const lines = (yield* TestConsole.errorLines).map(String);
-          assert.isTrue(
-            lines.some((line) => line.includes("NEST_MCP_TOKEN is read as NEST_TOKEN")),
-          );
           assert.isFalse(lines.some((line) => line.includes("old-secret")));
           yield* Fiber.interrupt(server);
         }),

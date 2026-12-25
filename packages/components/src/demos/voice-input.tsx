@@ -23,7 +23,6 @@ const useSpeech = (on: boolean) => {
 
 function Dictation() {
   const [state, setState] = useState<VoiceState>("listening");
-  const [since] = useState(() => Date.now());
   const level = useSpeech(state === "listening");
   useEffect(() => {
     if (state !== "transcribing") {
@@ -34,7 +33,6 @@ function Dictation() {
   }, [state]);
   return (
     <VoiceInput
-      key={since}
       state={state}
       level={level}
       onStart={() => setState("listening")}

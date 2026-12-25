@@ -6,19 +6,16 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import * as Agent from "@nest/core/Agent";
 import * as Nest from "@nest/core/Nest";
 import { layer, scriptedEffect } from "../src/testing.ts";
-
-const echo = Agent.make({ name: "echo", instructions: "Echo." });
+import { echo } from "./helpers.ts";
 
 const base64 = (text: string) => Buffer.from(text).toString("base64");
 
 /** What a harness that tells its input as JSON said. */
 const said = (text: string): Record<string, unknown> => {
-  const value: unknown = JSON.parse(text);
-  assert.isObject(value);
-  return Object.fromEntries(Object.entries(value as object));
+  const value: Record<string, unknown> = JSON.parse(text);
+  return value;
 };
 
 /** The `input.attachments` of the run's `run.started`, as the store keeps it. */

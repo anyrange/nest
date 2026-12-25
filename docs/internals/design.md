@@ -43,15 +43,8 @@ model, and every option overrides one of them.
 `test/entry.test.ts` checks what each entry loads, in a fresh process: `@anyrange/nest` and `@anyrange/nest/effect`
 load modules of `packages/core` and `Builtins.ts`, and no harness package, `node:sqlite`,
 `JsonLines` or project loader; `createNest()` then `close()` loads none either; `@anyrange/nest/core` and
-`@anyrange/nest/core/effect` load the core alone. Optional pieces are on their own subpaths:
-
-- Harnesses by hand: `@anyrange/nest/acp`, `@anyrange/nest/pi`
-- Storage: `@anyrange/nest/storage/memory`, `@anyrange/nest/storage/sqlite`
-- Integrations: `@anyrange/nest/github`, `@anyrange/nest/mcp`
-- Project convention and CLI: `@anyrange/nest/project`, `src/cli.ts`
-- Testing: `@anyrange/nest/testing`
-- Schemas for clients, and the timeline's fold: `@anyrange/nest/schemas` (no Node)
-- A Nest on another machine: `@anyrange/nest/remote` (no Node)
+`@anyrange/nest/core/effect` load the core alone. Optional pieces are on
+subpaths of their own, in the table below.
 
 ### Packages
 
@@ -90,12 +83,14 @@ the package manager.
 | `Handoff.ts`                                          | The session a run goes on in, and what it is told of the thread it missed                                                  |
 | `History.ts`                                          | A turn's input as text, and a thread's title                                                                               |
 | `Policy.ts`                                           | The access policy that answers permission requests in `auto` mode                                                          |
-| `Errors.ts`                                           | The tagged errors                                                                                                          |
+| `Errors.ts`, `errorText.ts`                           | The tagged errors; an error's message with its causes, never for an HTTP body                                              |
 | `Workspace.ts`                                        | Workspaces: choices, worktrees and their mirrors, `exec` on the host, `diff`                                               |
 | `Store.ts`, `Events.ts`, `Projection.ts`              | The store's contract, the events, and the fold from events to threads, runs, requests and steers                           |
 | `storage/memory.ts`, `storage/sqlite.ts`              | The two stores                                                                                                             |
+| `Storage.ts`                                          | A store as the value given to Nest                                                                                         |
 | `Auth.ts`, `SignIns.ts`                               | The sign-in contract (`Harness.auth`) and its schemas; the sign-ins under way, one for each harness                        |
 | `Harness.ts`, `Harnesses.ts`                          | The harness contract; Nest's harnesses by name, each built on first use, changed live                                      |
+| `JsonLines.ts`, `childEnv.ts`                         | A child process that speaks JSON lines, for the harnesses; the environment a child gets, less Nest's own credentials       |
 | `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts` | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds                  |
 | `Providers.ts`, `ProviderRecord.ts`                   | The harnesses a person set up: kept in the store, made real in each process over those the host gave; their schemas        |
 | `ProvidersPage.ts`                                    | What a settings page of providers shows, whole, and the changes it makes, as data: pure, for a client too                  |
@@ -105,6 +100,7 @@ the package manager.
 | `UsageReport.ts`, `Usage.ts`                          | What the runs used, summed (pure, and no Node); reading it from the store, and the prices of models                        |
 | `Changes.ts`                                          | Which of the things a settings page shows changed                                                                          |
 | `Agent.ts`, `Tool.ts`, `ToolHost.ts`, `Skills.ts`     | Agents, tools, serving tools to a session, skills                                                                          |
+| `Schemas.ts`                                          | What Nest needs of a schema, Effect's or a Standard Schema: its JSON Schema, decoding, encoding                            |
 | `Toolkit.ts`, `Toolkits.ts`                           | The toolkit contract and the caller's scope; the built-in `orchestration` and `schedules` toolkits                         |
 | `Delegation.ts`                                       | What an agent inside a run may reach and start, its tree's limits, suspending a run that waits, notify                     |
 | `Elsewhere.ts`                                        | Child runs on other machines: the job that stands for one here                                                             |
@@ -133,12 +129,12 @@ The `Store` service is the record of everything: there is no other state on disk
   The harness's own events are stored as given; Nest's are decoded with `Events.Event`.
 - **Projections** (threads, runs, requests, steers) are folded from the events (`Projection.ts`, one fold
   for both stores) in the transaction that appends them, and can be rebuilt from them.
-- A harness's subagents end with their turn. The store writes the end of each one still running
+- A harness's subagents and workflows end with their turn. The store writes the end of each one still running
   before the event that ends its turn or its run, so it holds whichever code ended it: the
   worker, a cancel from another process, or the next worker after one that died.
 - **Operational state** is written in the same transaction as the events that cause it and is not
   rebuilt: the worker's lease and each run's, the outbox (a cancel for the worker, a paused run's
-  resume at its reset), workspace records, idempotency and key lookups. What people set (`settings`: the
+  resume at its reset), cooldowns, workspace records, idempotency and key lookups. What people set (`settings`: the
   providers, the saved lists of models, favourites, prices) is kept beside it by key, with no event. So are
   the environment's id, which says whose store it is, and the hashes of the clients' tokens.
 - Deltas (`message.delta`, `reasoning.delta`, `tool.output.delta`, `tool.updated`) are never stored. The worker's
@@ -151,7 +147,7 @@ The `Store` service is the record of everything: there is no other state on disk
 `memory()` keeps it in the process. `sqlite(file)` keeps it in a SQLite file on `node:sqlite`: WAL,
 `BEGIN IMMEDIATE` for every write (retried on the event loop while another process holds the
 lock), a schema version with migrations. A reader in another process sees a commit through
-`PRAGMA data_version`, polled every 200 ms while any feed waits. `nest export` writes a thread's or a
+`PRAGMA data_version`, polled every 200 ms, once for all the feeds that wait. `nest export` writes a thread's or a
 run's events as JSON lines, to read and grep.
 
 ## A Nest on another machine
@@ -159,6 +155,7 @@ run's events as JSON lines, to read and grep.
 `Remote.ts` is a client of the HTTP routes with the calls of the `Nest` service. The unit that is
 elsewhere is a whole Nest (its store, worker, harnesses, sign-ins and worktrees), not a process a
 local Nest drives: a run goes on with no client, and no two stores hold one thread.
+`Remote.ts` and `plain.ts` load nothing of Node, which `scripts/check-dist.ts` checks.
 
 - **The routes are the protocol.** They hold the access policy already, so a client's calls are held
   to it like any other's, and there is one surface to keep. `PROTOCOL` (`Environment.ts`) goes up
@@ -201,9 +198,6 @@ local Nest drives: a run goes on with no client, and no two stores hold one thre
   next request runs the script again: there is one path for the first time, a lost network and a
   machine that was restarted.
 
-`plain.ts` is what `createNest` and `connectNest` share: the errors, and each call as a Promise.
-It and `Remote.ts` load nothing of Node, which `scripts/check-dist.ts` checks.
-
 ## Process model
 
 One process at a time is a store's worker. It holds the store's worker lease and renews it; it is
@@ -216,7 +210,7 @@ in the store's feed:
 
 - a dispatch is a `queued` run, which the worker takes;
 - a cancel of a run no worker holds (queued, paused, or its worker's lease ran out) settles in the
-  cancel's own transaction; otherwise it is an outbox row the worker acts on;
+  cancel's own transaction, which removes a dead worker's lease row too; otherwise it is an outbox row the worker acts on;
 - an answer resolves the request in the store, and the worker gives it to the waiting turn;
 - a steer is recorded as `pending`, and the worker hands it to the turn in progress: only its
   process has the session. Where no turn takes it, its message is the thread's next run.
@@ -237,8 +231,8 @@ A worker writes only under the leases it holds, checked in the transaction that 
 - the worker's own work (taking runs, the outbox, schedules, recovery, a notify's delivery)
   checks the worker lease; a worker that finds it another's stops all its runs and becomes a
   client;
-- the lease is renewed on a fiber of its own, every third of the lease, whatever the loop is
-  doing; a worker that cannot renew before its lease runs out (the store keeps failing) stops
+- the lease is renewed on a fiber of its own, every third of the lease and at least every 5 s,
+  whatever the loop is doing; a worker that cannot renew before its lease runs out (the store keeps failing) stops
   its runs and becomes a client rather than go on unsure;
 - a write that must not be dropped (how a run ended, an attempt's start, its turns' events) is
   tried again while the store fails (`busy`), 10 ms doubling to a second, until it is written
@@ -267,8 +261,9 @@ executions that wait, for another to end or for a retry's time, get their run th
 transaction that ends a scheduled run ends its execution, or leaves it `retrying`; a scheduled run
 with a `timeout` has a row due at its end, added as the run starts. Every run's end adds a
 `run.release` row, so its toolkits' `release` runs in whichever process is the worker, however
-the run ended. The outbox kinds are `run.cancel`, `run.resume`, `run.wake`, `child.notify`,
-`run.release`, `schedule.timeout`, `schedule.notify`, `follow.tell` and `follow.expire`.
+the run ended. The outbox kinds are `run.cancel`, `run.interrupt`, `run.resume`, `run.wake`,
+`run.release`, `child.notify`, `thread.compact`, `thread.rollback`, `schedule.timeout`,
+`schedule.notify`, `follow.tell`, `follow.expire` and `machine.cancel`.
 
 A follow is operational state, as a schedule is: what it waits for is looked at in the transaction
 that ends a run or records a signal, so it is met once, with no window in between. A thread it follows
@@ -384,10 +379,7 @@ worker knows of machines but one outbox row.
 
 ## Decisions, and why
 
-- **One store is the record.** Events are the truth; projections are folded from them in the
-  transaction that appends them (`Projection.ts`, one fold for both stores), and can be rebuilt.
-  Operational state (leases, the outbox, cooldowns, workspace records) is written beside the
-  events that cause it and is not rebuilt. Projection tables keep the columns that are filtered,
+- **One store is the record.** Projection tables keep the columns that are filtered,
   ordered or unique, plus the row as JSON: a field nobody filters on needs no migration. The store
   checks the fold's rules (a run's stream starts with `run.started` on a live thread of its agent,
   nothing follows a run's end, a request is answered once) and rolls back a transaction that
@@ -397,8 +389,7 @@ worker knows of machines but one outbox row.
 - **Run leases are their own table**, not columns of `runs`, so a rebuild cannot drop them.
 - **SQLite without blocking.** `node:sqlite` is synchronous, so `BEGIN IMMEDIATE` is asked with
   `busy_timeout = 0` and retried on the event loop (1 ms doubling to 50 ms, up to 5 s) rather
-  than letting SQLite's own wait block the loop. Another process's commit is seen through
-  `PRAGMA data_version`, polled every 200 ms, once for all the feeds that wait.
+  than letting SQLite's own wait block the loop.
 - **A commit costs what it changes, not what is watched.** The store keeps the events of its last
   commits in memory and gives them to the feeds from there. A feed is woken only for an event its
   filter takes; one that fell behind what is kept reads the database. A hundred runs at once each
@@ -407,10 +398,6 @@ worker knows of machines but one outbox row.
   another process's write is never missed, and `threads.timeline` keeps the runs that ended
   folded (the last 400): it reads their events again only when the thread's own stream says
   something more of them, such as a checkpoint or a compaction. `pnpm bench` measures all of it.
-- **Only the worker holds sessions.** A steer from any process is written for it to deliver; a
-  cancel of a run no worker holds settles in its own transaction, which removes the
-  dead worker's lease row too; recovery is only the worker's. `nest.close()` gives the lease up so
-  a client takes over at once.
 - **Fencing checks the lease's owner, not its clock.** A run's writes check that its lease is
   this worker's, expired or not: until another worker takes the run, no one else writes for it.
   The worker lease is checked the same way. Clocks matter only for when a lease may be taken.
@@ -479,7 +466,7 @@ worker knows of machines but one outbox row.
   caller: the caller may be gone when it settles, and queueing then cancelling the run by hand leaves
   a moment in which it runs. An agent's is never queued: it could not be told from a run it asked
   for, and would pass by `maxChildren`.
-- **An agent steers under two rules**: reach (the subtree, as to read and cancel) and access (a run
+- **An agent steers under two rules**: reach (the subtree, or the project's threads with `message: "project"`) and access (a run
   that may do more than it, or was given more by a client, is refused), since words are how one agent
   uses another's access. A run the host dispatched for an agent is not made its child for this:
   a child also takes its parent's ceiling, limits and cancel. The host's own tool does it.
@@ -487,8 +474,7 @@ worker knows of machines but one outbox row.
   steer has no sender, and an agent reads what comes in mid-turn as its user's word.
 - **A steer's caller never waits on a dead worker.** While it waits it looks each second whether
   the worker that has the steer still holds the store, or the run's lease is out, and settles the
-  steer itself when not. One no worker took up in 30 seconds (an older Nest's worker, which knows
-  no steers) it takes back and queues.
+  steer itself when not. One a busy worker has not taken up in 30 seconds it takes back and queues.
 - **Steers are on the thread's stream**, since nothing follows a run's end and a steer may settle
   after it. The store's `steers` table is their queue: there is no outbox row, which would be a
   second record of the same state. They are delivered in fibers of their own, one a run, so a
@@ -509,7 +495,8 @@ worker knows of machines but one outbox row.
   `child.notify` row for the thread and writes one run.
 - **Listing tools is fixed when a session opens; calling is checked live** against the run and
   turn, every call.
-- **What an agent reaches** is the subtree its thread started, found down the run tree by the
+- **What an agent reaches** is the subtree its thread started (with `read` or `message` set to
+  `"project"`, to read or to message, the project's other threads too), found down the run tree by the
   store's `runs_thread` and `runs_parent` indexes; a single thread is checked up its parent chain.
 - **Dispatch tools are process-local.** A dispatch's `tools` are values only the dispatching
   process holds, so a dispatch with tools is refused outside the store's worker, and a run whose
@@ -592,7 +579,8 @@ worker knows of machines but one outbox row.
   can (Claude Code, Pi); Codex cannot, and runs with its shell under `best`. Real separation needs
   a container or another machine; harnesses run on the host as its user.
 - **Codex trusts every checkout**: its adapter marks each session's directory as trusted, so a
-  checkout's `.codex/config.toml` applies at every level.
+  checkout's `.codex/config.toml` applies. Below `full`, a session in a checkout with one is refused
+  under `strict`, and runs and says so under `best`.
 - **`wait_run` and `inlineSeconds` poll**, every 200 ms and 100 ms, for requests and children.
 - **The catalog asks real programs.** Discovery starts `claude`, `codex` or `pi` (no model turn)
   and keeps the answer five minutes; a harness slower than `timeout` is listed `failed`.
@@ -627,5 +615,5 @@ worker knows of machines but one outbox row.
 ## Left out on purpose
 
 A request passed on through more than one Nest, one list of threads over many machines, and thread handoff between them; a Postgres store and several workers;
-workflows declared as a graph (a job is code) and agents messaging peers; a sandbox of Nest's own (when there is one, it will
+workflows declared as a graph (a job is code); a sandbox of Nest's own (when there is one, it will
 be a toolkit paired with `access: "none"`, so nothing above changes).

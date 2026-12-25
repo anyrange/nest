@@ -12,7 +12,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as Access from "./Access.ts";
+import type * as Access from "./Access.ts";
 import type * as Agent from "./Agent.ts";
 import * as Agents from "./Agents.ts";
 import {
@@ -39,7 +39,8 @@ import * as Store from "./Store.ts";
 import * as Tool from "./Tool.ts";
 import * as Workspace from "./Workspace.ts";
 
-export interface DispatchOptions<D = unknown, E = unknown> {
+/** The options both shapes take alike: no Effect type here. */
+export interface PlainDispatchOptions<D = unknown, E = unknown> {
   /**
    * The thread, by its id (`thr_...`): the next message of it. Messages on one thread run one
    * at a time, in order. Give it, or `key`, or neither for a new thread.
@@ -56,47 +57,32 @@ export interface DispatchOptions<D = unknown, E = unknown> {
   /**
    * What the message refers to or carries: files (by `path`, from the agent's working directory
    * when relative), resources (by `url`), bytes Nest keeps (by the `id` `attachments.put` gave),
-   * or the bytes themselves (`data`, in base64), which the run's log then holds.
+   * or the bytes themselves (`data`, in base64), which the run's log then holds. A harness that
+   * takes them gets them in its own form; for any other they are listed in the message's text.
    */
   readonly attachments?: ReadonlyArray<Harness.Attachment>;
   /** The thread's title, when this dispatch creates it (or to rename it). Default: the message. */
   readonly title?: string;
   /**
-   * The thread's creation data, for an agent with a `data` schema: recorded when this dispatch
-   * creates the thread, and ignored on every later one.
+   * The thread's creation data, for an agent with a `data` schema, in the schema's input form:
+   * recorded when this dispatch creates the thread, and ignored on every later one.
    */
   readonly data?: D;
   /**
-   * This run's own data, for an agent with a `runData` schema: recorded with the run, and given
-   * to its tools and its check, never to the model. Where `data` is the thread's and never
-   * changes, each dispatch gives its own.
+   * This run's own data, for an agent with a `runData` schema, in the schema's input form:
+   * recorded with the run, and given to its tools and its check, never to the model. Where `data`
+   * is the thread's and never changes, each dispatch gives its own.
    */
   readonly runData?: E;
   /** Where the agent works, from the workspace's directory. */
   readonly cwd?: string;
-  /**
-   * Keeps `cwd` inside the workspace with symbolic links resolved: the run fails where it leads
-   * out. For a caller that may not raise access (HTTP without `raiseAccess`).
-   */
-  readonly restrictCwd?: boolean;
-  /** Where the run works, instead of the thread's or the agent's. */
-  readonly workspace?: Workspace.Choice;
   /** The commit, branch or tag the run's worktree is put at. A later run goes on at the last. */
   readonly ref?: string;
-  /** How permission requests are answered, instead of the agent's choice. */
+  /**
+   * How permission requests are answered, instead of the agent's choice: `auto` at once by its
+   * access, `ask` by someone through `run.requests` while the turn waits.
+   */
   readonly permissions?: Harness.Permissions;
-  /** How long each turn may take, instead of Nest's. */
-  readonly turnTimeout?: Duration.Input;
-  /**
-   * How long a turn may go without a word from its harness before the attempt fails (`idle`)
-   * and the next model is tried, instead of the agent's or Nest's; 0 never.
-   */
-  readonly idleTimeout?: Duration.Input;
-  /**
-   * How long the run may wait in all, paused, for a usage limit to reset, instead of Nest's; 0
-   * fails it at once, with when each model is back in its attempts.
-   */
-  readonly maxPause?: Duration.Input;
   /**
    * What the run and all it leads to may use together: `cost` in US dollars, `tokens`, or both.
    * With either used up, none of them starts another turn. The agent's own, where it is lower.
@@ -104,7 +90,9 @@ export interface DispatchOptions<D = unknown, E = unknown> {
   readonly budget?: Events.Budget;
   /**
    * The model to run on, as `harness/model` (or a harness's name alone, for its default), with
-   * `options`. Instead of the agent's models; give this or `models`.
+   * `options`. Default: the agent's models, else Nest's, else the saved default
+   * (`nest.defaultModel`), else the default model of the first available harness. Give this or
+   * `models`.
    */
   readonly model?: string;
   /**
@@ -168,9 +156,15 @@ export interface DispatchOptions<D = unknown, E = unknown> {
    * cancelled.
    */
   readonly idempotencyKey?: string;
-  /** `retry` (the default): a run that failed releases its key. `once`: it holds it whatever. */
+  /**
+   * How long the run of an `idempotencyKey` holds it. `retry` (the default): until it fails, is
+   * cancelled or is interrupted. `once`: whatever it ended in.
+   */
   readonly idempotency?: "retry" | "once";
-  /** Cancels the thread's unfinished runs dispatched with the same key before this one starts. */
+  /**
+   * Cancels the thread's unfinished runs dispatched with the same key before this one starts;
+   * they settle `cancelled` with `supersededBy`.
+   */
   readonly supersede?: string;
   /** Who dispatches it. Default: Nest's `actor`. */
   readonly actor?: Events.Actor;
@@ -186,6 +180,28 @@ export interface DispatchOptions<D = unknown, E = unknown> {
   readonly notify?: { readonly thread: string; readonly message?: string | undefined };
 }
 
+export interface DispatchOptions<D = unknown, E = unknown> extends PlainDispatchOptions<D, E> {
+  /**
+   * Keeps `cwd` inside the workspace with symbolic links resolved: the run fails where it leads
+   * out. For a caller that may not raise access (HTTP without `raiseAccess`).
+   */
+  readonly restrictCwd?: boolean;
+  /** Where the run works, instead of the thread's or the agent's. */
+  readonly workspace?: Workspace.Choice;
+  /** How long each turn may take, instead of Nest's. */
+  readonly turnTimeout?: Duration.Input;
+  /**
+   * How long a turn may go without a word from its harness before the attempt fails (`idle`)
+   * and the next model is tried, instead of the agent's or Nest's; 0 never.
+   */
+  readonly idleTimeout?: Duration.Input;
+  /**
+   * How long the run may wait in all, paused, for a usage limit to reset, instead of Nest's; 0
+   * fails it at once, with when each model is back in its attempts.
+   */
+  readonly maxPause?: Duration.Input;
+}
+
 /** What a dispatch wrote: the run, new or the idempotency key's. */
 export interface Dispatched {
   readonly run: Store.Run;
@@ -195,10 +211,10 @@ export interface Dispatched {
 const decodeAttachments = Schema.decodeUnknownEffect(Schema.Array(Harness.Attachment));
 
 /** The most attachments one message carries, each reference to the same one counted. */
-export const MAX_ATTACHMENTS = 32;
+const MAX_ATTACHMENTS = 32;
 
 /** The most bytes one message's attachments hold in all, decoded: those given and those kept. */
-export const MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 
 /** Why a message's attachments are too many or too large; none when they are not. */
 export const attachmentsProblem = (count: number, bytes: number): string | undefined =>
@@ -287,18 +303,8 @@ const modeOf = (
   return asked?.trim() === "" ? invalid("a mode has a name.") : Effect.succeed(asked);
 };
 
-/** Whether a choice is a worktree, by its options or by id. */
-export const isWorktree = (choice: Workspace.Choice | Events.WorkspaceChoice) =>
-  choice === "worktree" || (typeof choice === "object" && !("path" in choice));
-
 /** The states of a run that has not ended: it holds its thread's slot. */
-export const OPEN_STATES: ReadonlyArray<Events.RunState> = [
-  "queued",
-  "running",
-  "waiting_children",
-  "waiting",
-  "paused",
-];
+export const OPEN_STATES: ReadonlyArray<Events.RunState> = Follows.OPEN;
 
 /** A lease is live while it has not expired. */
 const liveLease = (tx: Store.Tx, run: string) =>
@@ -308,7 +314,8 @@ const liveLease = (tx: Store.Tx, run: string) =>
       : Option.none(),
   );
 
-const cancelFields = (cancel: Cancel) => ({
+/** A cancel, as its events and its outbox row have it. */
+export const cancelFields = (cancel: Cancel) => ({
   ...(cancel.by === undefined ? {} : { by: cancel.by }),
   ...(cancel.reason === undefined ? {} : { reason: cancel.reason }),
   ...(cancel.supersededBy === undefined ? {} : { supersededBy: cancel.supersededBy }),
@@ -324,9 +331,11 @@ export const SYSTEM: Events.Actor = { kind: "system", id: "nest" };
  */
 export const cancelIn = Effect.fnUntraced(function* (
   tx: Store.Tx,
-  run: Store.Run,
+  given: Store.Run,
   cancel: Cancel,
 ): Effect.fn.Return<boolean, Store.StoreError | Store.ThreadKeyTaken> {
+  // As it is now: the cancel of another run in this transaction may have ended it.
+  const run = Option.getOrElse(yield* tx.runs.get(given.id), () => given);
   if (Events.isSettled(run.state)) {
     return true;
   }
@@ -353,9 +362,6 @@ export const cancelIn = Effect.fnUntraced(function* (
   return false;
 });
 
-/** The run that caused a run (`Events.causeOf`). */
-export const causeOf = (run: Store.Run): string | undefined => Events.causeOf(run.origin);
-
 /**
  * The runs a run caused, and those they caused, whatever their state: its children, the runs
  * its schedules fired and its children's notify deliveries, down its tree.
@@ -364,13 +370,13 @@ const descendantsOf = (tx: Store.Tx, run: Store.Run) =>
   Effect.map(tx.runs.list({ rootRun: run.rootRun }), (tree) => {
     const byId = new Map(tree.map((each) => [each.id, each]));
     const below = (each: Store.Run): boolean => {
-      let cause = causeOf(each);
+      let cause = Events.causeOf(each.origin);
       for (let step = 0; cause !== undefined && step <= tree.length; step++) {
         if (cause === run.id) {
           return true;
         }
         const next = byId.get(cause);
-        cause = next === undefined ? undefined : causeOf(next);
+        cause = next === undefined ? undefined : Events.causeOf(next.origin);
       }
       return false;
     };
@@ -403,14 +409,11 @@ const cascade = (tx: Store.Tx, id: string) =>
     yield* Follows.onRunsCancelled(tx, owners);
     for (const each of below) {
       if (!Events.isSettled(each.state)) {
-        const now = Option.getOrUndefined(yield* tx.runs.get(each.id));
-        if (now !== undefined && !Events.isSettled(now.state)) {
-          yield* cancelIn(tx, now, {
-            by: SYSTEM,
-            reason: "parent_cancelled",
-            supersededBy: undefined,
-          });
-        }
+        yield* cancelIn(tx, each, {
+          by: SYSTEM,
+          reason: "parent_cancelled",
+          supersededBy: undefined,
+        });
       }
     }
   });
@@ -504,10 +507,7 @@ export const afterSettle = Effect.fnUntraced(function* (
     `interrupt:${id}`,
     `timeout:${id}`,
   ]) {
-    const row = yield* tx.outbox.byKey(key);
-    if (Option.isSome(row)) {
-      yield* tx.outbox.remove(row.value.id);
-    }
+    yield* Follows.dropRow(tx, key);
   }
   yield* tx.waits.clear(id);
   // One that stands for a run on another machine: that one is cancelled too, once it hears of it.
@@ -527,10 +527,7 @@ export const afterSettle = Effect.fnUntraced(function* (
       continue;
     }
     yield* tx.waits.clear(waiter.run);
-    const wake = yield* tx.outbox.byKey(`wake:${waiter.run}`);
-    if (Option.isSome(wake)) {
-      yield* tx.outbox.remove(wake.value.id);
-    }
+    yield* Follows.dropRow(tx, `wake:${waiter.run}`);
     yield* tx.outbox.add({
       kind: "run.resume",
       payload: { run: waiter.run, wait: waiter.wait, reason: "children" },
@@ -607,7 +604,6 @@ const isJson = (value: unknown): boolean => {
 };
 
 const isRunAccess = Schema.is(Events.RunAccess);
-const isLevel = Schema.is(Access.Level);
 const isBudget = Schema.is(Events.Budget);
 
 /** A dispatch's access, as recorded: a level alone is `{ level }`. */
@@ -615,14 +611,9 @@ const runAccessOf = (
   agent: string,
   given: DispatchOptions["access"],
 ): Effect.Effect<Events.RunAccess | undefined, InvalidDispatch> => {
-  if (given === undefined) {
-    return Effect.succeed(undefined);
-  }
-  if (isLevel(given)) {
-    return Effect.succeed({ level: given });
-  }
-  return isRunAccess(given)
-    ? Effect.succeed(given)
+  const access = Events.runAccessOf(given);
+  return access === undefined || isRunAccess(access)
+    ? Effect.succeed(access)
     : Effect.fail(
         new InvalidDispatch({
           reason: "invalid_access",
@@ -698,6 +689,27 @@ const agentOnly = (options: DispatchOptions, called: boolean): string | undefine
       "cwd",
     ] as const
   ).find((name) => options[name] !== undefined);
+
+/** A dispatch's own time limits, in milliseconds. */
+const timesOf = Effect.fnUntraced(function* (agent: string, options: DispatchOptions) {
+  const times: { [K in "turnTimeout" | "idleTimeout" | "maxPause"]?: number } = {};
+  for (const name of ["turnTimeout", "idleTimeout", "maxPause"] as const) {
+    const given = options[name];
+    if (given === undefined) {
+      continue;
+    }
+    const millis = Option.map(Duration.fromInput(given), Duration.toMillis);
+    if (Option.isNone(millis) || !(millis.value >= 0 && Number.isFinite(millis.value))) {
+      return yield* new InvalidDispatch({
+        reason: "invalid_time",
+        agent,
+        issues: `${name} is a duration of no less than 0, and not without end.`,
+      });
+    }
+    times[name] = millis.value;
+  }
+  return times;
+});
 
 /** Checks a dispatch: the agent, its models and access, attachments, workspace, ref, toolkits. */
 export const prepare = Effect.fn("Nest.prepare")(function* (
@@ -785,6 +797,7 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
       issues: "a budget is { cost?, tokens? }: US dollars and tokens, each more than 0.",
     });
   }
+  const times = yield* timesOf(agent.name, options);
   const attachments = yield* attachmentsOf(rt, agent.name, options.attachments);
   const runData = yield* Agents.runDataFor(agent, options.runData);
   const workspace = options.workspace;
@@ -801,20 +814,9 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
       });
     }
   }
-  const ref = options.ref;
-  if (ref !== undefined && (ref === "" || ref.startsWith("-"))) {
-    return yield* new InvalidDispatch({
-      reason: "invalid_ref",
-      agent: agent.name,
-      issues: `"${ref}" is not a ref: a ref names a commit, branch or tag, and does not start with "-".`,
-    });
-  }
-  if (ref !== undefined && workspace !== undefined && !isWorktree(workspace)) {
-    return yield* new InvalidDispatch({
-      reason: "invalid_ref",
-      agent: agent.name,
-      issues: "a ref was given for a run that works in no worktree.",
-    });
+  const badRef = refProblem(agent.name, options.ref, workspace);
+  if (badRef !== undefined) {
+    return yield* badRef;
   }
   for (const [name, given] of Object.entries(options.toolkits ?? {})) {
     const kit = rt.toolkits.get(name);
@@ -855,21 +857,32 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     runData,
     actor: options.actor ?? rt.config.actor,
     project: options.project ?? rt.config.project,
-    turnTimeout:
-      options.turnTimeout === undefined
-        ? undefined
-        : Duration.toMillis(Duration.fromInputUnsafe(options.turnTimeout)),
-    idleTimeout:
-      options.idleTimeout === undefined
-        ? undefined
-        : Duration.toMillis(Duration.fromInputUnsafe(options.idleTimeout)),
-    maxPause:
-      options.maxPause === undefined
-        ? undefined
-        : Duration.toMillis(Duration.fromInputUnsafe(options.maxPause)),
+    turnTimeout: times.turnTimeout,
+    idleTimeout: times.idleTimeout,
+    maxPause: times.maxPause,
     ceiling,
   } satisfies Plan;
 });
+
+/** What is wrong with a ref, by itself or for where its run works; none where nothing is. */
+export const refProblem = (
+  agent: string,
+  ref: string | undefined,
+  workspace: Workspace.Choice | Events.WorkspaceChoice | undefined,
+): InvalidDispatch | undefined => {
+  const invalid = (issues: string) => new InvalidDispatch({ reason: "invalid_ref", agent, issues });
+  if (ref === undefined) {
+    return undefined;
+  }
+  if (ref === "" || ref.startsWith("-")) {
+    return invalid(
+      `"${ref}" is not a ref: a ref names a commit, branch or tag, and does not start with "-".`,
+    );
+  }
+  return workspace === undefined || Steers.isWorktree(workspace)
+    ? undefined
+    : invalid("a ref was given for a run that works in no worktree.");
+};
 
 /** Writes a checked dispatch in a transaction: the thread (found or new), and its run, queued. */
 export const write = Effect.fnUntraced(function* (
@@ -886,14 +899,7 @@ export const write = Effect.fnUntraced(function* (
     (state === "failed" || state === "cancelled" || state === "interrupted");
   let thread: Store.Thread | undefined;
   if (options.thread !== undefined) {
-    const found = yield* tx.threads.get(options.thread);
-    if (Option.isNone(found)) {
-      return yield* new ThreadError({ thread: options.thread, reason: "not_found" });
-    }
-    thread = found.value;
-    if (thread.deletedAt !== undefined) {
-      return yield* new ThreadError({ thread: thread.id, reason: "deleted" });
-    }
+    thread = yield* threadIn(tx, options.thread);
     if (thread.agent !== agent.name) {
       return yield* new InvalidDispatch({
         reason: "wrong_agent",
@@ -916,10 +922,7 @@ export const write = Effect.fnUntraced(function* (
     );
   }
   // A thread whose files are being put back takes no message until they are.
-  if (
-    thread !== undefined &&
-    (yield* rollbackHolds(tx, tx.now)).some((hold) => hold.thread === thread?.id)
-  ) {
+  if (thread !== undefined && (yield* Steers.isRollingBack(tx, thread.id))) {
     return yield* new ThreadError({ thread: thread.id, reason: "busy" });
   }
   const inProject = thread?.project ?? project;
@@ -970,17 +973,14 @@ export const write = Effect.fnUntraced(function* (
   // the data is checked when the run starts).
   const fixed = typeof agent.workspace === "function" ? undefined : (agent.workspace ?? "current");
   const choice = workspace ?? (thread?.workspace === undefined ? fixed : "worktree");
-  if (ref !== undefined && choice !== undefined && !isWorktree(choice)) {
-    return yield* new InvalidDispatch({
-      reason: "invalid_ref",
-      agent: agent.name,
-      issues: "a ref was given for a run that works in no worktree.",
-    });
+  const badRef = refProblem(agent.name, ref, choice);
+  if (badRef !== undefined) {
+    return yield* badRef;
   }
   // With no ref of its own, a run goes on at the ref its thread's last run was at.
   const runRef =
     ref ??
-    (thread === undefined || (workspace !== undefined && !isWorktree(workspace))
+    (thread === undefined || (workspace !== undefined && !Steers.isWorktree(workspace))
       ? undefined
       : yield* Steers.lastRefOf(tx, thread));
   const previousRun = thread?.lastRun;
@@ -1077,29 +1077,6 @@ export const goOn = Effect.fnUntraced(function* (
     readonly tools: ReadonlyArray<string>;
   },
 ) {
-  const {
-    models,
-    permissions,
-    cwd,
-    restrictCwd,
-    workspace,
-    ref,
-    turnTimeout,
-    idleTimeout,
-    maxPause,
-    toolkits,
-    limits,
-    instructions,
-    instructionsMode,
-    context,
-    runData,
-    mode,
-    modelOptions,
-    mcpServers,
-    checkpoints,
-    access,
-    ceiling,
-  } = last;
   yield* tx.append(Events.runStream(next.id), [
     Events.encode({
       type: "run.started",
@@ -1110,27 +1087,9 @@ export const goOn = Effect.fnUntraced(function* (
       previousRun: last.id,
       origin: next.origin,
       input: next.input,
-      models,
-      permissions,
-      ...(cwd === undefined ? {} : { cwd }),
-      ...(restrictCwd === undefined ? {} : { restrictCwd }),
-      ...(workspace === undefined ? {} : { workspace }),
-      ...(ref === undefined ? {} : { ref }),
-      ...(turnTimeout === undefined ? {} : { turnTimeout }),
-      ...(idleTimeout === undefined ? {} : { idleTimeout }),
-      ...(maxPause === undefined ? {} : { maxPause }),
-      ...(toolkits === undefined ? {} : { toolkits }),
-      ...(limits === undefined ? {} : { limits }),
-      ...(instructions === undefined ? {} : { instructions }),
-      ...(instructionsMode === undefined ? {} : { instructionsMode }),
-      ...(context === undefined ? {} : { context }),
-      ...(runData === undefined ? {} : { runData }),
-      ...(mode === undefined ? {} : { mode }),
-      ...(modelOptions === undefined ? {} : { modelOptions }),
-      ...(mcpServers === undefined ? {} : { mcpServers }),
-      ...(checkpoints === undefined ? {} : { checkpoints }),
-      ...(access === undefined ? {} : { access }),
-      ...(ceiling === undefined ? {} : { ceiling }),
+      ...Steers.settingsOf(last),
+      ...(last.ref === undefined ? {} : { ref: last.ref }),
+      ...(last.limits === undefined ? {} : { limits: last.limits }),
       ...(next.tools.length === 0 ? {} : { tools: next.tools }),
     }),
   ]);
@@ -1161,37 +1120,8 @@ export const COMPACT = "thread.compact";
 
 // --- rollback reservations -----------------------------------------------------------------------
 
-/**
- * The kind of the outbox row a rollback holds while it puts files back: no worker claims it, and
- * while it is there, no run of its thread is dispatched, and no run of its thread or of its
- * workspace starts. It holds until `expiresAt`, should its process stop before it lets go.
- */
-export const ROLLBACK = "thread.rollback";
-
-export const RollbackHold = Schema.Struct({
-  thread: Schema.String,
-  /** The directory whose files go back, its symbolic links resolved. */
-  path: Schema.optional(Schema.String),
-  /** Epoch milliseconds. */
-  expiresAt: Schema.Number,
-});
-export type RollbackHold = typeof RollbackHold.Type;
-
-const decodeHold = Schema.decodeUnknownOption(RollbackHold);
-
-/** The key of a thread's rollback row: one rollback of a thread at a time. */
-export const rollbackKey = (thread: string) => `rollback:${thread}`;
-
-/** The rollbacks under way, as the store has them at `now`. */
-export const rollbackHolds = (reads: Pick<Store.Reads, "outbox">, now: number) =>
-  Effect.map(reads.outbox.list({ kind: ROLLBACK }), (rows) =>
-    rows.flatMap((row) =>
-      Option.toArray(decodeHold(row.payload)).filter((hold) => hold.expiresAt > now),
-    ),
-  );
-
 /** A directory with its symbolic links resolved, as far as it exists. */
-export const realDirectory = (dir: string): string => {
+const realDirectory = (dir: string): string => {
   try {
     return realpathSync.native(dir);
   } catch {
@@ -1228,7 +1158,7 @@ export const heldBack = Effect.fnUntraced(function* (
   tx: Store.Tx,
   run: Store.Run,
 ) {
-  const holds = yield* rollbackHolds(tx, tx.now);
+  const holds = yield* Steers.rollbackHolds(tx, tx.now);
   if (holds.length === 0) {
     return false;
   }
@@ -1256,14 +1186,11 @@ export const heldBack = Effect.fnUntraced(function* (
   return run.cwd !== undefined && paths.has(workingTreeRoot(NodePath.resolve(place.path, run.cwd)));
 });
 
-/** How long a cancel waits to see the run end. */
-const CANCEL_WAIT = Duration.seconds(10);
-
-/** Waits (a while at most) for a run to settle. */
-export const settled = (rt: Runtime, run: string, within: Duration.Input = CANCEL_WAIT) =>
+/** Waits (10 seconds at most) for a run to settle. */
+export const settled = (rt: Runtime, run: string) =>
   rt.store
     .events({ run, types: Events.SETTLE_TYPES })
-    .pipe(Stream.runHead, Effect.timeoutOption(within), Effect.ignore);
+    .pipe(Stream.runHead, Effect.timeoutOption(Duration.seconds(10)), Effect.ignore);
 
 /**
  * Cancels a run, from any process: the worker of this process stops it at once; otherwise it
@@ -1544,9 +1471,12 @@ const onThreadGone = (tx: Store.Tx, thread: string) =>
     yield* Follows.onThreadGone(tx, thread);
   });
 
-/** A thread in a transaction; fails for no such thread, or a deleted one. */
-export const threadIn = Effect.fnUntraced(function* (tx: Store.Tx, thread: string) {
-  const found = yield* tx.threads.get(thread);
+/** A thread, in a transaction or as it is; fails for no such thread, or a deleted one. */
+export const threadIn = Effect.fnUntraced(function* (
+  reads: Pick<Store.Reads, "threads">,
+  thread: string,
+) {
+  const found = yield* reads.threads.get(thread);
   if (Option.isNone(found)) {
     return yield* new ThreadError({ thread, reason: "not_found" });
   }
@@ -1613,14 +1543,18 @@ const threadsIn = (rt: Runtime, id: string) =>
     threads.filter((thread) => thread.workspace?.id === id),
   );
 
+/** Whether a run was sent to a worktree by its id: one still queued has yet to begin there. */
+const isSentTo = ({ workspace }: Store.Run, id: string) =>
+  typeof workspace === "object" && "worktree" in workspace && workspace.worktree === id;
+
 /**
- * Removes a workspace record and its worktree for good. Refuses while a run of a thread in it
- * has not ended, and a worktree with uncommitted work, unless `force`.
+ * Removes a workspace record and its worktree for good. Refuses while a run sent to it, or of a
+ * thread in it, has not ended, and a worktree with uncommitted work, unless `force`.
  */
 export const removeWorkspace = Effect.fn("Nest.removeWorkspace")(function* (
   rt: Runtime,
   id: string,
-  options: { readonly force?: boolean; readonly except?: string } = {},
+  options: { readonly force?: boolean } = {},
 ) {
   const record = yield* rt.store.workspaces.get(id);
   if (Option.isNone(record)) {
@@ -1629,9 +1563,9 @@ export const removeWorkspace = Effect.fn("Nest.removeWorkspace")(function* (
   const force = options.force === true;
   const users = yield* threadsIn(rt, id);
   const ids = users.map((thread) => thread.id);
-  for (const thread of ids) {
-    const open = yield* rt.store.runs.list({ thread, states: OPEN_STATES });
-    if (open.length > 0 && !force && thread !== options.except) {
+  if (!force) {
+    const open = yield* rt.store.runs.list({ states: OPEN_STATES });
+    if (open.some((run) => ids.includes(run.thread) || isSentTo(run, id))) {
       return yield* new Workspace.WorkspaceError({ workspace: id, reason: "in_use" });
     }
   }
@@ -1642,7 +1576,7 @@ export const removeWorkspace = Effect.fn("Nest.removeWorkspace")(function* (
 
 /**
  * Deletes a thread: its key is free again, and its worktree goes when no other thread works in
- * it. Its events stay. Refuses while it has runs that have not ended, unless `force`, which
+ * it, or has a run sent to it. Its events stay. Refuses while it has runs that have not ended, unless `force`, which
  * cancels them. The check and the delete are one transaction, so no run starts on the thread
  * between them; its worktree goes once nothing can run in it.
  */
@@ -1667,11 +1601,13 @@ export const removeThread = Effect.fn("Nest.removeThread")(function* (
     workspace === undefined
       ? undefined
       : Option.getOrUndefined(yield* rt.store.workspaces.get(workspace.id));
-  const others =
-    workspace === undefined
-      ? []
-      : (yield* threadsIn(rt, workspace.id)).filter((other) => other.id !== thread);
-  const drops = record !== undefined && others.length === 0 ? record : undefined;
+  const shared =
+    workspace !== undefined &&
+    ((yield* threadsIn(rt, workspace.id)).some((other) => other.id !== thread) ||
+      (yield* rt.store.runs.list({ states: OPEN_STATES })).some(
+        (run) => run.thread !== thread && isSentTo(run, workspace.id),
+      ));
+  const drops = shared ? undefined : record;
   const changes =
     drops === undefined || force ? "" : yield* rt.worktrees.uncommitted(drops.id, drops.details);
   if (drops !== undefined && changes !== "") {

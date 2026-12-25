@@ -75,7 +75,7 @@ export const defaultModel = (reads: Reads) =>
       const effort = typeof first === "string" ? undefined : first.effort;
       const all = effort === undefined ? options : { ...options, effort };
       return Option.some({
-        model: typeof first === "string" ? first : first.model,
+        model: Models.refOf(first),
         ...(all === undefined ? {} : { options: all }),
       });
     }),

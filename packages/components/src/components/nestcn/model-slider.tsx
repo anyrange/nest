@@ -66,6 +66,8 @@ export function ModelSlider({
         )}
       </div>
       <div
+        // Or the press would take the focus the input is given.
+        onMouseDown={(event) => event.preventDefault()}
         onPointerDown={(event) => {
           event.currentTarget.setPointerCapture(event.pointerId);
           input.current?.focus({ preventScroll: true });

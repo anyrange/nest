@@ -99,8 +99,14 @@ export interface ModelRef {
   readonly effort: string | undefined;
 }
 
+/** An entry's `harness/model`, without its effort. */
+export const refOf = (entry: Entry): string => (typeof entry === "string" ? entry : entry.model);
+
+/** The harness a ref names: what is before its `/`, or all of it. */
+export const harnessOf = (ref: string): string => ref.split("/", 1)[0] ?? ref;
+
 export const parse = (entry: Entry): Effect.Effect<ModelRef, InvalidModel> => {
-  const ref = typeof entry === "string" ? entry : entry.model;
+  const ref = refOf(entry);
   const effort = typeof entry === "string" ? undefined : entry.effort;
   const slash = ref.indexOf("/");
   if (ref.trim() === "" || slash === 0) {
@@ -220,7 +226,6 @@ export class Failover extends Context.Service<
     readonly run: <M extends ModelRef, A, E, R>(
       models: ReadonlyArray<M>,
       attempt: (model: M) => Effect.Effect<A, E | HarnessError, R>,
-      onFailover?: (from: string, to: string, reason: string) => void,
     ) => Effect.Effect<A, E | HarnessError | ModelsExhausted, R>;
     /**
      * When every model of the list is cooling after a usage limit: the time (epoch
@@ -236,12 +241,12 @@ export class Failover extends Context.Service<
  */
 export const COOLDOWN_MILLIS = 5 * 60_000;
 
-/** The longest a reported reset time is believed: past it, a reset time is taken as wrong. */
+/** The longest a model cools, whatever its reset time, or `cooldownMillis`, says. */
 export const MAX_COOLDOWN_MILLIS = 7 * 24 * 60 * 60_000;
 
 /**
- * Until when a model that hit its usage limit at `now` cools: its reset time when the harness
- * reported a sane one (in the future, at most `MAX_COOLDOWN_MILLIS` away), else `cooldownMillis`.
+ * Until when a model that hit its usage limit at `now` cools: its reset time where the harness
+ * reported one in the future, else `cooldownMillis`; at most `MAX_COOLDOWN_MILLIS` away.
  */
 export const coolUntil = (
   now: number,
@@ -249,8 +254,8 @@ export const coolUntil = (
   cooldownMillis: number,
 ): number => {
   const reset = resetsAt === undefined ? Number.NaN : resetsAt * 1000;
-  if (!Number.isFinite(reset) || reset <= now) {
-    return now + cooldownMillis;
-  }
-  return Math.min(reset, now + MAX_COOLDOWN_MILLIS);
+  return Math.min(
+    Number.isFinite(reset) && reset > now ? reset : now + cooldownMillis,
+    now + MAX_COOLDOWN_MILLIS,
+  );
 };

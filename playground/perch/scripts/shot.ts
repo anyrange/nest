@@ -1,8 +1,10 @@
 // Takes pictures of Perch's window, for looking at it while building: `electron scripts/shot.ts
-// <url with #token=...> <out-dir> [steps.json]`. Each step is `{ "name", "js"?, "wait"? }`: the
-// JavaScript runs in the page, then after `wait` ms the window is saved as `<name>.png`.
+// <url with #token=...> <out-dir> [steps.json]`. Each step is `{ "name", "js"?, "wait"?, "width"?,
+// "height"? }`: the window takes that size, the JavaScript runs in the page, then after `wait` ms
+// the window is saved as `<name>.png`.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import * as NodePath from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { app, BrowserWindow } from "electron";
 
@@ -28,11 +30,6 @@ const steps: ReadonlyArray<Step> =
     : // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a file of steps written by hand for this script
       (JSON.parse(readFileSync(stepsFile, "utf8")) as ReadonlyArray<Step>);
 
-const sleep = (ms: number) =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-
 mkdirSync(out, { recursive: true });
 
 setTimeout(() => {
@@ -48,7 +45,6 @@ void app.whenReady().then(async () => {
     height: 900,
     show: false,
     backgroundColor: "#151515",
-    webPreferences: { offscreen: false },
   });
   window.webContents.on("console-message", (details) => {
     if (details.level === "error" || details.level === "warning") {

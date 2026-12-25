@@ -27,14 +27,12 @@ export interface ProviderFormValue {
 }
 
 /** What to change: `null` for a setting that was emptied. */
-export interface ProviderFormChanges {
-  readonly label?: string | null;
-  readonly command?: string | null;
-  readonly args?: ReadonlyArray<string> | null;
-  readonly home?: string | null;
-  readonly accountHome?: string | null;
-  readonly signInMethod?: string | null;
-}
+export type ProviderFormChanges = {
+  readonly [Setting in keyof ProviderFormValue]: Exclude<
+    ProviderFormValue[Setting],
+    undefined
+  > | null;
+};
 
 /** One setting: what it is, and what sets it at its right, or under it where there is no room. */
 export function SettingRow({
@@ -161,6 +159,7 @@ interface Context {
   readonly type: (line: Line, text: string) => void;
   readonly changed: boolean;
   readonly complete: boolean;
+  readonly saving: boolean;
   readonly reset: () => void;
 }
 
@@ -203,6 +202,7 @@ function Root({
   const id = useId();
   // What was typed over what is there: a line nobody touched follows `value`.
   const [typed, setTyped] = useState<Partial<Record<Line, string>>>({});
+  const [saving, setSaving] = useState(false);
   const context = useMemo(() => {
     const kept = textsOf(value);
     const texts = { ...kept, ...typed };
@@ -222,9 +222,10 @@ function Root({
       type: (line: Line, text: string) => setTyped((was) => ({ ...was, [line]: text })),
       changed: lines.some(({ line }) => texts[line].trim() !== kept[line]),
       complete: required.every((field) => field === "env" || texts[field].trim() !== ""),
+      saving,
       reset: () => setTyped({}),
     };
-  }, [id, fields, required, words, named, value, typed]);
+  }, [id, fields, required, words, named, value, typed, saving]);
   const { texts, lines, complete } = context;
   const save = async () => {
     const kept = textsOf(value);
@@ -237,16 +238,27 @@ function Root({
           text === "" ? null : line === "args" ? splitArgs(text) : text,
         ]),
     );
+    setSaving(true);
     try {
       await onSave(changes);
-      setTyped({});
+      // What was typed meanwhile is not saved yet.
+      setTyped((was) =>
+        Object.fromEntries(
+          lines.flatMap(({ line }) => {
+            const text = was[line];
+            return text === undefined || text === typed[line] ? [] : [[line, text]];
+          }),
+        ),
+      );
     } catch {
       // Whoever was to save it says why it was not.
+    } finally {
+      setSaving(false);
     }
   };
   const submit = (event: SyntheticEvent) => {
     event.preventDefault();
-    if (complete) {
+    if (complete && !saving) {
       void save();
     }
   };
@@ -311,14 +323,14 @@ function Fields({ className, ...props }: Omit<ComponentProps<"div">, "children">
 
 /** Save and undo, while something changed. */
 function Actions({ className, ...props }: Omit<ComponentProps<"div">, "children">) {
-  const { changed, complete, reset } = useForm();
+  const { changed, complete, saving, reset } = useForm();
   return changed ? (
     <div
       data-slot="provider-form-actions"
       className={cn("flex items-center gap-2", className)}
       {...props}
     >
-      <Button type="submit" size="sm" disabled={!complete}>
+      <Button type="submit" size="sm" disabled={!complete || saving}>
         Save
       </Button>
       <Button type="button" size="sm" variant="ghost" onClick={reset}>

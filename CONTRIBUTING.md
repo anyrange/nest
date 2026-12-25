@@ -10,7 +10,7 @@ Node 22.18 or newer and pnpm (the version in `package.json`).
 
 ```sh
 pnpm install
-pnpm sync:repos   # optional: Effect and t3code under .repos/, to read
+pnpm sync:repos   # optional: reference checkouts under .repos/ (effect, t3code, sandcastle, ai), to read
 pnpm test
 ```
 

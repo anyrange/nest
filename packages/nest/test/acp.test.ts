@@ -4,10 +4,11 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -18,7 +19,6 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Scope from "effect/Scope";
-
 import * as Stream from "effect/Stream";
 
 import { build, HarnessError } from "@nest/core/Harness";
@@ -35,12 +35,18 @@ import {
 } from "@nest/provider-acp/Acp";
 import * as Claude from "@nest/provider-acp/Claude";
 import * as JsonLines from "@nest/core/JsonLines";
-import { RpcError } from "@nest/provider-acp/JsonRpc";
+import * as JsonRpc from "@nest/provider-acp/JsonRpc";
+import * as LaunchArgs from "@nest/provider-acp/LaunchArgs";
+import * as Workflows from "@nest/provider-acp/Workflows";
 import * as ToolHost from "@nest/core/ToolHost";
 import {
   access,
+  ADD_TOOLS,
   FAKE_ACP,
+  json,
+  kindOf,
   mcpTools,
+  noticesOf,
   reply,
   sessionOptions,
   shapeOf,
@@ -60,14 +66,23 @@ const fake = (caps: Record<string, unknown> = {}, mode?: string) =>
   );
 
 const fakeClaude = build(claude({ command: process.execPath, args: [FAKE_ACP], label: "fake" }));
+const fakeCodex = build(codex({ command: process.execPath, args: [FAKE_ACP], label: "fake" }));
 
-const json = (text: string) => JSON.parse(text) as Record<string, any>;
-
-const kindOf = <A, R>(effect: Effect.Effect<A, HarnessError, R>) =>
-  effect.pipe(
-    Effect.as("none"),
-    Effect.catch((error) => Effect.succeed(error.kind)),
-  );
+it.live("a program's stderr is kept by lines, however it was written", () =>
+  Effect.gen(function* () {
+    const script = `const say = (text) => process.stderr.write(text);
+      say("one\\nthe key is sk-"); setTimeout(() => { say("live-1"); setTimeout(() => say("23\\nend"), 50); }, 50);`;
+    const child = yield* JsonLines.spawn({
+      label: "it",
+      command: process.execPath,
+      args: ["-e", script],
+      env: {},
+      onRecord: () => Effect.void,
+    });
+    yield* Effect.flip(child.closed);
+    assert.strictEqual(yield* child.stderr, "one\nthe key is sk-live-123\nend");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 describe("acp harness", () => {
   // Real processes, so the real clock.
@@ -105,19 +120,15 @@ describe("acp harness", () => {
           assert.isFalse(again.events.some((event) => event.type === "session.updated"));
 
           const sonnet = yield* harness.open(sessionOptions({ model: "sonnet", effort: "high" }));
-          const notice = (yield* turnOf(sonnet, "hello")).events.find(
-            (event) => event.type === "session.updated",
-          );
+          const [notice = ""] = noticesOf((yield* turnOf(sonnet, "hello")).events);
           assert.match(
-            notice?.type === "session.updated" ? (notice.notice ?? "") : "",
+            notice,
             /fake has no effort setting for this model: effort high is not set\./,
           );
           const max = yield* harness.open(sessionOptions({ model: "opus", effort: "max" }));
-          const unknown = (yield* turnOf(max, "hello")).events.find(
-            (event) => event.type === "session.updated",
-          );
+          const [unknown = ""] = noticesOf((yield* turnOf(max, "hello")).events);
           assert.match(
-            unknown?.type === "session.updated" ? (unknown.notice ?? "") : "",
+            unknown,
             /no effort max for this model \(it has default, low, medium, high\)/,
           );
         }).pipe(Effect.scoped),
@@ -182,7 +193,7 @@ describe("acp harness", () => {
       it.effect("tells what the session runs on: its default, and when the agent changes it", () =>
         Effect.gen(function* () {
           const harness = yield* fake();
-          // Nothing asked: the agent's default model and effort.
+          // No effort asked: the model's default.
           const opus = yield* harness.open(sessionOptions({ model: "opus" }));
           const first = yield* turnOf(opus, "hello");
           assert.deepInclude(first.events, {
@@ -259,11 +270,7 @@ describe("acp harness", () => {
             sessionOptions({ enforce: "best" }),
           );
           const { events } = yield* turnOf(best, "hi");
-          const notice = events.find((event) => event.type === "session.updated" && event.notice);
-          assert.match(
-            notice?.type === "session.updated" ? (notice.notice ?? "") : "",
-            /mode "default"/,
-          );
+          assert.match(noticesOf(events)[0] ?? "", /mode "default"/);
         }).pipe(Effect.scoped),
       );
 
@@ -271,9 +278,7 @@ describe("acp harness", () => {
         "opens a Claude session below full access with the level's tools and no settings",
         () =>
           Effect.gen(function* () {
-            const harness = yield* build(
-              claude({ command: process.execPath, args: [FAKE_ACP], label: "fake" }),
-            );
+            const harness = yield* fakeClaude;
             const skill = { name: "unslop", description: "Plain words.", path: "/skills/unslop" };
             const options = sessionOptions({ access: access("read"), skills: [skill] });
             const read = yield* harness.open(options);
@@ -292,7 +297,9 @@ describe("acp harness", () => {
             assert.deepStrictEqual(json((yield* reply(resumed, "again")).text)["meta"], restricted);
 
             const full = yield* harness.open(sessionOptions({ access: access("full") }));
-            assert.isNull(json((yield* reply(full, "hi")).text)["meta"]);
+            assert.deepStrictEqual(json((yield* reply(full, "hi")).text)["meta"], {
+              claudeCode: { emitRawSDKMessages: Workflows.MESSAGES },
+            });
             // At full with no shell: no settings file (so no hook runs a command) and no MCP
             // server but Nest's (so none a checkout brings runs one).
             const noShell = yield* harness.open(
@@ -305,6 +312,7 @@ describe("acp harness", () => {
                   strictMcpConfig: true,
                   disallowedTools: [...Claude.SHELL_TOOLS],
                 },
+                emitRawSDKMessages: Workflows.MESSAGES,
               },
             });
             // Below full, no MCP server but Nest's either.
@@ -315,9 +323,7 @@ describe("acp harness", () => {
 
       it.effect("opens a Codex session in the mode its access maps to, with no meta", () =>
         Effect.gen(function* () {
-          const harness = yield* build(
-            codex({ command: process.execPath, args: [FAKE_ACP], label: "fake" }),
-          );
+          const harness = yield* fakeCodex;
           const modeAt = (level: "none" | "read" | "workspace" | "full") =>
             Effect.gen(function* () {
               const session = yield* harness.open(sessionOptions({ access: access(level) }));
@@ -335,9 +341,7 @@ describe("acp harness", () => {
 
       it.effect("refuses a Codex session below full in a checkout with its own .codex", () =>
         Effect.gen(function* () {
-          const harness = yield* build(
-            codex({ command: process.execPath, args: [FAKE_ACP], label: "fake" }),
-          );
+          const harness = yield* fakeCodex;
           const checkout = mkdtempSync(join(tmpdir(), "nest-codex-"));
           mkdirSync(join(checkout, ".git"));
           mkdirSync(join(checkout, "src"));
@@ -358,11 +362,7 @@ describe("acp harness", () => {
             sessionOptions({ cwd: join(checkout, "src"), enforce: "best" }),
           );
           const { events } = yield* turnOf(best, "hi");
-          assert.isTrue(
-            events.some(
-              (event) => event.type === "session.updated" && event.notice?.includes(".codex"),
-            ),
-          );
+          assert.isTrue(noticesOf(events).some((notice) => notice.includes(".codex")));
           yield* harness.open(
             sessionOptions({ cwd: join(checkout, "src"), access: access("full", "auto", true) }),
           );
@@ -372,17 +372,8 @@ describe("acp harness", () => {
           mkdirSync(join(fakeHome, ".codex"), { recursive: true });
           writeFileSync(join(fakeHome, ".codex", "config.toml"), "model = 'x'\n");
           mkdirSync(nonGit, { recursive: true });
-          const priorHome = process.env["HOME"];
-          process.env["HOME"] = fakeHome;
-          try {
-            yield* harness.open(sessionOptions({ cwd: nonGit }));
-          } finally {
-            if (priorHome === undefined) {
-              delete process.env["HOME"];
-            } else {
-              process.env["HOME"] = priorHome;
-            }
-          }
+          yield* withEnv("HOME", fakeHome);
+          yield* harness.open(sessionOptions({ cwd: nonGit }));
         }).pipe(Effect.scoped),
       );
 
@@ -427,13 +418,7 @@ describe("acp harness", () => {
 
       it.effect("calls Nest's tools over HTTP MCP and answers permission requests", () =>
         Effect.gen(function* () {
-          const tools = yield* mcpTools({
-            list: [{ name: "add", description: "Adds", inputSchema: { type: "object" } }],
-            call: (_name, input) => {
-              const { a, b } = input as { a: number; b: number };
-              return Effect.succeed({ text: String(a + b), isError: false });
-            },
-          });
+          const tools = yield* mcpTools(ADD_TOOLS);
           const asked: Array<string> = [];
           const session = yield* (yield* fake()).open(
             sessionOptions({
@@ -476,13 +461,7 @@ describe("acp harness", () => {
         "knows a call of Nest's tool that a request names by its ID alone, as Codex asks",
         () =>
           Effect.gen(function* () {
-            const tools = yield* mcpTools({
-              list: [{ name: "add", description: "Adds", inputSchema: { type: "object" } }],
-              call: (_name, input) => {
-                const { a, b } = input as { a: number; b: number };
-                return Effect.succeed({ text: String(a + b), isError: false });
-              },
-            });
+            const tools = yield* mcpTools(ADD_TOOLS);
             const session = yield* (yield* fake()).open(
               sessionOptions({
                 ...tools,
@@ -967,6 +946,56 @@ describe("acp harness", () => {
   );
 });
 
+describe("what an adapter runs on", () => {
+  /** Answers each method as an agent that keeps to JSON-RPC loosely may. */
+  const LOOSE = `
+    const answers = {
+      ok: { result: 1, error: null, method: null },
+      bare: { error: { message: "no" } },
+      text: { error: "no" },
+    };
+    require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "end") process.exit(4);
+      console.log(JSON.stringify({ jsonrpc: "2.0", id, ...answers[method] }));
+    });
+  `;
+
+  it.layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+    it.effect("a request ends by any answer to it, and by the end of the process", () =>
+      Effect.gen(function* () {
+        const peer = yield* JsonRpc.connect({
+          label: "loose",
+          command: process.execPath,
+          args: ["-e", LOOSE],
+          env: {},
+          onRequest: () => Effect.succeed(null),
+          onNotification: () => Effect.void,
+        });
+        assert.strictEqual(yield* peer.request("ok", {}), 1);
+        const bare = yield* Effect.flip(peer.request("bare", {}));
+        assert.deepInclude(bare, { _tag: "RpcError", code: -32_603, text: "no" });
+        assert.deepInclude(yield* Effect.flip(peer.request("text", {})), { text: '"no"' });
+        const gone = yield* Effect.flip(peer.request("end", {}));
+        assert.deepInclude(gone, { _tag: "HarnessError", reason: "exited", exitCode: 4 });
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("the script with Codex's launch arguments is made again, or says why not", () =>
+      Effect.gen(function* () {
+        const { program, ensure } = yield* LaunchArgs.wrapper("/bin/codex", ["-c", "a=b"]);
+        assert.isUndefined(ensure());
+        rmSync(dirname(program), { recursive: true });
+        assert.isUndefined(ensure());
+        assert.include(readFileSync(program, "utf8"), "'-c' 'a=b'");
+        rmSync(dirname(program), { recursive: true });
+        writeFileSync(dirname(program), "in its place");
+        assert.match(ensure() ?? "", /could not be written to .* \(EEXIST\)/);
+      }).pipe(Effect.scoped),
+    );
+  });
+});
+
 describe("acp helpers", () => {
   it("matchModel", () => {
     const values = [
@@ -993,7 +1022,7 @@ describe("acp helpers", () => {
 
   it("harnessErrorOf", () => {
     const rpc = (code: number, text: string, data?: unknown) =>
-      harnessErrorOf("fake", new RpcError({ code, text, data }));
+      harnessErrorOf("fake", new JsonRpc.RpcError({ code, text, data }));
     assert.strictEqual(rpc(-32_603, "x", { errorKind: "rate_limit" }).kind, "usage_limit");
     assert.strictEqual(rpc(-32_000, "Authentication required").kind, "auth");
     assert.strictEqual(rpc(-32_800, "cancelled").kind, "cancelled");
@@ -1002,7 +1031,7 @@ describe("acp helpers", () => {
     // What the agent said, and its stderr, are the cause; the message is the harness's and kind's.
     const limited = harnessErrorOf(
       "fake",
-      new RpcError({ code: -32_603, text: "boom" }),
+      new JsonRpc.RpcError({ code: -32_603, text: "boom" }),
       "rate limit reached at /home/me/.claude",
     );
     assert.strictEqual(limited.kind, "usage_limit");
@@ -1105,10 +1134,7 @@ describe("acp harness, beyond a turn", () => {
             );
             const { reply: said, events } = yield* turnOf(stdioOnly, "hello");
             assert.deepStrictEqual(json(said.text)["servers"], ["docs"]);
-            const notices = events.flatMap((event) =>
-              event.type === "session.updated" && event.notice !== undefined ? [event.notice] : [],
-            );
-            assert.includeMembers(notices, [
+            assert.includeMembers(noticesOf(events), [
               "fake runs without the MCP server web: it connects to no MCP server over HTTP.",
               "fake runs without the MCP server Nest: that name is Nest's own.",
             ]);
@@ -1175,11 +1201,8 @@ describe("acp harness, beyond a turn", () => {
           );
           const { reply: said, events } = yield* turnOf(fast, "hello");
           assert.isTrue(json(said.text)["fast"]);
-          const notices = events.flatMap((event) =>
-            event.type === "session.updated" && event.notice !== undefined ? [event.notice] : [],
-          );
           // What is asked to be off, and is not there, is off already.
-          assert.deepStrictEqual(notices, [
+          assert.deepStrictEqual(noticesOf(events), [
             "fake has no setting turbo for this model: it is not set.",
           ]);
           const slow = yield* harness.open(sessionOptions({ modelOptions: { fastMode: "off" } }));
@@ -1462,12 +1485,10 @@ describe("acp harness, beyond a turn", () => {
                   }),
               }),
             );
-            const events: Array<SessionEvent> = [];
             const running = yield* turnOf(session, "ignore-cancel").pipe(Effect.forkChild);
             yield* Effect.sleep("300 millis");
             yield* session.interrupt!();
             const ended = yield* Fiber.join(running);
-            events.push(...ended.events);
             // The turn ends with what it had, after the agent was waited for.
             assert.strictEqual(ended.reply.text, "Busy.");
             // The session takes no other turn: the agent may still be at that one.
@@ -1482,7 +1503,7 @@ describe("acp harness, beyond a turn", () => {
             assert.include(answer["closed"], session.id);
             assert.strictEqual(answer["late"], "cancelled");
             assert.deepStrictEqual(asked, []);
-            for (const event of [...events, ...otherEvents]) {
+            for (const event of [...ended.events, ...otherEvents]) {
               assert.notInclude(JSON.stringify(event), "late output");
               assert.notInclude(JSON.stringify(event), "call-late");
             }

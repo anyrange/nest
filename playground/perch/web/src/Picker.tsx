@@ -21,23 +21,30 @@ export interface PickerItem {
   readonly onSelect: () => void;
 }
 
-const matches = (item: PickerItem, query: string) => {
-  const text = `${item.label} ${item.keywords ?? ""}`.toLowerCase();
+/** Whether every word of `query` is in `text`. */
+export const matches = (text: string, query: string) => {
+  const lower = text.toLowerCase();
   return query
     .toLowerCase()
     .split(/\s+/)
-    .filter((word) => word !== "")
-    .every((word) => text.includes(word));
+    .every((word) => lower.includes(word));
 };
 
+const matching = (items: ReadonlyArray<PickerItem>, query: string) =>
+  items.filter(
+    (item) => item.always === true || matches(`${item.label} ${item.keywords ?? ""}`, query),
+  );
+
+/** The rows drawn at most: a search finds those past them. */
+const ROWS = 100;
+
 /**
- * Where a popover of `width` goes by `anchor`: below it where there is room, else above, kept in
+ * Where a popover goes by `anchor`: below it where there is room, else above, kept in
  * the window. A press outside both closes it.
  */
 export const useAnchored = (
   anchor: HTMLElement,
   ref: React.RefObject<HTMLElement | null>,
-  width: number,
   align: "start" | "end" | "center",
   onClose: () => void,
 ) => {
@@ -52,7 +59,11 @@ export const useAnchored = (
     let side: "below" | "above" | undefined;
     const place = () => {
       const rect = anchor.getBoundingClientRect();
-      const height = element.offsetHeight;
+      // A row's button is there only while the row is pointed at: it stays where it opened.
+      if (side !== undefined && rect.width === 0) {
+        return;
+      }
+      const { offsetHeight: height, offsetWidth: width } = element;
       side ??= rect.bottom + 6 + height < window.innerHeight - 8 ? "below" : "above";
       const top =
         side === "below"
@@ -74,7 +85,7 @@ export const useAnchored = (
       observer.disconnect();
       window.removeEventListener("resize", place);
     };
-  }, [anchor, align, width, ref]);
+  }, [anchor, align, ref]);
   useEffect(() => {
     const onDown = (event: MouseEvent) => {
       const path = event.composedPath();
@@ -106,14 +117,15 @@ export const Picker = ({
   const ref = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState("");
-  const shown = items.filter((item) => item.always === true || matches(item, query));
+  const found = matching(items, query);
+  const shown = found.slice(0, ROWS);
   const [active, setActive] = useState(() =>
     Math.max(
       0,
-      items.findIndex((item) => item.checked === true),
+      shown.findIndex((item) => item.checked === true),
     ),
   );
-  const position = useAnchored(anchor, ref, width, align, onClose);
+  const position = useAnchored(anchor, ref, align, onClose);
   // The height it opened at, kept while a search narrows the list: the box does not jump.
   const [opened, setOpened] = useState<number>();
   useLayoutEffect(() => {
@@ -152,8 +164,11 @@ export const Picker = ({
           placeholder={placeholder}
           value={query}
           onChange={(event) => {
-            setQuery(event.target.value);
-            setActive(0);
+            const next = event.target.value;
+            setQuery(next);
+            // What was searched for, before an action that is always there.
+            const first = matching(items, next).findIndex((item) => item.always !== true);
+            setActive(Math.max(0, first));
           }}
           onKeyDown={(event) => {
             if (event.key === "ArrowDown") {
@@ -192,6 +207,9 @@ export const Picker = ({
         ))}
         {shown.every((item) => item.always === true) && query.trim() !== "" ? (
           <div className="picker-empty">No match for “{query.trim()}”</div>
+        ) : null}
+        {found.length > ROWS ? (
+          <div className="picker-empty">{found.length - ROWS} more: search to find them</div>
         ) : null}
       </div>
     </div>,

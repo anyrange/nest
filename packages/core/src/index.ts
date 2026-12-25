@@ -223,32 +223,17 @@ type Data<S> = [S] extends [undefined] ? undefined : Output<S>;
 type Result<S> = [S] extends [undefined] ? string : Output<S>;
 
 /** What a result check knows besides the result. */
-export interface CheckContext<D = unknown, E = unknown> {
-  readonly agent: string;
-  readonly project: string;
-  readonly thread: string;
-  readonly run: string;
-  /** The thread's creation data. */
-  readonly data: D;
-  /** The run's own data, as its dispatch gave it; `undefined` for a run that was given none. */
-  readonly runData: E | undefined;
-  /** Which answer this is, from 1. */
-  readonly attempt: number;
-  /** Whether this is the last answer the run takes: a rejection now fails the run. */
-  readonly final: boolean;
-  /** The directory the agent worked in. */
-  readonly cwd: string;
+export interface CheckContext<D = unknown, E = unknown> extends Omit<
+  Agent.CheckContext<D, E>,
+  "workspace"
+> {
   /** Aborted when the run is cancelled. */
   readonly signal: AbortSignal;
   /** The run's workspace: its `path`, and `exec` to run a command there. */
   readonly workspace: Tool.PlainWorkspace;
 }
 
-/** Accepts a result as it is, or as `value`, a corrected copy the run returns instead. */
-export const accept: <A = never>(value?: A) => Agent.CheckOutcome<A> = Agent.accept;
-/** Rejects a result: each failure is a line the agent is told, to fix and answer again. */
-export const reject: (failures: string | ReadonlyArray<string>) => Agent.CheckOutcome<never> =
-  Agent.reject;
+export { accept, reject } from "./Agent.ts";
 
 export interface AgentOptions<
   R extends StandardSchemaV1 | undefined,

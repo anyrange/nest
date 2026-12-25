@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -29,6 +29,12 @@ const ask = (kind: string, input?: unknown, tool?: string): PermissionRequest =>
   ...(tool === undefined ? {} : { tool }),
 });
 
+/** A request known by its title, and by its tool's name where the harness gives one. */
+const titled = (title: string, tool?: string): PermissionRequest => ({
+  ...ask("other", undefined, tool),
+  title,
+});
+
 const scope = { cwd: "/work/tree", roots: ["/work/tree"], skills: [] };
 
 describe("the access vocabulary", () => {
@@ -40,7 +46,6 @@ describe("the access vocabulary", () => {
       shell: true,
     });
     assert.isTrue(Access.settings({ level: "full", permissions: "ask" }).network);
-    assert.strictEqual(Access.all.length, 28);
     assert.strictEqual(
       Access.describe(access("read", "ask")),
       "read, permissions ask, network off",
@@ -61,16 +66,54 @@ describe("the auto policy, by level", () => {
     assert.strictEqual(policy(ask("other", undefined, "mcp__nest__lookup")).outcome, "allow_once");
     assert.strictEqual(policy(ask("read", { file_path: "a.ts" })).outcome, "reject");
     assert.strictEqual(policy(ask("fetch")).outcome, "reject");
+    // With the network on, its web tools are its own to use.
+    const online = Policy.accessPolicy([], access("none", "auto", true), scope);
+    assert.strictEqual(online(ask("fetch")).outcome, "allow_once");
+    assert.strictEqual(online(ask("read", { file_path: "a.ts" })).outcome, "reject");
+  });
+
+  it("follows links as the system does, one to a file not there yet too", () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "nest-links-")));
+    const cwd = join(base, "work");
+    mkdirSync(join(cwd, "src"), { recursive: true });
+    mkdirSync(join(base, "out", "deep"), { recursive: true });
+    symlinkSync(join(base, "out", "new.txt"), join(cwd, "dangling"));
+    symlinkSync(join(cwd, "src", "new.txt"), join(cwd, "within"));
+    symlinkSync(join(base, "out", "deep"), join(cwd, "link"));
+    symlinkSync(join(cwd, "loop"), join(cwd, "loop"));
+    const policy = Policy.accessPolicy([], access("workspace"), { cwd, roots: [cwd], skills: [] });
+    const edit = (file_path: string) => policy(ask("edit", { file_path })).outcome;
+    assert.strictEqual(edit("src/new.ts"), "allow_once");
+    assert.strictEqual(edit("within"), "allow_once");
+    assert.strictEqual(edit("dangling"), "reject");
+    assert.strictEqual(edit("loop"), "reject");
+    // The system applies the `..` where the link leads, not to its name.
+    assert.strictEqual(edit("link/../file"), "reject");
+    assert.strictEqual(edit("src/../file"), "allow_once");
+    assert.strictEqual(edit("src/../../file"), "reject");
+  });
+
+  it("a glob is held to the directories by where it starts", () => {
+    const policy = Policy.accessPolicy([], access("read"), scope);
+    const glob = (pattern: string, path?: string) =>
+      policy(ask("search", { pattern, ...(path === undefined ? {} : { path }) }, "Glob")).outcome;
+    for (const pattern of ["**/*.ts", "src/**", "./a*", "/work/tree/**"]) {
+      assert.strictEqual(glob(pattern), "allow_once", pattern);
+    }
+    for (const pattern of [
+      "../out/**",
+      "src/../../out/*",
+      "*/../../out/*",
+      "{..,a}/*",
+      "/etc/**",
+    ]) {
+      assert.strictEqual(glob(pattern), "reject", pattern);
+    }
+    assert.strictEqual(glob("../*.ts", "src"), "allow_once");
+    assert.strictEqual(glob("../../*.ts", "src"), "reject");
   });
 
   it("knows Nest's own tools by their exact names only", () => {
-    const titled = (title: string, tool?: string): PermissionRequest => ({
-      id: "1",
-      kind: "other",
-      title,
-      allowAlways: false,
-      ...(tool === undefined ? {} : { tool }),
-    });
     const ours = (request: PermissionRequest) => Policy.isOurs(["lookup"], request);
     assert.isTrue(ours(titled("x", "mcp__nest__lookup")));
     assert.isTrue(ours(titled("nest: lookup")));
@@ -88,35 +131,26 @@ describe("the auto policy, by level", () => {
   });
 
   it("allows the tools of the host's MCP servers under auto, by the tool's name alone", () => {
-    const named = (title: string, tool?: string, kind = "other"): PermissionRequest => ({
-      id: "1",
-      kind,
-      title,
-      allowAlways: false,
-      ...(tool === undefined ? {} : { tool }),
-    });
     const servers = ["docs", "search.v2"];
     const policy = Policy.accessPolicy([], access("none"), scope, servers);
     // At none, the host's servers' tools are allowed as Nest's own are.
-    assert.strictEqual(policy(named("x", "mcp__docs__read_page")).outcome, "allow_once");
+    assert.strictEqual(policy(titled("x", "mcp__docs__read_page")).outcome, "allow_once");
     // A name a harness cannot take is given with its other characters as `_`.
-    assert.strictEqual(policy(named("x", "mcp__search_v2__query")).outcome, "allow_once");
-    assert.strictEqual(policy(named("x", "mcp__search.v2__query")).outcome, "allow_once");
+    assert.strictEqual(policy(titled("x", "mcp__search_v2__query")).outcome, "allow_once");
+    assert.strictEqual(policy(titled("x", "mcp__search.v2__query")).outcome, "allow_once");
     // Another server, a longer name of the same start, or the server with no tool: not the host's.
-    assert.strictEqual(policy(named("x", "mcp__evil__read_page")).outcome, "reject");
-    assert.strictEqual(policy(named("x", "mcp__docsx__read_page")).outcome, "reject");
-    assert.strictEqual(policy(named("x", "mcp__docs__")).outcome, "reject");
-    assert.strictEqual(policy(named("docs")).outcome, "reject");
+    assert.strictEqual(policy(titled("x", "mcp__evil__read_page")).outcome, "reject");
+    assert.strictEqual(policy(titled("x", "mcp__docsx__read_page")).outcome, "reject");
+    assert.strictEqual(policy(titled("x", "mcp__docs__")).outcome, "reject");
+    assert.strictEqual(policy(titled("docs")).outcome, "reject");
     // A title is the harness's description of the call, which anything can begin with: without
     // the tool's name, nothing is taken for the host's.
-    assert.strictEqual(policy(named("mcp__docs__read_page")).outcome, "reject");
-    assert.strictEqual(policy(named("docs: read_page")).outcome, "reject");
-    assert.strictEqual(policy(named("docs/read_page")).outcome, "reject");
+    assert.strictEqual(policy(titled("mcp__docs__read_page")).outcome, "reject");
+    assert.strictEqual(policy(titled("docs: read_page")).outcome, "reject");
+    assert.strictEqual(policy(titled("docs/read_page")).outcome, "reject");
     // Without the servers named, they are not allowed.
     const without = Policy.accessPolicy([], access("none"), scope);
-    assert.strictEqual(without(named("x", "mcp__docs__read_page")).outcome, "reject");
-    assert.isTrue(Policy.isHostMcp(servers, named("x", "mcp__docs__a")));
-    assert.isFalse(Policy.isHostMcp(servers, named("mcp__docs__a")));
+    assert.strictEqual(without(titled("x", "mcp__docs__read_page")).outcome, "reject");
   });
 
   it("never takes a request whose title starts with a host server's name for the server's", () => {
@@ -150,6 +184,9 @@ describe("the auto policy, by level", () => {
 
   it("keeps Nest's own variables, the host's MCP servers among them, from a child's environment", () => {
     const env = childEnv({ HOME: "/home/agent" });
+    // What a git hook sets for the Nest it starts would point its git at that repository.
+    assert.isTrue("GIT_DIR" in env && env["GIT_DIR"] === undefined);
+    assert.isTrue("GIT_INDEX_FILE" in env && env["GIT_INDEX_FILE"] === undefined);
     for (const name of [
       "NEST_TOKEN",
       "NEST_MCP_TOKEN",
@@ -204,6 +241,14 @@ describe("the auto policy, by level", () => {
 });
 
 describe("each harness's table", () => {
+  const decode = Schema.decodeUnknownSync(
+    Schema.Struct({
+      claudeCode: Schema.Struct({ options: Schema.Record(Schema.String, Schema.Unknown) }),
+    }),
+  );
+  /** The options of Claude Code's own a session's meta has. */
+  const optionsOf = (meta: unknown) => decode(meta).claudeCode.options;
+
   it("Claude Code holds read and workspace by its sandbox, or by its tools without one", () => {
     assert.deepInclude(Claude.table(true)(access("read")), { held: true, by: "sandbox" });
     assert.deepInclude(Claude.table(false)(access("workspace")), { held: true, by: "tools" });
@@ -216,14 +261,16 @@ describe("each harness's table", () => {
   it("Claude Code vouches for its shell's commands only where its sandbox surely holds them", () => {
     const home = mkdtempSync(join(tmpdir(), "nest-claude-home-"));
     const env = { CLAUDE_CONFIG_DIR: home };
-    const holds = Claude.holdsCommand(true, env);
+    // Not this machine's folders: an administrator may manage Claude Code here.
+    const system = { settings: join(home, "system"), preferences: join(home, "preferences") };
+    const holds = Claude.holdsCommand(true, env, system);
     assert.isTrue(holds(access("workspace"), "Bash"));
     assert.isTrue(holds(access("read"), "Bash"));
     assert.isFalse(holds(access("full"), "Bash"));
     assert.isFalse(holds({ ...access("workspace"), shell: false }, "Bash"));
     assert.isFalse(holds(access("workspace"), "Monitor"));
     assert.isFalse(holds(access("workspace"), undefined));
-    assert.isFalse(Claude.holdsCommand(false, env)(access("workspace"), "Bash"));
+    assert.isFalse(Claude.holdsCommand(false, env, system)(access("workspace"), "Bash"));
     // An administrator's settings win over Nest's: they may leave a command out of the sandbox.
     const remote = join(home, "remote-settings.json");
     writeFileSync(remote, JSON.stringify({ model: "opus" }));
@@ -231,7 +278,13 @@ describe("each harness's table", () => {
     writeFileSync(remote, JSON.stringify({ sandbox: { excludedCommands: ["docker *"] } }));
     assert.isFalse(holds(access("workspace"), "Bash"));
     const elsewhere = { CLAUDE_CODE_MANAGED_SETTINGS_PATH: home };
-    assert.isFalse(Claude.holdsCommand(true, elsewhere)(access("workspace"), "Bash"));
+    assert.isFalse(Claude.holdsCommand(true, elsewhere, system)(access("workspace"), "Bash"));
+    // Nor do they hold where this machine's own folder has such settings.
+    writeFileSync(remote, "{}");
+    assert.isTrue(holds(access("workspace"), "Bash"));
+    mkdirSync(system.settings);
+    writeFileSync(join(system.settings, "managed-settings.json"), '{"permissions":{}}');
+    assert.isFalse(holds(access("workspace"), "Bash"));
   });
 
   it("Claude Code is told that a rule refuses, where no person does", () => {
@@ -246,13 +299,7 @@ describe("each harness's table", () => {
 
   it("Claude Code's meta follows its table: tools, sandbox and settings", () => {
     const skills = [{ name: "s", description: "S.", path: "/skills/s" }];
-    const decode = Schema.decodeUnknownSync(
-      Schema.Struct({
-        claudeCode: Schema.Struct({ options: Schema.Record(Schema.String, Schema.Unknown) }),
-      }),
-    );
-    const options = (meta: unknown) => decode(meta).claudeCode.options;
-    const read = options(
+    const read = optionsOf(
       Claude.sessionMeta(true)({ access: access("read"), cwd: "/work", skills }),
     );
     assert.deepStrictEqual(read["tools"], [
@@ -280,7 +327,7 @@ describe("each harness's table", () => {
       },
     });
     // Without a sandbox, no shell; asked, a sandboxed command is not run at once.
-    const bare = options(
+    const bare = optionsOf(
       Claude.sessionMeta(false)({ access: access("workspace"), cwd: "/work", skills: [] }),
     );
     assert.deepStrictEqual(bare["tools"], [
@@ -293,7 +340,7 @@ describe("each harness's table", () => {
       "NotebookEdit",
     ]);
     assert.isUndefined(bare["sandbox"]);
-    const asked = options(
+    const asked = optionsOf(
       Claude.sessionMeta(true)({ access: access("workspace", "ask", true), cwd: "/w", skills: [] }),
     );
     assert.deepStrictEqual(asked["sandbox"], {
@@ -315,7 +362,7 @@ describe("each harness's table", () => {
       "WebFetch",
       "WebSearch",
     ]);
-    const none = options(
+    const none = optionsOf(
       Claude.sessionMeta(true)({ access: access("none"), cwd: "/w", skills: [] }),
     );
     assert.deepStrictEqual(none["tools"], []);
@@ -323,13 +370,6 @@ describe("each harness's table", () => {
   });
 
   it("Claude Code's subagents have the level's tools, and the agent's own, and no more", () => {
-    const decode = Schema.decodeUnknownSync(
-      Schema.Struct({
-        claudeCode: Schema.Struct({
-          options: Schema.Record(Schema.String, Schema.Unknown),
-        }),
-      }),
-    );
     const decodeAgents = Schema.decodeUnknownSync(
       Schema.Record(
         Schema.String,
@@ -346,7 +386,7 @@ describe("each harness's table", () => {
         skills: [],
         subagents,
       });
-      return meta === undefined ? undefined : decode(meta).claudeCode.options;
+      return meta === undefined ? undefined : optionsOf(meta);
     };
     const given = { tools: ["read_diff"] };
     const noShell = (level: "read" | "workspace" | "full") => ({ ...access(level), shell: false });

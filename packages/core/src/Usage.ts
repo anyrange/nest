@@ -15,11 +15,10 @@ import type { Grouping } from "./UsageReport.ts";
 
 export * from "./UsageReport.ts";
 
-export interface TotalsOptions {
+/** The options both shapes take alike: no Effect type here. */
+export interface PlainTotalsOptions {
   /** What a row is of. Default `model`. */
   readonly by?: Grouping | undefined;
-  /** Runs dispatched since an ISO 8601 time, or in the last while (`7 days`). Default: all. */
-  readonly since?: Duration.Input | string | undefined;
   /** Runs dispatched before this ISO 8601 time. */
   readonly until?: string | undefined;
   readonly project?: string | undefined;
@@ -29,6 +28,11 @@ export interface TotalsOptions {
   readonly rootRun?: string | undefined;
   /** Whose days `day` counts, as an IANA name. Default: this machine's. */
   readonly timeZone?: string | undefined;
+}
+
+export interface TotalsOptions extends PlainTotalsOptions {
+  /** Runs dispatched since an ISO 8601 time, or in the last while (`7 days`). Default: all. */
+  readonly since?: Duration.Input | string | undefined;
 }
 
 /** The time `since` names: a duration back from `now`, or a time. */

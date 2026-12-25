@@ -144,11 +144,13 @@ describe.concurrent("cli with no config", { timeout: 60_000 }, () => {
       "provider",
       "set",
       "cx",
-      ...["args", "accountHome", "color", "modelOrder"].map((name) => `--unset=${name}`),
+      ...["arg", "accountHome", "color", "model-order"].map((name) => `--unset=${name}`),
     );
     assert.strictEqual(cleared.trim(), "cx (Codex)  home /x/shared");
     const agy = await nest("provider", "add", "g", "--kind=antigravity", "--sign-in-method=google");
     assert.match(agy, /signs in by google/);
+    const unset = await nest("provider", "set", "g", "--unset=sign-in-method");
+    assert.notMatch(unset, /signs in/);
     await nest("provider", "remove", "cx");
     await nest("provider", "remove", "g");
   });

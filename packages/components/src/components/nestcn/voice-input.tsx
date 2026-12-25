@@ -54,6 +54,12 @@ export function Waveform({
   );
 }
 
+/** The time since it came to the page. */
+function Clock(props: Omit<ComponentProps<typeof Elapsed>, "since">) {
+  const [since] = useState(() => Date.now());
+  return <Elapsed since={since} {...props} />;
+}
+
 export type VoiceState = "idle" | "listening" | "transcribing";
 
 /** A microphone button that becomes a strip with the sound, its time, and two ways out. */
@@ -73,7 +79,6 @@ export function VoiceInput({
   onCancel: () => void;
   onFinish: () => void;
 }) {
-  const [since, setSince] = useState(() => Date.now());
   const button =
     "grid size-7 shrink-0 place-items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring/70 [&_svg]:size-3.5";
   if (state === "idle") {
@@ -83,10 +88,7 @@ export function VoiceInput({
           type="button"
           aria-label="Dictate"
           title="Dictate"
-          onClick={() => {
-            setSince(Date.now());
-            onStart();
-          }}
+          onClick={onStart}
           className={cn(
             button,
             "size-8 text-muted-foreground hover:bg-foreground/5 hover:text-foreground [&_svg]:size-4",
@@ -118,10 +120,7 @@ export function VoiceInput({
       {state === "listening" ? (
         <>
           <Waveform level={level} className="text-foreground" />
-          <Elapsed
-            since={since}
-            className="min-w-8 shrink-0 text-right text-xs text-muted-foreground"
-          />
+          <Clock className="min-w-8 shrink-0 text-right text-xs text-muted-foreground" />
         </>
       ) : (
         <Shimmer className="px-1 text-[13px]">Writing it down</Shimmer>

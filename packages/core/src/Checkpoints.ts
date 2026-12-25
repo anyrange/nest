@@ -17,7 +17,7 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
-import type { CheckpointEntry, CheckpointSnapshot } from "./Snapshots.ts";
+import type { CheckpointSnapshot } from "./Snapshots.ts";
 import * as Workspace from "./Workspace.ts";
 
 // --- errors and schemas ------------------------------------------------------------------------
@@ -57,7 +57,7 @@ export class CheckpointError extends Schema.TaggedError<CheckpointError>()("Chec
   }
 }
 
-export { CheckpointEntry, CheckpointSnapshot } from "./Snapshots.ts";
+export { CheckpointSnapshot } from "./Snapshots.ts";
 
 export interface CaptureOptions {
   /** Its name in the repository, shared by its worktrees. One captured again is replaced. */
@@ -151,24 +151,18 @@ const excludedBy = Effect.fnUntraced(function* (root: string, commit: string) {
     : [];
 });
 
-/** A path as `excludePaths` gives it, from the root: without `./` before it or `/` after it. */
-const normalized = (given: string): string => given.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
-
 /** Those of `obstacles` that an excluded path is, or is inside: a restore must not delete them. */
 const holdingExcluded = (
   obstacles: ReadonlyArray<string>,
   excluded: ReadonlyArray<string>,
 ): ReadonlyArray<string> => {
-  const roots = excluded.flatMap((given) => {
-    const root = normalized(given);
-    return root === "" ? [] : [root];
-  });
-  return obstacles.filter((obstacle) => {
-    const at = normalized(obstacle);
-    return roots.some(
-      (root) => root === at || root.startsWith(`${at}/`) || at.startsWith(`${root}/`),
-    );
-  });
+  const roots = Workspace.excludedPaths(excluded);
+  return obstacles.filter((obstacle) =>
+    roots.some(
+      (root) =>
+        root === obstacle || root.startsWith(`${obstacle}/`) || obstacle.startsWith(`${root}/`),
+    ),
+  );
 };
 
 /**
@@ -382,7 +376,7 @@ export const capture: (
     const scope = Workspace.everythingBut(excludePaths);
     // What is excluded is left out also when git tracks it: out of the copied index, so out of
     // the checkpoint's tree, which a restore then neither writes nor deletes it by.
-    const kept = excludePaths.map(normalized).filter((path) => path !== "");
+    const kept = Workspace.excludedPaths(excludePaths);
     if (kept.length > 0) {
       const tracked = Workspace.pathsOf(
         yield* git(
@@ -564,31 +558,6 @@ export const restore: (
   (effect, dir, ref) => Effect.mapError(effect, failure(dir, ref)),
 );
 
-/** The checkpoints of the repository `dir` is in, by id; a bare one (a mirror) too. */
-export const list: (
-  dir: string,
-) => Effect.Effect<ReadonlyArray<CheckpointEntry>, CheckpointError, Services> = Effect.fn(
-  "Checkpoints.list",
-)(
-  function* (dir: string) {
-    const root = yield* gitDirOf(dir);
-    const { stdout } = yield* git(root, [
-      "for-each-ref",
-      "--format=%(objectname) %(refname)",
-      REFS,
-    ]);
-    return stdout
-      .split("\n")
-      .filter((entry) => entry !== "")
-      .map((entry) => {
-        const space = entry.indexOf(" ");
-        const ref = entry.slice(space + 1);
-        return { id: ref.slice(REFS.length), ref, commit: entry.slice(0, space) };
-      });
-  },
-  (effect, dir) => Effect.mapError(effect, failure(dir)),
-);
-
 /**
  * Forgets a checkpoint, by its ref, in a working tree or a bare repository (a mirror). Any other
  * ref is refused: it is the user's. A symbolic ref is deleted itself, never what it points to.
@@ -597,16 +566,17 @@ export const remove: (dir: string, ref: string) => Effect.Effect<void, Checkpoin
   Effect.fn("Checkpoints.remove")(
     function* (dir: string, ref: string) {
       const root = yield* gitDirOf(dir);
-      const { exitCode } =
-        ref.startsWith(REFS) && ref.length > REFS.length
-          ? yield* git(root, ["show-ref", "--verify", "--quiet", ref], { exitCodes: [0, 1] })
-          : { exitCode: 1 };
-      // A symbolic ref answers to `show-ref` as what it points to: it goes as itself too.
-      const symbolic =
-        exitCode === 0 || !ref.startsWith(REFS)
-          ? undefined
-          : yield* git(root, ["symbolic-ref", "--quiet", ref], { exitCodes: [0, 1, 128] });
-      if (exitCode !== 0 && symbolic?.exitCode !== 0) {
+      const answers = (args: ReadonlyArray<string>) =>
+        git(root, [...args, "--quiet", ref], { exitCodes: [0, 1, 128] }).pipe(
+          Effect.map(({ exitCode }) => exitCode === 0),
+        );
+      // A symbolic ref answers to `show-ref` as what it points to, or not at all when that is
+      // gone: it goes as itself too.
+      const exists =
+        ref.startsWith(REFS) &&
+        ref.length > REFS.length &&
+        ((yield* answers(["show-ref", "--verify"])) || (yield* answers(["symbolic-ref"])));
+      if (!exists) {
         return yield* new CheckpointError({ dir, reason: "missing_checkpoint", ref });
       }
       yield* git(root, ["update-ref", "--no-deref", "-d", ref]);

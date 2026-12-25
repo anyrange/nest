@@ -7,7 +7,6 @@ const tokenArgument = process.argv.find((argument) => argument.startsWith("--per
 
 contextBridge.exposeInMainWorld("perch", {
   token: tokenArgument === undefined ? "" : tokenArgument.slice("--perch-token=".length),
-  platform: process.platform,
   pickFolder: () => ipcRenderer.invoke("perch:pick-folder"),
   reveal: (path) => ipcRenderer.invoke("perch:reveal", path),
   openExternal: (url) => ipcRenderer.invoke("perch:open-external", url),

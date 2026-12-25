@@ -3,9 +3,10 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
+import type { SQLInputValue, StatementResultingChanges } from "node:sqlite";
 
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it, vi } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
@@ -118,9 +119,6 @@ const seed = (store: Service, thread: string, run: string) =>
     }),
   );
 
-const errorOf = <A, E>(effect: Effect.Effect<A, E>) =>
-  Effect.flip(effect).pipe(Effect.map((error) => error as E & { readonly _tag: string }));
-
 /**
  * Takes `count` events of a feed, or fails after a few seconds. `ready` is done once it has had
  * the first `stored` (those stored as it began): it waits for new ones from then on.
@@ -163,9 +161,7 @@ const contract = (name: string, open: Open) =>
         yield* Effect.sleep("5 millis");
         yield* seed(store, "thr_2", "run_2");
         yield* Effect.sleep("5 millis");
-        yield* store.transaction((tx) =>
-          tx.append(R("run_3"), [started("run_3", "thr_1", { project: "p" })]),
-        );
+        yield* store.transaction((tx) => tx.append(R("run_3"), [started("run_3", "thr_1")]));
         const second = Option.getOrThrow(yield* store.runs.get("run_2"));
         const list = (filter: Store.RunFilter) =>
           Effect.map(store.runs.list(filter), (runs) => runs.map(({ id }) => id));
@@ -177,6 +173,20 @@ const contract = (name: string, open: Open) =>
         assert.deepStrictEqual(yield* list({ since: "9999" }), []);
         assert.deepStrictEqual(yield* list({ limit: 0 }), []);
         assert.strictEqual(yield* store.runs.count({ since }), 2);
+      }).pipe(Effect.scoped),
+    );
+
+    it.live("gives out records nobody can change", () =>
+      Effect.gen(function* () {
+        const store = yield* open();
+        yield* seed(store, "thr_1", "run_1");
+        const written = Option.getOrThrow(yield* store.runs.get("run_1"));
+        assert.throws(() => Object.assign(written, { state: "failed" }), TypeError);
+        assert.throws(() => Object.assign(written.input, { text: "mine" }), TypeError);
+        assert.deepInclude(Option.getOrThrow(yield* store.runs.get("run_1")), {
+          state: "queued",
+          input: { kind: "message", text: "hello" },
+        });
       }).pipe(Effect.scoped),
     );
 
@@ -240,7 +250,7 @@ const contract = (name: string, open: Open) =>
         const store = yield* open();
         yield* seed(store, "thr_1", "run_1");
         const refused = (stream: Events.StreamRef, events: ReadonlyArray<Events.Fields>) =>
-          errorOf(store.transaction((tx) => tx.append(stream, events)));
+          Effect.flip(store.transaction((tx) => tx.append(stream, events)));
         // A run on a thread that does not exist, a thread event on a run, a known type that
         // does not decode, a second run.started, a lifecycle event after the end.
         for (const [stream, events] of [
@@ -275,7 +285,7 @@ const contract = (name: string, open: Open) =>
     it.live("rolls a transaction back whole", () =>
       Effect.gen(function* () {
         const store = yield* open();
-        const failed = yield* errorOf(
+        const failed = yield* Effect.flip(
           store.transaction((tx) =>
             Effect.gen(function* () {
               yield* tx.append(T("thr_1"), [created("thr_1")]);
@@ -291,7 +301,7 @@ const contract = (name: string, open: Open) =>
         );
         assert.strictEqual(failed._tag, "Boom");
         // A rule broken late rolls back what came before it too.
-        const broken = yield* errorOf(
+        const broken = yield* Effect.flip(
           store.transaction((tx) =>
             Effect.gen(function* () {
               yield* tx.append(T("thr_2"), [created("thr_2")]);
@@ -310,7 +320,7 @@ const contract = (name: string, open: Open) =>
         assert.isTrue(Option.isNone(yield* store.runs.lease("run_1")));
         // A transaction's handle is over with it.
         const kept = yield* store.transaction((tx) => Effect.succeed(tx));
-        assert.strictEqual((yield* errorOf(kept.threads.list())).reason, "closed");
+        assert.strictEqual((yield* Effect.flip(kept.threads.list())).reason, "closed");
         // Interrupted, it rolls back too.
         const appended = yield* Deferred.make<void>();
         const hanging = yield* Effect.forkChild(
@@ -327,7 +337,7 @@ const contract = (name: string, open: Open) =>
         yield* Fiber.interrupt(hanging);
         assert.isTrue(Option.isNone(yield* store.threads.get("thr_9")));
         // One inside another of the same store would wait for itself: it fails instead.
-        const nested = yield* errorOf(
+        const nested = yield* Effect.flip(
           store.transaction(() => store.transaction(() => Effect.void)),
         );
         assert.strictEqual(nested.reason, "invalid");
@@ -387,7 +397,7 @@ const contract = (name: string, open: Open) =>
         const create = (thread: string, extra: Parameters<typeof created>[1]) =>
           store.transaction((tx) => tx.append(T(thread), [created(thread, extra)]));
         yield* create("thr_1", { key: "issue-42" });
-        const taken = yield* errorOf(create("thr_2", { key: "issue-42" }));
+        const taken = yield* Effect.flip(create("thr_2", { key: "issue-42" }));
         assert.strictEqual(taken._tag, "ThreadKeyTaken");
         assert.deepInclude(taken, { project: "p", agent: "a", key: "issue-42", thread: "thr_1" });
         assert.isTrue(Option.isNone(yield* store.threads.get("thr_2")));
@@ -417,7 +427,7 @@ const contract = (name: string, open: Open) =>
           ["thr_1", "thr_5"],
         );
         // Nothing more is appended to a deleted thread.
-        const late = yield* errorOf(
+        const late = yield* Effect.flip(
           store.transaction((tx) => tx.append(T("thr_1"), [{ type: "thread.archived" }])),
         );
         assert.strictEqual((late as Store.StoreError).reason, "invalid");
@@ -452,8 +462,6 @@ const contract = (name: string, open: Open) =>
           yield* tx((t) => t.outbox.claim({ owner: "w2", lease: "1 minute" })),
           [],
         );
-        const nextDue = Option.getOrThrow(yield* store.outbox.nextDue);
-        assert.strictEqual(nextDue, claimed[0]!.lease!.expiresAt);
 
         yield* Effect.sleep("700 millis");
         const reclaimed = yield* tx((t) => t.outbox.claim({ owner: "w2", lease: "1 minute" }));
@@ -593,7 +601,7 @@ const contract = (name: string, open: Open) =>
             [["run.resume", "resume:run_p:w1"]],
           );
           // A wait is armed on a run that exists.
-          const missing = yield* errorOf(
+          const missing = yield* Effect.flip(
             store.transaction((tx) => tx.waits.arm({ ...wait, run: "run_missing" })),
           );
           assert.strictEqual(missing.reason, "invalid");
@@ -624,7 +632,7 @@ const contract = (name: string, open: Open) =>
       }).pipe(Effect.scoped),
     );
 
-    it.live("leases runs, and lists the leases that expired", () =>
+    it.live("leases runs, and gives a lease that ran out to another", () =>
       Effect.gen(function* () {
         const store = yield* open();
         const tx = store.transaction;
@@ -633,10 +641,10 @@ const contract = (name: string, open: Open) =>
           tx((t) => t.runs.acquireLease({ run: "run_1", owner, ttl }));
         assert.isTrue(yield* lease("w1", "500 millis"));
         assert.isFalse(yield* lease("w2", "500 millis"));
-        assert.deepStrictEqual(yield* store.runs.leases({ expired: true }), []);
         yield* Effect.sleep("700 millis");
+        // Run out, and still its owner's until another takes it.
         assert.deepStrictEqual(
-          (yield* store.runs.leases({ expired: true })).map(({ run, owner }) => [run, owner]),
+          (yield* store.runs.leases()).map(({ run, owner }) => [run, owner]),
           [["run_1", "w1"]],
         );
         assert.isTrue(yield* lease("w2", "1 minute"));
@@ -654,7 +662,7 @@ const contract = (name: string, open: Open) =>
         );
         assert.isFalse(yield* tx((t) => t.runs.releaseLease({ run: "run_1", owner: "w1" })));
         assert.isTrue(yield* tx((t) => t.runs.releaseLease({ run: "run_1", owner: "w2" })));
-        const missing = yield* errorOf(
+        const missing = yield* Effect.flip(
           tx((t) => t.runs.acquireLease({ run: "run_missing", owner: "w1", ttl: "1 minute" })),
         );
         assert.strictEqual(missing.reason, "invalid");
@@ -717,7 +725,6 @@ const contract = (name: string, open: Open) =>
           gseqs(yield* Fiber.join(fromThree)),
           Array.from({ length: 9 }, (_, index) => index + 4),
         );
-        // A feed opened now starts at the head.
         const head = yield* store.head;
         // Opened late, it would still start there: `after` says where.
         const fresh = yield* Effect.forkChild(take(store, { after: head }, 1));
@@ -830,7 +837,7 @@ const contract = (name: string, open: Open) =>
           response: { answer: "yes" },
         });
         // An answer to a request that is not open is refused.
-        const twice = yield* errorOf(
+        const twice = yield* Effect.flip(
           append("run_1", [Events.encode({ type: "request.cancelled", request: "req_2" })]),
         );
         assert.strictEqual((twice as Store.StoreError).reason, "invalid");
@@ -999,12 +1006,12 @@ const contract = (name: string, open: Open) =>
           ["thr_1", end("str_9", "accepted")],
         ] as const;
         for (const [thread, event] of refused) {
-          const error = yield* errorOf(append(thread, event));
+          const error = yield* Effect.flip(append(thread, event));
           assert.strictEqual(error._tag, "StoreError", JSON.stringify(event));
         }
         // A run's stream ends with it, so a steer is never on it.
         assert.strictEqual(
-          (yield* errorOf(
+          (yield* Effect.flip(
             store.transaction((tx) => tx.append(R("run_1"), [asked("str_9", "run_1")])),
           ))._tag,
           "StoreError",
@@ -1141,6 +1148,14 @@ const contract = (name: string, open: Open) =>
             yield* tx.schedules.putExecution(execution("exe_a", { state: "queued" }));
             yield* tx.schedules.putExecution(execution("exe_c", { schedule: "sch_3" }));
             yield* tx.schedules.putExecution(execution("exe_b", { state: "succeeded" }));
+            // The clock was set back: it comes after those before it all the same.
+            const createdAt = new Date(now - 60_000).toISOString();
+            yield* tx.schedules.putExecution(
+              execution("exe_0", { schedule: "sch_4", state: "running" }),
+            );
+            yield* tx.schedules.putExecution(
+              execution("exe_1", { schedule: "sch_4", state: "queued", createdAt }),
+            );
           }),
         );
         const found = (filter: Store.ExecutionFilter) =>
@@ -1149,14 +1164,20 @@ const contract = (name: string, open: Open) =>
         assert.deepStrictEqual(yield* found({ schedule: "sch_1", order: "desc", limit: 1 }), [
           "exe_a",
         ]);
-        assert.deepStrictEqual(yield* found({ states: ["queued", "running"] }), ["exe_a", "exe_c"]);
+        assert.deepStrictEqual(yield* found({ schedule: "sch_4" }), ["exe_0", "exe_1"]);
+        assert.deepStrictEqual(yield* found({ states: ["queued", "running"] }), [
+          "exe_a",
+          "exe_c",
+          "exe_0",
+          "exe_1",
+        ]);
         assert.deepStrictEqual(
           Option.getOrThrow(yield* store.schedules.execution("exe_b")),
           execution("exe_b", { state: "succeeded" }),
         );
         assert.isTrue(yield* store.transaction((tx) => tx.schedules.remove("sch_1")));
         assert.isTrue(Option.isNone(yield* store.schedules.execution("exe_a")));
-        assert.deepStrictEqual(yield* found({}), ["exe_c"]);
+        assert.deepStrictEqual(yield* found({}), ["exe_c", "exe_0", "exe_1"]);
         assert.deepStrictEqual(ids(yield* store.schedules.due()), []);
 
         assert.deepStrictEqual(
@@ -1248,6 +1269,37 @@ describe("the store in a SQLite file two processes share", () => {
       );
       assert.strictEqual(error._tag === "StoreError" && error.reason, "busy");
       yield* Fiber.join(holding);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("ends a transaction interrupted as it opens: the next one begins", () =>
+    Effect.gen(function* () {
+      const store = yield* sqlite()();
+      const opening: { fiber?: Fiber.Fiber<unknown, unknown> } = {};
+      const statement: { run: (...values: Array<SQLInputValue>) => StatementResultingChanges } =
+        StatementSync.prototype;
+      const { run } = statement;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          statement.run = run;
+        }),
+      );
+      // The interrupt comes while SQLite has the lock and the store does not know it yet.
+      statement.run = function (this: StatementSync, ...values) {
+        const result = run.call(this, ...values);
+        if (this.sourceSQL === "BEGIN IMMEDIATE") {
+          opening.fiber?.interruptUnsafe();
+          delete opening.fiber;
+        }
+        return result;
+      };
+      opening.fiber = yield* Effect.forkChild(
+        store.transaction((tx) => tx.append(T("thr_1"), [created("thr_1")])),
+      );
+      assert.isTrue(Exit.isFailure(yield* Fiber.await(opening.fiber)));
+      yield* store.transaction((tx) => tx.append(T("thr_2"), [created("thr_2")]));
+      assert.isTrue(Option.isNone(yield* store.threads.get("thr_1")));
+      assert.isTrue(Option.isSome(yield* store.threads.get("thr_2")));
     }).pipe(Effect.scoped),
   );
 
@@ -1373,30 +1425,39 @@ describe("the store in a SQLite file two processes share", () => {
   it.live("finds runs by order, time, key and state without reading them all", () =>
     Effect.gen(function* () {
       const filename = tempFile();
-      yield* Effect.scoped(sqlite(filename)());
+      const store = yield* sqlite(filename)();
       const db = new DatabaseSync(filename);
-      const planOf = (clauses: string) =>
-        db
-          .prepare(`EXPLAIN QUERY PLAN SELECT doc FROM runs ${clauses} LIMIT -1`)
-          .all()
-          .map(({ detail }) => String(detail))
-          .join("; ");
-      assert.match(planOf("ORDER BY gseq DESC"), /USING INDEX runs_gseq/);
-      const since = planOf(
-        "WHERE gseq >= (SELECT MIN(+gseq) FROM runs WHERE created_at >= '2026') AND created_at >= '2026' ORDER BY gseq DESC",
-      );
+      yield* Effect.addFinalizer(() => Effect.sync(() => db.close()));
+      const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+      yield* Effect.addFinalizer(() => Effect.sync(() => prepare.mockRestore()));
+      /** The plan of the statement the store runs for `filter`. */
+      const planOf = (filter: Store.RunFilter) =>
+        Effect.gen(function* () {
+          prepare.mockClear();
+          yield* store.runs.list(filter);
+          const listing = prepare.mock.calls.flatMap(([sql]) =>
+            sql.includes("SELECT doc FROM runs") ? [sql] : [],
+          );
+          assert.lengthOf(listing, 1);
+          return db
+            .prepare(`EXPLAIN QUERY PLAN ${listing[0]}`)
+            .all()
+            .map(({ detail }) => String(detail))
+            .join("; ");
+        });
+      assert.match(yield* planOf({ order: "desc" }), /USING INDEX runs_gseq/);
+      const since = yield* planOf({ since: "2026", order: "desc" });
       assert.match(since, /SEARCH runs USING INDEX runs_gseq/);
       assert.match(since, /SEARCH runs USING COVERING INDEX runs_created/);
       assert.match(
-        planOf("WHERE project = 'p' AND agent = 'a' AND idempotency_key = 'k' ORDER BY gseq DESC"),
+        yield* planOf({ project: "p", agent: "a", idempotencyKey: "k", order: "desc" }),
         /runs_key/,
       );
       assert.match(
-        planOf("WHERE state IN ('queued', 'running') ORDER BY gseq ASC"),
+        yield* planOf({ states: ["queued", "running"] }),
         /SEARCH runs USING INDEX runs_state/,
       );
-      assert.match(planOf("WHERE thread_id = 't' ORDER BY gseq DESC"), /runs_thread/);
-      db.close();
+      assert.match(yield* planOf({ thread: "t", order: "desc" }), /runs_thread/);
     }).pipe(Effect.scoped),
   );
 

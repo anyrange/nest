@@ -48,7 +48,12 @@ type CallerScope =
       data: unknown; // the thread's creation data
       runData: unknown; // the run's own data, or undefined
       workspace: Workspace; // its `path`, and `exec`
-      access: { level: "none" | "read" | "workspace" | "full"; network: boolean };
+      access: {
+        level: "none" | "read" | "workspace" | "full";
+        permissions: "auto" | "ask";
+        network: boolean;
+        shell: boolean;
+      };
       rootRun: string;
       depth: number;
       limits: { maxDepth: number; maxRuns: number };
@@ -159,7 +164,8 @@ schema); what it throws is told as an error.
 
 ## Acting on runs the host started
 
-The `orchestration` toolkit reaches only what the agent's own thread started. A run the host
+The `orchestration` toolkit reaches only what the agent's own thread started, or, with `read` or
+`message` set to `"project"`, the other threads of its project ([orchestration.md](orchestration.md#messages-to-the-projects-other-threads)). A run the host
 dispatched for an agent (a button the agent pressed through a tool of the host's) is the host's, and
 so is the decision which agent may touch it. The host keeps which runs those are, and gives the
 agent a tool for them:
@@ -172,6 +178,10 @@ agent a tool for them:
   audience: "agent",
   effect: "write",
   run: async ({ job, message }, { scope }) => {
+    if (scope.kind !== "agent") {
+      throw new Error("Only an agent has jobs.");
+    }
+
     // The host's own record: the runs of a job this thread asked for, and no other's.
     const runs = await runsOfJob(job, scope.thread);
     return Promise.all(
@@ -222,4 +232,6 @@ const browser = Toolkit.make<{ url: string }, Browser>({
 - `release` runs after every end of a run that had the toolkit: an answer, an error, a cancel
   (also while it waited or was paused), an interruption. The run's end adds an outbox row, and
   whichever process is the store's worker then runs it, with the run's scope; it is not waited
-  for by `run.wait()`. It runs at least once: write it so a second call is harmless.
+  for by `run.wait()`. It runs at least once: write it so a second call is harmless. One that
+  fails is logged and tried again, later and later, up to ten times, with the run's other
+  toolkits' releases.

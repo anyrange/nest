@@ -7,13 +7,12 @@ import type {
   TimelineItem,
   TimelineRequest,
   TimelineRun,
-  TimelineSubagent,
   TimelineToolCall,
 } from "nest/schemas";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { createContext, memo, useContext, useMemo } from "react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { Activity } from "@/components/nestcn/activity";
 import type { ActivityCall } from "@/components/nestcn/activity";
@@ -32,7 +31,6 @@ import { Step, Steps } from "@/components/nestcn/steps";
 import { SubagentRow } from "@/components/nestcn/subagent";
 import { Terminal } from "@/components/nestcn/terminal";
 import {
-  Checkpoint,
   ContextCompacted,
   ModelSwitch,
   TimelineDivider,
@@ -41,6 +39,7 @@ import { ToolCall } from "@/components/nestcn/tool-call";
 import { Working } from "@/components/nestcn/working";
 import { countLines, diffTexts } from "@/lib/patch";
 import { cn } from "@/lib/utils";
+import { WorkflowView } from "./Workflow.tsx";
 
 const isPermission = Schema.is(PermissionRequest);
 const isQuestion = Schema.is(QuestionRequest);
@@ -52,8 +51,6 @@ export interface RunHandlers {
   readonly onAnswer?:
     | ((request: string, answer: RequestAnswer) => void | Promise<void>)
     | undefined;
-  readonly onSelectSubagent?: ((subagent: TimelineSubagent) => void) | undefined;
-  readonly onRestore?: ((checkpoint: string) => void) | undefined;
 }
 
 interface RunContext {
@@ -64,14 +61,11 @@ interface RunContext {
   readonly handlers: RunHandlers;
 }
 
-const bareName = (id: string) => id.slice(id.indexOf("/") + 1);
-
-const NO_HANDLERS: RunHandlers = {};
 const RunContext = createContext<RunContext>({
   live: false,
   root: undefined,
-  modelName: bareName,
-  handlers: NO_HANDLERS,
+  modelName: (id) => id,
+  handlers: {},
 });
 
 const time = (at: string) => new Date(at).getTime();
@@ -290,7 +284,12 @@ const isWork = (item: TimelineItem): item is Work =>
   item.kind === "tool" || item.kind === "reasoning";
 
 /** The items with each stretch of thought and tool calls as one. */
-const blocksOf = (items: ReadonlyArray<TimelineItem>): ReadonlyArray<Block> => {
+const blocksOf = (given: ReadonlyArray<TimelineItem>): ReadonlyArray<Block> => {
+  // A workflow says all that the call that launched it does.
+  const launches = new Set(
+    given.flatMap((item) => (item.kind === "workflow" ? [item.workflow.launch] : [])),
+  );
+  const items = given.filter((item) => item.kind !== "tool" || !launches.has(item.tool.id));
   const blocks: Array<Block> = [];
   let work: Array<Work> | undefined;
   for (const item of items) {
@@ -365,7 +364,7 @@ const Item = memo(function Item({
 }: {
   readonly item: Exclude<TimelineItem, Work>;
 }): ReactNode {
-  const { live, modelName, handlers } = useContext(RunContext);
+  const { live, modelName } = useContext(RunContext);
   switch (item.kind) {
     case "message":
       return <Markdown streaming={live && !item.message.completed}>{item.message.text}</Markdown>;
@@ -381,7 +380,6 @@ const Item = memo(function Item({
       return <Request request={item.request} />;
     case "subagent": {
       const { subagent } = item;
-      const { onSelectSubagent } = handlers;
       const last = subagent.items.findLast(
         (each) => each.kind === "tool" || each.kind === "message",
       );
@@ -403,10 +401,11 @@ const Item = memo(function Item({
                   ? last.message.text
                   : undefined,
           }}
-          onSelect={onSelectSubagent === undefined ? undefined : () => onSelectSubagent(subagent)}
         />
       );
     }
+    case "workflow":
+      return <WorkflowView workflow={item.workflow} />;
     case "step": {
       const { name, status, progress, error, startedAt, completedAt } = item.step;
       return (
@@ -447,21 +446,6 @@ const Item = memo(function Item({
           {item.problem.details}
         </Notice>
       );
-    case "checkpoint": {
-      const { onRestore } = handlers;
-      // The files before a turn are what a restore is for; those after are the next one's before.
-      return item.checkpoint.phase === "after" || onRestore === undefined ? null : (
-        <Checkpoint>
-          <button
-            type="button"
-            onClick={() => onRestore(item.checkpoint.checkpoint)}
-            className="rounded-sm underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring/70"
-          >
-            Restore
-          </button>
-        </Checkpoint>
-      );
-    }
     default:
       return null;
   }
@@ -478,24 +462,13 @@ const LIVE: Readonly<Record<string, string>> = {
 const errorText = (error: unknown): string | undefined =>
   typeof error === "string" ? error : field(error, "message");
 
-/** The items of a run, or of a subagent. */
-export function RunItems({
+function RunItems({
   items,
-  live = false,
+  live,
   root,
-  modelName = bareName,
-  handlers = NO_HANDLERS,
-  className,
-  ...props
-}: Omit<ComponentProps<"div">, "children"> & {
-  items: ReadonlyArray<TimelineItem>;
-  live?: boolean | undefined;
-  /** Where the agent works: paths under it are written from it. */
-  root?: string | undefined;
-  /** What a model is called, by its id. */
-  modelName?: ((id: string) => string) | undefined;
-  handlers?: RunHandlers | undefined;
-}) {
+  modelName,
+  handlers,
+}: RunContext & { readonly items: ReadonlyArray<TimelineItem> }) {
   const blocks = blocksOf(items);
   const context = useMemo(
     () => ({ live, root, modelName, handlers }),
@@ -506,8 +479,7 @@ export function RunItems({
       <div
         data-slot="run-items"
         // Some items draw nothing (a checkpoint, what was allowed): alone, they take no gap.
-        className={cn("flex min-w-0 flex-col gap-3.5 empty:hidden", className)}
-        {...props}
+        className="flex min-w-0 flex-col gap-3.5 empty:hidden"
       >
         {/* Items keep their place in a run, so a block's place is its key. */}
         {blocks.map((block, index) =>
@@ -566,31 +538,31 @@ export function Run({
   run,
   previous,
   root,
-  modelName = bareName,
+  modelName,
   message,
   status,
   under: below,
   handlers,
   children,
   className,
-  ...props
-}: ComponentProps<"article"> & {
+}: {
   run: TimelineRun;
   /** The run before it on the thread: what changed since is said over the message. */
-  previous?: TimelineRun | undefined;
+  previous: TimelineRun | undefined;
   /** Where the agent works: paths under it are written from it. */
-  root?: string | undefined;
-  /** What a model is called, by its id; the id without its harness by default. */
-  modelName?: ((id: string) => string) | undefined;
-  /** In place of the prompt's bubble, such as one with its attachments. */
-  message?: ReactNode;
+  root: string | undefined;
+  /** What a model is called, by its id. */
+  modelName: (id: string) => string;
+  /** The message that asked for it. */
+  message: ReactNode;
   /** In place of what a run in progress says it is doing, such as "Queued after the last one". */
   status?: ReactNode;
   /** What stands between its items and its footer, such as the threads it started. */
   under?: ReactNode;
-  handlers?: RunHandlers | undefined;
+  handlers: RunHandlers;
   /** More actions for the row under it: fork, roll back. */
   children?: ReactNode;
+  className?: string | undefined;
 }) {
   const working = LIVE[run.state];
   const ended = ENDED[run.state];
@@ -602,10 +574,9 @@ export function Run({
       data-slot="run"
       data-state={run.state}
       className={cn("flex min-w-0 flex-col gap-5", className)}
-      {...props}
     >
       <Switched run={run} previous={previous} modelName={modelName} />
-      {message ?? <UserMessage>{run.prompt}</UserMessage>}
+      {message}
       {run.items.length === 0 ? null : (
         <RunItems
           items={run.items}

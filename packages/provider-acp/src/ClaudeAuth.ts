@@ -48,7 +48,7 @@ const METHODS = [
 const SIGN_IN_HOST = /(?:^|\.)(?:claude\.ai|claude\.com|anthropic\.com)$/;
 
 /** The sign-in page's address, when that is what `text` is. */
-export const signInUrl = (text: string): string | undefined => {
+const signInUrl = (text: string): string | undefined => {
   const given = text.trim();
   const url = /\s/.test(given) ? null : URL.parse(given);
   return url?.protocol === "https:" &&

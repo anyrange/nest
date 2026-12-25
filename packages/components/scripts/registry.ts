@@ -1,6 +1,6 @@
 // Writes the registry: `registry.json` from `src/registry/items.ts` and what each item's file
-// imports, `src/styles/agent.css` from `src/registry/tokens.ts`, and `public/llms.txt`. With
-// `--check` it writes nothing and fails when one is out of date.
+// imports, `src/styles/agent.css` from `src/registry/tokens.ts`, and `public/llms.txt`. A test
+// fails while one is out of date.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 import { items } from "../src/registry/items.ts";
@@ -16,20 +16,11 @@ const outputs = [
   ["public/llms.txt", llmsText(items)],
 ] as const;
 
-let stale = false;
 for (const [path, text] of outputs) {
   const url = new URL(path, root);
   if (existsSync(url) && readFileSync(url, "utf8") === text) {
     continue;
   }
-  if (process.argv.includes("--check")) {
-    console.error(`${path} is out of date: run \`pnpm --filter @nest/components registry\`.`);
-    stale = true;
-  } else {
-    writeFileSync(url, text);
-    console.log(`wrote ${path}`);
-  }
-}
-if (stale) {
-  process.exitCode = 1;
+  writeFileSync(url, text);
+  console.log(`wrote ${path}`);
 }

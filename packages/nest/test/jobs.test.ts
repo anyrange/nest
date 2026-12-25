@@ -6,13 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
-import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
@@ -21,16 +18,16 @@ import { JobError } from "@nest/core/Errors";
 import { HarnessError } from "@nest/core/Harness";
 import * as Job from "@nest/core/Job";
 import { MAX_ATTEMPTS } from "@nest/core/Jobs";
-import * as Nest from "@nest/core/Nest";
+import type * as Nest from "@nest/core/Nest";
 import type * as Store from "@nest/core/Store";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
+import { awaitRunWithin, lastLine, open, untilWithin } from "./helpers.ts";
 
 const Script = Schema.Struct({ lines: Schema.Array(Schema.String) });
 const writer = Agent.make({ name: "writer", instructions: "ROLE:writer", result: Script });
 const echo = Agent.make({ name: "echo", instructions: "ROLE:echo" });
 
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 const harness = scriptedEffect((turn) =>
   Effect.gen(function* () {
     const said = lastLine(turn.prompt);
@@ -60,10 +57,6 @@ const nestOn = (jobs: ReadonlyArray<Agent.Any>, options: Partial<Nest.Options> =
     ...options,
   });
 
-/** Builds a Nest in the test's scope, or in `scope`, whose close is its process's end. */
-const open = (nest: ReturnType<typeof nestOn>) =>
-  Effect.map(Layer.build(nest), (context) => Context.get(context, Nest.Nest));
-
 /** A Nest whose process the test ends: `stop` closes it. */
 const process_ = (nest: ReturnType<typeof nestOn>) =>
   Effect.gen(function* () {
@@ -76,14 +69,7 @@ const process_ = (nest: ReturnType<typeof nestOn>) =>
     };
   });
 
-const until = <A, E, R>(effect: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  effect.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeoutOrElse({
-      duration: "10 seconds",
-      orElse: () => Effect.die(new Error("The condition was not met in time.")),
-    }),
-  );
+const until = untilWithin("10 seconds");
 
 const read = (nest: Nest.Nest["Service"], id: string) =>
   Effect.map(nest.runs.read(id), (run) => Option.getOrThrow(run));
@@ -91,15 +77,7 @@ const read = (nest: Nest.Nest["Service"], id: string) =>
 const reach = (nest: Nest.Nest["Service"], id: string, state: Store.Run["state"]) =>
   until(read(nest, id), (run) => run.state === state);
 
-const awaitRun = (nest: Nest.Nest["Service"], id: string) =>
-  Effect.flatMap(nest.run(id), (run) =>
-    Option.getOrThrow(run).await.pipe(
-      Effect.timeoutOrElse({
-        duration: "10 seconds",
-        orElse: () => Effect.die(new Error(`Run ${id} did not end in time.`)),
-      }),
-    ),
-  );
+const awaitRun = awaitRunWithin("10 seconds");
 
 /** The request a run waits for, once it has one. */
 const asked = (nest: Nest.Nest["Service"], run: string) =>
@@ -249,6 +227,60 @@ describe("a job's run", () => {
   );
 });
 
+describe("a step that fails", () => {
+  it.live("gives the same reason when the code runs again", () =>
+    Effect.gen(function* () {
+      const reasonOf = <A>(step: Effect.Effect<A, JobError>) =>
+        Effect.map(Effect.flip(step), ({ reason }) => reason);
+      const seen: Array<string> = [];
+      const picky = Job.make({
+        name: "picky",
+        run: (job) =>
+          Effect.gen(function* () {
+            seen.push(
+              yield* reasonOf(
+                job.step(
+                  "odd",
+                  Effect.succeed(() => 1),
+                ),
+              ),
+            );
+            yield* job.sleep("rest", "20 millis");
+          }),
+      });
+      const nest = yield* open(nestOn([picky]));
+      yield* awaitRun(nest, (yield* nest.dispatch(picky, { message: "go" })).id);
+      assert.deepStrictEqual(seen, ["not_json", "not_json"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("says of a time that cannot be waited for that it is none", () =>
+    Effect.gen(function* () {
+      const detailOf = <A>(step: Effect.Effect<A, JobError>) =>
+        Effect.map(Effect.flip(step), ({ step: name, detail }) => `${name}: ${detail}`);
+      const late = Job.make({
+        name: "late",
+        run: (job) =>
+          Effect.all([
+            detailOf(job.ask("ask", { ...VERDICT, timeout: "Infinity" })),
+            detailOf(job.sleep("sleep", 1e300)),
+            detailOf(job.sleep("date", new Date(Number.NaN))),
+            detailOf(job.wait("wait", { signal: "x", timeout: "soon" as "1 day" })),
+          ]),
+      });
+      const nest = yield* open(nestOn([late]));
+      const run = yield* awaitRun(nest, (yield* nest.dispatch(late, { message: "go" })).id);
+      const noTimeout = "its timeout is no length of time that can be waited.";
+      assert.deepStrictEqual(run.output, [
+        `ask: ${noTimeout}`,
+        "sleep: it is no time to wait for.",
+        "date: it is no time to wait for.",
+        `wait: ${noTimeout}`,
+      ]);
+    }).pipe(Effect.scoped),
+  );
+});
+
 describe("waiting for a person", () => {
   it.live("holds no place and no lease, and goes on with the answer", () =>
     Effect.gen(function* () {
@@ -372,7 +404,7 @@ describe("a process that stops", () => {
       run: (job) =>
         Effect.gen(function* () {
           yield* job.step("first", did.count("first"));
-          const second = yield* job
+          return yield* job
             .step(
               "second",
               ({ attempt }) =>
@@ -392,7 +424,6 @@ describe("a process that stops", () => {
                 () => Effect.succeed("caught"),
               ),
             );
-          return second;
         }),
     });
 

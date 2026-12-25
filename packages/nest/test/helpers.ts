@@ -1,28 +1,73 @@
-import { resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import * as Context from "effect/Context";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as Access from "@nest/core/Access";
+import * as Agent from "@nest/core/Agent";
 import { runTurn } from "@nest/core/Harness";
-import type { Input, Session, SessionEvent, SessionOptions, ToolSet } from "@nest/core/Harness";
+import type {
+  HarnessError,
+  Input,
+  Session,
+  SessionEvent,
+  SessionOptions,
+  ToolSet,
+} from "@nest/core/Harness";
 import type * as Events from "@nest/core/Events";
 import * as Storage from "@nest/core/Storage";
 import * as Store from "@nest/core/Store";
 import * as ToolHost from "@nest/core/ToolHost";
-import type { Nest } from "@nest/core/Nest";
+import * as Nest from "@nest/core/Nest";
 import type * as Project from "../src/project/index.ts";
 import { sqlite } from "@nest/core/storage/sqlite";
-import { projectLayer as testingProjectLayer } from "../src/testing.ts";
+import { layer, projectLayer as testingProjectLayer } from "../src/testing.ts";
+import type { scriptedEffect } from "../src/testing.ts";
+
+export { killedWorker, lastLine } from "./plain.ts";
 
 export const FIXTURES = fileURLToPath(new URL("fixtures/", import.meta.url));
 export const PROJECT = fileURLToPath(new URL("fixtures/project/", import.meta.url));
 export const FAKE_ACP = `${FIXTURES}fake-acp-agent.ts`;
 export const FAKE_PI = `${FIXTURES}fake-pi.ts`;
+
+/** Runs git in `cwd`: what it prints. */
+export const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+  execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+
+/** Writes `files`, each a path under `root`, with the directories they are in. */
+export const write = (root: string, files: Readonly<Record<string, string>>) => {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), text);
+  }
+};
+
+/** A git repository of the test's own, on `main`, with one commit of `files` if there are any. */
+export const repository = (files: Readonly<Record<string, string>> = {}) => {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "nest-repo-")));
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "nest@example.com");
+  git(repo, "config", "user.name", "Nest");
+  if (Object.keys(files).length > 0) {
+    write(repo, files);
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "init");
+  }
+  return repo;
+};
 
 /** An access, with the network's default: `access("workspace", "ask")`. */
 export const access = (
@@ -50,6 +95,15 @@ export const sessionOptions = (overrides: Partial<SessionOptions> = {}): Session
 export const mcpTools = (tools: ToolSet) =>
   Effect.map(ToolHost.ToolHost, (host) => ({ tools, mountMcp: host.mount(tools) }));
 
+/** One tool, `add`, for a harness's test to give its session. */
+export const ADD_TOOLS: ToolSet = {
+  list: [{ name: "add", description: "Adds", inputSchema: { type: "object" } }],
+  call: (_name, input) => {
+    const { a, b } = input as { a: number; b: number };
+    return Effect.succeed({ text: String(a + b), isError: false });
+  },
+};
+
 const inputOf = (input: string | Input): Input =>
   typeof input === "string" ? { text: input, attachments: [] } : input;
 
@@ -65,6 +119,23 @@ export const turnOf = Effect.fnUntraced(function* (session: Session, input: stri
   );
   return { reply: answer, events };
 });
+
+/** What a fake agent answers: JSON, for a test to read as it expects. */
+// oxlint-disable-next-line typescript/no-explicit-any -- each test reads it as the shape it expects
+export const json = (text: string) => JSON.parse(text) as Record<string, any>;
+
+/** The kind of the error a harness fails with, or `none`. */
+export const kindOf = <A, R>(effect: Effect.Effect<A, HarnessError, R>) =>
+  effect.pipe(
+    Effect.as("none"),
+    Effect.catch((error) => Effect.succeed(error.kind)),
+  );
+
+/** The notices of a turn's events, in order. */
+export const noticesOf = (events: ReadonlyArray<SessionEvent>) =>
+  events.flatMap((event) =>
+    event.type === "session.updated" && event.notice !== undefined ? [event.notice] : [],
+  );
 
 /** Events without their random IDs, to compare in order. */
 export const shapeOf = (events: ReadonlyArray<SessionEvent>) =>
@@ -115,10 +186,14 @@ export const withEnv = (name: string, value: string) =>
  * to its response.
  */
 export const serveApp = (
-  app: Layer.Layer<never, unknown, HttpRouter.HttpRouter | HttpRouter.Request<"Requires", Nest>>,
+  app: Layer.Layer<
+    never,
+    unknown,
+    HttpRouter.HttpRouter | HttpRouter.Request<"Requires", Nest.Nest>
+  >,
 ) =>
   Effect.gen(function* () {
-    const nest = yield* Effect.context<Nest>();
+    const nest = yield* Effect.context<Nest.Nest>();
     const web = yield* Effect.acquireRelease(
       Effect.sync(() =>
         HttpRouter.toWebHandler(app.pipe(Layer.provideMerge(Layer.succeedContext(nest)))),
@@ -156,6 +231,112 @@ export const withoutTimeLimit = (prompt: string): string =>
 /** A JSON-RPC answer, from its JSON line, for a test to assert on its `result`. */
 export const rpcAnswer = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ id: Schema.Number, result: Schema.Any })),
+);
+
+export const echo = Agent.make({ name: "echo", instructions: "Echo." });
+
+/** Builds a Nest in the scope: it closes when the scope does. */
+export const open = <E>(nest: Layer.Layer<Nest.Nest, E>) =>
+  Effect.map(Layer.build(nest), (context) => Context.get(context, Nest.Nest));
+
+/** Nest on one scripted harness, `s`, with `echo` and the agents given. */
+export const withNest =
+  (
+    harness: ReturnType<typeof scriptedEffect>,
+    options: Partial<Nest.Options> = {},
+    agents: ReadonlyArray<Agent.Any> = [],
+  ) =>
+  <A, E>(effect: Effect.Effect<A, E, Nest.Nest>) =>
+    Effect.provide(
+      effect,
+      layer({
+        agents: [echo, ...agents],
+        harnesses: { s: harness.harness },
+        models: ["s"],
+        ...options,
+      }),
+    );
+
+/** Dispatches, and waits for the answer: its text, and the run's ids. */
+export const answered = (
+  nest: Nest.Nest["Service"],
+  agent: string,
+  options: Nest.DispatchOptions,
+) =>
+  Effect.gen(function* () {
+    const run = yield* nest.dispatch(agent, options);
+    const result = yield* run.await;
+    return { text: result.text, thread: run.thread, run: run.id };
+  });
+
+/** `effect`, failing the test after `within` rather than hanging it. */
+export const inTime = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  within: Duration.Input = "5 seconds",
+  message = "It did not end in time.",
+) =>
+  Effect.timeoutOrElse(effect, {
+    duration: within,
+    orElse: () => Effect.die(new Error(message)),
+  });
+
+/** Runs an effect again every 10 ms until it is `done`, for `limit` at most. */
+export const untilWithin =
+  (limit: Duration.Input) =>
+  <A, E, R>(
+    effect: Effect.Effect<A, E, R>,
+    done: (value: A) => boolean,
+    within: Duration.Input = limit,
+  ) =>
+    inTime(
+      Effect.repeat(effect, { until: done, schedule: Schedule.spaced("10 millis") }),
+      within,
+      "The condition was not met in time.",
+    );
+
+export const until = untilWithin("5 seconds");
+
+/**
+ * `read` again after each event the store keeps, until `done`: a wait on Nest's feed, not a
+ * timer. The feed replays the stored events first, so one that came before the wait counts.
+ */
+export const untilOnFeed = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
+  Effect.flatMap(Nest.Nest, (nest) =>
+    nest.events({ live: false }).pipe(
+      Stream.mapEffect(() => read),
+      Stream.filter(done),
+      Stream.runHead,
+      Effect.map(Option.getOrThrow),
+    ),
+  );
+
+/** The await of a run by its id, for `limit` at most. */
+export const awaitRunWithin =
+  (limit: Duration.Input) =>
+  (nest: Nest.Nest["Service"], id: string, within: Duration.Input = limit) =>
+    Effect.flatMap(nest.run(id), (run) =>
+      inTime(Option.getOrThrow(run).await, within, `Run ${id} did not end in time.`),
+    );
+
+/** The requests a run waits for, once it has one. */
+export const pendingIn = (run: Nest.Run) =>
+  run.requests.pending.pipe(
+    Effect.repeat({
+      until: (pending) => pending.length > 0,
+      schedule: Schedule.spaced("10 millis"),
+    }),
+  );
+
+export const freePort = Effect.promise(
+  () =>
+    new Promise<number>((resolve) => {
+      const server = createServer().listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        server.close(() =>
+          resolve(typeof address === "object" && address !== null ? address.port : 0),
+        );
+      });
+    }),
 );
 
 /**

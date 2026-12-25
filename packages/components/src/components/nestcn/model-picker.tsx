@@ -4,7 +4,7 @@
 // the highlighted one's levels at the right. Arrows move through both, Enter takes both.
 import { CheckIcon, ChevronDownIcon, LayoutGridIcon, SearchIcon, StarIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ComponentProps, KeyboardEvent, ReactNode } from "react";
+import type { ComponentProps, KeyboardEvent, PointerEvent, ReactNode } from "react";
 
 import { AccentIcon, ProviderIcon, ModelName } from "@/components/nestcn/provider-icon";
 import type { EffortLevel } from "@/components/nestcn/effort";
@@ -120,11 +120,9 @@ export function ModelPicker({
   onValueChange,
   favorites = NONE,
   onFavoriteChange,
-  disabled = false,
   align = "end",
   label = "Pick a model",
   showIcon = true,
-  className,
   ...props
 }: Omit<ComponentProps<"button">, "value" | "children" | "name"> & {
   providers: ReadonlyArray<ModelProvider>;
@@ -154,8 +152,6 @@ export function ModelPicker({
             <IconOf provider={own} of={value.model} />
           ) : undefined
         }
-        disabled={disabled}
-        className={className}
         {...props}
       >
         {current === undefined ? null : (
@@ -234,8 +230,18 @@ function Panel({
         : keptEffort(highlighted.model, value?.effort);
   // A row the pointer only crosses on its way to the levels is not the one they are for.
   const rest = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const point = (index: number) => {
+  const pointed = useRef<number>(undefined);
+  const unpoint = () => {
+    pointed.current = undefined;
     clearTimeout(rest.current);
+  };
+  const point = (index: number, event: PointerEvent) => {
+    // A row that scrolls under a still pointer is not pointed at.
+    if (index === pointed.current || (event.movementX === 0 && event.movementY === 0)) {
+      return;
+    }
+    unpoint();
+    pointed.current = index;
     rest.current = setTimeout(() => setActive(index), REST);
   };
   useEffect(() => () => clearTimeout(rest.current), []);
@@ -258,7 +264,9 @@ function Panel({
     setActive(indexIn(inRail(id)));
   };
 
+  const levels = highlighted?.model.efforts ?? [];
   const onKeyDown = (event: KeyboardEvent) => {
+    unpoint();
     const digit = Number(event.key);
     if ((event.metaKey || event.ctrlKey) && digit >= 1 && digit <= 9) {
       event.preventDefault();
@@ -268,7 +276,6 @@ function Panel({
       const by = event.key === "ArrowDown" ? 1 : -1;
       setActive((index) => Math.max(0, Math.min(shown.length - 1, index + by)));
     } else if ((event.key === "ArrowLeft" || event.key === "ArrowRight") && query === "") {
-      const levels = highlighted?.model.efforts ?? [];
       const at = levels.findIndex((level) => level.id === effort);
       const next = levels[Math.max(0, at + (event.key === "ArrowRight" ? 1 : -1))];
       if (highlighted !== undefined && next !== undefined) {
@@ -283,7 +290,6 @@ function Panel({
 
   const stop =
     "grid size-9 shrink-0 place-items-center rounded-lg text-muted-foreground outline-none hover:bg-accent hover:text-foreground hover:[--icon-ground:var(--accent)] focus-visible:ring-2 focus-visible:ring-ring/70 aria-pressed:bg-accent aria-pressed:text-foreground aria-pressed:[--icon-ground:var(--accent)] [&_svg]:size-4";
-  const levels = highlighted?.model.efforts ?? [];
   return (
     <div className="grid h-80 [--icon-ground:var(--popover)] sm:grid-rows-1 grid-cols-[3rem_minmax(0,1fr)] sm:grid-cols-[3rem_minmax(0,1fr)_8.5rem]">
       <div
@@ -341,6 +347,7 @@ function Panel({
             placeholder="Search models"
             value={query}
             onChange={(event) => {
+              unpoint();
               setQuery(event.target.value);
               setActive(0);
             }}
@@ -356,8 +363,8 @@ function Panel({
               <div
                 key={model.id}
                 data-active={row === highlighted}
-                onPointerEnter={() => point(index)}
-                onPointerLeave={() => clearTimeout(rest.current)}
+                onPointerMove={(event) => point(index, event)}
+                onPointerLeave={unpoint}
                 className="group/model flex h-8 min-w-0 items-center rounded-md hover:bg-accent/60 data-[active=true]:bg-accent data-[active=true]:[--icon-ground:var(--accent)]"
               >
                 <button

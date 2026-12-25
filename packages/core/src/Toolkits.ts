@@ -14,6 +14,7 @@ import * as Agents from "./Agents.ts";
 import * as Catalog from "./Catalog.ts";
 import * as Commands from "./Commands.ts";
 import * as Delegation from "./Delegation.ts";
+import { definedOf } from "./definedOf.ts";
 import { storedErrorMessage } from "./Errors.ts";
 import * as Elsewhere from "./Elsewhere.ts";
 import * as Events from "./Events.ts";
@@ -25,6 +26,7 @@ import type { Runtime } from "./Runtime.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
 import * as Follows from "./Follows.ts";
+import * as Steers from "./Steers.ts";
 import * as Store from "./Store.ts";
 import * as Toolkit from "./Toolkit.ts";
 
@@ -145,7 +147,7 @@ const Attachments = Schema.Array(Harness.Attachment);
 const MAX_WAIT_SECONDS = 600;
 const MAX_WAIT_CHILDREN_SECONDS = 7 * 24 * 60 * 60;
 
-export const statusOf = (
+const statusOf = (
   info: Store.Run,
   events?: ReadonlyArray<Events.Stored>,
   pending: ReadonlyArray<Store.Request> = [],
@@ -220,19 +222,18 @@ const checkRaise = (
 const mayRaise = (scope: Toolkit.CallerScope) =>
   scope.kind === "client" && scope.raiseAccess !== false;
 
-/** An object without its `undefined` fields, as an optional field must be left out. */
-const definedOf = <T extends Record<string, unknown>>(
-  fields: T,
-): { [K in keyof T]?: Exclude<T[K], undefined> } =>
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the entries left are those whose value is not undefined.
-  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as {
-    [K in keyof T]?: Exclude<T[K], undefined>;
-  };
-
 const agentOf = (call: Toolkit.Call): Toolkit.AgentCaller | undefined =>
   call.scope.kind === "agent" ? call.scope : undefined;
 
-/** The project a client may reach: its own, when it has one. */
+/** The agent whose run makes this call. */
+const callerIn = (call: Toolkit.Call): Effect.Effect<Toolkit.AgentCaller, string> => {
+  const scope = agentOf(call);
+  return scope === undefined
+    ? Effect.fail("Only an agent inside a run may do this.")
+    : Effect.succeed(scope);
+};
+
+/** The project a caller may reach: its own, when it has one. */
 const projectFor = (scope: Toolkit.CallerScope, asked: string | undefined) =>
   Effect.gen(function* () {
     const own = scope.project;
@@ -490,11 +491,18 @@ const startThreadClient = Toolkit.builtin({
           project,
         }),
         message: input.message,
-        actor: call.scope.kind === "client" ? call.scope.actor : rt.config.actor,
+        actor: call.scope.actor,
       });
       return startedOf(dispatched.run);
     }),
 });
+
+const startChild = (input: Delegation.ChildRequest, call: Toolkit.Call, rt: Rt) =>
+  Effect.gen(function* () {
+    const scope = yield* callerIn(call);
+    const options = Delegation.orchestrationOf(call.options);
+    return startedOf(yield* Delegation.startChild(rt, scope, options, input));
+  });
 
 const startThreadAgent = Toolkit.builtin({
   name: "start_thread",
@@ -515,20 +523,7 @@ const startThreadAgent = Toolkit.builtin({
   audience: "agent",
   effect: "write",
   enabled: isDepthLeft,
-  run: (input, call, rt: Rt) =>
-    Effect.gen(function* () {
-      const scope = agentOf(call);
-      if (scope === undefined) {
-        return yield* Effect.fail("Only an agent inside a run starts a child.");
-      }
-      const run = yield* Delegation.startChild(
-        rt,
-        scope,
-        Delegation.orchestrationOf(call.options),
-        input,
-      );
-      return startedOf(run);
-    }),
+  run: startChild,
 });
 
 const sendMessageClient = Toolkit.builtin({
@@ -556,7 +551,7 @@ const sendMessageClient = Toolkit.builtin({
         }),
         thread: input.thread,
         message: input.message,
-        actor: call.scope.kind === "client" ? call.scope.actor : rt.config.actor,
+        actor: call.scope.actor,
       });
       return startedOf(dispatched.run);
     }),
@@ -577,20 +572,7 @@ const sendMessageAgent = Toolkit.builtin({
   audience: "agent",
   effect: "write",
   enabled: isDepthLeft,
-  run: (input, call, rt: Rt) =>
-    Effect.gen(function* () {
-      const scope = agentOf(call);
-      if (scope === undefined) {
-        return yield* Effect.fail("Only an agent inside a run messages a child.");
-      }
-      const run = yield* Delegation.startChild(
-        rt,
-        scope,
-        Delegation.orchestrationOf(call.options),
-        input,
-      );
-      return startedOf(run);
-    }),
+  run: startChild,
 });
 
 const steerRunClient = Toolkit.builtin({
@@ -622,7 +604,7 @@ const steerRunClient = Toolkit.builtin({
         return yield* Effect.fail(`Refused: ${raised} ${MAY_NOT_RAISE}`);
       }
       const steered = yield* Commands.steer(rt, run, input.message, {
-        ...(call.scope.kind === "client" ? { actor: call.scope.actor } : {}),
+        actor: call.scope.actor,
         ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
         ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
         ...(input.queue === undefined ? {} : { queue: input.queue }),
@@ -649,10 +631,7 @@ const steerRunAgent = Toolkit.builtin({
   effect: "write",
   run: (input, call, rt: Rt) =>
     Effect.gen(function* () {
-      const scope = agentOf(call);
-      if (scope === undefined) {
-        return yield* Effect.fail("Only an agent inside a run steers what it started.");
-      }
+      const scope = yield* callerIn(call);
       const { id, status, reason } = yield* Delegation.steer(
         rt,
         scope,
@@ -720,10 +699,7 @@ const waitChildren = Toolkit.builtin({
   effect: "read",
   run: (input, call, rt: Rt) =>
     Effect.gen(function* () {
-      const scope = agentOf(call);
-      if (scope === undefined) {
-        return yield* Effect.fail("Only an agent inside a run waits for its children.");
-      }
+      const scope = yield* callerIn(call);
       const targets = yield* Delegation.targetsOf(rt, scope, input.runs);
       const ids = targets.map((run) => run.id);
       const mode = input.mode ?? "all";
@@ -811,12 +787,7 @@ const answerRequest = Toolkit.builtin({
           : found.kind === "question" && outcome === "reject"
             ? { answers: {}, cancelled: true }
             : { outcome, ...(reason === undefined ? {} : { reason }) };
-      yield* Commands.answer(
-        rt,
-        request,
-        response,
-        call.scope.kind === "client" ? { actor: call.scope.actor } : {},
-      ).pipe(Effect.mapError((error) => error.message));
+      yield* Commands.answer(rt, request, response, { actor: call.scope.actor });
       return { request, outcome: outcome ?? "answered" };
     }),
 });
@@ -862,6 +833,7 @@ const listThreads = Toolkit.builtin({
   run: (input, call, rt: Rt) =>
     Effect.gen(function* () {
       const scope = call.scope;
+      const project = yield* projectFor(scope, input.project);
       if (scope.kind === "agent" && Delegation.orchestrationOf(call.options).read === "started") {
         const reached = yield* Delegation.reachableThreads(rt, scope);
         return {
@@ -872,7 +844,6 @@ const listThreads = Toolkit.builtin({
           ),
         };
       }
-      const project = yield* projectFor(scope, input.project);
       const threads = yield* Queries.listThreads(rt, {
         ...(input.agent === undefined ? {} : { agent: input.agent }),
         ...(project === undefined ? {} : { project }),
@@ -928,7 +899,7 @@ const listEvents = Toolkit.builtin({
       const events = yield* rt.store.page({
         ...input,
         ...(project === undefined ? {} : { project }),
-        limit: Math.min(Math.max(input.limit ?? 100, 1), 1000),
+        limit: input.limit ?? 100,
       });
       return { events };
     }),
@@ -994,7 +965,7 @@ const notifyWhenClient = Toolkit.builtin({
       const follow = yield* Following.create(rt, {
         ...input,
         timeout: timeoutSeconds === undefined ? undefined : Duration.seconds(timeoutSeconds),
-        actor: call.scope.kind === "client" ? call.scope.actor : undefined,
+        actor: call.scope.actor,
       });
       return followStatus(follow);
     }),
@@ -1013,14 +984,11 @@ const notifyWhenAgent = Toolkit.builtin({
   effect: "write",
   run: ({ timeoutSeconds, ...input }, call, rt: Rt) =>
     Effect.gen(function* () {
-      const scope = agentOf(call);
-      const run =
-        scope === undefined
-          ? undefined
-          : Option.getOrUndefined(yield* rt.store.runs.get(scope.run));
+      const scope = yield* callerIn(call);
+      const run = Option.getOrUndefined(yield* rt.store.runs.get(scope.run));
       const cause = run === undefined ? undefined : Delegation.causeOf(rt, run);
-      if (scope === undefined || run === undefined || cause === undefined) {
-        return yield* Effect.fail("Only an agent inside a run is told on its thread.");
+      if (run === undefined || cause === undefined) {
+        return yield* Effect.fail(`Run ${scope.run} is not running.`);
       }
       if (rt.agents.get(scope.agent)?.result !== undefined) {
         return yield* Effect.fail(
@@ -1040,7 +1008,7 @@ const notifyWhenAgent = Toolkit.builtin({
       }
       const follow = yield* rt.store.transaction((tx) =>
         Effect.gen(function* () {
-          yield* checkLive(rt, tx, scope.run);
+          yield* Delegation.checkLive(tx, rt, scope.run);
           const open = yield* tx.follows.list({
             thread: scope.thread,
             states: ["waiting", "met"],
@@ -1120,7 +1088,7 @@ const sendSignal = Toolkit.builtin({
 });
 
 /** The orchestration toolkit: for a client, the tools `nest/mcp` serves. */
-export const orchestration: Toolkit.Kit<Rt> = {
+const orchestration: Toolkit.Kit<Rt> = {
   name: Delegation.ORCHESTRATION,
   instructions: ORCHESTRATION_INSTRUCTIONS,
   check: Delegation.checkOrchestration,
@@ -1292,10 +1260,7 @@ interface Reach {
 
 const reachOf = (rt: Rt, call: Toolkit.Call): Effect.Effect<Reach, unknown> =>
   Effect.gen(function* () {
-    const scope = agentOf(call);
-    if (scope === undefined) {
-      return yield* Effect.fail("Only an agent inside a run schedules on its threads.");
-    }
+    const scope = yield* callerIn(call);
     const run = Option.getOrUndefined(yield* rt.store.runs.get(scope.run));
     const cause = run === undefined ? undefined : Delegation.causeOf(rt, run);
     const granted =
@@ -1328,21 +1293,6 @@ const reaches = (reach: Reach, schedule: Store.Schedule) =>
   schedule.project === reach.scope.project &&
   ((schedule.thread !== undefined && reach.threads.has(schedule.thread)) || isOwn(reach, schedule));
 
-/** Fenced on the run's lease: a worker that lost the run (or a cancelled run) writes nothing. */
-const checkLive = (rt: Rt, tx: Store.Tx, run: string) =>
-  Effect.gen(function* () {
-    const live = yield* tx.runs.get(run);
-    const lease = yield* tx.runs.lease(run);
-    if (
-      Option.isNone(live) ||
-      live.value.state !== "running" ||
-      Option.isNone(lease) ||
-      lease.value.owner !== rt.local.owner
-    ) {
-      return yield* Effect.fail(`Run ${run} is not running.`);
-    }
-  });
-
 /**
  * What an agent's schedule is held to, in the transaction that writes it, so that two calls at
  * once cannot both pass: how often it fires, how many are enabled, and what it may still change.
@@ -1351,11 +1301,11 @@ const checkAgentSchedule =
   (rt: Rt, reach: Reach): Schedules.Guard<string> =>
   (tx, schedule, before) =>
     Effect.gen(function* () {
-      yield* checkLive(rt, tx, reach.scope.run);
+      yield* Delegation.checkLive(tx, rt, reach.scope.run);
       if (before !== undefined) {
         yield* checkManaged(reach, before);
       }
-      if (Recurrence.shortestGap(Schedules.timingOf(schedule)) < reach.floor) {
+      if (Recurrence.shortestGap(schedule) < reach.floor) {
         return yield* Effect.fail(
           `Refused: a schedule of yours fires every ${reach.floor} seconds at most often; give everySeconds of at least ${reach.floor} seconds, or a cron expression whose times are as far apart.`,
         );
@@ -1421,15 +1371,7 @@ const notifyOf = (
       );
 };
 
-const RUN_FIELDS = [
-  "model",
-  "options",
-  "instructions",
-  "ref",
-  "access",
-  "permissions",
-  "workspace",
-] as const;
+const RUN_FIELDS = [...Struct.keys(runFields), "workspace"] as const;
 
 /** A setting only a schedule that stands on its own may give, among those given. */
 const runFieldOf = (input: Pick<Schedules.Changes, (typeof RUN_FIELDS)[number]>) =>
@@ -1443,7 +1385,7 @@ const worktreeFor = (rt: Rt, agent: string, asked: "worktree" | null | undefined
   return asked === "worktree" &&
     own !== undefined &&
     typeof own !== "function" &&
-    Commands.isWorktree(own)
+    Steers.isWorktree(own)
     ? undefined
     : asked;
 };
@@ -1585,22 +1527,16 @@ const listSchedules = Toolkit.builtin({
   run: (input, call, rt: Rt) =>
     Effect.gen(function* () {
       const scope = call.scope;
-      if (scope.kind === "agent") {
-        const reach = yield* reachOf(rt, call);
-        const all = yield* Schedules.list(rt, {
-          project: scope.project,
-          thread: input.thread,
-          name: input.name,
-        });
-        return { schedules: all.filter((each) => reaches(reach, each)) };
+      const found = yield* Schedules.list(rt, {
+        project: yield* projectFor(scope, input.project),
+        thread: input.thread,
+        name: input.name,
+      });
+      if (scope.kind === "client") {
+        return { schedules: found };
       }
-      return {
-        schedules: yield* Schedules.list(rt, {
-          project: yield* projectFor(scope, input.project),
-          thread: input.thread,
-          name: input.name,
-        }),
-      };
+      const reach = yield* reachOf(rt, call);
+      return { schedules: found.filter((each) => reaches(reach, each)) };
     }),
 });
 
@@ -1625,7 +1561,7 @@ const liveOnly = (rt: Rt, call: Toolkit.Call): Schedules.Caller<unknown> => {
   const scope = agentOf(call);
   return {
     actor: call.scope.actor,
-    ...(scope === undefined ? {} : { check: (tx) => checkLive(rt, tx, scope.run) }),
+    ...(scope === undefined ? {} : { check: (tx) => Delegation.checkLive(tx, rt, scope.run) }),
   };
 };
 
@@ -1761,7 +1697,7 @@ const triggerSchedule = Toolkit.builtin({
       const reach = yield* reachOf(rt, call);
       const check: Schedules.Guard<unknown> = (tx, found) =>
         Effect.gen(function* () {
-          yield* checkLive(rt, tx, reach.scope.run);
+          yield* Delegation.checkLive(tx, rt, reach.scope.run);
           yield* checkManaged(reach, found);
           yield* checkHeld(found);
           const since = tx.now - reach.floor * 1000;
@@ -1798,8 +1734,7 @@ const scheduleHistory = Toolkit.builtin({
     }),
 });
 
-/** The schedules toolkit. */
-export const schedules: Toolkit.Kit<Rt> = {
+const schedules: Toolkit.Kit<Rt> = {
   name: Delegation.SCHEDULES,
   instructions: (_scope, options) => {
     const agents = [...Delegation.scheduledAgentsOf(options)];
@@ -1828,17 +1763,12 @@ export const schedules: Toolkit.Kit<Rt> = {
   ],
 };
 
-/** The built-in toolkits, by name. */
 export const builtins: ReadonlyArray<Toolkit.Kit<Rt>> = [orchestration, schedules];
 
 /** What a client outside any run is served: every toolkit's client tools. */
-export const forClient = (
-  rt: Rt,
-  scope: Toolkit.ClientCaller,
-  kits: ReadonlyArray<Toolkit.Kit<Rt>> = [...rt.toolkits.values()],
-): Harness.ToolSet =>
+export const forClient = (rt: Rt, scope: Toolkit.ClientCaller): Harness.ToolSet =>
   Toolkit.serve({
-    mounted: kits.map((kit) => ({ kit, options: undefined })),
+    mounted: [...rt.toolkits.values()].map((kit) => ({ kit, options: undefined })),
     scope,
     live: Effect.succeed(scope),
     rt,

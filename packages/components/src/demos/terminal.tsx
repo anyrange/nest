@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-
 import { Terminal } from "@/components/nestcn/terminal";
+
+import { useStep } from "./use-step";
 
 const G = "\u001b[32m";
 const R = "\u001b[31m";
@@ -27,11 +27,7 @@ const Failed = () => (
 );
 
 function Running() {
-  const [count, setCount] = useState(1);
-  useEffect(() => {
-    const timer = setInterval(() => setCount((was) => (was > 34 ? 1 : was + 1)), 260);
-    return () => clearInterval(timer);
-  }, []);
+  const count = useStep(35, 260) + 1;
   const output = Array.from(
     { length: count },
     (_, index) => `${G}✓${X} built ${D}module${X} ${index + 1} of 35`,

@@ -27,7 +27,7 @@ Each harness is built once, the first time something needs it (a run on it, a di
 
 Harnesses start lazily on the first session and stop when Nest closes, or once they were replaced or removed and nothing uses them. Child processes inherit Nest's environment with Nest's own MCP credentials (`NEST_TOKEN`, `NEST_MCP_TOKEN`, `NEST_MCP_URL`, `NEST_MCP_HEADERS`, `NEST_EXTRA_MCP_SERVERS`) stripped.
 
-A thread's session stays open between its runs, its process with it, so the next message goes on at once. One that no run uses for `sessionIdleTimeout` (default 5 minutes; `0` keeps each until Nest stops) is closed, and the thread's next run resumes it. `maxLiveSessions` (default 32) is the most open at once: one more closes the idle one least lately used. A session a run works in is never closed for it.
+A thread's session stays open between its runs, its process with it, so the next message goes on at once. `sessionIdleTimeout`, `maxLiveSessions` and `openTimeout` bound how long one stays, how many do, and how long one may take to open ([sessions between runs](runs-and-threads.md#sessions-between-runs)).
 
 #### Work an agent leaves running
 
@@ -44,8 +44,6 @@ part of that message's run.
 - An agent with a typed `result`, or with [subagents](agents.md#subagents) of its own, has none: Nest does
   not take up the turn of the first, and the second's commands stay in the foreground.
 - In a harness of your own, `Session.background` tells Nest of it.
-
-Opening a session (starting the harness's process, its sign-in, loading the session) may take `openTimeout` at most (default 90 seconds; ms in `@anyrange/nest`, a `Duration.Input` in `@anyrange/nest/effect`; `0` as long as it takes). One that takes longer fails the attempt (`HarnessError`, `timeout`), and the run goes on to its next model, so a harness that hangs as it starts does not hold a run until its turn's limit.
 
 ## Several accounts
 
@@ -90,7 +88,7 @@ claude({ launchArgs: ["--chrome", "--plugin-dir", "/srv/plugin"] });
 codex({ launchArgs: ["-c", "model_provider=azure"] });
 ```
 
-Each session of Claude Code is started with them, and `codex app-server` whenever Nest or its adapter starts it (not on Windows, where the adapter has no way to be given them). A flag that a run decides (its model, its session, its access) or that Nest talks to the program by is refused, such as `--model`, `--resume`, `--permission-mode`, `--settings` and `--output-format`. They are the host's own word: a plugin or a `-c` setting loaded so is at work below `full` access too.
+Each session of Claude Code is started with them, and `codex app-server` whenever Nest or its adapter starts it (not on Windows, where the adapter has no way to be given them). A flag that a run decides (its model, its session, its access) or that Nest talks to the program by is refused, such as `--model`, `--resume`, `--permission-mode`, `--settings` and `--output-format`. They are the host's own word: a plugin or a `-c` setting loaded so is at work below `full` access too. They are no place for a secret, as every process on the machine can read them: give a key in `env`.
 
 ## Providers a person sets up
 
@@ -164,7 +162,7 @@ const added = await nest.providers.addFromRegistry("opencode"); // id: "opencode
 await nest.providers.install(added.id); // later: at the registry's newest version
 ```
 
-`by` is what it runs by: `npx`, `uvx`, or a `download`, which is checked against the registry's sum and kept in `$NEST_HOME/agents` (`~/.nest/agents`); without it, there is no build for this machine. A program that is downloaded is removed with the last provider that runs it. Nest reads the newest versions only when a page or a person asks, and at most once an hour.
+`by` is what it runs by: `npx`, `uvx`, or a `download`, which is checked against the registry's sum where it has one (some agents have none there) and kept in `$NEST_HOME/agents` (`~/.nest/agents`); without it, there is no build for this machine. A program that is downloaded is removed with the last provider that runs it. Nest reads the newest versions only when a page or a person asks, and at most once an hour.
 
 `providerRegistry` is another registry (`{ list, resolve, remove? }`, or `acpRegistry({ read, dir })` of `@anyrange/nest/acp` for a mirror of the official one), or `false` for none. A kind of your own is installed by its `program` (`{ latest, install, manual? }`).
 
@@ -230,7 +228,7 @@ Harnesses given in code are values of one process and are not in the store: a ch
 
 Nest reads what a harness can do from its capabilities, never from its name. A harness's own are known before any session opens; a session's once it is open (an ACP agent says in its `initialize` answer).
 
-The catalog lists each harness's (`nest.catalog()`, `GET /catalog`, `list_harnesses`). `resume`, `steer` and `attachments` are what its sessions do; where only an open session can say, the catalog leaves them out. `test/catalog.test.ts` checks this grid against the built harnesses.
+The catalog lists each harness's (`nest.catalog()`, `GET /catalog`, `list_harnesses`). `resume`, `steer` and `attachments` are what its sessions do; where only an open session can say, the catalog leaves them out.
 
 | Capability         | `claude()` | `codex()` | `antigravity()` | `acp()`       | `pi()` |
 | ------------------ | ---------- | --------- | --------------- | ------------- | ------ |
@@ -363,31 +361,34 @@ Behavior details:
 
 A run's events are the harness's `SessionEvent` items plus Nest's own. Item IDs stay stable from `started` to `completed`.
 
-| Event                                      | Key fields                                                                                                                                                        |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `turn.started`                             | `turn`, `session`, `model?`                                                                                                                                       |
-| `session.updated`                          | `model?`, `modelName?`, `mode?`, `effort?`, `effortName?`, `notice?`; one with `model` is the whole model and effort setting                                      |
-| `message.started`, `reasoning.started`     | `item`, `agent?`                                                                                                                                                  |
-| `message.delta`, `reasoning.delta`         | `item`, `agent?`, `text` (live only; never stored)                                                                                                                |
-| `message.completed`, `reasoning.completed` | `item`, `agent?`, `text`                                                                                                                                          |
-| `tool.started`                             | `item`, `agent?`, `title`, `kind`, `tool?`, `input?`, `locations?`, `diffs?`, `content?`                                                                          |
-| `tool.updated`                             | `item`, `agent?`, `title?`, `kind?`, `input?`, `locations?`, `diffs?`, `content?`                                                                                 |
-| `tool.output.delta`                        | `item`, `agent?`, `stream?` (`stdout` \| `stderr`), `text` (live only; never stored)                                                                              |
-| `tool.completed`                           | `item`, `agent?`, `title`, `kind`, `status` (`completed` \| `failed`), `output?`, `locations?`, `diffs?`, `content?`                                              |
-| `plan.updated`                             | `agent?`, `steps?` (`{ id?, text, status, priority? }`), `markdown?`: the whole plan, which a later one replaces                                                  |
-| `commands.updated`                         | `commands` (`{ name, description?, hint? }`): the session's slash commands, all of them, told when they change                                                    |
-| `compaction.completed`                     | `beforeTokens?`, `afterTokens?`, `summary?`: asked for, or the harness's own as its context filled                                                                |
-| `question.requested`                       | `request` (`QuestionRequest`: `{ id, title?, questions }`)                                                                                                        |
-| `question.resolved`                        | `request` (ID), `answer` (`QuestionAnswer`), `by?`                                                                                                                |
-| `question.cancelled`                       | `request` (ID)                                                                                                                                                    |
-| `subagent.updated`                         | `agent`, `launch?`, `title?`, `description?`, `prompt?`, `state?` (`running` \| `idle`), `stopReason?` (`end_turn`, `error`, `cancelled`), `error?`               |
-| `permission.requested`                     | `request` (`PermissionRequest`)                                                                                                                                   |
-| `permission.resolved`                      | `request` (ID), `decision`                                                                                                                                        |
-| `permission.cancelled`                     | `request` (ID)                                                                                                                                                    |
-| `usage`                                    | `inputTokens?`, `outputTokens?`, `cachedReadTokens?`, `cachedWriteTokens?`, `reasoningTokens?`, `totalTokens?`, `contextUsed?`, `contextSize?`, `cost?`, `limit?` |
-| `turn.completed`                           | `turn`, `reply` (`{ text, output? }`)                                                                                                                             |
+| Event                                      | Key fields                                                                                                                                                               |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `turn.started`                             | `turn`, `session`, `model?`                                                                                                                                              |
+| `session.updated`                          | `model?`, `modelName?`, `mode?`, `effort?`, `effortName?`, `notice?`; one with `model` is the whole model and effort setting                                             |
+| `message.started`, `reasoning.started`     | `item`, `agent?`                                                                                                                                                         |
+| `message.delta`, `reasoning.delta`         | `item`, `agent?`, `text` (live only; never stored)                                                                                                                       |
+| `message.completed`, `reasoning.completed` | `item`, `agent?`, `text`, `startedAt?` (added by Nest: when it began)                                                                                                    |
+| `tool.started`                             | `item`, `agent?`, `title`, `kind`, `tool?`, `input?`, `locations?`, `diffs?`, `content?`                                                                                 |
+| `tool.updated`                             | `item`, `agent?`, `title?`, `kind?`, `input?`, `locations?`, `diffs?`, `content?`                                                                                        |
+| `tool.output.delta`                        | `item`, `agent?`, `stream?` (`stdout` \| `stderr`), `text` (live only; never stored)                                                                                     |
+| `tool.completed`                           | `item`, `agent?`, `title`, `kind`, `status` (`completed` \| `failed`), `output?`, `locations?`, `diffs?`, `content?`; in a run's log also `tool?` and `input?`           |
+| `plan.updated`                             | `agent?`, `steps?` (`{ id?, text, status, priority? }`), `markdown?`: the whole plan, which a later one replaces                                                         |
+| `commands.updated`                         | `commands` (`{ name, description?, hint? }`): the session's slash commands, all of them, told when they change                                                           |
+| `compaction.completed`                     | `beforeTokens?`, `afterTokens?`, `summary?`: asked for, or the harness's own as its context filled                                                                       |
+| `question.requested`                       | `request` (`QuestionRequest`: `{ id, title?, questions }`)                                                                                                               |
+| `question.resolved`                        | `request` (ID), `answer` (`QuestionAnswer`), `by?`                                                                                                                       |
+| `question.cancelled`                       | `request` (ID)                                                                                                                                                           |
+| `subagent.updated`                         | `agent`, `launch?`, `title?`, `description?`, `prompt?`, `state?` (`running` \| `idle`), `stopReason?` (`end_turn`, `error`, `cancelled`), `error?`                      |
+| `workflow.updated`                         | `workflow`, `launch?`, `title?`, `description?`, `phases?`, `agents?`, `state?` (`running` \| `completed` \| `failed` \| `cancelled`), `error?`, `tokens?`, `toolCalls?` |
+| `permission.requested`                     | `request` (`PermissionRequest`)                                                                                                                                          |
+| `permission.resolved`                      | `request` (ID), `decision`; in a run's log also `by?` (`policy`, or who answered)                                                                                        |
+| `permission.cancelled`                     | `request` (ID)                                                                                                                                                           |
+| `usage`                                    | `inputTokens?`, `outputTokens?`, `cachedReadTokens?`, `cachedWriteTokens?`, `reasoningTokens?`, `totalTokens?`, `contextUsed?`, `contextSize?`, `cost?`, `limit?`        |
+| `turn.completed`                           | `turn`, `reply` (`{ text, output? }`)                                                                                                                                    |
 
 An event with an `agent` is a subagent's, by the ID its harness gave it; without one it is the session's own agent's ([agents.md](agents.md#subagents)). `subagent.updated` says the rest of it, each one replacing the fields it has: `title` and `state: "running"` when it starts, `launch` (the tool call that launched it) and `prompt`, then `state: "idle"` with its `stopReason` and, where it failed, `error`. Claude Code does not show the launching call itself as a tool call, unless it was refused. A subagent's messages are never the reply. One still running when its turn or run ends, however it ends, is stored as `idle` and `cancelled` just before.
+
+`workflow.updated` says how a workflow of the harness goes ([agents.md](agents.md#workflows)), each one replacing the fields it has; of `agents` it has only those that changed, each whole and known by its `index`.
 
 A tool call's `locations` are the places in files it reads or changes (`{ path, line?, endLine? }`), its `diffs` the changes it makes (`{ path, oldText?, newText? }`), and its `content` what it shows besides (text, images, links: MCP's content blocks). Tool `input` and `output` are truncated to 8,000 characters of JSON if larger; so is each text of `diffs` and `content`, of which the first 50 are kept, and an image, audio or file larger than that is kept without its bytes. Nest adds `attempt.started`, `context.handoff` (what the session was told of the thread it missed: [Changing models on a thread](runs-and-threads.md#changing-models-on-a-thread)), `attempt.failed`, `turn.steered` (`turn`, `text`: a steer the turn in progress took), `turn.interrupted`, `request.opened`, `request.resolved`, `request.cancelled`, `result.rejected`, `problem.reported`, `run.paused`, and `run.resumed` around turns, and on the thread `checkpoint.captured`, `thread.forked` and `thread.rolled_back`. The store keeps a tool's updates folded into its `tool.completed` and a turn's last `usage`; `message.started`, `reasoning.started`, the deltas and `tool.updated` are live only ([runs-and-threads.md](runs-and-threads.md#events)).
 
@@ -412,7 +413,9 @@ type PlanUsage =
       checkedAt: string; // ISO 8601
       plan?: string; // "pro", "max", "team", "enterprise"
       windows: Array<{
-        id: string; // "five_hour", "seven_day", or "seven_day_<model>" ("seven_day_fable")
+        // "five_hour", "seven_day" or "seven_day_<model>" ("seven_day_fable"); Codex's may also be
+        // "monthly" or "monthly_credits"
+        id: string;
         label?: string; // the provider's name for a model's window: "Fable"
         usedPercent: number; // 0 to 100
         resetsAt?: string; // ISO 8601
@@ -435,7 +438,7 @@ type PlanUsage =
 - It never rejects for a harness that cannot tell: `unsupported` is a harness without plan usage (every one but `claude()` and `codex()` today) or a Claude Code or Codex too old to say; `no_plan` is a login without plan limits (an API key, Bedrock, Vertex); `failed` is one that did not start or answer in time (30 seconds). Only a name Nest does not have rejects (`UnknownHarness`).
 - **Claude Code**: Nest starts the machine's `claude` (the one the preset runs: `CLAUDE_CODE_EXECUTABLE`, the `PATH`, or `~/.local/bin`) in a temporary directory with no tools, no settings file (so no hooks, plugins or allow rules), no MCP server and no saved session, sends it the `initialize` and `get_usage` control requests of the stream-JSON protocol the Claude Agent SDK speaks, and stops it, in a second or two. No prompt is sent, so no model runs and nothing is billed. Claude Code answers from its own sign-in; Nest never reads a credential, and keeps nothing else it says (nor its stderr). `get_usage` is experimental in Claude Code, so its shape may change: what Nest cannot read is `failed`.
 - Each call asks again. `nest.usage.limits()` tells every harness's at once (`[{ harness, label, usage }]`), as read in the last minute, or now with `{ refresh: true }`: use it for a page.
-- **Codex**: Nest starts the machine's `codex` (from the `PATH`) as `codex app-server` in a temporary directory, sends the app-server's JSON-RPC `initialize` and `account/rateLimits/read`, and stops it. No thread is started, so no model runs. It reads the main allowance's windows (`five_hour`, `seven_day`, or `monthly` by their length; Free and Go have a monthly one) and the plan (`free`, `plus`, `pro`), and keeps nothing else Codex says. A Codex signed in with an API key has no plan limits (`no_plan`).
+- **Codex**: Nest starts the machine's `codex` (`CODEX_PATH`, else the `PATH`'s) as `codex app-server` in a temporary directory, sends the app-server's JSON-RPC `initialize` and `account/rateLimits/read`, and stops it. No thread is started, so no model runs. It reads the main allowance's windows (`five_hour`, `seven_day`, or `monthly` by their length; Free and Go have a monthly one), a monthly credit limit where the account has one (`monthly_credits`), and the plan (`free`, `plus`, `pro`), and keeps nothing else Codex says. A Codex signed in with an API key has no plan limits (`no_plan`).
 - During a turn, `usage` events still carry `limit` (the window the session is closest to); `planUsage` is every window at once.
 
 A custom harness tells its own by giving its `Harness` a `planUsage` Effect (`Harness.PlanUsage` in `@anyrange/nest/effect`); `scripted(script, { planUsage })` in `@anyrange/nest/testing` answers a fixed one.
@@ -444,18 +447,19 @@ A custom harness tells its own by giving its `Harness` a `planUsage` Effect (`Ha
 
 A built harness's `discover` (`Harness.build(definition)` in `@anyrange/nest/effect`) says what it is without a model turn, and never fails: whether it is installed and its version, whether it is signed in (`signed_in`, `signed_out` or `unknown`), why it cannot run (`unavailable`: `not_installed`, `signed_out` or `failed`, with a message), its models, the model a ref without one runs (`defaultModel`), and how the models were read (`source`). Each model is `{ id, label, description?, aliases?, options }`, where `id` is what a model ref takes after `harness/` and `options` its settings (`ModelSetting`: `effort`, `mode`, `fastMode`, `serviceTier`, `thinking` or the harness's own), each with its `kind`, `role`, values and, where the harness says before a session, its default ([models.md](models.md#model-settings)).
 
-| Harness    | Version, sign-in                                                                           | Models                                                                                                                                                                                    |
-| ---------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `claude()` | Claude Code's `initialize` control request (the account), else `claude auth status --json` | The same `initialize`: every model with its effort levels; no default effort (Claude Code says none before a turn). Default model `default`.                                              |
-| `codex()`  | `codex --version`; the app-server's `account/read`                                         | The app-server's `model/list` (hidden ones left out), with each model's efforts and default; `config/read` for the model your config pins (listed first, and the default) and its effort. |
-| `pi()`     | `pi --version`; signed in when Pi lists a model                                            | `get_available_models` from `pi --mode rpc --no-session --offline`: only providers with credentials, as `provider/id`, with their thinking levels.                                        |
-| `acp()`    | `initialize`'s `agentInfo`; `auth/status` where the agent has it                           | `session/options` where the agent has it (no session is opened); else a session opened in the system's temporary directory and closed. The effort option is the current model's only.     |
+| Harness         | Version, sign-in                                                                           | Models                                                                                                                                                                                    |
+| --------------- | ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `claude()`      | Claude Code's `initialize` control request (the account), else `claude auth status --json` | The same `initialize`: every model with its effort levels; no default effort (Claude Code says none before a turn). Default model `default`.                                              |
+| `codex()`       | `codex --version`; the app-server's `account/read`                                         | The app-server's `model/list` (hidden ones left out), with each model's efforts and default; `config/read` for the model your config pins (listed first, and the default) and its effort. |
+| `antigravity()` | `agy --version`; signed in when its profile has a sign-in, or a key, of its own            | As `acp()`, once it is signed in; none before                                                                                                                                             |
+| `pi()`          | `pi --version`; signed in when Pi lists a model                                            | `get_available_models` from `pi --mode rpc --no-session --offline`: only providers with credentials, as `provider/id`, with their thinking levels.                                        |
+| `acp()`         | `initialize`'s `agentInfo`; `auth/status` where the agent has it                           | `session/options` where the agent has it (no session is opened); else a session opened in the system's temporary directory and closed. The effort option is the current model's only.     |
 
 The entry also has the `account` the harness says it is signed in with (`email`, `organization`, and `plan` by its name, such as `Claude Max` or `ChatGPT Plus`), to tell two apart by. It is for the host: `list_harnesses` leaves it out, and so does `GET /catalog` unless the server lets requests [manage providers](../integrations/http.md#providers-and-sign-ins). A model has `contextWindow` once a run on it said how much it holds, and `hidden` or `custom` where [a person said so](#providers-a-person-sets-up).
 
 `claude()` and `codex()` ask the machine's `claude` and `codex`, which their adapters run; with none, or with a `command` of your own, they ask the adapter as `acp()` does. Each start is a process with nothing it would load or keep, in the system's temporary directory; none runs a model.
 
-The catalog gathers this for every harness Nest has, with its capabilities and its access table (whether, and by what, it holds each access: [agents.md](agents.md#what-holds-it)), keeps each answer for `maxAge` (default 5 minutes), and asks again on `refresh`. A harness that does not answer within `timeout` (default 30 seconds) is listed `failed`; one whose program is not on `PATH` is `not_installed`, with what to install or set. A harness without `discover` is listed as installed, `auth: "unknown"`, with no models: its models are whatever its agent takes, and Nest passes any model to it as given. `scripted(script, { discovery })` in `@anyrange/nest/testing` says a fixed one.
+The catalog gathers this for every harness Nest has, with its capabilities and its access table (whether, and by what, it holds each access: [agents.md](agents.md#what-holds-it)), keeps each answer for 5 minutes, and asks again on `refresh`. A harness that does not answer within `timeout` (default 30 seconds) is listed `failed`; one whose program is not on `PATH` is `not_installed`, with what to install or set. A harness without `discover` is listed as installed, `auth: "unknown"`, with no models: its models are whatever its agent takes, and Nest passes any model to it as given. `scripted(script, { discovery })` in `@anyrange/nest/testing` says a fixed one.
 
 It is on every surface:
 
@@ -507,12 +511,13 @@ await nest.auth.respond("claude", {
 
 What each harness offers:
 
-| Harness    | Methods                                                   | With `browser: "remote"` (default)     | With `browser: "local"`       |
-| ---------- | --------------------------------------------------------- | -------------------------------------- | ----------------------------- |
-| `claude()` | `claudeai`, `console`, `sso` (`claude auth login`)        | A page that ends with a code to paste  | A page alone (not on Windows) |
-| `codex()`  | `chatgpt`, `apiKey` (the app-server's `account/login`)    | `chatgpt`: a device code               | `chatgpt`: a page alone       |
-| `acp()`    | Those its `initialize` lists that need no terminal        | The page it asks to open, with consent | The same                      |
-| `pi()`     | None: sign in with `pi` on the machine, or a key in `env` |                                        |                               |
+| Harness         | Methods                                                   | With `browser: "remote"` (default)             | With `browser: "local"`       |
+| --------------- | --------------------------------------------------------- | ---------------------------------------------- | ----------------------------- |
+| `claude()`      | `claudeai`, `console`, `sso` (`claude auth login`)        | A page that ends with a code to paste          | A page alone (not on Windows) |
+| `codex()`       | `chatgpt`, `apiKey` (the app-server's `account/login`)    | `chatgpt`: a device code                       | `chatgpt`: a page alone       |
+| `antigravity()` | `google`; none where it runs on a key                     | Google's page, which ends with a code to paste | The same                      |
+| `acp()`         | Those its `initialize` lists that need no terminal        | The page it asks to open, with consent         | The same                      |
+| `pi()`          | None: sign in with `pi` on the machine, or a key in `env` |                                                |                               |
 
 - **`browser: "local"`** is for a browser on the machine Nest runs on: the page answers to a port of `localhost`, so there is nothing to paste.
 - **A device code** must be allowed in ChatGPT's security settings; where it is not, the sign-in fails and says so.
@@ -605,13 +610,14 @@ interface Session {
   readonly setModel?: (settings: { model?: string; effort?: string }) => Effect<void, HarnessError>;
   readonly background?: Background; // the turns its agent begins by itself, and what it left running
   readonly cancel: Effect<void>;
+  readonly isClosed?: () => boolean; // closed or abandoned: not to be used again
   readonly close: Effect<void>;
 }
 
 interface Input {
   readonly text: string;
   /** Empty unless the session has `capabilities.attachments`: Nest puts them in `text` otherwise. */
-  readonly attachments: ReadonlyArray<Attachment>; // { path | url | data, mediaType?, name? }
+  readonly attachments: ReadonlyArray<Attachment>; // { path | url | data | id, mediaType?, name? }
 }
 
 interface SessionOptions {
@@ -636,6 +642,8 @@ interface SessionOptions {
     readonly permissions: "auto" | "ask";
     readonly network: boolean;
   };
+  /** Where it cannot set itself up to hold `access`: `strict` (the default) fails, `best` goes on. */
+  readonly enforce?: "strict" | "best";
   /** Given, its agent may launch subagents, which call no more of `tools` than these. */
   readonly subagents?: false | { readonly tools: ReadonlyArray<string> };
   readonly effort: string | undefined;
@@ -657,7 +665,7 @@ Helpers in `Harness` (`@anyrange/nest/effect`):
 - `Harness.define(build)`: wraps a scoped build Effect into an opaque harness definition.
 - `Harness.turn({ session, model }, (turn) => ...)`: creates the `SessionEvent` stream; `turn` provides `emit`, `text("message" | "reasoning", chunk)`, `endText`, `lastMessage`, `ask(permit, request)`, `question(ask, request)` (reports `question.requested` and `question.resolved`), and `release`.
 - `Harness.runTurn(stream, onEvent?)`: drains a turn stream to its `Reply`.
-- `Harness.classifyFailure(message)`: classifies an error message into a `HarnessError` kind (`usage_limit`, `auth`, `provider`, `cancelled`, `timeout`).
+- `Harness.classifyFailure(message)`: classifies an error message into a `HarnessError` kind (`usage_limit`, `auth` or `provider`).
 - `Harness.Attachment` (the schema), `Harness.attachmentName(attachment)` (its name, or the last part of its path or URL) and `Harness.attachmentLines(attachments)` (the text Nest adds for a session without `attachments`).
 
 ### Permission types

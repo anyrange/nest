@@ -11,12 +11,13 @@ import { createServer } from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as ByteSize from "effect/ByteSize";
-import * as Cause from "effect/Cause";
+import type * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -27,19 +28,13 @@ import * as HttpServerError from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
-import { withCauses } from "./errorText.ts";
-import type { McpEndpoint, Outcome, ToolSet } from "./Harness.ts";
+import { answerCall } from "./answerCall.ts";
+import type { McpEndpoint, ToolSet } from "./Harness.ts";
 import * as Schemas from "./Schemas.ts";
-import { outcomeOf, specOf } from "./Tool.ts";
+import { specOf } from "./Tool.ts";
 import type { Services, Tool } from "./Tool.ts";
 
 export type { Descriptor, Outcome, ToolSet } from "./Harness.ts";
-
-/**
- * What the agent is told of a tool's failure: the message, and its causes, which say what the
- * command it ran printed. The agent asked for it; it is not a client of Nest's HTTP routes.
- */
-const messageOf = (error: unknown): string => withCauses(error);
 
 /**
  * Serves tools as a tool set. `provide` gives a call the services its tool needs; a failure or a
@@ -56,31 +51,14 @@ export const toolSet = (
       name: tool.name,
       description: tool.description,
       inputSchema: Schemas.objectSchemaOf(tool.input),
-      ...(tool.output === undefined ? {} : { outputSchema: tool.output.outputJsonSchema }),
+      ...Schemas.outputSchemaOf(tool.output),
     })),
     call: (name, input) => {
       const tool = byName.get(name);
       if (tool === undefined) {
         return Effect.succeed({ text: `There is no tool named ${name}.`, isError: true });
       }
-      return tool.input.decode(input).pipe(
-        Effect.mapError((issues) => `The input does not match the tool's schema:\n${issues}`),
-        Effect.flatMap((decoded) =>
-          provide(tool.run(decoded.value)).pipe(Effect.mapError(messageOf)),
-        ),
-        Effect.flatMap((value) => outcomeOf(name, value, tool.output)),
-        Effect.catchCause((cause) => {
-          if (Cause.hasInterruptsOnly(cause)) {
-            return Effect.interrupt;
-          }
-          const failure = Cause.findErrorOption(cause);
-          return Effect.succeed<Outcome>({
-            text: Option.isSome(failure)
-              ? failure.value
-              : `${name} failed: ${messageOf(Cause.squash(cause))}`,
-            isError: true,
-          });
-        }),
+      return answerCall(tool, input, (value) => provide(tool.run(value))).pipe(
         Effect.withSpan(`Tool.${name}`),
       );
     },
@@ -167,7 +145,10 @@ const answer = (tools: ToolSet, message: Message): Effect.Effect<unknown> => {
         Effect.map((outcome) =>
           result({
             content: outcome.content ?? [{ type: "text", text: outcome.text }],
-            ...(outcome.structured === undefined ? {} : { structuredContent: outcome.structured }),
+            // An object, as MCP has it: any other value is in the text alone.
+            ...(Predicate.isObject(outcome.structured)
+              ? { structuredContent: outcome.structured }
+              : {}),
             isError: outcome.isError,
           }),
         ),
@@ -290,9 +271,9 @@ export class ToolHost extends Context.Service<
   }
 >()("nest/ToolHost") {}
 
-/** The token of `Authorization: Bearer <token>`, or `undefined`. */
-export const bearerOf = (request: HttpServerRequest.HttpServerRequest): string | undefined =>
-  /^Bearer\s+(\S+)\s*$/i.exec(request.headers["authorization"] ?? "")?.[1];
+/** The token of `Authorization: Bearer <token>`; empty for none. */
+export const bearerOf = (request: HttpServerRequest.HttpServerRequest): string =>
+  /^Bearer\s+(\S+)\s*$/i.exec(request.headers["authorization"] ?? "")?.[1] ?? "";
 
 /** A token is looked up by its digest, so no comparison runs on the secret itself. */
 const digestOf = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -307,7 +288,7 @@ const make = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const token = bearerOf(request);
     const tools =
-      request.url.split("?", 1)[0] !== "/mcp" || token === undefined
+      request.url.split("?", 1)[0] !== "/mcp" || token === ""
         ? undefined
         : mounts.get(digestOf(token));
     if (tools === undefined) {

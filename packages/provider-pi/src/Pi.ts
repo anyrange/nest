@@ -47,9 +47,8 @@ import type {
   SessionOptions,
   Turn,
 } from "@nest/core/Harness";
-import { debugTopics } from "@nest/core/JsonLines";
 import * as JsonLines from "@nest/core/JsonLines";
-import * as Stderr from "./Stderr.ts";
+import * as Stderr from "@nest/core/Stderr";
 
 export interface PiOptions {
   /** Default `pi`. */
@@ -182,7 +181,6 @@ const BARE = accessArgs(Access.settings({ level: "none", permissions: "auto" }),
  * for the user.
  */
 const requestTimeout = Config.Duration("NEST_PI_REQUEST_TIMEOUT").pipe(
-  Config.withDefault(Duration.seconds(30)),
   Effect.orElseSucceed(() => Duration.seconds(30)),
 );
 /**
@@ -198,7 +196,6 @@ const COMPACT_TIMEOUT = Duration.minutes(10);
 const Response = Schema.Struct({
   type: Schema.Literal("response"),
   id: Schema.optional(Schema.String),
-  command: Schema.optional(Schema.String),
   success: Schema.Boolean,
   data: Schema.optional(Schema.Unknown),
   error: Schema.optional(Schema.Unknown),
@@ -301,7 +298,6 @@ const Event = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("tool_execution_update"),
     toolCallId: Schema.String,
-    toolName: Schema.String,
     args: Schema.optional(Schema.Unknown),
     /** The tool's result so far, whole: what it has printed, or its state now. */
     partialResult: Schema.optional(Schema.Unknown),
@@ -485,7 +481,7 @@ const THINKING_LABELS: Readonly<Record<string, string>> = {
  * not reason; otherwise every level its map does not set to `null`, where `xhigh` and `max` are
  * there only when the map names them.
  */
-export const thinkingLevels = (model: AvailableModel): ReadonlyArray<string> => {
+const thinkingLevels = (model: AvailableModel): ReadonlyArray<string> => {
   if (model.reasoning !== true) {
     return [];
   }
@@ -629,7 +625,7 @@ const make: (options?: PiOptions) => Build = Effect.fnUntraced(function* (option
   };
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fs = yield* FileSystem.FileSystem;
-  const debug = (yield* debugTopics).includes("pi");
+  const debug = (yield* JsonLines.debugTopics).includes("pi");
   const REQUEST_TIMEOUT = yield* requestTimeout;
 
   /** What Pi or its provider said failed, read for its kind and kept as the cause. */
@@ -1220,7 +1216,7 @@ const make: (options?: PiOptions) => Build = Effect.fnUntraced(function* (option
           return yield* failed("A turn is in progress: its session cannot be compacted.");
         }
         const instructions = options_?.instructions;
-        const compacted = yield* request(
+        return yield* request(
           {
             type: "compact",
             ...(instructions === undefined ? {} : { customInstructions: instructions }),
@@ -1234,7 +1230,6 @@ const make: (options?: PiOptions) => Build = Effect.fnUntraced(function* (option
           ),
           Effect.map(compactionOf),
         );
-        return compacted;
       });
 
     const file = state.sessionFile ?? undefined;
@@ -1315,13 +1310,30 @@ const make: (options?: PiOptions) => Build = Effect.fnUntraced(function* (option
       env,
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
     if (version === undefined) {
+      // It may be there, and fail or be slow: whether it starts at all tells the two apart.
+      const installed = yield* JsonLines.spawn({
+        label,
+        command,
+        args: [...(options.args ?? []), "--version"],
+        env,
+        onRecord: () => Effect.void,
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.isSuccess,
+      );
       return {
-        installed: false,
+        installed,
         auth: "unknown",
-        unavailable: {
-          reason: "not_installed",
-          message: `${label} could not be started: Nest runs \`${command}\`, which is not on this machine's PATH.`,
-        },
+        unavailable: installed
+          ? {
+              reason: "failed",
+              message: `${label} did not say its version: \`${command} --version\` failed, or took too long.`,
+            }
+          : {
+              reason: "not_installed",
+              message: `${label} could not be started: Nest runs \`${command}\`, which is not on this machine's PATH.`,
+            },
         models: [],
         source: "none",
       } satisfies Discovery;

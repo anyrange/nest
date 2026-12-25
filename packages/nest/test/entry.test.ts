@@ -2,11 +2,27 @@
 // harnesses, whose code is loaded only when one is used, so no harness package, SQLite storage,
 // project loader or CLI; `nest/core` and `nest/core/effect` load modules of `packages/core` alone.
 import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { assert, describe, it } from "vite-plus/test";
 
 const SRC = fileURLToPath(new URL("../src/", import.meta.url));
+
+/**
+ * What a program, run by a fresh Node process with `entry` as its argument, writes. No agent is
+ * installed where it runs, so that a built-in it asks for starts none of the developer's own.
+ */
+const run = (program: string, entry: string) => {
+  const empty = mkdtempSync(join(tmpdir(), "nest-entry-"));
+  const { CLAUDE_CODE_EXECUTABLE: _own, ...env } = process.env;
+  return execFileSync(process.execPath, ["--input-type=module", "-e", program, entry], {
+    encoding: "utf8",
+    env: { ...env, PATH: empty, HOME: empty },
+  });
+};
 
 /**
  * The modules a fresh Node process resolves to import `entry`, from `src/` or by package, and
@@ -25,10 +41,7 @@ const graphOf = (entry: string, then = ""): ReadonlyArray<string> => {
     ${then}
     process.stdout.write(JSON.stringify([...seen]));
   `;
-  const out = execFileSync(process.execPath, ["--input-type=module", "-e", program, entry], {
-    encoding: "utf8",
-  });
-  return (JSON.parse(out) as Array<string>).map((url) => {
+  return (JSON.parse(run(program, entry)) as Array<string>).map((url) => {
     const local = /\/packages\/([^/]+)\/src\/(.*)$/.exec(url);
     if (local !== null) {
       return `${local[1]}/${local[2]}`;
@@ -48,10 +61,7 @@ const loadsSqlite = (entry: string): boolean => {
     await import(process.argv[1]);
     process.stdout.write(JSON.stringify(process.moduleLoadList.includes("NativeModule sqlite")));
   `;
-  const out = execFileSync(process.execPath, ["--input-type=module", "-e", program, entry], {
-    encoding: "utf8",
-  });
-  return JSON.parse(out) as boolean;
+  return JSON.parse(run(program, entry)) as boolean;
 };
 
 /** The workspace packages `graph` loads modules of, by directory name. */

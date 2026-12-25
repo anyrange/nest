@@ -210,7 +210,7 @@ nothing of it. On the main Nest itself, `nest.machines.connect("box")` gives the
 
 - **What the client may do goes with it.** The box holds the request to the lesser of the client's
   access and the main Nest's token there, and writes down who asked (`{ kind: "user", id, label }`).
-  The Nest there has to know of this: one older than this version takes the request for the main
+  The Nest there has to know of this: one older than 0.17 takes the request for the main
   Nest's own.
 - **It goes one step.** What was passed on to a machine is not passed on from there.
 - **Revoking the client's token** ends its feeds from the machines too, within seconds. So does

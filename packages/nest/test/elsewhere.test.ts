@@ -12,7 +12,8 @@ import type { Nest, NestOptions, OrchestrationOptions, Run } from "@nest/core";
 import { sqlite } from "@nest/core/storage/sqlite";
 import { HarnessFailure, scripted } from "../src/testing.ts";
 import type { Turn } from "../src/testing.ts";
-import { errorOf, serve, until } from "./serving.ts";
+import { until } from "./plain.ts";
+import { errorOf, serve } from "./serving.ts";
 
 const BOX = "box-secret";
 

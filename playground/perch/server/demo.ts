@@ -9,6 +9,7 @@
 //   /run          runs a command that prints as it goes
 //   /ask          asks a question with options, and answers by it
 //   /children N   starts N child threads and waits for them (at most 6)
+//   /workflow     launches a workflow of agents in two phases, and answers it
 //   /slow         streams for long enough to stop, steer or quit Perch
 //   /fail         fails as a provider would
 import { readFile, writeFile } from "node:fs/promises";
@@ -56,7 +57,7 @@ const discovery = {
 };
 
 /** The message itself: the prompt without Nest's quoted history and the lines before it. */
-export const messageOf = (prompt: string): string => {
+const messageOf = (prompt: string): string => {
   const own = prompt
     .split("\n")
     .filter((line) => !line.startsWith(">"))
@@ -65,7 +66,7 @@ export const messageOf = (prompt: string): string => {
   return paragraphs.at(-1)?.trim() ?? "";
 };
 
-export const directivesOf = (prompt: string) => {
+const directivesOf = (prompt: string) => {
   const own = messageOf(prompt);
   const children = /\/children\s+(\d+)/.exec(own);
   const flag = (name: string) => new RegExp(`(^|\\s)/${name}\\b`).test(own);
@@ -76,6 +77,7 @@ export const directivesOf = (prompt: string) => {
     plan: flag("plan"),
     run: flag("run"),
     ask: flag("ask"),
+    workflow: flag("workflow"),
     children: children === null ? 0 : Math.min(6, Number(children[1])),
     resumedWithChildren: prompt.includes("The runs you waited for"),
     cutOff: prompt.includes("was cut off"),
@@ -103,20 +105,22 @@ const itemId = (kind: string) =>
 const stream = async (turn: Turn, text: string, delay: number): Promise<string> => {
   const words = text.split(/(?<=\s)/);
   let said = "";
-  let steer: string | undefined;
-  void turn.steered().then(
-    (input) => {
-      steer = input.text;
-    },
-    () => {},
-  );
+  const steers: Array<string> = [];
+  const listen = () =>
+    void turn.steered().then(
+      (input) => {
+        steers.push(input.text);
+        listen();
+      },
+      () => {},
+    );
+  listen();
   for (const word of words) {
     if (turn.signal.aborted) {
       throw new HarnessFailure("cancelled");
     }
-    if (steer !== undefined) {
+    for (const steer of steers.splice(0)) {
       const noted = `\n\n> Noted: “${steer}”. Taking that into account.\n\n`;
-      steer = undefined;
       turn.say(noted);
       said += noted;
     }
@@ -281,15 +285,69 @@ const delegate = async (turn: Turn, count: number, message: string): Promise<str
   return `I split it into ${count} parts and will merge what they find.`;
 };
 
+/** What Claude Code's `Workflow` tool leads to, as its harness reports it. */
+const workflow = async (turn: Turn, delay: number): Promise<string> => {
+  const id = "wf_demo";
+  const agents = [
+    { index: 1, label: "read:core", phase: 1, result: "Two timers disagree on when a turn ends." },
+    { index: 2, label: "read:store", phase: 1, result: "Nothing found." },
+    { index: 3, label: "read:http", phase: 1, error: "It could not read Http.ts." },
+    { index: 4, label: "defend:timers", phase: 2, result: "Confirmed, with a test that fails." },
+  ];
+  turn.emit({
+    type: "workflow.updated",
+    workflow: id,
+    title: "audit",
+    description: "Read each module, and have a second agent defend every finding",
+    phases: [
+      { index: 1, title: "Read" },
+      { index: 2, title: "Defend" },
+    ],
+    agents: agents.flatMap(({ index, label, phase }) =>
+      phase === 1 ? [{ index, label, phase, state: "queued" as const }] : [],
+    ),
+    state: "running",
+  });
+  for (const { result, error, ...agent } of agents) {
+    const startedAt = Date.now();
+    const known = { ...agent, model: "claude-haiku-5-5", prompt: `Look at ${agent.label}.` };
+    turn.emit({
+      type: "workflow.updated",
+      workflow: id,
+      agents: [{ ...known, state: "running", latest: "Read: src/index.ts", startedAt }],
+    });
+    await sleep(delay * 40, turn.signal);
+    turn.emit({
+      type: "workflow.updated",
+      workflow: id,
+      agents: [
+        {
+          ...known,
+          state: error === undefined ? "completed" : "failed",
+          ...(error === undefined ? { result } : { error }),
+          tokens: 12_400 * agent.index,
+          toolCalls: 3,
+          startedAt,
+          durationMs: Date.now() - startedAt,
+        },
+      ],
+      tokens: 12_400 * agent.index,
+      toolCalls: 3 * agent.index,
+    });
+  }
+  turn.emit({ type: "workflow.updated", workflow: id, state: "completed" });
+  return "The workflow found one bug, and a second agent confirmed it.";
+};
+
 const answerOf = (turn: Turn, message: string) =>
   [
     `You asked: *“${message.slice(0, 160)}”*.\n\n`,
     `This is Perch's **demo harness** (\`${turn.model ?? "swift"}\`${turn.effort === undefined ? "" : `, ${turn.effort} effort`}), so no model ran. `,
     "It read the workspace and is answering a word at a time, the way a real harness streams through Nest's live feed.\n\n",
-    "Try `/edit`, `/plan`, `/run`, `/ask`, `/children 2` or `/slow` in a message.",
+    "Try `/edit`, `/plan`, `/run`, `/ask`, `/children 2`, `/workflow` or `/slow` in a message.",
   ].join("");
 
-export const demoScript = async (turn: Turn): Promise<string> => {
+const demoScript = async (turn: Turn): Promise<string> => {
   const directives = directivesOf(turn.prompt);
   const message = messageOf(turn.prompt);
   const delay = directives.slow ? 140 : turn.model === "steady" ? 40 : 18;
@@ -335,6 +393,9 @@ export const demoScript = async (turn: Turn): Promise<string> => {
   if (directives.run) {
     await command(turn, delay);
     parts.push("The tests pass.");
+  }
+  if (directives.workflow) {
+    parts.push(await workflow(turn, delay));
   }
   if (directives.edit) {
     parts.push(await edit(turn, message));

@@ -15,11 +15,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ContextBreakdown } from "@/components/nestcn/context-meter";
 import { DiffStat, FileDiff } from "@/components/nestcn/diff";
+import { useNow } from "@/hooks/use-now";
+import { basename, dirname, formatAgo, formatDuration, formatTokens } from "@/lib/agent-format";
 import { parsePatch } from "@/lib/patch";
 
 import { api } from "./lib/api.ts";
 import type { Diff, RunInfo, ThreadInfo } from "./lib/api.ts";
-import { ago, basename, dirname, duration, modelLabel, statusWords, tokens } from "./lib/model.ts";
+import { modelLabel, statusWords } from "./lib/model.ts";
 import { fail, setState, useStore } from "./lib/store.ts";
 import type { InspectorTab } from "./lib/store.ts";
 import { workspaceOf } from "./ThreadView.tsx";
@@ -30,28 +32,30 @@ const Changes = ({ thread }: { readonly thread: ThreadInfo }) => {
   const [diff, setDiff] = useState<Diff | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [loading, setLoading] = useState(false);
-  const read = () => {
+  const asked = useRef(0);
+  const read = async () => {
+    const number = ++asked.current;
     setLoading(true);
-    void api
-      .threadDiff(thread.id)
-      .then((result) => {
+    try {
+      const result = await api.threadDiff(thread.id);
+      // One asked for later is the one to show.
+      if (number === asked.current) {
         setDiff(result);
         setError(undefined);
-      })
-      .catch((error_: unknown) =>
-        setError(error_ instanceof Error ? error_.message : String(error_)),
-      )
-      .finally(() => setLoading(false));
+      }
+    } catch (error_) {
+      if (number === asked.current) {
+        setError(error_ instanceof Error ? error_.message : String(error_));
+      }
+    }
+    if (number === asked.current) {
+      setLoading(false);
+    }
   };
-  const [diffOf, setDiffOf] = useState(thread.id);
-  if (diffOf !== thread.id) {
-    setDiffOf(thread.id);
-    setDiff(undefined);
-  }
   useEffect(() => {
-    const timer = setTimeout(read, 150);
+    const timer = setTimeout(() => void read(), 150);
     return () => clearTimeout(timer);
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- read again when the thread or its files change
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- read again when its files change
   }, [thread.id, version]);
   const files = useMemo(() => (diff === undefined ? [] : parsePatch(diff.patch)), [diff]);
   if (error !== undefined) {
@@ -80,7 +84,12 @@ const Changes = ({ thread }: { readonly thread: ThreadInfo }) => {
         {diff.base === undefined ? null : (
           <code style={{ color: "var(--ink-faint)" }}>{diff.base.slice(0, 7)}</code>
         )}
-        <button type="button" className="icon-button" title="Read again" onClick={read}>
+        <button
+          type="button"
+          className="icon-button"
+          title="Read again"
+          onClick={() => void read()}
+        >
           <RefreshCw size={13} />
         </button>
       </div>
@@ -111,15 +120,26 @@ const Changes = ({ thread }: { readonly thread: ThreadInfo }) => {
 const inputText = (run: RunInfo) =>
   run.input.kind === "message" ? run.input.text : "Its child threads ended";
 
+const tokens = (count: number | undefined) => (count === undefined ? "–" : formatTokens(count));
+
 const Runs = ({ thread }: { readonly thread: ThreadInfo }) => {
   const catalog = useStore((state) => state.catalog);
   const after = useStore((state) => state.timelines[thread.id]?.after);
   const [runs, setRuns] = useState<ReadonlyArray<RunInfo> | undefined>();
+  const isWorking = runs?.some((run) => run.endedAt === undefined) === true;
+  const now = useNow(true, isWorking ? 1000 : 30_000);
   useEffect(() => {
+    let isLast = true;
     const timer = setTimeout(() => {
-      void api.runs(thread.id).then(setRuns).catch(fail);
+      void api
+        .runs(thread.id)
+        .then((read) => (isLast ? setRuns(read) : undefined))
+        .catch(fail);
     }, 200);
-    return () => clearTimeout(timer);
+    return () => {
+      isLast = false;
+      clearTimeout(timer);
+    };
   }, [thread.id, after]);
   if (runs === undefined) {
     return (
@@ -153,7 +173,12 @@ const Runs = ({ thread }: { readonly thread: ThreadInfo }) => {
               </div>
               <div>
                 <small>Took</small>
-                <span>{duration(run.startedAt ?? run.createdAt, run.endedAt)}</span>
+                <span>
+                  {formatDuration(
+                    (run.endedAt === undefined ? now : Date.parse(run.endedAt)) -
+                      Date.parse(run.startedAt ?? run.createdAt),
+                  )}
+                </span>
               </div>
               <div>
                 <small>Queued</small>
@@ -187,7 +212,7 @@ const Runs = ({ thread }: { readonly thread: ThreadInfo }) => {
               </div>
               <div>
                 <small>Started</small>
-                <span>{ago(run.createdAt)} ago</span>
+                <span>{formatAgo(Date.parse(run.createdAt), now)} ago</span>
               </div>
             </div>
             {run.problems.length > 0 ? (
@@ -209,35 +234,33 @@ const About = ({ thread }: { readonly thread: ThreadInfo }) => {
   const used = contextUsed ?? thread.contextUsed;
   const size = contextSize ?? thread.contextSize;
   return (
-    <>
-      <dl className="kv">
-        <dt>Status</dt>
-        <dd>{statusWords[thread.status]}</dd>
-        <dt>Works in</dt>
-        <dd>
-          <code>{root ?? "–"}</code>
-          {worktree ? " (worktree)" : ""}
-        </dd>
-        <dt>Runs</dt>
-        <dd>{thread.runs}</dd>
-        <dt>Checkpoints</dt>
-        <dd>{thread.checkpoints?.length ?? 0}</dd>
-        <dt>Created</dt>
-        <dd>{new Date(thread.createdAt).toLocaleString()}</dd>
-        <dt>Thread</dt>
-        <dd>
-          <code>{thread.id}</code>
-        </dd>
-        {used === undefined ? null : (
-          <>
-            <dt>Context</dt>
-            <dd>
-              {size === undefined ? tokens(used) : <ContextBreakdown used={used} limit={size} />}
-            </dd>
-          </>
-        )}
-      </dl>
-    </>
+    <dl className="kv">
+      <dt>Status</dt>
+      <dd>{statusWords[thread.status]}</dd>
+      <dt>Works in</dt>
+      <dd>
+        <code>{root ?? "–"}</code>
+        {worktree ? " (worktree)" : ""}
+      </dd>
+      <dt>Runs</dt>
+      <dd>{thread.runs}</dd>
+      <dt>Checkpoints</dt>
+      <dd>{thread.checkpoints?.length ?? 0}</dd>
+      <dt>Created</dt>
+      <dd>{new Date(thread.createdAt).toLocaleString()}</dd>
+      <dt>Thread</dt>
+      <dd>
+        <code>{thread.id}</code>
+      </dd>
+      {used === undefined ? null : (
+        <>
+          <dt>Context</dt>
+          <dd>
+            {size === undefined ? tokens(used) : <ContextBreakdown used={used} limit={size} />}
+          </dd>
+        </>
+      )}
+    </dl>
   );
 };
 
@@ -294,9 +317,9 @@ export const Inspector = ({ threadId }: { readonly threadId: string }) => {
       </div>
       <div className="inspector-body">
         {tab === "changes" ? (
-          <Changes thread={thread} />
+          <Changes key={thread.id} thread={thread} />
         ) : tab === "runs" ? (
-          <Runs thread={thread} />
+          <Runs key={thread.id} thread={thread} />
         ) : (
           <About thread={thread} />
         )}

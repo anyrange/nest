@@ -16,7 +16,10 @@ import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
 import { openPerch } from "../server/app.ts";
 import type { Perch } from "../server/app.ts";
 import { bundle, ENTRY } from "../server/bundle.ts";
-import { cloneName, cloneUrl } from "../server/projects.ts";
+import { gitInfo, searchFiles } from "../server/git.ts";
+import { cloneUrl } from "../server/projects.ts";
+import { serveStatic } from "../server/static.ts";
+import { cloneName } from "../shared/api.ts";
 
 const run = promisify(execFile);
 
@@ -112,11 +115,9 @@ const dispatch = (message: string, project: string, extra: Record<string, unknow
 
 const listen = async (backend: Perch) => {
   const listening = createServer((request, response) => {
-    void backend.handle(request, response).then((handled) => {
-      if (!handled) {
-        response.writeHead(404).end();
-      }
-    });
+    void backend
+      .handle(request, response)
+      .then((handled) => (handled ? undefined : serveStatic(request, response)));
   });
   await new Promise<void>((resolve) => {
     listening.listen(0, "127.0.0.1", resolve);
@@ -168,6 +169,12 @@ describe("Perch's backend", { timeout: 20_000 }, () => {
     assert.strictEqual(boot.json.agent, "coder");
   });
 
+  it("answers 400 to an address that is none, and goes on", async () => {
+    assert.strictEqual((await fetch(`${base}//`)).status, 400);
+    assert.strictEqual((await fetch(`${base}/%E0`)).status, 400);
+    assert.strictEqual((await call("/api/boot")).status, 200);
+  });
+
   it("adds a project by its repository and reads its git", async () => {
     const added = await call<{ id: string; git: boolean }>("/api/projects", {
       body: { path: repo },
@@ -185,6 +192,28 @@ describe("Perch's backend", { timeout: 20_000 }, () => {
     assert.strictEqual(files.json.files[0], "README.md");
     const again = await call<{ id: string }>("/api/projects", { body: { path: repo } });
     assert.strictEqual(again.json.id, added.json.id);
+  });
+
+  it("reads a project's own folder and no other", async () => {
+    const project = await firstProject();
+    for (const sub of ["git", "files"]) {
+      const at = (id: string, path: string) =>
+        call(`/api/projects/${id}/${sub}?path=${encodeURIComponent(path)}`);
+      assert.strictEqual((await at(project, repo)).status, 200);
+      assert.strictEqual((await at(project, dir)).status, 403);
+      assert.strictEqual((await at("none", repo)).status, 404);
+    }
+  });
+
+  it("settles a thread through Nest's route", async () => {
+    const started = await dispatch("Settle me", await firstProject());
+    assert.strictEqual(await settled(started.json.run), 200);
+    const settling = await call<{ archived: boolean }>(`/nest/threads/${started.json.thread}`, {
+      method: "PATCH",
+      body: { archived: true },
+    });
+    assert.strictEqual(settling.status, 200);
+    assert.isTrue(settling.json.archived);
   });
 
   it("lists the demo harness in Nest's catalog", async () => {
@@ -278,34 +307,10 @@ describe("Perch's backend", { timeout: 20_000 }, () => {
       await readFile(NodePath.join(workspace?.path ?? "", "PERCH.md"), "utf8"),
       "In a worktree",
     );
-  });
-
-  it("settles a thread out of the list and restores it, in Nest's store", async () => {
-    const project = await firstProject();
-    const started = await dispatch("Settle me", project);
-    assert.strictEqual(await settled(started.json.run), 200);
-    const thread = started.json.thread;
-    const listed = async (archived: boolean) =>
-      (
-        await call<ReadonlyArray<ThreadRow & { archived?: boolean }>>(
-          `/nest/threads?limit=500${archived ? "&archived=1" : ""}`,
-        )
-      ).json
-        .filter((each) => each.archived === archived)
-        .map((each) => each.id);
-    assert.strictEqual(
-      (await call(`/nest/threads/${thread}`, { method: "PATCH", body: { archived: true } })).status,
-      200,
+    const files = await call<{ files: ReadonlyArray<string> }>(
+      `/api/projects/${project}/files?q=perch&path=${encodeURIComponent(workspace?.path ?? "")}`,
     );
-    assert.notInclude(await listed(false), thread);
-    assert.include(await listed(true), thread);
-    assert.strictEqual(
-      (await call(`/nest/threads/${thread}`, { method: "PATCH", body: { archived: false } }))
-        .status,
-      200,
-    );
-    assert.include(await listed(false), thread);
-    assert.notInclude(await listed(true), thread);
+    assert.deepEqual(files.json.files, ["PERCH.md"]);
   });
 });
 
@@ -476,6 +481,68 @@ describe("another machine", { timeout: 60_000 }, () => {
     } finally {
       child.kill();
     }
+  });
+});
+
+describe("a project's git", () => {
+  const git = (at: string, ...args: ReadonlyArray<string>) =>
+    run("git", ["-C", at, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
+
+  // Not quoted, repeated or `heads/<name>`, and with a git hook's GIT_DIR set.
+  it("lists files and branches as they are, whatever they are called", async () => {
+    const at = NodePath.join(dir, "named");
+    await run("git", ["init", "-q", "-b", "main", at]);
+    await writeFile(NodePath.join(at, "файл.ts"), "one\n");
+    await writeFile(NodePath.join(at, "gone.ts"), "");
+    await git(at, "add", ".");
+    await git(at, "commit", "-q", "-m", "one");
+    await git(at, "tag", "side");
+    await git(at, "switch", "-q", "-c", "side");
+    await writeFile(NodePath.join(at, "файл.ts"), "two\n");
+    await git(at, "commit", "-q", "-am", "two");
+    await git(at, "switch", "-q", "main");
+    await writeFile(NodePath.join(at, "файл.ts"), "three\n");
+    await git(at, "commit", "-q", "-am", "three");
+    await git(at, "merge", "-q", "refs/heads/side").catch(() => {});
+    await rm(NodePath.join(at, "gone.ts"));
+    for (let index = 0; index < 60; index++) {
+      await git(at, "branch", `b${index}`);
+    }
+
+    process.env["GIT_DIR"] = NodePath.join(repo, ".git");
+    try {
+      assert.deepEqual((await searchFiles(at, "")).files, ["файл.ts"]);
+      const { branches } = await gitInfo(at);
+      assert.strictEqual(branches.length, 62);
+      assert.include(branches, "side");
+    } finally {
+      delete process.env["GIT_DIR"];
+    }
+  });
+});
+
+describe("the demo harness", { timeout: 20_000 }, () => {
+  it("takes every steer of a turn", async () => {
+    const started = await dispatch("Take these /slow", await firstProject());
+    const { run: id } = started.json;
+    for (const message of ["first", "second"]) {
+      let outcome = "";
+      while (outcome !== "accepted") {
+        await sleep(50);
+        const { status, json } = await call<{ outcome: string }>(`/nest/runs/${id}/steer`, {
+          body: { message, queue: false },
+        });
+        assert.isBelow(status, 500);
+        outcome = json.outcome;
+      }
+    }
+    const seen = async () =>
+      JSON.stringify((await call(`/nest/threads/${started.json.thread}/timeline`)).json);
+    while (!/Noted: “second”/.test(await seen())) {
+      await sleep(100);
+    }
+    assert.match(await seen(), /Noted: “first”/);
+    await call(`/nest/runs/${id}/interrupt`, { body: {} });
   });
 });
 

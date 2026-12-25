@@ -3,15 +3,25 @@
 // the `_session/steering` extension the Claude and Codex adapters share. With
 // `options`, it answers `session/options`; with `auth`, `auth/status` with that state. With `login`
 // it is signed in by `authenticate`, after a page it asks the client to open (at that address) and
-// FAKE_ACP_STATE, a file, then holds whether it is; `logout` writes there too. With `prompts` it says
-// which content blocks a prompt may have; with `fork`, `override`, `fast`, `plan` and `commands` it
-// forks sessions, takes a system prompt in place of its own, has a fast mode, a plan mode, and
-// announces its commands (`/compact` among them) as each session opens.
+// FAKE_ACP_STATE, a file, then holds whether it is; `logout` writes there too. The type of `caps` has
+// the rest.
 import { existsSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
+
+/** An agent of a workflow, as the Agent SDK tells of it. */
+const workflowAgent = (index: number, state: string, more: Record<string, unknown> = {}) => ({
+  type: "workflow_agent",
+  index,
+  label: ["", "two", "three", "sum"][index],
+  phaseIndex: index === 3 ? 2 : 1,
+  state,
+  model: "claude-haiku-5-5",
+  promptPreview: `Do ${index}`,
+  ...more,
+});
 
 const caps = JSON.parse(process.env["FAKE_ACP_CAPS"] ?? "{}") as {
   systemPrompt?: boolean;
@@ -341,11 +351,7 @@ acp
   .onRequest(acp.methods.agent.session.options, () => newSession)
   .onRequest(acp.methods.agent.auth.status, () => ({ state: caps.auth ?? "unknown" }))
   .onRequest(acp.methods.agent.session.resume, (context) => {
-    const session = sessions.get(context.params.sessionId);
-
-    if (session === undefined) {
-      throw acp.RequestError.sessionNotFound(context.params.sessionId);
-    }
+    const session = sessionOf(context.params.sessionId);
 
     session.mcp = context.params.mcpServers ?? [];
     session.meta = context.params._meta ?? null;
@@ -449,16 +455,32 @@ acp
     session.prompts.push(text);
     session.links = linksOf(context.params.prompt);
     session.blocks = blocksOf(context.params.prompt);
-    const update = (value: Record<string, unknown>) =>
+    const updateOf = (id: string, value: Record<string, unknown>) =>
       context.client.notify(acp.methods.client.session.update, {
-        sessionId,
+        sessionId: id,
         update: value as acp.SessionUpdate,
       });
+    const update = (value: Record<string, unknown>) => updateOf(sessionId, value);
+    /** Asks leave for a tool call: whether it was given. */
+    const allowed = async (toolCall: Record<string, unknown>) => {
+      const { outcome } = await context.client.request(
+        acp.methods.client.session.requestPermission,
+        {
+          sessionId,
+          toolCall,
+          options: [
+            { optionId: "allow", name: "Allow", kind: "allow_once" },
+            { optionId: "reject", name: "Reject", kind: "reject_once" },
+          ],
+        } as acp.RequestPermissionRequest,
+      );
+      return outcome.outcome === "selected" && outcome.optionId === "allow";
+    };
 
     // As the Claude adapter does with a command left running in the background (`background 50`,
     // milliseconds): its call completes, and when it ends its terminal does, and the agent goes on
     // by itself, in a turn no prompt asked for, whose last usage says where it came from.
-    // `background 50 ask` asks for a permission in it; `background 50 never` never ends.
+    // `background 50 ask` asks for a permission in it.
     const background = /(?:^|\n)background (\d+) ?(\w*)$/.exec(text);
     if (background !== null) {
       const toolCallId = `call-bg-${++next}`;
@@ -477,9 +499,6 @@ acp
       await say("Building.");
       void (async () => {
         await sleep(Number(background[1]));
-        if (background[2] === "never") {
-          return;
-        }
         await update({
           sessionUpdate: "tool_call_update",
           toolCallId,
@@ -515,6 +534,93 @@ acp
         turn.resolve();
       })();
       return { stopReason: "end_turn" };
+    }
+
+    // As the Claude adapter does with a workflow (`workflow 50`, milliseconds): its call completes
+    // and the prompt is answered while its agents work, which the SDK's messages tell of; once it
+    // ends the agent answers it in a turn no prompt asked for. A cancel stops it, and nothing
+    // answers it then. `workflow 50 lost` never answers it.
+    const workflow = /(?:^|\n)workflow (\d+) ?(\w*)$/.exec(text);
+    if (workflow !== null) {
+      const toolCallId = `call-wf-${++next}`;
+      const task = { task_id: `task-${next}`, run_id: `run-${next}`, tool_use_id: toolCallId };
+      const sdk = (subtype: string, fields: Record<string, unknown>) =>
+        context.client.notify("_claude/sdkMessage", {
+          sessionId,
+          message: { type: "system", subtype, ...fields },
+        });
+      const phases = ["Count", "Sum"].map((title, at) => ({
+        type: "workflow_phase",
+        index: at + 1,
+        title,
+      }));
+      const progress = (tokens: number, ...agents: ReadonlyArray<unknown>) =>
+        sdk("task_progress", {
+          ...task,
+          description: "Count",
+          usage: { total_tokens: tokens, tool_uses: 1, duration_ms: 1 },
+          workflow_progress: [...phases, ...agents],
+        });
+      const done = (index: number) =>
+        workflowAgent(index, "done", { startedAt: 5, durationMs: 9, resultPreview: String(index) });
+      let stopped = false;
+      session.cancelled = () => {
+        stopped = true;
+      };
+      await update({ sessionUpdate: "tool_call", toolCallId, title: "Workflow", kind: "other" });
+      await sdk("background_tasks_changed", { tasks: [{ task_id: task.task_id }] });
+      // Another task of the session's, which is no workflow.
+      await sdk("task_started", { task_id: "bash", task_type: "local_bash", description: "ls" });
+      await sdk("task_started", {
+        ...task,
+        task_type: "local_workflow",
+        workflow_name: "probe",
+        description: "Two small phases",
+      });
+      await update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
+      await progress(0, workflowAgent(1, "start", { startedAt: 5 }), workflowAgent(2, "start"));
+      await say("It runs.");
+      void (async () => {
+        await progress(
+          10,
+          workflowAgent(1, "progress", { startedAt: 5, tokens: 10 }),
+          workflowAgent(2, "start"),
+        );
+        await progress(20, done(1), workflowAgent(2, "done", { cached: true, resultPreview: "3" }));
+        for (let waited = 0; waited < Number(workflow[1]) && !stopped; waited += 10) {
+          await sleep(10);
+        }
+        session.cancelled = undefined;
+        const last = workflowAgent(
+          3,
+          stopped ? "error" : "done",
+          stopped ? { error: "Stopped" } : {},
+        );
+        await sdk("task_notification", {
+          ...task,
+          status: stopped ? "stopped" : "completed",
+          summary: "Two small phases",
+          usage: { total_tokens: 30, tool_uses: 2, duration_ms: 2 },
+          workflow_progress: [...phases, done(1), done(2), last],
+        });
+        await sdk("background_tasks_changed", { tasks: [] });
+        if (stopped || workflow[2] === "lost") {
+          return;
+        }
+        await sleep(20);
+        await say("The sum ");
+        await sleep(20);
+        await say("is 5.");
+        session.spent += 0.5;
+        await update({
+          sessionUpdate: "usage_update",
+          used: 100,
+          size: 1000,
+          cost: { amount: session.spent, currency: "USD" },
+          _meta: { "_claude/origin": { kind: "task-notification", runId: task.run_id } },
+        });
+      })();
+      return { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 } };
     }
 
     // As the adapters do: a compaction is a command, told of by `compaction_update`, its summary
@@ -568,7 +674,10 @@ acp
 
     if (command === "crash") {
       // Why, on stderr, with a credential in it, as a program's own error may have.
-      writeSync(2, "\u001b[31mfatal:\u001b[0m the agent broke (api_key=sk-fake0123456789abcdef)\n");
+      writeSync(
+        2,
+        "\u001b[31mfatal:\u001b[0m the agent broke (api_key=sk-fake0123456789abcdef) \u001b[1msk-fake98765\u001b[0m\n",
+      );
       process.exit(3);
     }
 
@@ -670,17 +779,11 @@ acp
       return { stopReason: "end_turn" };
     }
 
-    if (command === "wait") {
-      await new Promise<void>((resolve) => {
-        session.cancelled = resolve;
-      });
-
-      return { stopReason: "cancelled" };
-    }
-
-    // Says something, then works until it is told to stop: what it said is what it has.
-    if (command === "partial") {
-      await say("Half way there.");
+    // Works until it is told to stop; `partial` says something first, which is then what it has.
+    if (command === "wait" || command === "partial") {
+      if (command === "partial") {
+        await say("Half way there.");
+      }
       await new Promise<void>((resolve) => {
         session.cancelled = resolve;
       });
@@ -782,28 +885,15 @@ acp
 
     // Asks leave to run a command, as the Claude adapter does for one it cannot analyse.
     if (command.startsWith("shell:")) {
-      const permission = await context.client.request(
-        acp.methods.client.session.requestPermission,
-        {
-          sessionId,
-          toolCall: {
-            toolCallId: "call-shell",
-            title: command.slice("shell:".length),
-            name: "Bash",
-            kind: "execute",
-            rawInput: { command: command.slice("shell:".length) },
-          },
-          options: [
-            { optionId: "allow", name: "Allow", kind: "allow_once" },
-            { optionId: "reject", name: "Reject", kind: "reject_once" },
-          ],
-        } as acp.RequestPermissionRequest,
-      );
-      await say(
-        permission.outcome.outcome === "selected" && permission.outcome.optionId === "allow"
-          ? "ran"
-          : "refused",
-      );
+      const asked = command.slice("shell:".length);
+      const ran = await allowed({
+        toolCallId: "call-shell",
+        title: asked,
+        name: "Bash",
+        kind: "execute",
+        rawInput: { command: asked },
+      });
+      await say(ran ? "ran" : "refused");
 
       return { stopReason: "end_turn" };
     }
@@ -811,27 +901,13 @@ acp
     // Asks leave to write a long file: its input is longer than an event keeps.
     if (command.startsWith("bigedit:")) {
       const path = command.slice("bigedit:".length);
-      const permission = await context.client.request(
-        acp.methods.client.session.requestPermission,
-        {
-          sessionId,
-          toolCall: {
-            toolCallId: "call-big",
-            title: `Write ${path}`,
-            kind: "edit",
-            rawInput: { path, content: "x".repeat(10_000) },
-          },
-          options: [
-            { optionId: "allow", name: "Allow", kind: "allow_once" },
-            { optionId: "reject", name: "Reject", kind: "reject_once" },
-          ],
-        },
-      );
-      await say(
-        permission.outcome.outcome === "selected" && permission.outcome.optionId === "allow"
-          ? "written"
-          : "write refused",
-      );
+      const written = await allowed({
+        toolCallId: "call-big",
+        title: `Write ${path}`,
+        kind: "edit",
+        rawInput: { path, content: "x".repeat(10_000) },
+      });
+      await say(written ? "written" : "write refused");
 
       return { stopReason: "end_turn" };
     }
@@ -850,19 +926,8 @@ acp
 
     if (command.startsWith("tool:")) {
       const [, name = "", json = "{}"] = /^tool:([a-z_]+):(.*)$/.exec(command) ?? [];
-      const permission = await context.client.request(
-        acp.methods.client.session.requestPermission,
-        {
-          sessionId,
-          toolCall: { toolCallId: "call-1", title: `mcp__nest__${name}`, kind: "other" },
-          options: [
-            { optionId: "allow", name: "Allow", kind: "allow_once" },
-            { optionId: "reject", name: "Reject", kind: "reject_once" },
-          ],
-        },
-      );
-
-      if (permission.outcome.outcome !== "selected" || permission.outcome.optionId !== "allow") {
+      const call = { toolCallId: "call-1", title: `mcp__nest__${name}`, kind: "other" };
+      if (!(await allowed(call))) {
         await say("tool refused");
         return { stopReason: "end_turn" };
       }
@@ -973,15 +1038,10 @@ acp
     // The agent launches a subagent, which reads a file with leave and answers, as the Claude
     // adapter reports one to a client that takes subagent sessions.
     if (command === "subagent") {
-      const update = (id: string, value: Record<string, unknown>) =>
-        context.client.notify(acp.methods.client.session.update, {
-          sessionId: id,
-          update: value as acp.SessionUpdate,
-        });
       const child = subagents ? `${sessionId}-sub` : sessionId;
       // The launching call is shown only to a client that takes no subagent sessions.
       if (!subagents) {
-        await update(sessionId, {
+        await update({
           sessionUpdate: "tool_call",
           toolCallId: "call-agent",
           title: "Verify the finding",
@@ -990,14 +1050,14 @@ acp
         });
       }
       if (subagents) {
-        await update(sessionId, {
+        await update({
           sessionUpdate: "subagent_update",
           sessionId: child,
           title: "Verify the finding",
           description: "general-purpose",
           state: { state: "running" },
         });
-        await update(child, {
+        await updateOf(child, {
           sessionUpdate: "session_message",
           messageId: "call-agent",
           senderSessionId: sessionId,
@@ -1014,7 +1074,7 @@ acp
         },
       );
       if (permission.outcome.outcome === "selected") {
-        await update(child, {
+        await updateOf(child, {
           sessionUpdate: "tool_call",
           toolCallId: "call-read",
           title: "Read store.py",
@@ -1022,18 +1082,18 @@ acp
           status: "completed",
         });
       }
-      await update(child, {
+      await updateOf(child, {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "Kept." },
       });
       if (subagents) {
-        await update(sessionId, {
+        await update({
           sessionUpdate: "subagent_update",
           sessionId: child,
           state: { state: "idle", stopReason: "end_turn" },
         });
       } else {
-        await update(sessionId, {
+        await update({
           sessionUpdate: "tool_call_update",
           toolCallId: "call-agent",
           status: "completed",
@@ -1047,20 +1107,15 @@ acp
     // Three subagents at once, as the Claude adapter reports them: one ends, one fails, and one
     // is still at work as the turn ends. The answer counts their tokens by model only.
     if (command === "subagents") {
-      const update = (id: string, value: Record<string, unknown>) =>
-        context.client.notify(acp.methods.client.session.update, {
-          sessionId: id,
-          update: value as acp.SessionUpdate,
-        });
       const state = (name: string, value: Record<string, unknown>, more = {}) =>
-        update(sessionId, {
+        update({
           sessionUpdate: "subagent_update",
           sessionId: `${sessionId}-${name}`,
           state: value,
           ...more,
         });
       const text = (name: string, message: string) =>
-        update(`${sessionId}-${name}`, {
+        updateOf(`${sessionId}-${name}`, {
           sessionUpdate: "agent_message_chunk",
           content: { type: "text", text: message },
         });
@@ -1070,7 +1125,7 @@ acp
           { state: "running" },
           { title: `Check ${name}`, description: "general-purpose", capabilities: { cancel: {} } },
         );
-        await update(`${sessionId}-${name}`, {
+        await updateOf(`${sessionId}-${name}`, {
           sessionUpdate: "session_message",
           messageId: `call-${name}`,
           senderSessionId: sessionId,
@@ -1110,11 +1165,6 @@ acp
     }
 
     if (command === "events") {
-      const update = (value: Record<string, unknown>) =>
-        context.client.notify(acp.methods.client.session.update, {
-          sessionId,
-          update: value as acp.SessionUpdate,
-        });
       await update({
         sessionUpdate: "agent_thought_chunk",
         content: { type: "text", text: "pondering" },

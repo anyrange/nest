@@ -111,6 +111,12 @@ export interface ProviderModel {
   readonly defaultEffort?: string | undefined;
 }
 
+/** A model a person added, by its provider's own name for it. */
+export interface CustomModel {
+  readonly id: string;
+  readonly label?: string | undefined;
+}
+
 export interface ProviderInfo {
   readonly id: string;
   readonly name: string;
@@ -155,6 +161,12 @@ export interface ProviderInfo {
   readonly color?: string | undefined;
   /** Its models by its own names for them. `models` is in this order already. */
   readonly modelOrder?: ReadonlyArray<string> | undefined;
+  /**
+   * The models a person left out and those they added, as they are saved: `models` lacks some of
+   * them while it is not known what the provider has. Left out, they are read from `models`.
+   */
+  readonly hiddenModels?: ReadonlyArray<string> | undefined;
+  readonly customModels?: ReadonlyArray<CustomModel> | undefined;
 }
 
 /** A provider there may be more of. */
@@ -221,10 +233,7 @@ export interface ProviderChanges {
   readonly enabled?: boolean | undefined;
   /** By the provider's own names for them: `claude-opus-5-5`. */
   readonly hiddenModels?: ReadonlyArray<string> | null | undefined;
-  readonly customModels?:
-    | ReadonlyArray<{ readonly id: string; readonly label?: string | undefined }>
-    | null
-    | undefined;
+  readonly customModels?: ReadonlyArray<CustomModel> | null | undefined;
 }
 
 export type ProvidersChange =
@@ -265,6 +274,23 @@ export const iconOf = ({
 /** A model by its provider's own name for it: what `hiddenModels` and `customModels` have. */
 export const ownModelId = (provider: string, model: string): string =>
   model.startsWith(`${provider}/`) ? model.slice(provider.length + 1) : model;
+
+/** The models a person left out and those they added: what a change of either starts from. */
+export const savedModels = ({
+  id,
+  models,
+  hiddenModels,
+  customModels,
+}: Pick<ProviderInfo, "id" | "models" | "hiddenModels" | "customModels">) => ({
+  hidden:
+    hiddenModels ??
+    models.filter(({ hidden }) => hidden === true).map((model) => ownModelId(id, model.id)),
+  custom:
+    customModels ??
+    models
+      .filter(({ custom }) => custom === true)
+      .map((model): CustomModel => ({ id: ownModelId(id, model.id), label: model.name })),
+});
 
 /** Fields in no kind's words. */
 const WORDS: Readonly<Record<ProviderField, Omit<ProviderFormField, "field">>> = {
@@ -382,7 +408,7 @@ export const resetOf = (
   provider: ProviderInfo,
   { kinds, takes }: Pick<ProvidersPage, "kinds" | "takes">,
 ): ProviderChanges | undefined => {
-  const { source, kind, name, fields, command, args, home, env, models } = provider;
+  const { source, kind, name, fields, command, args, home, env } = provider;
   const { accountHome, signInMethod, color, modelOrder } = provider;
   if (source === "added") {
     return undefined;
@@ -390,13 +416,15 @@ export const resetOf = (
   // What the host's code named only the host can tell.
   const usual = source === "built-in" ? kinds.find(({ id }) => id === kind)?.label : undefined;
   const variables = Object.keys(env);
+  const { hidden, custom } = savedModels(provider);
   const changed =
     (usual !== undefined && name !== usual) ||
     [command, args, home, accountHome, signInMethod, color, modelOrder].some(
       (each) => each !== undefined,
     ) ||
     variables.length > 0 ||
-    models.some(({ hidden, custom }) => hidden === true || custom === true);
+    hidden.length > 0 ||
+    custom.length > 0;
   return changed
     ? {
         label: null,
@@ -500,6 +528,8 @@ const providerWith = (provider: ProviderInfo, changes: ProviderChanges): Provide
     signInMethod: setting(changes.signInMethod, provider.signInMethod),
     color: setting(changes.color, provider.color),
     modelOrder: setting(changes.modelOrder, provider.modelOrder),
+    hiddenModels: setting(changes.hiddenModels, provider.hiddenModels),
+    customModels: setting(changes.customModels, provider.customModels),
     env: changes.env === undefined ? provider.env : envWith(provider.env, changes.env),
     models: modelsWith(provider, changes),
   };

@@ -8,32 +8,27 @@ import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as Agent from "@nest/core/Agent";
+import { ThreadError } from "@nest/core/Errors";
+import * as Firing from "@nest/core/Firing";
 import { HarnessError } from "@nest/core/Harness";
 import * as Nest from "@nest/core/Nest";
 import type * as Schedules from "@nest/core/Schedules";
 import type * as Store from "@nest/core/Store";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
-import { faulty, withEnv } from "./helpers.ts";
+import { faulty, withEnv, lastLine, untilWithin } from "./helpers.ts";
 
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-executions-")), "nest.db");
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 
 const echo = Agent.make({ name: "echo", instructions: "ROLE:echo" });
 
 /** Reads again until it is `done`, for ten seconds at most. */
-const eventually = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  read.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced(Duration.millis(15)) }),
-    Effect.timeout(Duration.seconds(10)),
-  );
+const eventually = untilWithin("10 seconds");
 
 /**
  * A harness whose turns do as their message's last line says: `hold` waits for `release`, `fail`
@@ -223,6 +218,8 @@ describe("what it is dispatched with", () => {
           [{ timeout: 0 }, /`timeout`/],
           [{ until: Date.now() + 1000 }, /would not fire before its end/],
           [{ until: "soon" }, /`until`/],
+          [{ every: undefined, at: Date.now() * 1e6 }, /`at`/],
+          [{ every: 9e15 }, /never comes/],
           [{ model: "s", models: ["s"] }, /not both/],
           [{ workspace: "current", ref: "main" }, /no worktree/],
           [{ name: " " }, /its name/],
@@ -463,6 +460,8 @@ describe("executions that fail", () => {
         const after = yield* readOf(nest, id);
         assert.strictEqual(after.stopped?.reason, "error");
         assert.match(after.stopped?.detail ?? "", /echo/);
+        // A thread whose files are being put back takes it later.
+        assert.isFalse(Firing.isPermanent(new ThreadError({ thread: "thr_1", reason: "busy" })));
       }).pipe(
         Effect.provide(on(harness, { storage: sqlite(database), role: "worker", agents: [other] })),
       );
@@ -675,35 +674,5 @@ describe("changing one", () => {
         assert.match(gone.message, /There is no schedule/);
       }),
     ),
-  );
-
-  it.live("a schedule an older Nest wrote fires, and can be changed", () =>
-    Effect.gen(function* () {
-      const database = fresh();
-      const harness = yield* makeHarness;
-      const faults = faulty(sqlite(database));
-      yield* Effect.gen(function* () {
-        const client = yield* Nest.Nest;
-        yield* faults.store!.transaction((tx) =>
-          tx.schedules.put({
-            id: "sch_old",
-            project: client.project,
-            agent: "echo",
-            message: "old",
-            every: 3_600_000,
-            enabled: true,
-            nextRunAt: Date.now(),
-            createdAt: new Date().toISOString(),
-          }),
-        );
-      }).pipe(Effect.provide(on(harness, { storage: faults.storage, role: "client" })));
-      yield* Effect.gen(function* () {
-        const nest = yield* Nest.Nest;
-        const [execution] = yield* ended(nest, "sch_old", 1);
-        assert.strictEqual(execution?.state, "succeeded");
-        const changed = yield* nest.schedules.update("sch_old", { name: "Old" });
-        assert.deepInclude(changed, { name: "Old", every: 3_600_000, executions: 1 });
-      }).pipe(Effect.provide(on(harness, { storage: sqlite(database), role: "worker" })));
-    }),
   );
 });

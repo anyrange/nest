@@ -2,22 +2,18 @@
 // stand on their own. What each may do, for whom, how many and how often, and who may change
 // them: every refusal here is one a model would meet.
 import { assert, describe, it } from "@effect/vitest";
-import * as Duration from "effect/Duration";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 
 import * as Agent from "@nest/core/Agent";
 import * as Nest from "@nest/core/Nest";
 import type * as Store from "@nest/core/Store";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Outcome, ScriptedTurn } from "../src/testing.ts";
+import { untilWithin } from "./helpers.ts";
 
-const eventually = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  read.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced(Duration.millis(15)) }),
-    Effect.timeout(Duration.seconds(10)),
-  );
+const eventually = untilWithin("10 seconds");
 
 const worker = Agent.make({
   name: "upstream-sync",
@@ -45,7 +41,6 @@ const planning = <A, E>(
   options: {
     readonly schedules: Agent.SchedulesOptions;
     readonly access?: "read" | "full";
-    readonly agents?: ReadonlyArray<Agent.Any>;
   },
   act: Act,
   then: (nest: Nest.Nest["Service"], run: Nest.Run) => Effect.Effect<A, E>,
@@ -69,7 +64,6 @@ const planning = <A, E>(
             planner(options.schedules, options.access === undefined ? {} : options),
             worker,
             outsider,
-            ...(options.agents ?? []),
           ],
           harnesses: { s: harness.harness },
           models: ["s"],
@@ -97,6 +91,30 @@ const scheduleOf = (outcome: Outcome | undefined): Store.Schedule => {
 const idOf = (outcome: Outcome | undefined) => scheduleOf(outcome).id;
 
 describe("a schedule that belongs to the run that made it", () => {
+  it.live("is no obstacle to removing its thread by force, with a run of it queued behind", () => {
+    const harness = scriptedEffect((turn) =>
+      Effect.andThen(
+        turn.callTool("schedule_run", { message: "again", at: new Date().toISOString() }),
+        Effect.never,
+      ),
+    );
+    return Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const { thread } = yield* nest.dispatch("planner", { message: "plan" });
+      yield* eventually(nest.runs.list({ thread }), (runs) => runs.length === 2);
+      yield* nest.threads.remove(thread, { force: true });
+      const runs = yield* nest.runs.list({ thread });
+      assert.deepStrictEqual(
+        runs.map(({ state }) => state),
+        ["cancelled", "cancelled"],
+      );
+    }).pipe(
+      Effect.provide(
+        layer({ agents: [planner({})], harnesses: { s: harness.harness }, models: ["s"] }),
+      ),
+    );
+  });
+
   it.live("is all an agent makes by default: its own thread, as it is", () => {
     const seen: Array<Outcome> = [];
     return planning(
@@ -298,6 +316,8 @@ describe("a schedule that stands on its own", () => {
     let mine = "";
     let hosts = "";
     let theirs = "";
+    // The schedules of the host's are there, for the second turn to see.
+    const ready = Deferred.makeUnsafe<void>();
     const act: Act = (turn) =>
       Effect.gen(function* () {
         const call = (name: string, input: Record<string, string | null>, as = name) =>
@@ -309,6 +329,7 @@ describe("a schedule that stands on its own", () => {
           mine = idOf(yield* call("schedule_run", nightly));
           return;
         }
+        yield* Deferred.await(ready);
         yield* call("list_schedules", {});
         yield* call("update_schedule", {
           schedule: mine,
@@ -333,26 +354,19 @@ describe("a schedule that stands on its own", () => {
     return planning({ schedules: PROJECT }, act, (nest) =>
       Effect.gen(function* () {
         // Another thread of the planner's, with a schedule of the host's on it.
-        const key = "second";
         theirs = (yield* nest.schedules.create({
           agent: "outsider",
           message: "x",
           every: "1 hour",
         })).id;
-        const opened = yield* nest.schedules.create({
-          agent: "planner",
-          key,
-          message: "x",
-          every: "1 hour",
-        });
-        const second = yield* nest.dispatch("planner", { key, message: "plan" });
+        const second = yield* nest.dispatch("planner", { key: "second", message: "plan" });
         hosts = (yield* nest.schedules.create({
           agent: "planner",
           thread: second.thread,
           message: "x",
           every: "1 hour",
         })).id;
-        yield* nest.schedules.remove(opened.id);
+        yield* Deferred.succeed(ready, undefined);
         yield* second.await;
         const text = (name: string) => seen.get(name)?.text ?? "";
         const listed = seen.get("list_schedules")?.structured as {

@@ -6,7 +6,8 @@ Nest serves its own routes as a Web handler (`nest.fetch`) and as `effect/http` 
 ## Who may call them
 
 Every route needs a token, unless the host turns authentication off by name; `GET /environment`
-alone answers without one, with no more than which Nest it is. The same checks guard `/mcp` ([mcp.md](mcp.md#over-http)), with the same token.
+and a machine's (`GET /machines/:id/nest/environment`) alone answer without one, with no more than
+which Nest it is. The same checks guard `/mcp` ([mcp.md](mcp.md#over-http)), with the same token.
 
 | Check         | Refused with | What passes                                                                                                                                                                          |
 | ------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -99,7 +100,7 @@ A host that mounts `nest.fetch` (or `Http.routes`) in its own server must:
 | `POST /runs/:id/steer`                           | `{ message, attachments?, idempotencyKey?, queue?, actor? }`                                                                                                       | `200 { outcome, steer, run?, reason? }`, once it has settled ([outcomes](../guide/runs-and-threads.md#steering)); `400` for a run with raised access, unless `raiseAccess` |
 | `GET /steers`, `/steers/:id`, `/runs/:id/steers` | Query of the first: `project`, `thread`, `run`, `statuses` (comma-separated)                                                                                       | The steers as stored, or the one                                                                                                                                           |
 | `POST /runs/:id/interrupt`                       | `{ reason?, actor? }`, or none                                                                                                                                     | `{ interrupted }`: whether there was a turn to end ([interrupting](../guide/runs-and-threads.md#interrupting-a-turn))                                                      |
-| `POST /runs/:id/cancel`                          | `{ reason?, actor? }`                                                                                                                                              | `204` once it is cancelled                                                                                                                                                 |
+| `POST /runs/:id/cancel`                          | `{ reason?, actor? }`, or none                                                                                                                                     | `204` once it is cancelled                                                                                                                                                 |
 | `GET /requests`                                  | Query: `project`, `thread`, `run`                                                                                                                                  | The open requests                                                                                                                                                          |
 | `POST /requests/:id`                             | A `Decision` (`{ outcome: "allow_once" \| "allow_always" \| "reject", reason? }`) or a `QuestionAnswer` (`{ answers, cancelled? }`), each with `actor?`            | `204`; `400` (`InvalidAnswer`) for one its request does not take                                                                                                           |
 | `GET /events`                                    | Query: `after` (a `gseq`, or `now`), `project`, `thread`, `run`, `types` (comma-separated), `live` (`false` for the stored events alone), `coalesceMs` (0 to 1000) | The event feed as server-sent events ([below](#the-event-feed))                                                                                                            |
@@ -125,15 +126,11 @@ A host that mounts `nest.fetch` (or `Http.routes`) in its own server must:
 #### Rolling back
 
 Where the thread's runs kept checkpoints, a rollback puts the workspace's files back as they were
-at one ([workspaces.md](../guide/workspaces.md#checkpoints)). **Without `force`, it discards**
-every edit to a file since then, and every file made since, tracked or not, that git does not
-ignore: they are in a checkpoint, so nothing is lost for good, but they are gone from the
-workspace. What it refuses to touch, with `409` (`CheckpointError`, `unsafe_restore`) and nothing
-changed, is what no checkpoint holds that is in the way of a file it must write or delete: an
-ignored file, or a repository nested in this one. `force: true` deletes those too, and cancels
-the thread's runs that have not ended (`409`, `ThreadError` `busy`, without it). A path the
-checkpoint excluded is never deleted: one in the way is `409` even with `force`. Diff first
-(`GET /threads/:id/diff`) to see what a rollback would discard.
+at one, by [the rules of `nest.threads.rollback`](../guide/runs-and-threads.md#rolling-a-thread-back).
+**Without `force`, it discards** what was edited and made since, so diff first
+(`GET /threads/:id/diff`). It is `409` while the thread has a run that has not ended (`ThreadError`,
+`busy`) and for files in the way that no checkpoint holds (`CheckpointError`, `unsafe_restore`),
+whose message names no path.
 
 ### Workspaces, attachments, models
 
@@ -187,7 +184,7 @@ sees those it was made for alone; another is `404`.
 
 ### Providers and sign-ins
 
-There only with `manage: true` (`http: { manage: true }`, `Http.routes({ manage: true })`, `nest serve --manage`), `404` without. Whoever may use them chooses the programs Nest starts, and so may run any on this machine, and chooses the account every run is on: turn it on where everyone with the token may do that. With it, `GET /catalog` also has each harness's `account`.
+There only with `manage: true` (`http: { manage: true }`, `Http.routes({ manage: true })`, `nest serve --manage`), `404` without. Whoever may use them chooses the programs Nest starts, and so may run any on this machine, and chooses the account every run is on: turn it on where everyone with the token may do that. With it, `GET /catalog` also has each harness's `account`, for the host's own token and a client's of `full` access.
 
 | Method and path                  | Body                                                                                                       | Response                                                                                                |
 | -------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -214,22 +211,21 @@ A body that is not what its route takes is refused in words that quote none of i
 
 ### Schedules
 
-| Method and path                          | Body                                                                                                                                                   | Response                                                 |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
-| `POST /signals`                          | `{ name, payload?, project?, id? }` ([signals](../guide/follows.md#signals))                                                                           | `201` the signal                                         |
-| `GET /follows`                           | Query: `project`, `thread`, `states` (apart by commas)                                                                                                 | The follows                                              |
-| `POST /follows`                          | `{ thread, runs?, threads?, signals?, mode?, message?, timeout? }`: what `nest.follows.create` takes ([follows](../guide/follows.md))                  | `201` the follow                                         |
-| `GET /follows/:id`                       |                                                                                                                                                        | The follow                                               |
-| `DELETE /follows/:id`                    | `{ reason? }`, or none                                                                                                                                 | The follow, cancelled                                    |
-| `GET /schedules`                         | Query: `project`, `thread`, `name`, `enabled`                                                                                                          | The schedules                                            |
-| `POST /schedules`                        | `{ message, at? \| every? \| cron?, agent?, project?, ... }`: what `nest.schedules.create` takes ([schedules](../guide/runs-and-threads.md#schedules)) | `201` the schedule                                       |
-| `GET /schedules/:id`                     |                                                                                                                                                        | The schedule                                             |
-| `PATCH /schedules/:id`                   | What changes of those, but `agent` and `project`; `null` takes a setting away                                                                          | The schedule                                             |
-| `GET /schedules/:id/history`             | Query: `limit` (50)                                                                                                                                    | Its executions, the latest first                         |
-| `POST /schedules/:id/pause`, `/resume`   |                                                                                                                                                        | The schedule                                             |
-| `POST /schedules/:id/trigger`            | `{ actor? }`, or none                                                                                                                                  | The execution, which the worker starts                   |
-| `DELETE /schedules/:id`                  |                                                                                                                                                        | `204`                                                    |
-| `POST /schedules/:id/enable`, `/disable` |                                                                                                                                                        | The schedule: `resume` and `pause`, by their first names |
+| Method and path                        | Body                                                                                                                                                   | Response                               |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
+| `POST /signals`                        | `{ name, payload?, project?, id? }` ([signals](../guide/follows.md#signals))                                                                           | `201` the signal                       |
+| `GET /follows`                         | Query: `project`, `thread`, `states` (apart by commas)                                                                                                 | The follows                            |
+| `POST /follows`                        | `{ thread, runs?, threads?, signals?, mode?, message?, timeout? }`: what `nest.follows.create` takes ([follows](../guide/follows.md))                  | `201` the follow                       |
+| `GET /follows/:id`                     |                                                                                                                                                        | The follow                             |
+| `DELETE /follows/:id`                  | `{ reason? }`, or none                                                                                                                                 | The follow, cancelled                  |
+| `GET /schedules`                       | Query: `project`, `thread`, `name`, `enabled`                                                                                                          | The schedules                          |
+| `POST /schedules`                      | `{ message, at? \| every? \| cron?, agent?, project?, ... }`: what `nest.schedules.create` takes ([schedules](../guide/runs-and-threads.md#schedules)) | `201` the schedule                     |
+| `GET /schedules/:id`                   |                                                                                                                                                        | The schedule                           |
+| `PATCH /schedules/:id`                 | What changes of those, but `agent` and `project`; `null` takes a setting away                                                                          | The schedule                           |
+| `GET /schedules/:id/history`           | Query: `limit` (50)                                                                                                                                    | Its executions, the latest first       |
+| `POST /schedules/:id/pause`, `/resume` |                                                                                                                                                        | The schedule                           |
+| `POST /schedules/:id/trigger`          | `{ actor? }`, or none                                                                                                                                  | The execution, which the worker starts |
+| `DELETE /schedules/:id`                |                                                                                                                                                        | `204`                                  |
 
 A flag in a query is `true` or `1`, `false` or `0`; a count is a whole number, 1 or more.
 
@@ -240,11 +236,11 @@ The dispatch routes' body is what `nest.dispatch` takes, as JSON, but `tools` an
 `idempotency`, `supersede`, `actor`, `model` with `options` (`{ effort, mode, fastMode,
 serviceTier, thinking, extra }`) or `models`, `instructions`, `instructionsMode`, `context`,
 `mode`, `access`, `ceiling`, `permissions`, `workspace`, `cwd`, `ref`, `toolkits`, `mcpServers`,
-`checkpoints`, `budget` (`{ cost?, tokens? }`), `turnTimeout`, `idleTimeout` and `maxPause` (milliseconds, or a number and its unit: `"90
+`checkpoints`, `notify` (`{ thread, message? }`: [a thread to tell](../guide/follows.md#a-dispatch-that-tells-a-thread)),
+`budget` (`{ cost?, tokens? }`), `turnTimeout`, `idleTimeout` and `maxPause` (milliseconds, or a number and its unit: `"90
 seconds"`, `"1.5 minutes"`). A duration that is negative, endless or in other words (`"-5
-seconds"`, `".5 seconds"`, `"1e3 seconds"`, `"Infinity"`) is `400`. Without `raiseAccess`,
-`workspace`, `cwd`, `mcpServers` and `toolkits` are held to the agent's own, and the worker holds
-the `cwd` inside the workspace with links resolved ([above](#who-may-call-them)).
+seconds"`, `".5 seconds"`, `"1e3 seconds"`, `"Infinity"`) is `400`. What a request
+may not raise without `raiseAccess` is [above](#who-may-call-them).
 
 - The dispatch routes name the thread as a dispatch does: by `thread` (its id), by `key`, or
   neither for a new one ([runs-and-threads.md](../guide/runs-and-threads.md#threads)). An
@@ -377,23 +373,25 @@ export default Layer.mergeAll(
 
 ### Statuses (`Http.respond`)
 
-| Error                                                                       | Status                                                                                                                   |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `InvalidDispatch`, `InvalidAnswer`, a body or query that does not decode    | `400`                                                                                                                    |
-| `ProviderError`                                                             | `404` (`not_found`), `409` (`taken`), `501` (`no_secrets`), `502` (`secret_failed`, `install_failed`), else `400`        |
-| `UnknownAgent`, `UnknownRun`, `UnknownRequest`, `ThreadError` (`not_found`) | `404`                                                                                                                    |
-| `ThreadError` (`busy`, `deleted`), `ThreadKeyTaken`, `RunCancelled`         | `409`                                                                                                                    |
-| A body over 1 MiB, an attachment over its store's limit                     | `413`                                                                                                                    |
-| `CheckpointError`                                                           | `404` (`missing_checkpoint`), `409` (`unsafe_restore`), `400` (`not_a_repo`), `500`                                      |
-| `AttachmentError`                                                           | `404` (`not_found`), `413` (`too_large`), `400` (`invalid_id`, `invalid_data`), `500`                                    |
-| `WorkspaceError`                                                            | `404` (`not_found`), `409` (`in_use`, `uncommitted`), `400` (`not_git`, `invalid_ref`, `invalid_repository`), else `500` |
-| `UnsupportedCapability`                                                     | `501`                                                                                                                    |
-| `AuthError`                                                                 | `400`; `409` (`in_progress`, `not_waiting`); `502` (`failed`)                                                            |
-| `BudgetSpent`                                                               | `402`                                                                                                                    |
-| `NoResult`, `HarnessError`                                                  | `502`                                                                                                                    |
-| `ModelsExhausted`, `RunInterrupted`, `HarnessError` (`cancelled`)           | `503`                                                                                                                    |
-| `HarnessError` (`timeout`, `idle`)                                          | `504`                                                                                                                    |
-| Anything else                                                               | `500`                                                                                                                    |
+| Error                                                                                                     | Status                                                                                                                                                                                                       |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `InvalidDispatch`, `InvalidOptions`, `InvalidAnswer`, `SignalError`, a body or query that does not decode | `400`                                                                                                                                                                                                        |
+| `ProviderError`                                                                                           | `404` (`not_found`), `409` (`taken`), `501` (`no_secrets`), `502` (`secret_failed`, `install_failed`), else `400`                                                                                            |
+| `UnknownAgent`, `UnknownRun`, `UnknownRequest`, `UnknownHarness`, `ThreadError` (`not_found`)             | `404`                                                                                                                                                                                                        |
+| `ScheduleError`, `FollowError`                                                                            | `404` (`not_found`), else `400`                                                                                                                                                                              |
+| `MachineError`                                                                                            | `404` (`not_found`), `409` (`taken`), `424` (`no_credential`, `unauthorized`, `wrong_environment`, `incompatible`), `501` (`no_secrets`, `not_updatable`), `502` (`unreachable`, `setup_failed`), else `400` |
+| `ThreadError` (`busy`, `deleted`), `ThreadKeyTaken`, `RunCancelled`                                       | `409`                                                                                                                                                                                                        |
+| A body over 1 MiB, an attachment over its store's limit                                                   | `413`                                                                                                                                                                                                        |
+| `CheckpointError`                                                                                         | `404` (`missing_checkpoint`), `409` (`unsafe_restore`), `400` (`not_a_repo`), `500`                                                                                                                          |
+| `AttachmentError`                                                                                         | `404` (`not_found`), `413` (`too_large`), `400` (`invalid_id`, `invalid_data`), `500`                                                                                                                        |
+| `WorkspaceError`                                                                                          | `404` (`not_found`), `409` (`in_use`, `uncommitted`), `400` (`not_git`, `invalid_ref`, `invalid_repository`), else `500`                                                                                     |
+| `UnsupportedCapability`                                                                                   | `501`                                                                                                                                                                                                        |
+| `AuthError`                                                                                               | `400`; `409` (`in_progress`, `not_waiting`); `502` (`failed`)                                                                                                                                                |
+| `BudgetSpent`                                                                                             | `402`                                                                                                                                                                                                        |
+| `NoResult`, `HarnessError`                                                                                | `502`                                                                                                                                                                                                        |
+| `ModelsExhausted`, `RunInterrupted`, `HarnessError` (`cancelled`)                                         | `503`                                                                                                                                                                                                        |
+| `HarnessError` (`timeout`, `idle`)                                                                        | `504`                                                                                                                                                                                                        |
+| Anything else                                                                                             | `500`                                                                                                                                                                                                        |
 
 An error's body is `{ error, tag, reason? }`: its message, its kind and, where it has one, its
 reason (`not_found`, `access_raised`), for a client to act on.
@@ -407,8 +405,7 @@ attachment store), which a client is not told. The full error is in the server's
 ## Serving with the CLI
 
 `nest serve` serves `Http.routes`, `/mcp` and your `app.ts` if there is one. It takes the token
-from `--token`, else `NEST_TOKEN` (`NEST_MCP_TOKEN`, its old name, is still read, with a
-warning), else generates one and prints it with how to call it:
+from `--token`, else `NEST_TOKEN`, else generates one and prints it with how to call it:
 
 ```text
 $ nest serve --port 4317

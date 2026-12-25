@@ -30,8 +30,8 @@ export const Model = Schema.Struct({
 export type Model = typeof Model.Type;
 
 /**
- * How a provider is: `ready`, `signed_out`, `not_installed`, `off` (a person switched it off), or
- * `failed`, which has its reason in `message`.
+ * How a provider is: `ready`, `signed_out`, `not_installed`, `off` (a person switched it off),
+ * `checking` (it has not answered yet what it is), or `failed`, which has its reason in `message`.
  */
 export const Status = Schema.Literals([
   "ready",
@@ -81,6 +81,12 @@ export const Provider = Schema.Struct({
   color: Schema.optional(Schema.String),
   /** The order a person put its models in, by the names it has for them: `models` is in it. */
   modelOrder: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * The models a person left out and those they added, as they are saved: `models` has none of them
+   * while the provider has not said what it is. An older Nest does not say.
+   */
+  hiddenModels: Schema.optional(Schema.Array(Schema.String)),
+  customModels: Schema.optional(Schema.Array(ProviderRecord.CustomModel)),
 });
 export type Provider = typeof Provider.Type;
 
@@ -238,14 +244,7 @@ export const pageOf = (parts: Parts): Page => ({
   takes: ProviderRecord.COMMON,
   ...(checkedAtOf(parts) === undefined ? {} : { checkedAt: checkedAtOf(parts) }),
   providers: parts.providers.map((provider): Provider => {
-    const {
-      id: name,
-      label,
-      problem: _,
-      hiddenModels: _hidden,
-      customModels: _own,
-      ...rest
-    } = provider;
+    const { id: name, label, problem: _, ...rest } = provider;
     const entry = parts.catalog.find((each) => each.name === name);
     const { update, command: installCommand } = parts.installs.get(name) ?? {};
     const account = accountOf(parts, entry);

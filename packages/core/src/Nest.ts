@@ -74,7 +74,7 @@ import * as Usage from "./Usage.ts";
 import * as Worker from "./Worker.ts";
 import * as Workspace from "./Workspace.ts";
 
-export type { DispatchOptions, SteerOptions } from "./Commands.ts";
+export type { DispatchOptions, PlainDispatchOptions, SteerOptions } from "./Commands.ts";
 export type {
   EventsFilter,
   RunResult,
@@ -122,7 +122,8 @@ export interface Options {
   /**
    * The kinds of harness a person may add more of (`Nest.providers`), by the name each is saved
    * with: how one is made of a command, a home and variables. A built-in harness of a kind's name
-   * may be set up as one too. `nest` gives `claude`, `codex`, `pi` and `acp`.
+   * may be set up as one too. `nest` gives `claude`, `codex`, `antigravity`,
+   * `pi` and `acp`.
    */
   readonly providerKinds?: Readonly<Record<string, Providers.KindDefinition>>;
   /**
@@ -667,13 +668,6 @@ export class Nest extends Context.Service<
       ) => Effect.Effect<ReadonlyArray<Store.ScheduleExecution>, Store.StoreError | ScheduleError>;
       /** Deletes it and its history. */
       readonly remove: (id: string) => Effect.Effect<void, Store.StoreError | ScheduleError>;
-      /** `resume` and `pause`, by their first names. */
-      readonly enable: (
-        id: string,
-      ) => Effect.Effect<Store.Schedule, Store.StoreError | ScheduleError>;
-      readonly disable: (
-        id: string,
-      ) => Effect.Effect<Store.Schedule, Store.StoreError | ScheduleError>;
     };
     /**
      * Nest's tools for a caller outside any run (an MCP client, a host's code): every toolkit's
@@ -894,10 +888,10 @@ export class Nest extends Context.Service<
 >()("nest/Nest") {}
 
 /** The agent and options of a dispatch's arguments: `(agent, options)`, or `(options)`. */
-export const argumentsOf = (
-  first: Agent.Any | string | Commands.DispatchOptions,
-  second: Commands.DispatchOptions | undefined,
-): readonly [Agent.Any | string | undefined, Commands.DispatchOptions] =>
+export const argumentsOf = <O extends Pick<Commands.DispatchOptions, "message">>(
+  first: Agent.Any | string | O,
+  second: O | undefined,
+): readonly [Agent.Any | string | undefined, O | { readonly message: string }] =>
   typeof first === "string" || Agent.isAgent(first)
     ? [first, second ?? { message: "" }]
     : [undefined, first];
@@ -1098,7 +1092,7 @@ const make = Effect.fnUntraced(function* (
       idleTimeoutMillis: millis(options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT),
       openTimeoutMillis: millis(options.openTimeout ?? DEFAULT_OPEN_TIMEOUT),
       ownedPaths: [
-        ...(store.ownedPaths ?? []),
+        ...new Set([...(store.ownedPaths ?? []), ...(options.storage?.ownedPaths ?? [])]),
         ...(typeof options.attachments === "string"
           ? [path.resolve(root, options.attachments)]
           : []),
@@ -1394,7 +1388,13 @@ const make = Effect.fnUntraced(function* (
     run: (id) => Effect.map(store.runs.get(id), Option.map(handle)),
     runs: {
       read: (id) => store.runs.get(id),
-      events: (id, eventsOptions = {}) => store.stream(Events.runStream(id), eventsOptions),
+      events: (id, eventsOptions = {}) =>
+        store.stream(Events.runStream(id), {
+          ...eventsOptions,
+          ...(eventsOptions.limit === undefined
+            ? {}
+            : { limit: Queries.countOf(eventsOptions.limit) }),
+        }),
       follow: (id, followOptions = {}) => Queries.follow(rt, id, followOptions),
       list: (listOptions) => Queries.listRuns(rt, listOptions),
       children: (id) => store.runs.list({ parentRun: id }),
@@ -1417,16 +1417,8 @@ const make = Effect.fnUntraced(function* (
       trigger: (id, triggerOptions) => Schedules.trigger(rt, id, triggerOptions),
       history: (id, historyOptions) => Schedules.history(rt, id, historyOptions),
       remove: (id) => Schedules.remove(rt, id),
-      enable: (id) => Schedules.resume(rt, id),
-      disable: (id) => Schedules.pause(rt, id),
     },
-    tools: (caller) =>
-      Toolkits.forClient(rt, {
-        kind: "client",
-        actor: caller.actor,
-        ...(caller.project === undefined ? {} : { project: caller.project }),
-        ...(caller.raiseAccess === undefined ? {} : { raiseAccess: caller.raiseAccess }),
-      }),
+    tools: (caller) => Toolkits.forClient(rt, { ...caller, kind: "client" }),
     threads: {
       list: (listOptions) => Queries.listThreads(rt, listOptions),
       read: (id) => Queries.readThread(rt, id),
@@ -1449,17 +1441,14 @@ const make = Effect.fnUntraced(function* (
       answer: (request, answer, answerOptions) =>
         Commands.answer(rt, request, answer, answerOptions),
     },
-    attachments: {
-      put: attachments.put,
-      get: attachments.get,
-      meta: attachments.meta,
-      list: attachments.list,
-      remove: attachments.remove,
-    },
+    attachments,
     events: (filter) => Queries.events(rt, filter),
     eventsHead: store.head,
     readEvents: (filter = {}) =>
-      store.page({ ...filter, limit: Math.min(Math.max(filter.limit ?? 100, 1), 1000) }),
+      store.page({
+        ...filter,
+        limit: Math.min(Math.max(Queries.countOf(filter.limit ?? 100), 1), 1000),
+      }),
     export: (target) => Queries.exportEvents(rt, target),
     workspaces: {
       list: (filter = {}) => store.workspaces.list(filter),
@@ -1588,6 +1577,21 @@ export const layer = (
           return yield* new InvalidOptions({ reason: "bad_limit", name });
         }
       }
+      const lease = options.lease === undefined ? DEFAULT_LEASE : options.lease;
+      if (!(millis(lease) > 0 && Number.isFinite(millis(lease)))) {
+        return yield* new InvalidOptions({
+          reason: "bad_limit",
+          name: "lease",
+          problem: "is a length of time, more than 0 and not without end.",
+        });
+      }
+      if (options.cooldownMillis !== undefined && !(options.cooldownMillis >= 0)) {
+        return yield* new InvalidOptions({
+          reason: "bad_limit",
+          name: "cooldownMillis",
+          problem: "is a number of milliseconds, 0 or more.",
+        });
+      }
       const servers = Agents.mcpServersProblem(options.mcpServers ?? []);
       if (servers !== undefined) {
         return yield* new InvalidOptions({ reason: "bad_mcp_servers", problem: servers });
@@ -1605,12 +1609,7 @@ export const layer = (
         Nest,
         make(options, root, agents, definitions, toolkits, attachments),
       ).pipe(
-        Layer.provide([
-          ToolHost.layer,
-          Failover.layer(
-            options.cooldownMillis === undefined ? {} : { cooldownMillis: options.cooldownMillis },
-          ),
-        ]),
+        Layer.provide([ToolHost.layer, Failover.layer(options.cooldownMillis)]),
         Layer.provide(backend),
       );
     }),

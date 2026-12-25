@@ -85,8 +85,8 @@ Perch: shows `run.model`.
 `nest.fetch` answers at the root. Serving it under `/nest` beside the app's own `/api`, with the
 app's token rather than Nest's, meant rewriting each request's URL and headers.
 
-**The token: already in Nest.** `http: { token: false }` is for a host that checks every request
-before it reaches Nest's routes, which Perch does. Perch now uses it, and keeps one token.
+**The token: already in Nest.** Perch gives Nest its token (`http: { token }`) and Nest checks it on
+its routes; Perch asks `nest.tokens.caller` who calls for its own. There is one token.
 
 **A `basePath`: not added.** Stripping a prefix is one line in the host, which has to build a Web
 `Request` from Node's request anyway; that conversion, not the path, is what Perch's proxy is
@@ -175,7 +175,7 @@ project, as t3code's `t3_thread_read` reads any thread. It is the host's choice 
 what a run reaches is a boundary: by default it is still what it started. Reading only: messaging,
 waiting and cancelling stay with what it started, and another project's threads stay unseen.
 
-Perch: `coder` has `read: "project"`. The composer's `@thread` mention still attaches the
+Perch: `coder` has `message: "project"`, which reads them too. The composer's `@thread` mention still attaches the
 transcript (it is in the web UI, being reworked); it could send the thread's id and title
 instead, and let the model read what it needs.
 
@@ -224,7 +224,7 @@ harnesses and models of its own, which every product on Nest would write again.
 
 **Fixed in Nest:** providers, their installs and the registry are Nest's, read by
 `nest.providers.page()` and changed by `save`, and nestcn's `ProvidersSettings` is the screen.
-Perch passes one to the other. An `agents.json` from before is moved into Nest's store once.
+Perch passes one to the other.
 
 Found on the way: one provider that is slow to answer (`npx` downloading an agent) held up the
 whole page, so a click seemed to do nothing. The page now waits two seconds for each at most and

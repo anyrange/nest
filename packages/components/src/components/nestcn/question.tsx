@@ -125,7 +125,8 @@ export function Question({
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.metaKey || event.ctrlKey || event.altKey) {
+    // A key held down would answer the questions after this one too.
+    if (event.repeat || event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
     const option = options[Number(event.key) - 1];
@@ -140,7 +141,10 @@ export function Question({
       aria-labelledby={promptId}
       data-slot="question"
       onKeyDown={onKeyDown}
-      className={cn("min-w-0 rounded-2xl border border-border bg-background text-sm", className)}
+      className={cn(
+        "group/question min-w-0 rounded-2xl border border-border bg-background text-sm",
+        className,
+      )}
       {...props}
     >
       <header className="flex items-baseline gap-2.5 px-4 pt-3.5 text-[13px] text-muted-foreground">
@@ -173,8 +177,15 @@ export function Question({
                   key={option.id}
                   type="button"
                   aria-pressed={on}
-                  disabled={busy}
-                  onClick={() => choose(option)}
+                  // Not `disabled`, which would drop the focus the number keys need.
+                  aria-disabled={busy}
+                  onClick={(event) => {
+                    // The next question's options come under the pointer: the second click of a
+                    // double click is not an answer to it.
+                    if (question.multiSelect === true || event.detail < 2) {
+                      choose(option);
+                    }
+                  }}
                   className="group/option flex min-w-0 items-start gap-3 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/70 aria-pressed:bg-accent"
                 >
                   <kbd className="grid size-5 shrink-0 place-items-center rounded-md bg-secondary font-sans text-xs text-muted-foreground tabular-nums group-aria-pressed/option:bg-primary group-aria-pressed/option:text-primary-foreground">
@@ -238,7 +249,10 @@ export function Question({
             {last ? "Answer" : "Next"}
           </Button>
         ) : (
-          <span className="text-xs text-muted-foreground">Click one, or press its number</span>
+          <span className="text-xs text-muted-foreground">
+            Click one
+            <span className="hidden group-focus-within/question:inline">, or press its number</span>
+          </span>
         )}
         {onSkip === undefined ? null : (
           <Button

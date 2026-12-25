@@ -2,9 +2,9 @@
 
 /** "840ms", "4.2s", "41s", "1m 18s", "2h 5m". */
 export const formatDuration = (ms: number): string => {
-  const whole = Math.max(0, ms);
+  const whole = Math.max(0, Math.round(ms));
   if (whole < 1000) {
-    return `${Math.round(whole)}ms`;
+    return `${whole}ms`;
   }
   const seconds = whole / 1000;
   if (seconds < 9.95) {

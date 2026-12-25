@@ -20,6 +20,30 @@ export interface PatchFile {
   readonly hunks: ReadonlyArray<DiffHunk>;
 }
 
+const splitLines = (text: string | undefined): ReadonlyArray<string> =>
+  text === undefined || text === "" ? [] : text.replace(/\n$/, "").split("\n");
+
+const HEADER = /^diff --git (?:"a\/.+"|a\/.+) ("b\/.+"|b\/.+)$/;
+
+const BYTES: Readonly<Record<string, number>> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13 };
+
+/** A name as git writes it: one with a quote, a control character or, often, no ASCII is quoted. */
+const nameOf = (written: string): string => {
+  if (!written.startsWith('"')) {
+    return written;
+  }
+  const encoder = new TextEncoder();
+  const parts = written.slice(1, -1).matchAll(/\\([0-7]{3})|\\(.)|[^\\]+/g);
+  const bytes = [...parts].flatMap(([part, octal, escaped]) => {
+    if (octal !== undefined) {
+      return [Number.parseInt(octal, 8)];
+    }
+    const byte = BYTES[escaped ?? ""];
+    return byte === undefined ? [...encoder.encode(escaped ?? part)] : [byte];
+  });
+  return new TextDecoder().decode(new Uint8Array(bytes));
+};
+
 /** A unified patch as files, hunks and numbered lines. */
 export const parsePatch = (text: string): ReadonlyArray<PatchFile> => {
   const files: Array<{
@@ -30,15 +54,16 @@ export const parsePatch = (text: string): ReadonlyArray<PatchFile> => {
   }> = [];
   let oldLine = 0;
   let newLine = 0;
-  for (const line of text.split("\n")) {
+  for (const line of splitLines(text)) {
     const file = files.at(-1);
     if (line.startsWith("diff --git ")) {
-      const match = /^diff --git a\/(.+) b\/(.+)$/.exec(line);
-      files.push({ path: match?.[2] ?? line.slice(11), binary: false, hunks: [] });
+      const to = HEADER.exec(line)?.[1];
+      const path = to === undefined ? line.slice("diff --git ".length) : nameOf(to).slice(2);
+      files.push({ path, binary: false, hunks: [] });
     } else if (file === undefined) {
       continue;
     } else if (line.startsWith("rename from ")) {
-      file.oldPath = line.slice("rename from ".length);
+      file.oldPath = nameOf(line.slice("rename from ".length));
     } else if (line.startsWith("Binary files ")) {
       file.binary = true;
     } else if (line.startsWith("@@")) {
@@ -46,11 +71,9 @@ export const parsePatch = (text: string): ReadonlyArray<PatchFile> => {
       oldLine = Number(match?.[1] ?? 0);
       newLine = Number(match?.[2] ?? 0);
       file.hunks.push({ header: line, lines: [] });
-    } else if (file.hunks.length === 0) {
-      // The file's own header: `index`, `---`, `+++`. Past its first hunk, `--- x` is a removed line.
-      continue;
     } else {
       const hunk = file.hunks.at(-1);
+      // The file's own header: `index`, `---`, `+++`. Past its first hunk, `--- x` is a removed line.
       if (hunk === undefined || line.startsWith("\\")) {
         continue;
       }
@@ -63,19 +86,8 @@ export const parsePatch = (text: string): ReadonlyArray<PatchFile> => {
       }
     }
   }
-  // A trailing empty context line comes from the patch's last newline.
-  for (const file of files) {
-    const hunk = file.hunks.at(-1);
-    const last = hunk?.lines.at(-1);
-    if (hunk !== undefined && last?.kind === "context" && last.text === "") {
-      hunk.lines.pop();
-    }
-  }
   return files;
 };
-
-const splitLines = (text: string | undefined): ReadonlyArray<string> =>
-  text === undefined || text === "" ? [] : text.replace(/\n$/, "").split("\n");
 
 /**
  * Two texts as a diff of lines: the common lines kept by a longest common subsequence where
@@ -159,10 +171,4 @@ export const countLines = (hunk: DiffHunk) => ({
 
 /** The lines a file adds and removes, over its hunks. */
 export const countFile = (file: PatchFile) =>
-  file.hunks.map(countLines).reduce(
-    (sum, hunk) => ({
-      additions: sum.additions + hunk.additions,
-      deletions: sum.deletions + hunk.deletions,
-    }),
-    { additions: 0, deletions: 0 },
-  );
+  countLines({ header: "", lines: file.hunks.flatMap(({ lines }) => lines) });

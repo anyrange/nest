@@ -3,9 +3,9 @@
 // maker says to; one that is there is updated by what installed it, which its path tells. Loaded
 // when a page or a person first asks for it.
 import { execFile } from "node:child_process";
-import { accessSync, constants, readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import * as Option from "effect/Option";
@@ -80,29 +80,37 @@ const runnable = (path: string) => {
   }
 };
 
+/** A name on the `PATH`, or in one of the directories after it. */
+const find = (name: string, more: ReadonlyArray<string> = []): string | undefined =>
+  [...(process.env["PATH"] ?? "").split(delimiter), ...more]
+    .filter((dir) => dir !== "")
+    .flatMap((dir) =>
+      (isWindows ? [`${name}.exe`, `${name}.cmd`, name] : [name]).map((file) => join(dir, file)),
+    )
+    .find(runnable);
+
 /** Where a program is: a path, or a name on the `PATH` or in `~/.local/bin`, where scripts put it. */
-export const locate = (command: string): string | undefined => {
+const locate = (command: string): string | undefined => {
   if (command.includes("/") || command.includes("\\")) {
     const path = command.startsWith("~/") ? join(homedir(), command.slice(2)) : command;
     return runnable(path) ? path : undefined;
   }
-  const names = isWindows ? [`${command}.exe`, `${command}.cmd`, command] : [command];
-  return [...(process.env["PATH"] ?? "").split(delimiter), join(homedir(), ".local", "bin")]
-    .filter((dir) => dir !== "")
-    .flatMap((dir) => names.map((name) => join(dir, name)))
-    .find(runnable);
+  return find(command, [join(homedir(), ".local", "bin")]);
 };
 
 /** A path a program is told by: what it links to, and what a package manager's small script runs. */
 const originOf = (path: string): string => {
   const real = realpathSync(path).replaceAll("\\", "/");
   try {
-    const text = readFileSync(real, { encoding: "utf8" });
-    // pnpm and npm on Windows put a script there, which names the file it runs.
-    const [target] =
-      text.length < 8192
-        ? (/[^\s"']*node_modules\/[^\s"']+/.exec(text.replaceAll("\\", "/")) ?? [])
-        : [];
+    // Asked first: a program itself may be hundreds of megabytes.
+    if (statSync(real).size >= 8192) {
+      return real;
+    }
+    // pnpm and npm on Windows put a script there, which names the file it runs, from its own folder.
+    const text = readFileSync(real, "utf8").replaceAll("\\", "/");
+    const target = /[^\s"']*node_modules\/[^\s"']+/
+      .exec(text)?.[0]
+      .replace(/%~?dp0%?\/?/i, () => `${dirname(real)}/`);
     return target === undefined ? real : `${real}\n${target}`;
   } catch {
     return real;
@@ -171,9 +179,24 @@ export interface Host {
   readonly read: (url: string) => Promise<string | undefined>;
 }
 
+/** How Node starts a program: a `.cmd` or `.bat`, as npm is on Windows, only `cmd.exe` runs. */
+export const spawnOf = ({ command, args }: Step): Step & { readonly verbatim: boolean } =>
+  /\.(?:cmd|bat)$/i.test(command)
+    ? {
+        command: "cmd.exe",
+        args: ["/d", "/s", "/c", `"${[command, ...args].map((word) => `"${word}"`).join(" ")}"`],
+        verbatim: true,
+      }
+    : { command, args, verbatim: false };
+
 const host: Host = {
-  run: async ({ command, args }) => {
-    await run(locate(command) ?? command, [...args], {
+  run: async (step) => {
+    const { command, args, verbatim } = spawnOf({
+      command: locate(step.command) ?? step.command,
+      args: step.args,
+    });
+    await run(command, [...args], {
+      windowsVerbatimArguments: verbatim,
       timeout: TIMEOUT,
       maxBuffer: 16 * 1024 * 1024,
       windowsHide: true,
@@ -193,17 +216,8 @@ const host: Host = {
 };
 
 /** What a person types for a program: its name where a terminal finds this one by it, or its path. */
-const typed = (binary: string, path: string): string => {
-  const onPath = (process.env["PATH"] ?? "").split(delimiter).filter((dir) => dir !== "");
-  const first = onPath
-    .flatMap((dir) =>
-      (isWindows ? [`${binary}.exe`, `${binary}.cmd`, binary] : [binary]).map((name) =>
-        join(dir, name),
-      ),
-    )
-    .find(runnable);
-  return first === path ? binary : /^[\w@%+=:,./~\\-]+$/.test(path) ? path : `"${path}"`;
-};
+const typed = (binary: string, path: string): string =>
+  find(binary) === path ? binary : /^[\w@%+=:,./~\\-]+$/.test(path) ? path : `"${path}"`;
 
 /** A step as a person runs it in a terminal; `path` is where the program is, if it is there. */
 export const shownOf = (tool: Tool, step: Step, path: string | undefined): string =>
@@ -227,17 +241,13 @@ export const program = (tool: Tool, { run: act, read }: Host = host): Program =>
       // Homebrew has a version some time after its maker does.
       const [, kind, name = ""] = brewed;
       const address = `https://formulae.brew.sh/api/${kind === "Caskroom" ? "cask" : "formula"}/${name}.json`;
-      const found = Schema.decodeUnknownOption(Brew)(await read(address));
-      return Option.isNone(found)
-        ? undefined
-        : (found.value.version ?? found.value.versions?.stable);
+      const found = Option.getOrUndefined(Schema.decodeUnknownOption(Brew)(await read(address)));
+      return found?.version ?? found?.versions?.stable;
     }
     const body = await read(
       tool.manifest ?? `https://registry.npmjs.org/${tool.npm?.replace("/", "%2f")}/latest`,
     );
-    return Option.getOrUndefined(
-      Option.map(Schema.decodeUnknownOption(Latest)(body), ({ version }) => version),
-    );
+    return Option.getOrUndefined(Schema.decodeUnknownOption(Latest)(body))?.version;
   },
   manual: async (command) => {
     const path = locate(command ?? tool.binary);

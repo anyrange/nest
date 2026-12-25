@@ -17,7 +17,13 @@ const TYPES: Record<string, string> = {
 
 /** The built page, with `index.html` for any path that is not a file. */
 export const serveStatic = async (request: IncomingMessage, response: ServerResponse) => {
-  const pathname = decodeURIComponent(new URL(request.url ?? "/", "http://x").pathname);
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(new URL(request.url ?? "/", "http://x").pathname);
+  } catch {
+    response.writeHead(400).end();
+    return;
+  }
   const wanted = NodePath.join(root, NodePath.normalize(pathname));
   const inside = wanted.startsWith(root + NodePath.sep);
   const file =
