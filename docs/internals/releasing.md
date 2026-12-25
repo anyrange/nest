@@ -14,7 +14,7 @@ Choose the semver bump (`patch`, `minor`, `major`) and write a short changelog e
 
 ## Release workflow
 
-`Release` is a job of the one workflow, [`release.yml`](../../.github/workflows/release.yml). It runs on every push to `main` once the `Check` job (Node 22: typecheck, lint, tests) passes:
+`Release` is a job of the one workflow, [`release.yml`](../../.github/workflows/release.yml). It runs on every push to `main` once the `Check` job (Node 22: typecheck, lint) and the three `Test` jobs (a third of the test files each) pass:
 
 1. If `.changeset/` contains pending changesets, it opens or updates a `chore: version packages` PR that bumps `packages/nest/package.json` and updates `packages/nest/CHANGELOG.md`.
 2. When that PR is merged, the workflow builds and publishes the new version to npm (with provenance), creates the git tag `@anyrange/nest@<version>`, and creates a GitHub release.

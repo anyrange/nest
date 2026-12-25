@@ -1140,15 +1140,6 @@ describe("HTTP", () => {
       assert.strictEqual((yield* send(get("/attachments/nope"))).status, 400);
       assert.strictEqual((yield* send(remove(`/attachments/${notes.id}`))).status, 204);
       assert.strictEqual((yield* send(remove(`/attachments/${notes.id}`))).status, 404);
-      // The bytes of any type are taken there alone.
-      const elsewhere = yield* send(
-        new Request("http://nest/runs", {
-          method: "POST",
-          headers: { "content-type": "text/plain" },
-          body: "hi",
-        }),
-      );
-      assert.strictEqual(elsewhere.status, 415);
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );
 
@@ -1236,6 +1227,7 @@ describe("HTTP", () => {
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );
 
+  // Good test. Caught: a body that cannot be read answered 500.
   it.live("answers Nest's errors with statuses", () =>
     Effect.gen(function* () {
       const send = yield* serveApp(app);

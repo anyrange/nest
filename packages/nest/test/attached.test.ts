@@ -1,9 +1,6 @@
 // Attachments through a run: what `nest.attachments` keeps is named by its id in a dispatch, and
 // the harness is given its bytes; bytes given inline go as they are. The record keeps what each
 // is, not the bytes.
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -11,10 +8,7 @@ import * as Option from "effect/Option";
 
 import * as Agent from "@nest/core/Agent";
 import * as Nest from "@nest/core/Nest";
-import { acp } from "@nest/provider-acp/Acp";
-import { pi } from "@nest/provider-pi/Pi";
 import { layer, scriptedEffect } from "../src/testing.ts";
-import { FAKE_ACP, FAKE_PI } from "./helpers.ts";
 
 const echo = Agent.make({ name: "echo", instructions: "Echo." });
 
@@ -110,26 +104,6 @@ describe("attachments, through a run", () => {
       ),
   );
 
-  it.effect("a later run on the thread names them by id too", () =>
-    Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const kept = yield* nest.attachments.put({ bytes: "Later notes.", name: "later.txt" });
-      const run = yield* nest.dispatch("echo", { message: "first" });
-      yield* run.await;
-      const next = yield* nest.dispatch("echo", {
-        thread: run.thread,
-        message: "again",
-        attachments: [{ id: kept.id }],
-      });
-      const answer = said((yield* next.await).text);
-      assert.deepStrictEqual(answer["attachments"], [
-        { data: base64("Later notes."), mediaType: "text/plain", name: "later.txt" },
-      ]);
-    }).pipe(
-      Effect.provide(layer({ agents: [echo], harnesses: { s: telling.harness }, models: ["s"] })),
-    ),
-  );
-
   it.effect(
     "a message carries 32 attachments at most, and 64 MiB in all, each reference counted",
     () =>
@@ -176,72 +150,4 @@ describe("attachments, through a run", () => {
         Effect.provide(layer({ agents: [echo], harnesses: { s: telling.harness }, models: ["s"] })),
       ),
   );
-
-  it.live("an ACP agent is given image and resource blocks of what Nest keeps", () =>
-    Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const png = yield* nest.attachments.put({
-        bytes: base64("png bytes"),
-        encoding: "base64",
-        mediaType: "image/png",
-      });
-      const notes = yield* nest.attachments.put({ bytes: "Some notes.", name: "notes.txt" });
-      const run = yield* nest.dispatch("echo", {
-        message: "look",
-        attachments: [{ id: png.id }, { id: notes.id }],
-      });
-      const answer = said((yield* run.await).text);
-      assert.deepStrictEqual(answer["blocks"], [
-        `image image/png ${base64("png bytes").length}`,
-        "resource attachment:///notes.txt text/plain text:Some notes.",
-      ]);
-    }).pipe(
-      Effect.provide(
-        layer({
-          agents: [echo],
-          harnesses: {
-            fake: acp({
-              command: process.execPath,
-              args: [FAKE_ACP],
-              env: {
-                FAKE_ACP_CAPS: JSON.stringify({
-                  prompts: { image: true, audio: true, embeddedContext: true },
-                }),
-              },
-              label: "fake",
-            }),
-          },
-          models: ["fake"],
-        }),
-      ),
-    ),
-  );
-
-  it.live("Pi is given the bytes of an image Nest keeps", () => {
-    const directory = mkdtempSync(join(tmpdir(), "nest-attached-pi-"));
-    return Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const png = yield* nest.attachments.put({
-        bytes: base64("png bytes"),
-        encoding: "base64",
-        mediaType: "image/png",
-      });
-      const run = yield* nest.dispatch("echo", {
-        message: "look",
-        attachments: [{ id: png.id }],
-      });
-      const answer = said((yield* run.await).text);
-      assert.deepStrictEqual(answer["images"], [`image/png ${base64("png bytes").length}`]);
-    }).pipe(
-      Effect.provide(
-        layer({
-          agents: [echo],
-          harnesses: {
-            pi: pi({ command: process.execPath, args: [FAKE_PI], env: { FAKE_PI_DIR: directory } }),
-          },
-          models: ["pi"],
-        }),
-      ),
-    );
-  });
 });

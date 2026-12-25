@@ -239,6 +239,28 @@ describe("a child on another machine", { timeout: 30_000 }, () => {
     assert.strictEqual((await box.nest.runs.list({})).length, 1);
   });
 
+  it("goes on when the machine drops right after it took the dispatch", async () => {
+    const box = await boxed();
+    let begun = false;
+    let dropped = 0;
+    const flaky = await serve(async (request) => {
+      if (begun && dropped === 0) {
+        dropped++;
+        throw new Error("the connection dropped");
+      }
+      const response = await box.nest.fetch(request);
+      begun ||= request.method === "POST" && request.url.endsWith("/runs");
+      return response;
+    });
+    ending.push(flaky.stop);
+    const nest = await mainOf(handing("work"));
+    await adding(nest, flaky.url);
+    const lead = await nest.dispatch("lead", { message: "hand it over" });
+    assert.include(await textOf(lead), "box: work");
+    assert.strictEqual(dropped, 1);
+  });
+
+  // Good test. Caught: main's CI: a child failed when its machine dropped right after the dispatch.
   it("is waited for while the machine is away", async () => {
     const box = await boxed();
     const nest = await mainOf(handing("hold"));

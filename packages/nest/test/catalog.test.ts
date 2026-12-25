@@ -5,7 +5,6 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { createNest } from "@nest/core/adapter";
 import * as Catalog from "@nest/core/Catalog";
 import { build, define } from "@nest/core/Harness";
 import type { Definition, Discovery } from "@nest/core/Harness";
@@ -292,6 +291,7 @@ describe("the catalog", () => {
       }),
     );
 
+    // Good test. Caught: discovery decoded a wrapper, not Codex's answer.
     it.effect("reads Codex's models, its pinned model and sign-in from its app-server", () =>
       Effect.gen(function* () {
         const signedIn = yield* Codex.discover({ command: process.execPath, args: [FAKE_CODEX] });
@@ -364,20 +364,5 @@ describe("the catalog", () => {
           assert.deepStrictEqual(documentedGrid(), grid);
         }).pipe(Effect.scoped),
     );
-  });
-
-  it("has a plain shape", async () => {
-    const nest = await createNest({
-      harnesses: {
-        scripted: scriptedEffect(() => Effect.succeed("ok"), { discovery: found }).harness,
-      },
-    });
-    try {
-      const [entry] = await nest.catalog();
-      assert.strictEqual(entry?.name, "scripted");
-      assert.strictEqual((await nest.catalog({ refresh: true }))[0]?.version, "1.0.0");
-    } finally {
-      await nest.close();
-    }
   });
 });

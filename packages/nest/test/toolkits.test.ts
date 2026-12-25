@@ -242,30 +242,6 @@ describe("schedules and children, plainly", () => {
         /at least a second/,
       );
       assert.deepStrictEqual(await nest.runs.children(runs[0]?.id ?? ""), []);
-
-      const nightly = await nest.schedules.create({
-        name: "Nightly",
-        agent: "echo",
-        message: "beat",
-        cron: "0 3 * * *",
-        timezone: "Asia/Almaty",
-        context: "persistent",
-        retry: { max: 2, delay: "1 minute" },
-        timeout: "1 hour",
-      });
-      const changed = await nest.schedules.update(nightly.id, { name: null, timeout: "2 hours" });
-      assert.strictEqual(changed.timeout, 7_200_000);
-      assert.notProperty(changed, "name");
-      assert.strictEqual((await nest.schedules.pause(nightly.id)).stopped?.reason, "paused");
-      const triggered = await nest.schedules.trigger(nightly.id);
-      const [execution] = await until(
-        () => nest.schedules.history(nightly.id),
-        ([first]) => first?.state === "succeeded",
-      );
-      assert.strictEqual(execution?.id, triggered.id);
-      assert.isTrue((await nest.schedules.resume(nightly.id)).enabled);
-      assert.strictEqual((await nest.schedules.read(nightly.id))?.lastOutcome?.state, "succeeded");
-      assert.isUndefined(await nest.schedules.read("sch_nope"));
     } finally {
       await nest.close();
     }

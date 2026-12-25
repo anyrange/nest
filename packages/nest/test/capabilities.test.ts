@@ -324,7 +324,7 @@ describe("a session's settings", () => {
         context: "File: a.ts",
       });
       const told = JSON.parse(first.text).prompt as string;
-      assert.match(told, /<context>[\s\S]*Context: nest\.|<context>[\s\S]*Repo: nest\./);
+      assert.match(told, /<context>[\s\S]*Repo: nest\./);
       assert.match(told, /File: a\.ts/);
       const second = yield* answered(nest, "informed", {
         thread: first.thread,

@@ -107,6 +107,8 @@ anything in `.repos/`.
   its reason beside it in `vite.config.ts`.
 - Tests use the fake ACP agent, the fake Pi RPC process and `nest/testing`; they never need a
   login or a network. Add a test with each change in behaviour.
+- A test marked `// Good test. Caught: ...` has stopped a real mistake: fix what it finds, and
+  do not delete, loosen or skip it to get a run green.
 - Commits follow Conventional Commits: `feat(acp): ...`, `fix(pi): ...`, `docs: ...`.
 - Two shapes over one implementation: `nest` (`nest/src/index.ts` over `core/src/index.ts`) has
   no Effect type in any signature; `nest/effect` (`nest/src/effect.ts` over `core/src/effect.ts`)

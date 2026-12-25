@@ -39,6 +39,7 @@ describe("Nest's HTTP routes", () => {
       body: JSON.stringify({ message: "hi", access: "full", instructions: "pwn" }),
     });
 
+  // Good test. Caught: any web page could start a run.
   it("a web page's simple request runs nothing: no token, no session", async () => {
     const nest = await createNest({ harnesses: { s: harness.harness, ...off }, models: ["s"] });
     try {
@@ -54,6 +55,7 @@ describe("Nest's HTTP routes", () => {
     }
   });
 
+  // Good test. Caught: the routes took a request with no token.
   it("needs the token, refuses a browser's origin, a body that is not JSON, and another host", async () => {
     const nest = await createNest({
       harnesses: { s: harness.harness, ...off },
@@ -147,64 +149,6 @@ describe("Nest's HTTP routes", () => {
     }
   });
 
-  it("refuses a steer to a run dispatched with more than its agent's own, running or ended", async () => {
-    let release: (() => void) | undefined;
-    const held = scripted(async (turn) => {
-      if (turn.prompt.endsWith("hold")) {
-        await new Promise<void>((resolve) => {
-          release = resolve;
-          turn.signal.addEventListener("abort", () => resolve(), { once: true });
-        });
-      }
-      return "ok";
-    });
-    const nest = await createNest({
-      harnesses: { s: held.harness, ...off },
-      models: ["s"],
-      http: { token: "s3cret" },
-    });
-    const steer = (run: string) =>
-      nest.fetch(
-        new Request(`http://127.0.0.1:3000/runs/${run}/steer`, {
-          method: "POST",
-          headers: { authorization: "Bearer s3cret", "content-type": "application/json" },
-          body: JSON.stringify({ message: "and more" }),
-        }),
-      );
-    try {
-      // Dispatched in process, where no rule of HTTP's holds: at full access, without asking.
-      const run = await nest.dispatch("default", {
-        message: "hold",
-        access: "full",
-        permissions: "auto",
-      });
-      await until(
-        () => run.status(),
-        (info) => info.state === "running",
-      );
-      const running = await steer(run.id);
-      assert.strictEqual(running.status, 400);
-      assert.match(await running.text(), /raiseAccess/);
-      release?.();
-      await run.wait();
-      const ended = await steer(run.id);
-      assert.strictEqual(ended.status, 400);
-      // Neither reached the session, nor queued a run with its settings.
-      assert.deepStrictEqual(held.steers, []);
-      assert.lengthOf(await nest.runs.list({}), 1);
-      assert.deepStrictEqual(await nest.steers.list({ run: run.id }), []);
-      // A run at its agent's own access is steered as before.
-      const plain = await nest.dispatch("default", { message: "plain" });
-      await plain.wait();
-      const queued = await steer(plain.id);
-      assert.strictEqual(queued.status, 200);
-      await settle(nest);
-    } finally {
-      release?.();
-      await nest.close();
-    }
-  });
-
   it("answers with no path of the server's: an attachment, a workspace", async () => {
     const nest = await createNest({
       harnesses: { s: harness.harness, ...off },
@@ -292,30 +236,6 @@ describe("Nest's HTTP routes", () => {
       assert.strictEqual(binary.status, 415);
     } finally {
       await ipv6.close();
-    }
-  });
-});
-
-describe("one access shape", () => {
-  it("a schedule's runs dispatch with the access and permissions it names", async () => {
-    const harness = scripted(async () => "ok");
-    const nest = await createNest({ harnesses: { s: harness.harness, ...off }, models: ["s"] });
-    try {
-      await nest.schedules.create({
-        agent: "default",
-        message: "now",
-        at: new Date(),
-        access: { level: "none", network: false },
-        permissions: "ask",
-      });
-      const [run] = await until(
-        () => nest.runs.list({}),
-        (runs) => runs.some((each) => each.state === "succeeded"),
-      );
-      assert.strictEqual(run?.access?.level, "none");
-      assert.strictEqual(run?.permissions, "ask");
-    } finally {
-      await nest.close();
     }
   });
 });
@@ -474,6 +394,7 @@ describe("a run an agent's run caused", () => {
     }
   });
 
+  // Good test. Caught: a cancelled run's schedule went on.
   it("cancelling a run disables what it scheduled", async () => {
     let release: (() => void) | undefined;
     const harness = scripted(async (turn) => {

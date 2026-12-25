@@ -54,6 +54,8 @@ interface FakeSession {
   effort: string | undefined;
   /** What the session has cost so far: its usage updates say the total, as Claude's do. */
   spent: number;
+  /** The turn it is in by itself, until it ends. */
+  own?: Promise<void>;
   mode: string;
   prompts: Array<string>;
   /** The `_meta` the session was last opened or resumed with. */
@@ -435,6 +437,8 @@ acp
   .onRequest(acp.methods.agent.session.prompt, async (context) => {
     const { sessionId } = context.params;
     const session = sessionOf(sessionId);
+    // One turn at a time, as an agent has: a message waits for the end of its own.
+    await session.own;
     const text = textOf(context.params.prompt);
     const say = (message: string) =>
       context.client.notify(acp.methods.client.session.update, {
@@ -481,6 +485,8 @@ acp
           toolCallId,
           _meta: { terminal_exit: { terminal_id: toolCallId, exit_code: null, signal: null } },
         });
+        const turn = Promise.withResolvers<void>();
+        session.own = turn.promise;
         await say("The build ");
         if (background[2] === "ask") {
           const answer = await context.client.request(
@@ -506,6 +512,7 @@ acp
           cost: { amount: session.spent, currency: "USD" },
           _meta: { "_claude/origin": { kind: "task-notification" } },
         });
+        turn.resolve();
       })();
       return { stopReason: "end_turn" };
     }

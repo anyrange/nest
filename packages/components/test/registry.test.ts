@@ -37,6 +37,7 @@ describe("the registry", () => {
     }
   });
 
+  // Good test. Caught: the registry listed packages that do not exist.
   it("names only items it has, and packages the workspace installs", () => {
     const {
       dependencies,

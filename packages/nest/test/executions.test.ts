@@ -328,7 +328,7 @@ describe("times missed while no worker ran", () => {
   const minute = 60_000;
 
   /** The executions of a schedule whose last `late` minutes passed with no worker. */
-  const missed = (misfire: Store.Misfire, late: number) =>
+  const missed = (misfire: Store.Misfire | undefined, late: number) =>
     Effect.gen(function* () {
       const database = fresh();
       const harness = yield* makeHarness;
@@ -339,7 +339,7 @@ describe("times missed while no worker ran", () => {
           agent: "echo",
           message: "beat",
           every: "2 minutes",
-          misfire,
+          ...(misfire === undefined ? {} : { misfire }),
         });
         yield* faults.store!.transaction((tx) =>
           tx.schedules.put({ ...made, nextRunAt: Date.now() - late * minute }),
@@ -359,7 +359,8 @@ describe("times missed while no worker ran", () => {
 
   it.live("once runs one for all, catch-up one for each, skip none", () =>
     Effect.gen(function* () {
-      assert.deepStrictEqual(yield* missed("once", 7.5), ["succeeded"]);
+      // "once" is what a schedule that names none does.
+      assert.deepStrictEqual(yield* missed(undefined, 7.5), ["succeeded"]);
       assert.deepStrictEqual(yield* missed("catch-up", 5.5), [
         "succeeded",
         "succeeded",
@@ -533,6 +534,7 @@ describe("its ends", () => {
     ),
   );
 
+  // Good test. Caught: CI: a run past its timeout went on to its next model (0450018).
   it.live("a run past its timeout is stopped, failed, and told", () =>
     withNest((nest) =>
       Effect.gen(function* () {

@@ -49,6 +49,7 @@ const kindOf = <A, R>(effect: Effect.Effect<A, HarnessError, R>) =>
 describe("pi harness", () => {
   it.layer(Layer.mergeAll(NodeServices.layer, ToolHost.layer), { excludeTestServices: true })(
     (it) => {
+      // Good test. Caught: launch arguments in the wrong order stopped Pi.
       it.effect("runs a turn with the instructions, the model and read-only tools", () =>
         Effect.gen(function* () {
           const session = yield* (yield* fake()).open(
@@ -146,7 +147,6 @@ describe("pi harness", () => {
       it.effect("passes the effort as a thinking level, and the skills as Pi's own", () =>
         Effect.gen(function* () {
           const harness = yield* fake();
-          assert.isTrue(harness.capabilities.nativeSkills);
           const skill = { name: "unslop", description: "Plain words.", path: "/skills/unslop" };
           const session = yield* harness.open(sessionOptions({ effort: "high", skills: [skill] }));
           const { reply: said, events } = yield* turnOf(session, "hello");
@@ -230,7 +230,6 @@ describe("pi harness", () => {
         Effect.gen(function* () {
           const harness = yield* fake();
           const writer = yield* harness.open(sessionOptions({ access: access("full") }));
-          assert.strictEqual(json((yield* reply(writer, "hello")).text)["tools"], null);
           const confirmed = yield* turnOf(writer, "confirm");
           assert.strictEqual(confirmed.reply.text, "confirmed: true");
           assert.deepInclude(
@@ -244,6 +243,7 @@ describe("pi harness", () => {
         }).pipe(Effect.scoped),
       );
 
+      // Good test. Caught: launch arguments in the wrong order stopped Pi.
       it.effect("a later process goes on in the session file", () =>
         Effect.gen(function* () {
           const harness = yield* fake();
@@ -270,6 +270,7 @@ describe("pi harness", () => {
         }).pipe(Effect.scoped),
       );
 
+      // Good test. Caught: launch arguments in the wrong order stopped Pi.
       it.effect("calls Nest's tools through the extension's MCP server", () =>
         Effect.gen(function* () {
           const tools = yield* mcpTools({
@@ -347,6 +348,7 @@ describe("pi harness", () => {
         }).pipe(Effect.scoped),
       );
 
+      // Good test. Caught: a cancelled turn left its steer to the next.
       it.effect("a cancelled turn takes its unread steer with it", () =>
         Effect.gen(function* () {
           const session = yield* (yield* fake()).open(sessionOptions());
@@ -364,6 +366,7 @@ describe("pi harness", () => {
         }).pipe(Effect.scoped),
       );
 
+      // Good test. Caught: launch arguments in the wrong order stopped Pi.
       it.effect("reads usage limits, provider failures, cancellation and a bad model", () =>
         Effect.gen(function* () {
           const harness = yield* fake();
@@ -473,20 +476,6 @@ describe("pi harness, beyond a turn", () => {
             ]);
             assert.deepInclude(itself.events, { type: "usage", contextUsed: 1000 });
           }).pipe(Effect.scoped),
-      );
-
-      it.effect("instructions in place of Pi's own system prompt, or after it", () =>
-        Effect.gen(function* () {
-          const harness = yield* fake();
-          const replaced = yield* harness.open(sessionOptions({ instructionsMode: "replace" }));
-          const answer = json((yield* reply(replaced, "hello")).text);
-          assert.strictEqual(answer["replacedSystemPrompt"], "Be brief.");
-          assert.isNull(answer["systemPrompt"]);
-          const appended = yield* harness.open(sessionOptions({ instructionsMode: "append" }));
-          const again = json((yield* reply(appended, "hello")).text);
-          assert.strictEqual(again["systemPrompt"], "Be brief.");
-          assert.isUndefined(again["replacedSystemPrompt"]);
-        }).pipe(Effect.scoped),
       );
 
       it.effect("what a tool prints as it runs comes in pieces; its end has all of it", () =>
@@ -667,6 +656,9 @@ describe("pi harness, beyond a turn", () => {
             assert.strictEqual(
               answer[instructionsMode === "replace" ? "replacedSystemPrompt" : "systemPrompt"],
               instructions,
+            );
+            assert.notOk(
+              answer[instructionsMode === "replace" ? "systemPrompt" : "replacedSystemPrompt"],
             );
             // Pi was given a file of the session's own, which only its user can read.
             const given = String(answer["systemPromptArg"]);

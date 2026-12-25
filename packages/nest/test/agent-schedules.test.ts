@@ -135,6 +135,7 @@ describe("a schedule that belongs to the run that made it", () => {
             ownerRun: run.id,
             overlap: "skip",
           });
+          assert.deepInclude(schedule?.createdBy, { kind: "agent", id: run.id });
           assert.isUndefined(schedule?.madeBy);
           assert.strictEqual(schedule?.notify?.thread, run.thread);
         }),

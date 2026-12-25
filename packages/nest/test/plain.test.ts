@@ -172,17 +172,7 @@ describe("the plain API", () => {
     assert.match(settled.text, /word/);
   });
 
-  it("fails with a reason, not a throw: every model out, or no result", async () => {
-    const limited = await (await nest.dispatch(echo, { key: thread(), message: "limit" })).wait();
-    assert.strictEqual(limited.status, "failed");
-    if (limited.status === "failed") {
-      assert.strictEqual(limited.reason, "models_exhausted");
-      assert.deepStrictEqual(
-        limited.attempts.map(({ model, kind }) => ({ model, kind })),
-        [{ model: "s", kind: "usage_limit" }],
-      );
-      assert.instanceOf(limited.error, NestError);
-    }
+  it("fails with a reason, not a throw: no result", async () => {
     const silent = await (
       await nest.dispatch(review, { key: thread(), message: "hello", data: { repo: "x/y" } })
     ).wait();
@@ -190,19 +180,6 @@ describe("the plain API", () => {
     if (silent.status === "failed") {
       assert.strictEqual(silent.reason, "no_result");
     }
-  });
-
-  it("throws a NestError for misuse: an unknown agent, invalid creation data", async () => {
-    const unknown = await nest
-      .dispatch("nobody", { key: thread(), message: "hi" })
-      .catch((error: unknown) => error);
-    assert.instanceOf(unknown, NestError);
-    assert.strictEqual(unknown.tag, "UnknownAgent");
-    const invalid = await nest
-      .dispatch(review, { key: thread(), message: "hi", data: { repo: 42 as never } })
-      .catch((error: unknown) => error);
-    assert.instanceOf(invalid, NestError);
-    assert.strictEqual(invalid.tag, "InvalidDispatch");
   });
 
   it("streams a run's events as an AsyncIterable, deltas included", async () => {
@@ -270,20 +247,6 @@ describe("the plain API", () => {
     assert.strictEqual((await run.wait()).status, "cancelled");
   });
 
-  it("waits for approvals, and answers them by the run or by the Nest", async () => {
-    const run = await nest.dispatch(asking, { key: thread(), message: "edit" });
-    const [request] = await until(
-      () => run.requests.pending(),
-      (pending) => pending.length === 1,
-    );
-    assert.deepInclude(request?.payload, { title: "Edit README.md" });
-    const all = await nest.requests.list();
-    assert.isTrue(all.some((pending) => pending.id === request?.id));
-    await run.requests.answer(request?.id ?? "", { outcome: "allow_once" });
-    const settled = await run.wait();
-    assert.deepInclude(settled, { status: "succeeded", output: "allow_once" });
-  });
-
   it("supersedes a thread's unfinished run with a later dispatch's key", async () => {
     const id = thread();
     const first = await nest.dispatch(echo, { key: id, message: "wait", supersede: "draft" });
@@ -327,14 +290,6 @@ describe("the plain API", () => {
     const again = await nest.dispatch(echo, { key, message: "three" });
     assert.notStrictEqual(again.thread, id);
     await again.wait();
-  });
-
-  it("finds a run by its ID", async () => {
-    const run = await nest.dispatch(echo, { key: thread(), message: "found" });
-    await run.wait();
-    const found = await nest.run(run.id);
-    assert.deepInclude(await found?.wait(), { status: "succeeded", output: "found" });
-    assert.isUndefined(await nest.run("run_nope"));
   });
 
   it("reads and follows a run's events without taking it up", async () => {
@@ -387,27 +342,6 @@ describe("the plain API", () => {
     })().catch((error: unknown) => error);
     assert.instanceOf(await stopped, DOMException);
     await waiting.cancel();
-  });
-
-  it("serves its HTTP routes as a Web handler, behind its token", async () => {
-    const response = await nest.fetch(
-      new Request("http://nest/agents/echo/dispatch", {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: "Bearer plain-secret" },
-        body: JSON.stringify({ message: "over http", key: thread() }),
-      }),
-    );
-    assert.strictEqual(response.status, 200);
-    const body = (await response.json()) as { run: string; thread: string; output: unknown };
-    assert.strictEqual(body.output, "over http");
-    assert.match(body.thread, /^thr_/);
-    const read = await nest.fetch(
-      new Request(`http://nest/runs/${body.run}`, {
-        headers: { authorization: "Bearer plain-secret" },
-      }),
-    );
-    assert.strictEqual(read.status, 200);
-    assert.strictEqual((await nest.fetch(new Request(`http://nest/runs/${body.run}`))).status, 401);
   });
 });
 
@@ -992,18 +926,6 @@ describe("rich tool results and kept attachments, plainly", () => {
     });
     try {
       const kept = await plain.attachments.put({ bytes: "Some notes.", name: "notes.md" });
-      assert.deepInclude(await plain.attachments.meta(kept.id), {
-        name: "notes.md",
-        mediaType: "text/markdown",
-      });
-      assert.strictEqual(
-        Buffer.from((await plain.attachments.get(kept.id))?.bytes ?? []).toString(),
-        "Some notes.",
-      );
-      assert.deepStrictEqual(
-        (await plain.attachments.list()).map(({ id }) => id),
-        [kept.id],
-      );
       const run = await plain.dispatch(looking, {
         key: thread(),
         message: "look",

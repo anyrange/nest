@@ -184,7 +184,7 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
     assert.strictEqual(late.outcome, "queued");
     if (late.outcome === "queued") {
       assert.include(await late.run.wait(), { output: "hello" });
-      assert.strictEqual(late.run.thread, run.thread === late.run.thread ? "" : steered.thread);
+      assert.strictEqual(late.run.thread, steered.thread);
     }
   });
 

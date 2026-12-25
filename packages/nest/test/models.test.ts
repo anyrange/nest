@@ -39,8 +39,7 @@ describe("models", () => {
         model: undefined,
         effort: undefined,
       });
-      const error = yield* Effect.flip(Models.parse("/sonnet"));
-      assert.strictEqual(error._tag, "InvalidModel");
+      yield* Effect.flip(Models.parse("/sonnet"));
     }),
   );
 

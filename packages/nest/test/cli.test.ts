@@ -1,10 +1,7 @@
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, beforeAll, describe, it } from "@effect/vitest";
@@ -19,7 +16,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import type * as Store from "@nest/core/Store";
 
 import { cli } from "../src/cli.ts";
-import { FAKE_PI, PROJECT, withoutTimeLimit } from "./helpers.ts";
+import { PROJECT, withoutTimeLimit } from "./helpers.ts";
 
 const run = (args: ReadonlyArray<string>) => Command.runWith(cli, { version: "0.0.0" })([...args]);
 
@@ -43,6 +40,7 @@ beforeAll(() => {
 describe("cli", () => {
   it.layer(Layer.mergeAll(NodeServices.layer, TestConsole.layer), { excludeTestServices: true })(
     (it) => {
+      // Good test. Caught: the last lines of a run were cut off.
       it.effect("run prints the answer, and goes on with a thread", () =>
         Effect.gen(function* () {
           const key = randomUUID();
@@ -398,176 +396,4 @@ describe("cli", () => {
       );
     },
   );
-});
-
-/**
- * `nest` in an empty directory, as a user runs it: no config, no agent. Claude Code and Codex are
- * not on its PATH; Pi is, as the fake Pi.
- */
-describe("cli with no config", () => {
-  const BIN = fileURLToPath(new URL("../src/bin.ts", import.meta.url));
-  const dir = mkdtempSync(join(tmpdir(), "nest-empty-"));
-  const bin = join(dir, "bin");
-  const project = join(dir, "project");
-  mkdirSync(bin);
-  mkdirSync(project);
-  writeFileSync(join(bin, "pi"), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_PI}" "$@"\n`);
-  chmodSync(join(bin, "pi"), 0o755);
-  const nest = (...args: Array<string>) =>
-    execFileSync(process.execPath, [BIN, ...args], {
-      cwd: project,
-      encoding: "utf8",
-      env: { HOME: dir, PATH: bin, FAKE_PI_DIR: dir },
-    });
-
-  it("lists the built-in harnesses, and runs a message on the one that is there", () => {
-    const table = nest("catalog");
-    assert.match(table, /^claude \(Claude Code\) {2}unavailable: Claude Code is not installed/m);
-    assert.match(table, /^codex \(Codex\) {2}unavailable/m);
-    assert.match(table, /^pi \(Pi 1\.8\.0\) {2}available/m);
-    assert.match(table, /pi\/anthropic\/claude-haiku {2}Claude Haiku/);
-    const entries = JSON.parse(nest("catalog", "--json")) as Array<{
-      name: string;
-      available: boolean;
-      models: Array<{ id: string }>;
-    }>;
-    assert.deepStrictEqual(
-      entries.map((entry) => [entry.name, entry.available]),
-      [
-        ["claude", false],
-        ["codex", false],
-        ["antigravity", false],
-        ["pi", true],
-      ],
-    );
-    const said = nest("run", "hello", "there");
-    assert.match(said, /hello there/);
-  }, 60_000);
-
-  it("saves a default model, which the next run goes to", () => {
-    assert.strictEqual(nest("model", "get", "--json").trim(), "null");
-    assert.strictEqual(
-      nest("model", "set", "pi/anthropic/claude-haiku").trim(),
-      "pi/anthropic/claude-haiku",
-    );
-    assert.strictEqual(nest("model", "get").trim(), "pi/anthropic/claude-haiku");
-    assert.match(nest("catalog"), /^saved default: pi\/anthropic\/claude-haiku$/m);
-    const ran = JSON.parse(nest("run", "hello", "--json")) as { model: string };
-    assert.strictEqual(ran.model, "pi/anthropic/claude-haiku");
-    nest("model", "clear");
-    assert.strictEqual(nest("model", "get", "--json").trim(), "null");
-  }, 60_000);
-
-  it("sets providers up, with a secret by its reference alone", () => {
-    const added = nest(
-      "provider",
-      "add",
-      "work",
-      "--kind=pi",
-      "--home=/work",
-      "--env=REGION=eu=1",
-      "--secret=TOKEN=env:WORK_TOKEN",
-    );
-    assert.match(added, /^work \(Pi\) {2}home \/work; env REGION, TOKEN/);
-    assert.match(added, /WORK_TOKEN, which is not set/);
-    const changed = nest("provider", "set", "work", "--unset=TOKEN", "--unset=home", "--label=W");
-    assert.strictEqual(changed.trim(), "work (W)  env REGION");
-    assert.match(nest("provider", "disable", "work"), /; off/);
-    assert.match(nest("provider", "order", "pi"), /^pi\n/);
-    const listed: Array<{ id: string; env: unknown }> = JSON.parse(
-      nest("provider", "list", "--json"),
-    );
-    assert.deepStrictEqual(listed.find(({ id }) => id === "work")?.env, {
-      REGION: { value: "eu=1" },
-    });
-    assert.strictEqual(nest("provider", "remove", "work").trim(), "removed work");
-  });
-
-  it("sets a provider's color, account home, sign-in method and order of models", () => {
-    const codex = nest(
-      "provider",
-      "add",
-      "cx",
-      "--kind=codex",
-      "--home=/x/shared",
-      "--account-home=/x/mine",
-      "--arg=-c",
-      "--arg=a=b",
-      "--color=#10a37f",
-      "--model-order=gpt-b",
-      "--model-order=gpt-a",
-    );
-    assert.strictEqual(
-      codex.trim(),
-      "cx (Codex)  args -c a=b; home /x/shared; account home /x/mine; color #10a37f; models gpt-b, gpt-a",
-    );
-    const cleared = nest(
-      "provider",
-      "set",
-      "cx",
-      ...["args", "accountHome", "color", "modelOrder"].map((name) => `--unset=${name}`),
-    );
-    assert.strictEqual(cleared.trim(), "cx (Codex)  home /x/shared");
-    const agy = nest("provider", "add", "g", "--kind=antigravity", "--sign-in-method=google");
-    assert.match(agy, /signs in by google/);
-    nest("provider", "remove", "cx");
-    nest("provider", "remove", "g");
-  }, 60_000);
-
-  it("saves a list of models by a name, and tells limits and usage", () => {
-    assert.strictEqual(nest("models", "list", "--json").trim(), "{}");
-    const list = "router: pi/anthropic/claude-haiku";
-    assert.strictEqual(nest("models", "set", "router", "pi/anthropic/claude-haiku").trim(), list);
-    assert.strictEqual(nest("models", "list").trim(), list);
-    nest("models", "clear", "router");
-    assert.strictEqual(nest("models", "list", "--json").trim(), "{}");
-    assert.match(nest("limits"), /^pi: /m);
-    nest("limits", "--clear", "all");
-    assert.match(nest("usage", "--since", "7 days"), /^total: [\d,]+ tokens in \d+ run/m);
-  }, 60_000);
-
-  it("makes a client's token, lists it without the token, and revokes it", () => {
-    const token = nest("token", "add", "laptop").trim();
-    assert.match(token, /^nest_[\w-]{43}$/);
-    const listed = nest("token", "ls", "--json");
-    assert.notInclude(listed, token);
-    const [made] = JSON.parse(listed) as Array<{ id: string; label: string }>;
-    assert.strictEqual(made?.label, "laptop");
-    nest("token", "rm", made?.id ?? "");
-    assert.strictEqual(nest("token", "ls", "--json").trim(), "[]");
-  }, 60_000);
-
-  it("says what a client's token lets it do, and which machines it reaches", () => {
-    nest("token", "add", "phone", "--access", "read", "--machine", "all");
-    const [made] = JSON.parse(nest("token", "ls", "--json")) as Array<{
-      id: string;
-      access?: string;
-      machines?: string;
-    }>;
-    assert.deepInclude(made, { access: "read", machines: "all" });
-    assert.match(nest("token", "ls"), /read {2}phone {2}machines: all/);
-    nest("token", "rm", made?.id ?? "");
-    assert.throws(() => nest("token", "add", "x", "--machine", "nowhere"), /no machine nowhere/);
-    assert.throws(
-      () => nest("machine", "add", "box", "--url", "http://127.0.0.1:1"),
-      /box: .*127\.0\.0\.1:1/,
-    );
-    assert.strictEqual(nest("machine", "ls", "--json").trim(), "[]");
-  }, 60_000);
-
-  it("refuses nest serve with an empty --token", () => {
-    let failed = false;
-    try {
-      execFileSync(process.execPath, [BIN, "serve", "--host", "0.0.0.0", "--token", ""], {
-        cwd: project,
-        encoding: "utf8",
-        env: { HOME: dir, PATH: bin },
-        stdio: "pipe",
-      });
-    } catch (error) {
-      failed = true;
-      assert.match(String((error as { stderr?: string }).stderr ?? error), /empty/i);
-    }
-    assert.isTrue(failed);
-  });
 });

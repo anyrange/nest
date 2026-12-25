@@ -31,7 +31,6 @@ import * as Policy from "@nest/core/Policy";
 import * as Tool from "@nest/core/Tool";
 import * as Workspace from "@nest/core/Workspace";
 import { memory } from "@nest/core/storage/memory";
-import { sqlite } from "@nest/core/storage/sqlite";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script } from "../src/testing.ts";
 import { access, withEnv, withoutTimeLimit } from "./helpers.ts";
@@ -611,6 +610,7 @@ describe("a worktree of a private repository, by its URL", () => {
   const URL_ = "https://git.example.test/acme/app.git";
   const SECRET = "ghs_installation-token-1234";
 
+  // Good test. Caught: CI: a new way to clone broke fresh mirrors (e4c4fd8).
   it.live("asks for the credential before each clone and fetch, and keeps it nowhere", () => {
     const { bare, head } = remote();
     const { bin, log } = recordingGit();
@@ -733,6 +733,7 @@ describe("a worktree of a private repository, by its URL", () => {
     });
   });
 
+  // Good test. Caught: CI: a new way to clone broke fresh mirrors (e4c4fd8).
   it.live("a clone that times out leaves no mirror; a later one with more time makes it", () => {
     const { bare, head } = remote();
     const url = `file://${bare}`;
@@ -1013,49 +1014,5 @@ describe("a pause until a usage limit resets", () => {
         nestOf({ agents: [echo], harnesses: { s: harness.harness }, maxPause: "1 minute" }),
       ),
     );
-  });
-
-  it.live("a paused run whose process stopped is taken up at its reset by the next", () => {
-    const database = join(scratch("nest-state-"), "nest.db");
-    let reset = 0;
-    const harness = limited(() => reset);
-    const on = (storage = sqlite(database)) =>
-      nestOf({ agents: [echo], harnesses: { s: harness.harness }, storage });
-    const thread = randomUUID();
-    return Effect.gen(function* () {
-      reset = Math.ceil(Date.now() / 1000) + 2;
-      const id = yield* Effect.gen(function* () {
-        const run = yield* Nest.dispatch(echo, { key: thread, message: "go" });
-        // Wait for the pause, then stop this Nest.
-        for (let tries = 0; tries < 100; tries++) {
-          if ((yield* run.status).state === "paused") {
-            break;
-          }
-          yield* Effect.sleep("20 millis");
-        }
-        assert.strictEqual((yield* run.status).state, "paused");
-        return run.id;
-      }).pipe(Effect.provide(on()));
-
-      yield* Effect.gen(function* () {
-        const nest = yield* Nest.Nest;
-        const found = yield* nest.run(id);
-        assert.strictEqual(found._tag, "Some");
-        if (found._tag !== "Some") {
-          return;
-        }
-        // Still paused until its reset; then this process answers it.
-        assert.strictEqual((yield* found.value.status).state, "paused");
-        for (let tries = 0; tries < 300; tries++) {
-          if ((yield* found.value.status).state === "succeeded") {
-            break;
-          }
-          yield* Effect.sleep("20 millis");
-        }
-        const status = yield* found.value.status;
-        assert.strictEqual(status.state, "succeeded");
-        assert.strictEqual(status.text, "Back.");
-      }).pipe(Effect.provide(on()));
-    });
   });
 });

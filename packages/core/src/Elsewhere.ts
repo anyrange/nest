@@ -222,8 +222,14 @@ const jobFor = (full: () => Runtime) =>
                 Effect.retry({ while: isAway, schedule: AGAIN, times: 15 }),
               );
             // An older Nest passes over what it does not know, and would give it all its agent has.
-            if (run?.ceiling !== undefined && (yield* begun.status).ceiling === undefined) {
-              yield* begun.cancel({ actor, reason: "it is not held to its parent's access" });
+            if (
+              run?.ceiling !== undefined &&
+              (yield* Effect.retry(begun.status, whileAway)).ceiling === undefined
+            ) {
+              yield* Effect.retry(
+                begun.cancel({ actor, reason: "it is not held to its parent's access" }),
+                whileAway,
+              );
               return yield* Effect.fail(
                 new Error(
                   `The Nest on ${called} is too old to hold a run to the access of the one that started it: update it.`,

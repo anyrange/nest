@@ -210,6 +210,7 @@ describe("a machine that is kept", () => {
     assert.include(await run.wait(), { text: "box: hello" });
   });
 
+  // Good test. Caught: an error of another bundle was not recognised.
   it("is refused when another Nest took its address", async () => {
     const { there, here } = await both();
     const port = Number(new URL(there.server.url).port);
@@ -310,7 +311,7 @@ describe("a client of the main Nest", () => {
   });
 
   it("does what its token lets it", async () => {
-    const { here, there, added } = await both();
+    const { here, there } = await both();
     const as = async (access: "read" | "use" | "full") => {
       const { token } = await here.nest.tokens.create({ label: access, access, machines: "all" });
       const client = await connectNest({ url: here.server.url, token });
@@ -346,7 +347,6 @@ describe("a client of the main Nest", () => {
     assert.strictEqual((await straight('{"via":"env_a","access":"read"}')).status, 403);
     assert.strictEqual((await straight("nonsense")).status, 403);
     assert.strictEqual((await straight('{"via":"env_a","access":"use"}')).status, 202);
-    assert.isDefined(added);
   });
 
   it("reaches those of its token alone", async () => {
@@ -493,6 +493,7 @@ describe("a client of the main Nest", () => {
 });
 
 describe("a kind of the host's", () => {
+  // Good test. Caught: a connection was compared with the wrong one when dropped.
   it("opens the way once, again when it closes, and is closed at the end", async () => {
     const there = await box();
     const log: Array<string> = [];

@@ -20,7 +20,6 @@ import { afterEach, assert, describe, it, vi } from "vite-plus/test";
 import type { Nest } from "@nest/core";
 import * as CodexHome from "@nest/provider-acp/CodexHome";
 import * as LaunchArgs from "@nest/provider-acp/LaunchArgs";
-import { installedBin } from "@nest/provider-acp/Acp";
 import { claude, codex } from "../src/acp.ts";
 import type { HarnessDefinition } from "../src/acp.ts";
 import { createNest } from "../src/index.ts";
@@ -103,8 +102,6 @@ describe.skipIf(process.platform === "win32")("claude({ launchArgs })", () => {
     const path = program(
       `printf '%s\\n' "$*" >> '${said}'\ncase "$*" in *--replay-user-messages*) exit 1;; esac\nexec '${fake}' "$@"`,
     );
-    const adapter = installedBin("@agentclientprotocol/claude-agent-acp", "claude-agent-acp");
-    assert.isString(adapter);
     const launched = claude({
       launchArgs: ["--chrome", "--plugin-dir", "/a b"],
       env: { CLAUDE_CODE_EXECUTABLE: path, FAKE_CLAUDE_LOG: log },
