@@ -9,19 +9,7 @@ import type { CallerScope } from "@nest/core";
 import * as Mcp from "../src/mcp.ts";
 import { scripted } from "../src/testing.ts";
 import type { Outcome } from "../src/testing.ts";
-
-const until = async <A>(read: () => Promise<A>, done: (value: A) => boolean): Promise<A> => {
-  for (let tries = 0; tries < 250; tries++) {
-    const value = await read();
-    if (done(value)) {
-      return value;
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
-  }
-  throw new Error("It did not happen in time.");
-};
+import { until } from "./plain.ts";
 
 /** Resolves with the error `promise` rejects with, which must match `pattern`. */
 const rejects = async (promise: Promise<unknown>, pattern: RegExp) => {

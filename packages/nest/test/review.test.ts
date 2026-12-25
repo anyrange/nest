@@ -33,9 +33,7 @@ import * as Workspace from "@nest/core/Workspace";
 import { memory } from "@nest/core/storage/memory";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script } from "../src/testing.ts";
-import { access, withEnv, withoutTimeLimit } from "./helpers.ts";
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
+import { access, withEnv, withoutTimeLimit, lastLine } from "./helpers.ts";
 
 const git = (cwd: string, ...args: Array<string>) =>
   execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();

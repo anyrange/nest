@@ -18,9 +18,7 @@ import * as Errors from "@nest/core/Errors";
 import * as Http from "@nest/core/Http";
 import * as Nest from "@nest/core/Nest";
 import { scriptedEffect } from "../src/testing.ts";
-import { PROJECT, readJson, serveApp, projectLayer } from "./helpers.ts";
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
+import { PROJECT, readJson, serveApp, projectLayer, lastLine, untilWithin } from "./helpers.ts";
 
 const harness = scriptedEffect((turn) => {
   const command = lastLine(turn.prompt);
@@ -172,17 +170,7 @@ const textsOf = (text: string, type: string) =>
     );
 
 /** Polls until `check` holds of what `read` gives, for a run's state to come about. */
-const eventually = <A>(read: Effect.Effect<A>, check: (value: A) => boolean) =>
-  Effect.gen(function* () {
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const value = yield* read;
-      if (check(value)) {
-        return value;
-      }
-      yield* Effect.sleep("20 millis");
-    }
-    return yield* Effect.die(new Error("It never came about."));
-  });
+const eventually = untilWithin("2 seconds");
 
 describe("HTTP", () => {
   it.live("dispatches and waits, dispatches and answers at once, and reads runs", () =>

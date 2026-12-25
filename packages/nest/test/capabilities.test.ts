@@ -10,7 +10,6 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -23,54 +22,15 @@ import { sqlite } from "@nest/core/storage/sqlite";
 import * as Tool from "@nest/core/Tool";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedOptions } from "../src/testing.ts";
-import { withoutTimeLimit } from "./helpers.ts";
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
-
-const echo = Agent.make({ name: "echo", instructions: "Echo." });
-
-/** Nest on one scripted harness, `s`, with `echo` and the agents given. */
-const withNest =
-  (
-    harness: ReturnType<typeof scriptedEffect>,
-    options: Partial<Nest.Options> = {},
-    agents: ReadonlyArray<Agent.Any> = [],
-  ) =>
-  <A, E>(effect: Effect.Effect<A, E, Nest.Nest>) =>
-    Effect.provide(
-      effect,
-      layer({
-        agents: [echo, ...agents],
-        harnesses: { s: harness.harness },
-        models: ["s"],
-        ...options,
-      }),
-    );
-
-const pendingIn = (run: Nest.Run) =>
-  run.requests.pending.pipe(
-    Effect.repeat({
-      until: (pending) => pending.length > 0,
-      schedule: Schedule.spaced("10 millis"),
-    }),
-  );
-
-const until = <A, E, R>(effect: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  effect.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeoutOrElse({
-      duration: "5 seconds",
-      orElse: () => Effect.die(new Error("The condition was not met in time.")),
-    }),
-  );
-
-/** Dispatches, and waits for the answer: its text, and the run's thread. */
-const answered = (nest: Nest.Nest["Service"], agent: string, options: Nest.DispatchOptions) =>
-  Effect.gen(function* () {
-    const run = yield* nest.dispatch(agent, options);
-    const result = yield* run.await;
-    return { text: result.text, thread: run.thread, run: run.id };
-  });
+import {
+  withoutTimeLimit,
+  answered,
+  echo,
+  lastLine,
+  pendingIn,
+  until,
+  withNest,
+} from "./helpers.ts";
 
 const storedTypes = (stored: ReadonlyArray<Events.Stored>) => stored.map(({ event }) => event.type);
 

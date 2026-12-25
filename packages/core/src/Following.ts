@@ -101,8 +101,8 @@ export const signal = Effect.fn("Nest.signal")(function* (
 
 // --- follows -------------------------------------------------------------------------------------
 
-/** What `nest.follows.create` takes: what is waited for, and the thread that is told. */
-export interface CreateOptions {
+/** The options both shapes take alike: no Effect type here. */
+export interface PlainCreateOptions {
   /** Runs, to end: with success or not. */
   readonly runs?: ReadonlyArray<string> | undefined;
   /** Threads, to have nothing left to do: no run of theirs, nor one a run of theirs caused. */
@@ -115,9 +115,13 @@ export interface CreateOptions {
   readonly thread: string;
   /** What the message says before what came: what to do then. */
   readonly message?: string | undefined;
+  readonly actor?: Events.Actor | undefined;
+}
+
+/** What `nest.follows.create` takes: what is waited for, and the thread that is told. */
+export interface CreateOptions extends PlainCreateOptions {
   /** How long it waits at most: the thread is then told what has come so far. */
   readonly timeout?: Duration.Input | undefined;
-  readonly actor?: Events.Actor | undefined;
 }
 
 /** `create`'s options as the plain API and HTTP give them: a timeout of milliseconds or words. */

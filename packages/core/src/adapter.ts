@@ -47,7 +47,6 @@ import * as Following from "./Following.ts";
 import type * as Store from "./Store.ts";
 import type * as Timeline from "./Timeline.ts";
 import type * as Tokens from "./Tokens.ts";
-import type * as Tool from "./Tool.ts";
 import type * as Usage from "./Usage.ts";
 import type * as Workspace from "./Workspace.ts";
 import {
@@ -124,64 +123,16 @@ export type SignalInfo = Store.Signal;
 export type ScheduleExecutionInfo = Store.ScheduleExecution;
 
 /** Which thread a schedule's runs are on, when it fires, and what each is dispatched with. */
-export interface ScheduleSettings {
-  /** What a person calls it, and the title of the threads it starts. Not unique. */
-  readonly name?: string;
-  /**
-   * - `current`: the thread given by `thread`, whose conversation each run goes on with.
-   * - `persistent`: a thread of the schedule's own (or the one with `key`), which each run goes
-   *   on with.
-   * - `fresh` (the default): a new thread each time.
-   *
-   * Left out, `thread` means `current` and `key` means `persistent`.
-   */
-  readonly context?: "current" | "persistent" | "fresh";
-  readonly thread?: string;
-  readonly key?: string;
-  readonly message?: string;
-  /** Fires once, then: a `Date`, an ISO time, or epoch milliseconds. */
-  readonly at?: Date | string | number;
+export interface ScheduleSettings extends Schedules.PlainSettings {
   /** Fires every so long: milliseconds, or a duration such as `"1 hour"`. At least a second. */
   readonly every?: number | string;
-  /** Fires at the times a cron expression names (`0 3 * * *`), on the clock of `timezone`. */
-  readonly cron?: string;
-  /** The IANA time zone of `cron`, such as `Asia/Almaty`. Default: this process's, recorded. */
-  readonly timezone?: string;
-  /** It does not fire after this time. */
-  readonly until?: Date | string | number;
-  /** It fires this many times at most. Times skipped, and triggers by hand, are not counted. */
-  readonly maxExecutions?: number;
-  /**
-   * What it does with a time that comes while an execution of it has not ended: nothing
-   * (`skip`), run it after (`queue`), or run it (`allow`, the default).
-   */
-  readonly overlap?: "skip" | "queue" | "allow";
-  /**
-   * What it does with the times that passed while no worker ran: nothing (`skip`), one execution
-   * for all of them (`once`, the default), or one for each, the latest 100 (`catch-up`).
-   */
-  readonly misfire?: "skip" | "once" | "catch-up";
   /**
    * How many more runs an execution gets while its run fails, the first after `delay` (a minute
    * by default), and twice as long before each next one.
    */
   readonly retry?: { readonly max: number; readonly delay?: number | string };
-  /** Stops it once this many executions in a row failed. Default: never. */
-  readonly suspendAfter?: number;
-  /** Starts a run on `thread` that says how an execution ended: `on` every end, by default. */
-  readonly notify?: { readonly thread: string; readonly on?: "always" | "failure" | "never" };
-  /** What its runs' harness may do, and how their requests are answered: as a dispatch's. */
-  readonly access?: AccessChoice;
-  readonly permissions?: "auto" | "ask";
-  /** The model its runs are on, with its `options`; or `models`, a failover list. */
-  readonly model?: string;
-  readonly options?: ModelOptions;
-  readonly models?: ModelList;
-  /** Instructions for its runs, after the agent's own. */
-  readonly instructions?: string;
-  /** Where its runs work, instead of the thread's or the agent's; and a worktree's ref. */
+  /** Where its runs work, instead of the thread's or the agent's. */
   readonly workspace?: WorkspaceChoice;
-  readonly ref?: string;
   /**
    * How long each run may take in all, from when it starts to work: milliseconds, or a duration.
    * One that takes longer is stopped, and failed.
@@ -190,38 +141,15 @@ export interface ScheduleSettings {
 }
 
 /** What `nest.signal` takes beside the signal's name. */
-export interface SignalOptions {
-  /** What it carries: JSON. */
-  readonly payload?: unknown;
-  /** The project whose jobs and threads hear it. Default: Nest's. */
-  readonly project?: string;
-  /**
-   * The sender's name for this one, such as a webhook delivery's id: sent again with it, it is the
-   * same signal, and nobody hears it twice.
-   */
-  readonly id?: string;
-}
+export type SignalOptions = Following.SignalOptions;
 
 /** What `nest.follows.create` takes: what is waited for, and the thread that is told. */
-export interface FollowOptions {
-  /** Runs, to end: with success or not. */
-  readonly runs?: ReadonlyArray<string>;
-  /** Threads, to have nothing left to do: no run of theirs, nor one a run of theirs caused. */
-  readonly threads?: ReadonlyArray<string>;
-  /** Signals of the thread's project, by name, sent from now on. */
-  readonly signals?: ReadonlyArray<string>;
-  /** `all` (the default) waits for each of them, `any` for the first. */
-  readonly mode?: "all" | "any";
-  /** The thread that is told, by a message of its own, once it is free. */
-  readonly thread: string;
-  /** What the message says before what came: what to do then. */
-  readonly message?: string;
+export interface FollowOptions extends Following.PlainCreateOptions {
   /**
    * How long it waits at most, in milliseconds or as a duration (`"2 hours"`): the thread is then
    * told what has come so far.
    */
   readonly timeout?: number | string;
-  readonly actor?: Actor;
 }
 
 /** What `nest.schedules.create` takes. */
@@ -333,20 +261,9 @@ export type UsageRow = Usage.Row;
 export type SettingsChange = Changes.Change;
 
 /** What `nest.usage.totals` sums. */
-export interface UsageOptions {
-  /** What a row is of. Default `model`. */
-  readonly by?: Usage.Grouping;
+export interface UsageOptions extends Usage.PlainTotalsOptions {
   /** Runs dispatched since an ISO time, or in the last while (`"7 days"`, or milliseconds). */
   readonly since?: string | number;
-  /** Runs dispatched before this ISO time. */
-  readonly until?: string;
-  readonly project?: string;
-  readonly agent?: string;
-  readonly thread?: string;
-  /** A run and all the runs it led to. */
-  readonly rootRun?: string;
-  /** Whose days `day` counts, as an IANA name. Default: this machine's. */
-  readonly timeZone?: string;
 }
 /** A model's settings, as the catalog lists them: `{ effort: "high" }`. */
 export type ModelOptions = Models.Options;
@@ -424,20 +341,9 @@ export interface GitCredential {
 }
 
 /** A worktree's options, as `worktree()` makes them. */
-export interface WorktreeOptions {
-  readonly kind: "worktree";
-  /** The repository: a path, or a URL to clone. Default: the repository Nest runs in. */
-  readonly repository?: string | undefined;
+export interface WorktreeOptions extends Workspace.PlainWorktreeOptions {
   /** The credential for a repository by an `http(s)` URL, asked for before each clone or fetch. */
   readonly auth?: (() => Promise<GitCredential>) | undefined;
-  /** The commit, branch or tag a new worktree starts from. Default `HEAD`. */
-  readonly base?: string | undefined;
-  /** `thread` (the default): until it is removed. `run`: removed when each run settles. */
-  readonly retain?: "thread" | "run" | undefined;
-  /** Where worktrees go. Default `$NEST_HOME/worktrees` (`~/.nest/worktrees`). */
-  readonly directory?: string | undefined;
-  /** Where mirrors of repositories by URL go. Default `$NEST_HOME/repos`. */
-  readonly mirrors?: string | undefined;
   /** How long one clone or fetch of a mirror may take, in milliseconds. Default 30 minutes. */
   readonly mirrorTimeout?: number | undefined;
 }
@@ -526,54 +432,12 @@ export type Settled<A = unknown> =
       readonly status: "interrupted";
     };
 
-export interface DispatchOptions<I = unknown, E = unknown> {
-  /**
-   * The thread, by its id (`thr_...`): the run is its next message. Messages on one thread run
-   * one at a time, in order. Give it, `key`, or neither for a new thread.
-   */
-  readonly thread?: string;
-  /**
-   * The thread by a key of yours, unique per agent in a project (a GitHub issue's
-   * `github:owner/repo#12`): the thread that has it, or a new one that takes it.
-   */
-  readonly key?: string;
-  /** The project a new thread is in, and where a key is looked up. Default: Nest's `project`. */
-  readonly project?: string;
-  readonly message: string;
-  /**
-   * Files (by `path`, from the agent's working directory when relative), resources (by `url`),
-   * what `nest.attachments.put` kept (by `id`), or bytes themselves (`data`, in base64), which the
-   * run's events then hold. A harness that takes them gets them in its own form; for any other
-   * they are listed in the message's text.
-   */
-  readonly attachments?: ReadonlyArray<Attachment>;
-  /** The thread's title, when this dispatch creates it (or to rename it). Default: the message. */
-  readonly title?: string;
-  /**
-   * The thread's creation data, for an agent with a `data` schema, in the schema's input form:
-   * recorded when this dispatch creates the thread, and ignored on every later one.
-   */
-  readonly data?: I;
-  /**
-   * This run's own data, for an agent with a `runData` schema, in the schema's input form:
-   * recorded with the run, and given to its tools and its check, never to the model. `data` is
-   * the thread's and never changes; each dispatch gives its own `runData`.
-   */
-  readonly runData?: E;
-  /** Where the agent works, from the workspace's directory. */
-  readonly cwd?: string;
+export interface DispatchOptions<I = unknown, E = unknown> extends NestCore.PlainDispatchOptions<
+  I,
+  E
+> {
   /** Where the run works, instead of the thread's or the agent's. */
   readonly workspace?: WorkspaceChoice;
-  /**
-   * The commit, branch or tag the run's worktree is put at. A later run without one goes on at
-   * the thread's last.
-   */
-  readonly ref?: string;
-  /**
-   * How permission requests are answered, instead of the agent's choice: `auto` at once by
-   * its access, `ask` by someone through `run.requests` while the turn waits.
-   */
-  readonly permissions?: "auto" | "ask";
   /** How long each turn may take, in milliseconds, instead of Nest's. */
   readonly turnTimeout?: number;
   /**
@@ -586,82 +450,6 @@ export interface DispatchOptions<I = unknown, E = unknown> {
    * instead of Nest's; 0 fails it at once, with when each model is back in its `attempts`.
    */
   readonly maxPause?: number;
-  /**
-   * What the run and all it leads to may use together: `cost` in US dollars, `tokens`, or both.
-   * With either used up, none of them starts another turn. The agent's own, where it is lower.
-   */
-  readonly budget?: Budget;
-  /**
-   * The model to run on, as `harness/model` (`claude/claude-opus-5-5`), or a harness's name alone for its
-   * default model; with `options`. Default: the agent's models, else Nest's, else the saved
-   * default (`nest.defaultModel`), else the default model of the first available harness. Give
-   * this or `models`.
-   */
-  readonly model?: string;
-  /** The model's settings, as the catalog lists them for it: `{ effort: "high" }`. */
-  readonly options?: ModelOptions;
-  /** A failover list, tried in order, instead of the agent's models. */
-  readonly models?: ModelList;
-  /** Instructions for this run, after the agent's own (Nest's default agent has none). */
-  readonly instructions?: string;
-  /**
-   * What the instructions do to the harness's own system prompt, instead of the agent's choice:
-   * `append` adds to it, `replace` takes its place, where the harness can.
-   */
-  readonly instructionsMode?: InstructionsMode;
-  /**
-   * What you know of the moment (the file open, what is selected), for the agent to read with
-   * this message alone. It never makes the thread begin a new session.
-   */
-  readonly context?: string;
-  /** The mode the harness works in, as it names its modes (`plan`), instead of the agent's. */
-  readonly mode?: string;
-  /**
-   * MCP servers for the harness's agent, beside the agent's and Nest's: one takes the place of
-   * another of its name. They are recorded with the run, `env` and `headers` too: one with a
-   * secret belongs on the agent.
-   */
-  readonly mcpServers?: ReadonlyArray<McpServerConfig>;
-  /**
-   * Whether the workspace's files, in a git repository, are kept before and after this run, to go
-   * back to (`nest.threads.rollback`), instead of the agent's choice.
-   */
-  readonly checkpoints?: boolean;
-  /** What the harness's own tools may do in this run, instead of the agent's. */
-  readonly access?: AccessChoice;
-  /**
-   * Tools for this run, beside the agent's. They run in this process, which must be the store's
-   * worker (a memory store's always is).
-   */
-  readonly tools?: ReadonlyArray<Tool.Tool>;
-  /**
-   * A second dispatch with the same key, for the same agent in the project (and thread, when it
-   * names one), gets the first one's run instead of a new one, from any process, unless that run
-   * failed or was cancelled.
-   */
-  readonly idempotencyKey?: string;
-  /**
-   * How long the run of an `idempotencyKey` holds it. `retry` (the default): until it fails, is
-   * cancelled or is interrupted. `once`: whatever it ended in.
-   */
-  readonly idempotency?: "retry" | "once";
-  /**
-   * Cancels the thread's unfinished runs dispatched with the same key before this one starts;
-   * they settle `cancelled` with `supersededBy`.
-   */
-  readonly supersede?: string;
-  /** Who dispatches it. Default: Nest's `actor`. */
-  readonly actor?: Actor;
-  /**
-   * Toolkits switched on (`{ schedules: true }`) or off (`false`) for this run, over the agent's:
-   * JSON options only (a function goes on the agent).
-   */
-  readonly toolkits?: Agent.ToolkitOptions;
-  /**
-   * A thread to tell once this run has ended, however it does: its next message says what came of
-   * it, after `message`. It is a follow (`nest.follows`) made with the run.
-   */
-  readonly notify?: { readonly thread: string; readonly message?: string };
   /** Aborting it cancels the run: it settles `cancelled`. */
   readonly signal?: AbortSignal;
 }
@@ -687,21 +475,7 @@ export type SteerOutcome =
   | { readonly outcome: "cancelled"; readonly steer: string };
 
 /** What `run.steer` takes beside the message. */
-export interface SteerOptions {
-  readonly attachments?: ReadonlyArray<Attachment>;
-  readonly actor?: Actor;
-  /**
-   * Your name for this steer, one per run: asking again with it, from any process, is the same
-   * steer, whose outcome it gives. Give one to retry without sending a message twice.
-   */
-  readonly idempotencyKey?: string;
-  /**
-   * What becomes of it when no turn takes it. By default it is the thread's next message
-   * (`queued`); with `false` it is dropped (`not_taken`), for a message that is worth nothing
-   * once the turn is over.
-   */
-  readonly queue?: boolean;
-}
+export type SteerOptions = NestCore.SteerOptions;
 
 export interface Run<A = unknown> {
   readonly id: string;
@@ -756,20 +530,7 @@ export interface Run<A = unknown> {
 }
 
 /** Which events `nest.events` gives. */
-export interface EventsOptions {
-  /**
-   * After this `gseq`: give the last one you have to go on without repeats. `"now"`: only what
-   * is stored from the moment the feed starts (`eventsHead()`). Default: from the first.
-   */
-  readonly after?: number | "now";
-  readonly project?: string;
-  /** A thread's own events and its runs'. */
-  readonly thread?: string;
-  readonly run?: string;
-  /** Only these event types. */
-  readonly types?: ReadonlyArray<string>;
-  /** The live deltas of the runs this process works too. Default true. */
-  readonly live?: boolean;
+export interface EventsOptions extends NestCore.EventsFilter {
   readonly signal?: AbortSignal;
 }
 
@@ -1052,18 +813,7 @@ export interface Nest {
       options?: { readonly after?: number; readonly signal?: AbortSignal },
     ): AsyncIterableIterator<FeedEvent>;
     /** Runs, newest first: with `parentRun`, a run's children; with `rootRun`, its whole tree. */
-    list(options?: {
-      readonly project?: string;
-      readonly agent?: string;
-      readonly thread?: string;
-      readonly parentRun?: string;
-      readonly rootRun?: string;
-      /** The runs dispatched with this key. */
-      readonly idempotencyKey?: string;
-      readonly states?: ReadonlyArray<RunState>;
-      readonly since?: string;
-      readonly limit?: number;
-    }): Promise<ReadonlyArray<RunInfo>>;
+    list(options?: NestCore.RunsListOptions): Promise<ReadonlyArray<RunInfo>>;
     /** The runs a run started (with the orchestration toolkit), oldest first. */
     children(id: string): Promise<ReadonlyArray<RunInfo>>;
     /**
@@ -1102,12 +852,7 @@ export interface Nest {
   readonly schedules: {
     create(options: ScheduleOptions): Promise<ScheduleInfo>;
     /** The schedules, oldest first. */
-    list(options?: {
-      readonly project?: string;
-      readonly thread?: string;
-      readonly enabled?: boolean;
-      readonly name?: string;
-    }): Promise<ReadonlyArray<ScheduleInfo>>;
+    list(options?: Schedules.ListOptions): Promise<ReadonlyArray<ScheduleInfo>>;
     /** A schedule by its id; `undefined` when there is none. */
     read(id: string): Promise<ScheduleInfo | undefined>;
     /** `raiseAccess: false` refuses one whose runs would do more than the agent's own access. */
@@ -1135,12 +880,7 @@ export interface Nest {
   };
   readonly threads: {
     /** The threads, most recently changed first; archived ones only with `archived: true`. */
-    list(options?: {
-      readonly project?: string;
-      readonly agent?: string;
-      readonly archived?: boolean;
-      readonly limit?: number;
-    }): Promise<ReadonlyArray<ThreadInfo>>;
+    list(options?: NestCore.ThreadsListOptions): Promise<ReadonlyArray<ThreadInfo>>;
     /** A thread with its runs and its transcript, or `undefined`. */
     read(id: string): Promise<ThreadDetail | undefined>;
     /**
@@ -1369,32 +1109,12 @@ export interface NestOptions extends Omit<
  * is refused unless the origin is allowed; one whose `Host` is not a loopback name or allowed
  * is refused; a body that is not `application/json` is refused (`415`).
  */
-export interface HttpOptions {
+export interface HttpOptions extends Http.PlainOptions {
   /**
    * Your own bearer token. A request must carry it, or one made with `nest.tokens`; `false` for
    * neither (your server checks).
    */
   readonly token?: string | false;
-  /**
-   * The hosts a `Host` may name besides `localhost`, `127.0.0.1` and `[::1]`: `example.com`
-   * (any port) or `example.com:8080`; `"all"` checks none (your server does).
-   */
-  readonly allowedHosts?: ReadonlyArray<string> | "all";
-  /** The browser origins a request may come from, exactly (`https://app.example`). */
-  readonly allowedOrigins?: ReadonlyArray<string>;
-  /**
-   * Whether a dispatch may ask for more access than its agent's own, or `permissions: "auto"`
-   * where it asks. Default `false`: refused (`400`).
-   */
-  readonly raiseAccess?: boolean;
-  /**
-   * Whether the routes may set up the providers and sign them in and out, and tell whose accounts
-   * they are. A provider's `command` is a program Nest starts: turn it on only where everyone who
-   * has the token may run any on this machine. Default `false`: they are not there (`404`).
-   */
-  readonly manage?: boolean;
-  /** How often `GET /events` sends a `: keepalive` comment, in milliseconds. Default 15 s; `0` off. */
-  readonly sseHeartbeatMillis?: number;
 }
 
 /** The plain HTTP options as the core takes them. */
@@ -1498,20 +1218,7 @@ export type StepOptions = Job.StepOptions;
  * that fails rejects with a `NestError` (`tag` `JobError`; `reason` `interrupted` for one that was
  * cut off).
  */
-export interface JobContext<D = unknown, E = unknown> {
-  /** The job's name. */
-  readonly name: string;
-  readonly project: string;
-  readonly thread: string;
-  readonly run: string;
-  /** The thread's creation data. */
-  readonly data: D;
-  /** The run's own data. */
-  readonly runData: E;
-  /** The dispatch's message. */
-  readonly message: string;
-  /** Who dispatched it, where the dispatch said. */
-  readonly actor: Actor | undefined;
+export interface JobContext<D = unknown, E = unknown> extends Job.JobFacts<D, E> {
   /**
    * Does something once, and keeps what it gave, which is JSON. Everything with an effect outside
    * the job belongs in one. `onInterrupted: "report"` is for work that must not be done twice:

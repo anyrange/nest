@@ -301,9 +301,9 @@ const workflow = async (turn: Turn, delay: number): Promise<string> => {
       { index: 1, title: "Read" },
       { index: 2, title: "Defend" },
     ],
-    agents: agents
-      .filter(({ phase }) => phase === 1)
-      .map(({ index, label, phase }) => ({ index, label, phase, state: "queued" as const })),
+    agents: agents.flatMap(({ index, label, phase }) =>
+      phase === 1 ? [{ index, label, phase, state: "queued" as const }] : [],
+    ),
     state: "running",
   });
   for (const { result, error, ...agent } of agents) {

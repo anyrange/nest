@@ -16,6 +16,7 @@ import { ProvidersPage } from "../src/schemas.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { scripted } from "../src/testing.ts";
 import { FAKE_ACP } from "./helpers.ts";
+import { untilWithin } from "./plain.ts";
 
 const listing = (account: string | undefined, ...models: Array<string>): Discovery => ({
   installed: true,
@@ -623,12 +624,7 @@ describe("providers over HTTP", () => {
 });
 
 describe("a settings page of providers", () => {
-  const until = async (done: () => Promise<boolean>) => {
-    for (let tries = 0; !(await done()); tries += 1) {
-      assert.isBelow(tries, 200, "It did not come to that.");
-      await sleep(20);
-    }
-  };
+  const until = untilWithin(4000);
 
   it("has each provider whole, and takes every change the page makes as data", async () => {
     const { kept, secrets } = keychain();

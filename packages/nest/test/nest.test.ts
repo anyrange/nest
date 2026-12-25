@@ -9,7 +9,6 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
 import * as Agent from "@nest/core/Agent";
@@ -22,9 +21,16 @@ import { scriptedEffect } from "../src/testing.ts";
 import type { Script } from "../src/testing.ts";
 import issue, { comments } from "./fixtures/project/agents/issue/agent.ts";
 import typed from "./fixtures/project/agents/typed/agent.ts";
-import { PROJECT, projectLayer, reply, sessionOptions, withoutTimeLimit } from "./helpers.ts";
+import {
+  PROJECT,
+  projectLayer,
+  reply,
+  sessionOptions,
+  withoutTimeLimit,
+  lastLine,
+  pendingIn,
+} from "./helpers.ts";
 
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 const thread = () => randomUUID();
 
 /** A script that does what the last line of the prompt says. */
@@ -656,14 +662,6 @@ describe("dispatch", () => {
       }),
     );
     const withAsking = withNest(config({ s: asking.harness }, ["s"]));
-
-    const pendingIn = (run: Nest.Run) =>
-      run.requests.pending.pipe(
-        Effect.repeat({
-          until: (pending) => pending.length > 0,
-          schedule: Schedule.spaced("10 millis"),
-        }),
-      );
 
     it.live("a request waits for its answer, which the turn goes on with", () =>
       Effect.gen(function* () {

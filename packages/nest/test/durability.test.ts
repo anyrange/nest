@@ -1,16 +1,13 @@
 // What a worker does when its store fails, is slow, or is taken from it: each test puts a fault
 // into the store (`faulty`), or a second process on it, and checks that nothing is lost, written
 // twice, or written by a worker that no longer holds the run.
-import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
-import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -32,10 +29,18 @@ import { acp } from "../src/acp.ts";
 import { pi } from "../src/pi.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
-import { FAKE_ACP, FAKE_PI, FIXTURES, faulty } from "./helpers.ts";
+import {
+  FAKE_ACP,
+  FAKE_PI,
+  faulty,
+  awaitRunWithin,
+  echo,
+  killedWorker,
+  lastLine,
+  untilWithin,
+} from "./helpers.ts";
 import type { Faulty } from "./helpers.ts";
 
-const echo = Agent.make({ name: "echo", instructions: "Echo." });
 /** Reported, not resumed, when its worker dies in the middle of a turn. */
 const reporter = Agent.make({ name: "reporter", instructions: "Report.", onInterrupted: "report" });
 const lead = Agent.make({
@@ -49,7 +54,6 @@ const planner = Agent.make({
   toolkits: { schedules: { maxSchedules: 1 } },
 });
 
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-durability-")), "nest.db");
 const busy = (operation: string) => new Store.StoreError({ operation, reason: "busy" });
 
@@ -68,18 +72,7 @@ const open = (nest: ReturnType<typeof nestOn>) =>
   Effect.map(Layer.build(nest), (context) => Context.get(context, Nest.Nest));
 
 /** `effect` again every 20 ms until `done`, failing after `within`. */
-const until = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  done: (value: A) => boolean,
-  within: Duration.Input = "15 seconds",
-) =>
-  effect.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced("20 millis") }),
-    Effect.timeoutOrElse({
-      duration: within,
-      orElse: () => Effect.die(new Error("The condition was not met in time.")),
-    }),
-  );
+const until = untilWithin("15 seconds");
 
 const stateOf = (nest: Nest.Nest["Service"], id: string) =>
   Effect.map(nest.runs.read(id), (run) => Option.getOrThrow(run).state);
@@ -87,15 +80,7 @@ const stateOf = (nest: Nest.Nest["Service"], id: string) =>
 const typesOf = (events: ReadonlyArray<Events.Stored>) => events.map(({ event }) => event.type);
 
 /** A run's await, failing after `within` rather than hanging the test. */
-const awaitRun = (nest: Nest.Nest["Service"], id: string, within: Duration.Input = "15 seconds") =>
-  Effect.flatMap(nest.run(id), (run) =>
-    Option.getOrThrow(run).await.pipe(
-      Effect.timeoutOrElse({
-        duration: within,
-        orElse: () => Effect.die(new Error(`Run ${id} did not end in time.`)),
-      }),
-    ),
-  );
+const awaitRun = awaitRunWithin("15 seconds");
 
 /** Puts `before` ahead of each append it answers for: to fail it, or hold it. */
 const onAppend = (
@@ -457,21 +442,9 @@ describe("leases are given back", () => {
       Effect.gen(function* () {
         const database = fresh();
         // A worker in its own process, killed once its runs are running: its leases stay.
-        const runs = yield* Effect.callback<{ echo: string; writer: string }, Error>((resume) => {
-          const child = spawn(process.execPath, [`${FIXTURES}worker.ts`, database, "300"], {
-            stdio: ["ignore", "pipe", "inherit"],
-          });
-          const lines = createInterface({ input: child.stdout });
-          lines.once("line", (line) => {
-            child.kill("SIGKILL");
-            resume(Effect.succeed(JSON.parse(line) as { echo: string; writer: string }));
-          });
-          child.once("exit", (code, signal) => {
-            if (signal !== "SIGKILL") {
-              resume(Effect.fail(new Error(`The worker exited with ${code}.`)));
-            }
-          });
-        });
+        const runs = JSON.parse(
+          yield* Effect.promise(() => killedWorker("worker.ts", database, "300")),
+        ) as { echo: string; writer: string };
         const reader = faulty(sqlite(database));
         const client = yield* open(nestOn(echoing(), { storage: reader.storage, role: "client" }));
         yield* until(

@@ -8,10 +8,8 @@ import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as Agent from "@nest/core/Agent";
@@ -21,19 +19,14 @@ import type * as Schedules from "@nest/core/Schedules";
 import type * as Store from "@nest/core/Store";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
-import { faulty, withEnv } from "./helpers.ts";
+import { faulty, withEnv, lastLine, untilWithin } from "./helpers.ts";
 
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-executions-")), "nest.db");
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 
 const echo = Agent.make({ name: "echo", instructions: "ROLE:echo" });
 
 /** Reads again until it is `done`, for ten seconds at most. */
-const eventually = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  read.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced(Duration.millis(15)) }),
-    Effect.timeout(Duration.seconds(10)),
-  );
+const eventually = untilWithin("10 seconds");
 
 /**
  * A harness whose turns do as their message's last line says: `hold` waits for `release`, `fail`

@@ -12,7 +12,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
@@ -25,12 +24,12 @@ import * as Nest from "@nest/core/Nest";
 import type * as Store from "@nest/core/Store";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
+import { awaitRunWithin, lastLine, untilWithin } from "./helpers.ts";
 
 const Script = Schema.Struct({ lines: Schema.Array(Schema.String) });
 const writer = Agent.make({ name: "writer", instructions: "ROLE:writer", result: Script });
 const echo = Agent.make({ name: "echo", instructions: "ROLE:echo" });
 
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 const harness = scriptedEffect((turn) =>
   Effect.gen(function* () {
     const said = lastLine(turn.prompt);
@@ -76,14 +75,7 @@ const process_ = (nest: ReturnType<typeof nestOn>) =>
     };
   });
 
-const until = <A, E, R>(effect: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  effect.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeoutOrElse({
-      duration: "10 seconds",
-      orElse: () => Effect.die(new Error("The condition was not met in time.")),
-    }),
-  );
+const until = untilWithin("10 seconds");
 
 const read = (nest: Nest.Nest["Service"], id: string) =>
   Effect.map(nest.runs.read(id), (run) => Option.getOrThrow(run));
@@ -91,15 +83,7 @@ const read = (nest: Nest.Nest["Service"], id: string) =>
 const reach = (nest: Nest.Nest["Service"], id: string, state: Store.Run["state"]) =>
   until(read(nest, id), (run) => run.state === state);
 
-const awaitRun = (nest: Nest.Nest["Service"], id: string) =>
-  Effect.flatMap(nest.run(id), (run) =>
-    Option.getOrThrow(run).await.pipe(
-      Effect.timeoutOrElse({
-        duration: "10 seconds",
-        orElse: () => Effect.die(new Error(`Run ${id} did not end in time.`)),
-      }),
-    ),
-  );
+const awaitRun = awaitRunWithin("10 seconds");
 
 /** The request a run waits for, once it has one. */
 const asked = (nest: Nest.Nest["Service"], run: string) =>

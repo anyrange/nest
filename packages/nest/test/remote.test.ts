@@ -13,11 +13,12 @@ import { z } from "zod";
 
 import { createNest, defineAgent, NestError } from "@nest/core";
 import type { FeedEvent, Nest } from "@nest/core";
-import { errorOf, pause, serve, until } from "./serving.ts";
+import { errorOf, pause, serve } from "./serving.ts";
 import { connectNest } from "../src/remote.ts";
 import type { RemoteNest } from "../src/remote.ts";
 import { HarnessFailure, scripted } from "../src/testing.ts";
 import type { Turn } from "../src/testing.ts";
+import { until } from "./plain.ts";
 
 const TOKEN = "host-secret";
 

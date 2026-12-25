@@ -163,8 +163,8 @@ export type GitAuth =
   | Effect.Effect<GitCredential, WorkspaceError>
   | (() => Effect.Effect<GitCredential, WorkspaceError>);
 
-/** A worktree's options, as an agent gives them: a dispatch gives the same, but no `auth`. */
-export interface WorktreeOptions {
+/** The options both shapes take alike: no Effect type here. */
+export interface PlainWorktreeOptions {
   readonly kind: "worktree";
   /**
    * The repository: a path, or a URL to clone. A URL is kept as a bare mirror under `mirrors`
@@ -172,12 +172,6 @@ export interface WorktreeOptions {
    * helpers or the environment, never from the URL. Default: the repository Nest runs in.
    */
   readonly repository?: string | undefined;
-  /**
-   * The credential for a repository by an `http(s)` URL, asked for before each clone or fetch of
-   * its mirror. It reaches git only in that one command's environment, as an `Authorization`
-   * header: never in its arguments, the URL, the mirror's config, the worktree or the store.
-   */
-  readonly auth?: GitAuth | undefined;
   /** The commit, branch or tag a new worktree starts from, when a run gives no ref. Default `HEAD`. */
   readonly base?: string | undefined;
   /** `thread` (the default): until it is removed. `run`: removed when each run settles. */
@@ -186,6 +180,16 @@ export interface WorktreeOptions {
   readonly directory?: string | undefined;
   /** Where mirrors of repositories by URL go. Default `$NEST_HOME/repos` (`~/.nest/repos`). */
   readonly mirrors?: string | undefined;
+}
+
+/** A worktree's options, as an agent gives them: a dispatch gives the same, but no `auth`. */
+export interface WorktreeOptions extends PlainWorktreeOptions {
+  /**
+   * The credential for a repository by an `http(s)` URL, asked for before each clone or fetch of
+   * its mirror. It reaches git only in that one command's environment, as an `Authorization`
+   * header: never in its arguments, the URL, the mirror's config, the worktree or the store.
+   */
+  readonly auth?: GitAuth | undefined;
   /** How long one clone or fetch of a mirror may take. Default 30 minutes. */
   readonly mirrorTimeout?: Duration.Input | undefined;
 }

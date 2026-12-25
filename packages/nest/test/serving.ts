@@ -74,18 +74,6 @@ export const pause = (millis: number) =>
     setTimeout(resolve, millis);
   });
 
-export const until = async (done: () => boolean | Promise<boolean>) => {
-  for (let tries = 0; tries < 500; tries++) {
-    if (await done()) {
-      return;
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 10);
-    });
-  }
-  throw new Error("Timed out waiting.");
-};
-
 /** The error a call throws, as its tag and reason. */
 export const errorOf = async (promise: Promise<unknown>) => {
   try {

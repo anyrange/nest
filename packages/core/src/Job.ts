@@ -107,11 +107,8 @@ export type Received =
   /** None came within `timeout`. */
   | { readonly status: "timed_out" };
 
-/**
- * What a job's code is given. Each step has a name, its own in the job, by which what it came to
- * is found when the code is started again from its top: a step in a loop has its index in it.
- */
-export interface JobContext<D = unknown, E = unknown> {
+/** What a job knows of its run: the same in both shapes. */
+export interface JobFacts<D = unknown, E = unknown> {
   /** The job's name. */
   readonly name: string;
   readonly project: string;
@@ -125,6 +122,13 @@ export interface JobContext<D = unknown, E = unknown> {
   readonly message: string;
   /** Who dispatched it, where the dispatch said. */
   readonly actor: Events.Actor | undefined;
+}
+
+/**
+ * What a job's code is given. Each step has a name, its own in the job, by which what it came to
+ * is found when the code is started again from its top: a step in a loop has its index in it.
+ */
+export interface JobContext<D = unknown, E = unknown> extends JobFacts<D, E> {
   /**
    * Does something once, and keeps what it gave, which is JSON. Everything with an effect outside
    * the job belongs in one.

@@ -29,9 +29,7 @@ import * as Workspace from "@nest/core/Workspace";
 import { pi } from "@nest/provider-pi/Pi";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedOptions } from "../src/testing.ts";
-import { FAKE_PI, withoutTimeLimit } from "./helpers.ts";
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
+import { FAKE_PI, withoutTimeLimit, answered, echo, lastLine, withNest } from "./helpers.ts";
 
 const git = (cwd: string, ...args: Array<string>) =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -48,38 +46,11 @@ const repository = () => {
   return repo;
 };
 
-const echo = Agent.make({ name: "echo", instructions: "Echo." });
-
 /** Says its session, and what the session heard before: the last line of each message. */
 const remembering: Script = (turn) =>
   Effect.succeed(
     `${turn.session}: ${[...turn.history, turn.prompt].map((prompt) => lastLine(prompt)).join(" | ")}`,
   );
-
-const withNest =
-  (
-    harness: ReturnType<typeof scriptedEffect>,
-    options: Partial<Nest.Options> = {},
-    agents: ReadonlyArray<Agent.Any> = [],
-  ) =>
-  <A, E>(effect: Effect.Effect<A, E, Nest.Nest>) =>
-    Effect.provide(
-      effect,
-      layer({
-        agents: [echo, ...agents],
-        harnesses: { s: harness.harness },
-        models: ["s"],
-        ...options,
-      }),
-    );
-
-/** Dispatches, and waits for the answer: its text, and the run's ids. */
-const answered = (nest: Nest.Nest["Service"], agent: string, options: Nest.DispatchOptions) =>
-  Effect.gen(function* () {
-    const run = yield* nest.dispatch(agent, options);
-    const result = yield* run.await;
-    return { text: result.text, thread: run.thread, run: run.id };
-  });
 
 const threadOf = (nest: Nest.Nest["Service"], id: string) =>
   Effect.map(nest.threads.read(id), (detail) => Option.getOrThrow(detail).thread);

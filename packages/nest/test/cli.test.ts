@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import { createServer } from "node:net";
 import { join } from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -16,21 +15,9 @@ import * as TestConsole from "effect/testing/TestConsole";
 import type * as Store from "@nest/core/Store";
 
 import { cli } from "../src/cli.ts";
-import { PROJECT, withoutTimeLimit } from "./helpers.ts";
+import { PROJECT, freePort, withoutTimeLimit } from "./helpers.ts";
 
 const run = (args: ReadonlyArray<string>) => Command.runWith(cli, { version: "0.0.0" })([...args]);
-
-const freePort = Effect.promise(
-  () =>
-    new Promise<number>((resolve) => {
-      const server = createServer().listen(0, "127.0.0.1", () => {
-        const address = server.address();
-        server.close(() =>
-          resolve(typeof address === "object" && address !== null ? address.port : 0),
-        );
-      });
-    }),
-);
 
 // The project's store is a SQLite file in it: each run of the suite starts with none.
 beforeAll(() => {

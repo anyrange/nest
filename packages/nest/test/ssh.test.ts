@@ -12,7 +12,8 @@ import { afterEach, assert, describe, it } from "vite-plus/test";
 import { createNest } from "@nest/core";
 import type { SshKindOptions } from "../src/ssh.ts";
 import { ssh } from "../src/ssh.ts";
-import { errorOf, until } from "./serving.ts";
+import { errorOf } from "./serving.ts";
+import { until } from "./plain.ts";
 
 const FAKE = fileURLToPath(new URL("fixtures/fake-ssh.ts", import.meta.url));
 const SRC = new URL("../src/", import.meta.url).href;

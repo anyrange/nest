@@ -297,6 +297,15 @@ const mcpRule = (server: string) => `mcp__${server.replaceAll(/[^a-zA-Z0-9_-]/g,
 /** The folder of a skill, which a session at `read` or `workspace` may read too. */
 const skillFolder = (path: string) => (basename(path) === "SKILL.md" ? dirname(path) : path);
 
+/** A session's `_meta`, as the Claude adapter reads it. */
+interface Meta {
+  readonly claudeCode: {
+    /** The Agent SDK's options. */
+    readonly options?: object;
+    readonly emitRawSDKMessages?: typeof MESSAGES;
+  };
+}
+
 /**
  * The Claude adapter's options for a session, in its `_meta.claudeCode.options`, which it passes
  * to the Claude Agent SDK. At `full`, none: Claude Code as the machine's user has it; with no
@@ -332,7 +341,7 @@ export const sessionMeta =
         /** Whether the session may be put in plan mode after it opens. */
         readonly plans?: boolean | undefined;
       },
-  ): { readonly claudeCode: { readonly options: object } } | undefined => {
+  ): Meta | undefined => {
     const { access } = session;
     const subagents = hasSubagents(session);
     if (access.level === "full") {
@@ -402,9 +411,9 @@ export const sessionMeta =
 
 /** A session's `_meta` with arguments for Claude Code's own command line. */
 export const withExtraArgs = (
-  meta: ReturnType<ReturnType<typeof sessionMeta>>,
+  meta: Meta | undefined,
   extraArgs: Readonly<Record<string, null>>,
-): object => ({
+): Meta => ({
   claudeCode: { options: { ...meta?.claudeCode.options, extraArgs } },
 });
 
@@ -414,19 +423,11 @@ export const withExtraArgs = (
  */
 export const withWorkflows = (
   session: Pick<SessionOptions, "access" | "subagents">,
-  meta: object | undefined,
-): object | undefined =>
+  meta: Meta | undefined,
+): Meta | undefined =>
   session.access.level !== "full" || session.subagents === false
     ? meta
-    : {
-        ...meta,
-        claudeCode: {
-          ...(Predicate.hasProperty(meta, "claudeCode") && Predicate.isObject(meta.claudeCode)
-            ? meta.claudeCode
-            : {}),
-          emitRawSDKMessages: MESSAGES,
-        },
-      };
+    : { claudeCode: { ...meta?.claudeCode, emitRawSDKMessages: MESSAGES } };
 
 // --- discovery ---------------------------------------------------------------------------------
 

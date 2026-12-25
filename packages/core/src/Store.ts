@@ -768,14 +768,19 @@ export interface ExecutionFilter {
   readonly limit?: number;
 }
 
-/** Which events: after a `gseq` (0, the default, is from the start), of a project, thread or run. */
-export interface EventFilter {
-  readonly after?: number | undefined;
+/** Whose events, and of which types. */
+export interface EventScope {
   readonly project?: string | undefined;
   /** A thread's own events and its runs'. */
   readonly thread?: string | undefined;
   readonly run?: string | undefined;
+  /** Only these event types. */
   readonly types?: ReadonlyArray<string> | undefined;
+}
+
+/** Which events: after a `gseq` (0, the default, is from the start), of a project, thread or run. */
+export interface EventFilter extends EventScope {
+  readonly after?: number | undefined;
 }
 
 // --- the service -------------------------------------------------------------------------------

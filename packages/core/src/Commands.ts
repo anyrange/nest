@@ -39,7 +39,8 @@ import * as Store from "./Store.ts";
 import * as Tool from "./Tool.ts";
 import * as Workspace from "./Workspace.ts";
 
-export interface DispatchOptions<D = unknown, E = unknown> {
+/** The options both shapes take alike: no Effect type here. */
+export interface PlainDispatchOptions<D = unknown, E = unknown> {
   /**
    * The thread, by its id (`thr_...`): the next message of it. Messages on one thread run one
    * at a time, in order. Give it, or `key`, or neither for a new thread.
@@ -56,47 +57,32 @@ export interface DispatchOptions<D = unknown, E = unknown> {
   /**
    * What the message refers to or carries: files (by `path`, from the agent's working directory
    * when relative), resources (by `url`), bytes Nest keeps (by the `id` `attachments.put` gave),
-   * or the bytes themselves (`data`, in base64), which the run's log then holds.
+   * or the bytes themselves (`data`, in base64), which the run's log then holds. A harness that
+   * takes them gets them in its own form; for any other they are listed in the message's text.
    */
   readonly attachments?: ReadonlyArray<Harness.Attachment>;
   /** The thread's title, when this dispatch creates it (or to rename it). Default: the message. */
   readonly title?: string;
   /**
-   * The thread's creation data, for an agent with a `data` schema: recorded when this dispatch
-   * creates the thread, and ignored on every later one.
+   * The thread's creation data, for an agent with a `data` schema, in the schema's input form:
+   * recorded when this dispatch creates the thread, and ignored on every later one.
    */
   readonly data?: D;
   /**
-   * This run's own data, for an agent with a `runData` schema: recorded with the run, and given
-   * to its tools and its check, never to the model. Where `data` is the thread's and never
-   * changes, each dispatch gives its own.
+   * This run's own data, for an agent with a `runData` schema, in the schema's input form:
+   * recorded with the run, and given to its tools and its check, never to the model. Where `data`
+   * is the thread's and never changes, each dispatch gives its own.
    */
   readonly runData?: E;
   /** Where the agent works, from the workspace's directory. */
   readonly cwd?: string;
-  /**
-   * Keeps `cwd` inside the workspace with symbolic links resolved: the run fails where it leads
-   * out. For a caller that may not raise access (HTTP without `raiseAccess`).
-   */
-  readonly restrictCwd?: boolean;
-  /** Where the run works, instead of the thread's or the agent's. */
-  readonly workspace?: Workspace.Choice;
   /** The commit, branch or tag the run's worktree is put at. A later run goes on at the last. */
   readonly ref?: string;
-  /** How permission requests are answered, instead of the agent's choice. */
+  /**
+   * How permission requests are answered, instead of the agent's choice: `auto` at once by its
+   * access, `ask` by someone through `run.requests` while the turn waits.
+   */
   readonly permissions?: Harness.Permissions;
-  /** How long each turn may take, instead of Nest's. */
-  readonly turnTimeout?: Duration.Input;
-  /**
-   * How long a turn may go without a word from its harness before the attempt fails (`idle`)
-   * and the next model is tried, instead of the agent's or Nest's; 0 never.
-   */
-  readonly idleTimeout?: Duration.Input;
-  /**
-   * How long the run may wait in all, paused, for a usage limit to reset, instead of Nest's; 0
-   * fails it at once, with when each model is back in its attempts.
-   */
-  readonly maxPause?: Duration.Input;
   /**
    * What the run and all it leads to may use together: `cost` in US dollars, `tokens`, or both.
    * With either used up, none of them starts another turn. The agent's own, where it is lower.
@@ -104,7 +90,9 @@ export interface DispatchOptions<D = unknown, E = unknown> {
   readonly budget?: Events.Budget;
   /**
    * The model to run on, as `harness/model` (or a harness's name alone, for its default), with
-   * `options`. Instead of the agent's models; give this or `models`.
+   * `options`. Default: the agent's models, else Nest's, else the saved default
+   * (`nest.defaultModel`), else the default model of the first available harness. Give this or
+   * `models`.
    */
   readonly model?: string;
   /**
@@ -168,9 +156,15 @@ export interface DispatchOptions<D = unknown, E = unknown> {
    * cancelled.
    */
   readonly idempotencyKey?: string;
-  /** `retry` (the default): a run that failed releases its key. `once`: it holds it whatever. */
+  /**
+   * How long the run of an `idempotencyKey` holds it. `retry` (the default): until it fails, is
+   * cancelled or is interrupted. `once`: whatever it ended in.
+   */
   readonly idempotency?: "retry" | "once";
-  /** Cancels the thread's unfinished runs dispatched with the same key before this one starts. */
+  /**
+   * Cancels the thread's unfinished runs dispatched with the same key before this one starts;
+   * they settle `cancelled` with `supersededBy`.
+   */
   readonly supersede?: string;
   /** Who dispatches it. Default: Nest's `actor`. */
   readonly actor?: Events.Actor;
@@ -184,6 +178,28 @@ export interface DispatchOptions<D = unknown, E = unknown> {
    * it, after `message`. It is a follow (`nest.follows`) made with the run.
    */
   readonly notify?: { readonly thread: string; readonly message?: string | undefined };
+}
+
+export interface DispatchOptions<D = unknown, E = unknown> extends PlainDispatchOptions<D, E> {
+  /**
+   * Keeps `cwd` inside the workspace with symbolic links resolved: the run fails where it leads
+   * out. For a caller that may not raise access (HTTP without `raiseAccess`).
+   */
+  readonly restrictCwd?: boolean;
+  /** Where the run works, instead of the thread's or the agent's. */
+  readonly workspace?: Workspace.Choice;
+  /** How long each turn may take, instead of Nest's. */
+  readonly turnTimeout?: Duration.Input;
+  /**
+   * How long a turn may go without a word from its harness before the attempt fails (`idle`)
+   * and the next model is tried, instead of the agent's or Nest's; 0 never.
+   */
+  readonly idleTimeout?: Duration.Input;
+  /**
+   * How long the run may wait in all, paused, for a usage limit to reset, instead of Nest's; 0
+   * fails it at once, with when each model is back in its attempts.
+   */
+  readonly maxPause?: Duration.Input;
 }
 
 /** What a dispatch wrote: the run, new or the idempotency key's. */

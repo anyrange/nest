@@ -13,6 +13,18 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 
+/** An agent of a workflow, as the Agent SDK tells of it. */
+const workflowAgent = (index: number, state: string, more: Record<string, unknown> = {}) => ({
+  type: "workflow_agent",
+  index,
+  label: ["", "two", "three", "sum"][index],
+  phaseIndex: index === 3 ? 2 : 1,
+  state,
+  model: "claude-haiku-5-5",
+  promptPreview: `Do ${index}`,
+  ...more,
+});
+
 const caps = JSON.parse(process.env["FAKE_ACP_CAPS"] ?? "{}") as {
   systemPrompt?: boolean;
   http?: boolean;
@@ -535,16 +547,6 @@ acp
         index: at + 1,
         title,
       }));
-      const agent = (index: number, state: string, more: Record<string, unknown> = {}) => ({
-        type: "workflow_agent",
-        index,
-        label: ["", "two", "three", "sum"][index],
-        phaseIndex: index === 3 ? 2 : 1,
-        state,
-        model: "claude-haiku-5-5",
-        promptPreview: `Do ${index}`,
-        ...more,
-      });
       const progress = (tokens: number, ...agents: ReadonlyArray<unknown>) =>
         sdk("task_progress", {
           ...task,
@@ -553,7 +555,7 @@ acp
           workflow_progress: [...phases, ...agents],
         });
       const done = (index: number) =>
-        agent(index, "done", { startedAt: 5, durationMs: 9, resultPreview: String(index) });
+        workflowAgent(index, "done", { startedAt: 5, durationMs: 9, resultPreview: String(index) });
       let stopped = false;
       session.cancelled = () => {
         stopped = true;
@@ -569,16 +571,24 @@ acp
         description: "Two small phases",
       });
       await update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
-      await progress(0, agent(1, "start", { startedAt: 5 }), agent(2, "start"));
+      await progress(0, workflowAgent(1, "start", { startedAt: 5 }), workflowAgent(2, "start"));
       await say("It runs.");
       void (async () => {
-        await progress(10, agent(1, "progress", { startedAt: 5, tokens: 10 }), agent(2, "start"));
-        await progress(20, done(1), agent(2, "done", { cached: true, resultPreview: "3" }));
+        await progress(
+          10,
+          workflowAgent(1, "progress", { startedAt: 5, tokens: 10 }),
+          workflowAgent(2, "start"),
+        );
+        await progress(20, done(1), workflowAgent(2, "done", { cached: true, resultPreview: "3" }));
         for (let waited = 0; waited < Number(workflow[1]) && !stopped; waited += 10) {
           await sleep(10);
         }
         session.cancelled = undefined;
-        const last = agent(3, stopped ? "error" : "done", stopped ? { error: "Stopped" } : {});
+        const last = workflowAgent(
+          3,
+          stopped ? "error" : "done",
+          stopped ? { error: "Stopped" } : {},
+        );
         await sdk("task_notification", {
           ...task,
           status: stopped ? "stopped" : "completed",

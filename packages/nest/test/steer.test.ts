@@ -8,13 +8,11 @@ import { join } from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
-import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -29,12 +27,11 @@ import { memory } from "@nest/core/storage/memory";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedTurn } from "../src/testing.ts";
-import { faulty } from "./helpers.ts";
+import { faulty, echo, inTime, lastLine, until } from "./helpers.ts";
 import type { Faulty } from "./helpers.ts";
 
 type Service = Nest.Nest["Service"];
 
-const echo = Agent.make({ name: "echo", instructions: "Echo." });
 const lead = Agent.make({
   name: "lead",
   instructions: "ROLE:lead",
@@ -42,7 +39,6 @@ const lead = Agent.make({
 });
 
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-steer-")), "nest.db");
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 const busy = (operation: string) => new Store.StoreError({ operation, reason: "busy" });
 
 /** `hold` waits until `release`; anything else is echoed. */
@@ -83,25 +79,6 @@ const nestOn = (harness: Harness.Definition, options: Partial<Nest.Options> = {}
 /** Builds a Nest in the test's scope, or in `scope`. */
 const open = (nest: ReturnType<typeof nestOn>) =>
   Effect.map(Layer.build(nest), (context) => Context.get(context, Nest.Nest));
-
-const until = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  done: (value: A) => boolean,
-  within: Duration.Input = "5 seconds",
-) =>
-  effect.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeoutOrElse({
-      duration: within,
-      orElse: () => Effect.die(new Error("The condition was not met in time.")),
-    }),
-  );
-
-const inTime = <A, E, R>(effect: Effect.Effect<A, E, R>, within: Duration.Input = "5 seconds") =>
-  Effect.timeoutOrElse(effect, {
-    duration: within,
-    orElse: () => Effect.die(new Error("It did not end in time.")),
-  });
 
 /** A run by its id, as `nest` sees it. */
 const runOf = (nest: Service, id: string) => Effect.map(nest.run(id), Option.getOrThrow);

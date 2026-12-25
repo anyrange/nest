@@ -1603,6 +1603,8 @@ const wake = (staying: Staying | undefined) => {
   }
 };
 
+const sum = (x: number | null | undefined, y: number | null | undefined) => (x ?? 0) + (y ?? 0);
+
 /** Two prompts' answers as one turn's: the later one's end, and the tokens of both. */
 const joinResults = (
   one: typeof PromptResult.Type,
@@ -1612,7 +1614,6 @@ const joinResults = (
   if (a === null || a === undefined || b === null || b === undefined) {
     return { ...other, usage: b ?? a };
   }
-  const sum = (x: number | null | undefined, y: number | null | undefined) => (x ?? 0) + (y ?? 0);
   return {
     ...other,
     usage: {
@@ -3087,14 +3088,16 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
             return request("session/prompt", { sessionId: id, prompt: contentOf(input) }).pipe(
               Effect.flatMap(decode(PromptResult, "session/prompt")),
               Effect.exit,
-              Effect.map((answer) => {
-                staying.asked -= 1;
-                staying.answers.push(answer);
-                staying.begun = false;
-                staying.until = Date.now() + ANSWER_WAIT;
-                turn.endText();
-                wake(staying);
-              }),
+              Effect.tap((answer) =>
+                Effect.sync(() => {
+                  staying.asked -= 1;
+                  staying.answers.push(answer);
+                  staying.begun = false;
+                  staying.until = Date.now() + ANSWER_WAIT;
+                  turn.endText();
+                  wake(staying);
+                }),
+              ),
               Effect.forkIn(scope),
               Effect.asVoid,
             );

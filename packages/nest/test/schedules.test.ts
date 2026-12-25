@@ -6,32 +6,15 @@ import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Stream from "effect/Stream";
 
 import * as Agent from "@nest/core/Agent";
 import * as Nest from "@nest/core/Nest";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { ScriptedTurn } from "../src/testing.ts";
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
+import { lastLine, untilOnFeed } from "./helpers.ts";
 
 const echo = Agent.make({ name: "echo", instructions: "ROLE:echo" });
-
-/**
- * `read` again after each event the store keeps, until `done`: a wait on Nest's feed, not a
- * timer. The feed replays the stored events first, so one that came before the wait counts.
- */
-const until = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  Effect.flatMap(Nest.Nest, (nest) =>
-    nest.events({ live: false }).pipe(
-      Stream.mapEffect(() => read),
-      Stream.filter(done),
-      Stream.runHead,
-      Effect.map(Option.getOrThrow),
-    ),
-  );
 
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-schedules-")), "nest.db");
 
@@ -57,7 +40,7 @@ describe("schedules", () => {
         message: "tick",
         at: Date.now() + 100,
       });
-      const [run] = yield* until(nest.runs.list({ agent: "echo" }), (runs) =>
+      const [run] = yield* untilOnFeed(nest.runs.list({ agent: "echo" }), (runs) =>
         runs.some((each) => each.state === "succeeded"),
       );
       assert.deepInclude(run?.origin, { kind: "schedule", schedule: schedule.id });
@@ -83,7 +66,7 @@ describe("schedules", () => {
           message: "beat",
           every: "1 second",
         });
-        yield* until(
+        yield* untilOnFeed(
           nest.runs.list({ thread: first }),
           (runs) =>
             runs.filter((run) => run.origin.kind === "schedule" && run.state === "succeeded")
@@ -144,7 +127,7 @@ describe("schedules", () => {
               at: Date.now() + 100,
             })).id;
           }).pipe(Effect.provide(nestLayer({ storage: sqlite(database), role: "client" })));
-          const runs = yield* until(worker.runs.list({ agent: "echo" }), (found) =>
+          const runs = yield* untilOnFeed(worker.runs.list({ agent: "echo" }), (found) =>
             found.some((run) => run.state === "succeeded"),
           );
           assert.deepInclude(runs[0]?.origin, { kind: "schedule", schedule: id });

@@ -25,8 +25,8 @@ export { nextAfter } from "./Recurrence.ts";
 
 type Time = Date | string | number;
 
-/** Which thread a schedule's runs are on, when it fires, and what each is dispatched with. */
-export interface Settings {
+/** The options both shapes take alike: no Effect type here. */
+export interface PlainSettings {
   /** What a person calls it, and the title of the threads it starts. Not unique. */
   readonly name?: string | undefined;
   /**
@@ -44,8 +44,6 @@ export interface Settings {
   readonly message?: string | undefined;
   /** Fires once, then: a `Date`, an ISO time, or epoch milliseconds. */
   readonly at?: Time | undefined;
-  /** Fires every so long: milliseconds, or a duration such as `"1 hour"`. At least a second. */
-  readonly every?: Duration.Input | undefined;
   /**
    * Fires at the times a cron expression names (`minute hour day month weekday`), on the clock
    * of `timezone`. A time the clock skips going forward comes as much later as it skipped; one
@@ -69,13 +67,6 @@ export interface Settings {
    * for all of them (`once`, the default), or one for each, the latest 100 (`catch-up`).
    */
   readonly misfire?: Store.Misfire | undefined;
-  /**
-   * How many more runs an execution gets while its run fails, the first after `delay` (a minute
-   * by default), and twice as long before each next one.
-   */
-  readonly retry?:
-    | { readonly max: number; readonly delay?: Duration.Input | undefined }
-    | undefined;
   /** Stops it once this many executions in a row failed. Default: never. */
   readonly suspendAfter?: number | undefined;
   /** Starts a run on `thread` that says how an execution ended: `on` every end, by default. */
@@ -92,9 +83,22 @@ export interface Settings {
   readonly models?: Models.List | undefined;
   /** Instructions for its runs, after the agent's own. */
   readonly instructions?: string | undefined;
+  readonly ref?: string | undefined;
+}
+
+/** Which thread a schedule's runs are on, when it fires, and what each is dispatched with. */
+export interface Settings extends PlainSettings {
+  /** Fires every so long: milliseconds, or a duration such as `"1 hour"`. At least a second. */
+  readonly every?: Duration.Input | undefined;
+  /**
+   * How many more runs an execution gets while its run fails, the first after `delay` (a minute
+   * by default), and twice as long before each next one.
+   */
+  readonly retry?:
+    | { readonly max: number; readonly delay?: Duration.Input | undefined }
+    | undefined;
   /** Where its runs work, instead of the thread's or the agent's; and a worktree's ref. */
   readonly workspace?: Workspace.Choice | undefined;
-  readonly ref?: string | undefined;
   /**
    * How long each run may take in all, from when it starts to work (its time in the queue does
    * not count). One that takes longer is stopped, and failed. It is its turns' limit too.

@@ -519,20 +519,8 @@ export const AttachmentBody = Schema.Struct({
   name: Schema.optional(Schema.String),
 });
 
-/**
- * Who may call Nest's routes, and what they may ask. Every route needs the token unless `token`
- * is `false`; a request that carries a browser's `Origin` is refused unless the origin is
- * allowed; one whose `Host` the server does not answer for is refused; a body that is not
- * `application/json` is refused, but the bytes `POST /attachments` keeps.
- */
-export interface Options {
-  /**
-   * The host's own bearer token (`Authorization: Bearer <token>`), compared in constant time. A
-   * request must carry it, or one made with `Nest.tokens`. `false` turns authentication off: only for a host whose own server
-   * authenticates every request before it reaches Nest. Not given, only
-   * those of `Nest.tokens` are taken, and any other request is refused (`401`).
-   */
-  readonly token?: Redacted.Redacted | false | undefined;
+/** The options both shapes take alike: no Effect type here. */
+export interface PlainOptions {
   /**
    * The hosts a request's `Host` may name: `example.com` (any port) or `example.com:8080`, beside
    * the loopback names (`localhost`, `127.0.0.1`, `[::1]`), which are always allowed. `"all"`
@@ -565,6 +553,22 @@ export interface Options {
    * through proxies, in milliseconds. Default 15,000; 0 sends none.
    */
   readonly sseHeartbeatMillis?: number | undefined;
+}
+
+/**
+ * Who may call Nest's routes, and what they may ask. Every route needs the token unless `token`
+ * is `false`; a request that carries a browser's `Origin` is refused unless the origin is
+ * allowed; one whose `Host` the server does not answer for is refused; a body that is not
+ * `application/json` is refused, but the bytes `POST /attachments` keeps.
+ */
+export interface Options extends PlainOptions {
+  /**
+   * The host's own bearer token (`Authorization: Bearer <token>`), compared in constant time. A
+   * request must carry it, or one made with `Nest.tokens`. `false` turns authentication off: only for a host whose own server
+   * authenticates every request before it reaches Nest. Not given, only
+   * those of `Nest.tokens` are taken, and any other request is refused (`401`).
+   */
+  readonly token?: Redacted.Redacted | false | undefined;
 }
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
@@ -1521,25 +1525,6 @@ const attachmentFromRequest = Effect.gen(function* () {
   } satisfies Attachments.PutInput;
 });
 
-/** What is asked of the schedule `:id`: `204`, or what came of it. */
-const scheduleFromRequest = (
-  change: (
-    nest: Nest["Service"],
-    id: string,
-  ) => Effect.Effect<unknown, ScheduleError | Store.StoreError>,
-  status: "schedule" | 204,
-) =>
-  respond(
-    Effect.gen(function* () {
-      const nest = yield* Nest;
-      const id = yield* param("id");
-      const changed = yield* change(nest, id);
-      return status === 204
-        ? HttpServerResponse.empty({ status: 204 })
-        : HttpServerResponse.jsonUnsafe(changed);
-    }),
-  );
-
 /** A diff's options, from its query. */
 const diffFromQuery = Effect.map(
   HttpServerRequest.schemaSearchParams(DiffQuery),
@@ -1558,6 +1543,18 @@ const diffFromQuery = Effect.map(
 const json = (body: unknown, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
 const noContent = () => HttpServerResponse.empty({ status: 204 });
 
+/** A route whose handler is given the Nest its request is for, answered with `respond`. */
+const route = <Eff extends Effect.Effect<unknown, unknown, unknown>>(
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE",
+  path: HttpRouter.PathInput,
+  handler: (nest: Nest["Service"]) => Generator<Eff, HttpServerResponse.HttpServerResponse, never>,
+) =>
+  HttpRouter.add(
+    method,
+    path,
+    respond(Effect.flatMap(Nest, (nest) => Effect.gen(() => handler(nest)))),
+  );
+
 /** The thread `:id`, with its runs and transcript; `ThreadError` `not_found` when there is none. */
 const threadFromRequest = Effect.gen(function* () {
   const nest = yield* Nest;
@@ -1572,435 +1569,221 @@ const decodeStates = Schema.decodeUnknownEffect(Schema.Array(Events.RunState));
 const decodeStatuses = Schema.decodeUnknownEffect(Schema.Array(Store.Steer.fields.status));
 
 const threadRoutes = Layer.mergeAll(
-  HttpRouter.add(
-    "GET",
-    "/threads",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const query = yield* HttpServerRequest.schemaSearchParams(ThreadsQuery);
-        return json(
-          yield* nest.threads.list(
-            definedOf({
-              project: query.project,
-              agent: query.agent,
-              archived: flag(query.archived),
-              limit: query.limit,
-            }),
-          ),
-        );
-      }),
-    ),
-  ),
+  route("GET", "/threads", function* (nest) {
+    const query = yield* HttpServerRequest.schemaSearchParams(ThreadsQuery);
+    return json(
+      yield* nest.threads.list(
+        definedOf({
+          project: query.project,
+          agent: query.agent,
+          archived: flag(query.archived),
+          limit: query.limit,
+        }),
+      ),
+    );
+  }),
   HttpRouter.add("GET", "/threads/:id", respond(Effect.map(threadFromRequest, (one) => json(one)))),
-  HttpRouter.add(
-    "PATCH",
-    "/threads/:id",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        const changes = yield* bodyOf(ThreadChanges);
-        const by = definedOf({ actor: changes.actor });
-        if (changes.title !== undefined) {
-          yield* nest.threads.rename(id, changes.title, by);
-        }
-        if (changes.archived !== undefined) {
-          yield* (changes.archived ? nest.threads.archive : nest.threads.unarchive)(id, by);
-        }
-        return json((yield* threadFromRequest).thread);
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "DELETE",
-    "/threads/:id",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        const query = yield* HttpServerRequest.schemaSearchParams(ForceQuery);
-        const { actor } = yield* optionalBodyOf(ActorBody);
-        yield* nest.threads.remove(id, definedOf({ force: flag(query.force), actor }));
-        return noContent();
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/threads/:id/timeline",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        const query = yield* HttpServerRequest.schemaSearchParams(TimelineQuery);
-        return json(
-          yield* nest.threads.timeline(
-            id,
-            definedOf({
-              limit: query.limit,
-              beforeRun: query.beforeRun,
-              includeSubagentItems: flag(query.includeSubagentItems),
-            }),
-          ),
-        );
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "POST",
-    "/threads/:id/fork",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        const body = yield* optionalBodyOf(ForkBody);
-        return json(yield* nest.threads.fork(id, definedOf(body)), 201);
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "POST",
-    "/threads/:id/compact",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        const body = yield* optionalBodyOf(CompactBody);
-        return json(yield* nest.threads.compact(id, definedOf(body)));
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "POST",
-    "/threads/:id/rollback",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        const body = yield* optionalBodyOf(RollbackBody);
-        return json(yield* nest.threads.rollback(id, definedOf(body)));
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/threads/:id/events",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        return json(yield* nest.export({ thread: yield* param("id") }));
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/threads/:id/diff",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        return json(yield* nest.threads.diff(id, yield* diffFromQuery));
-      }),
-    ),
-  ),
+  route("PATCH", "/threads/:id", function* (nest) {
+    const id = yield* param("id");
+    const changes = yield* bodyOf(ThreadChanges);
+    const by = definedOf({ actor: changes.actor });
+    if (changes.title !== undefined) {
+      yield* nest.threads.rename(id, changes.title, by);
+    }
+    if (changes.archived !== undefined) {
+      yield* (changes.archived ? nest.threads.archive : nest.threads.unarchive)(id, by);
+    }
+    return json((yield* threadFromRequest).thread);
+  }),
+  route("DELETE", "/threads/:id", function* (nest) {
+    const id = yield* param("id");
+    const query = yield* HttpServerRequest.schemaSearchParams(ForceQuery);
+    const { actor } = yield* optionalBodyOf(ActorBody);
+    yield* nest.threads.remove(id, definedOf({ force: flag(query.force), actor }));
+    return noContent();
+  }),
+  route("GET", "/threads/:id/timeline", function* (nest) {
+    const id = yield* param("id");
+    const query = yield* HttpServerRequest.schemaSearchParams(TimelineQuery);
+    return json(
+      yield* nest.threads.timeline(
+        id,
+        definedOf({
+          limit: query.limit,
+          beforeRun: query.beforeRun,
+          includeSubagentItems: flag(query.includeSubagentItems),
+        }),
+      ),
+    );
+  }),
+  route("POST", "/threads/:id/fork", function* (nest) {
+    const id = yield* param("id");
+    const body = yield* optionalBodyOf(ForkBody);
+    return json(yield* nest.threads.fork(id, definedOf(body)), 201);
+  }),
+  route("POST", "/threads/:id/compact", function* (nest) {
+    const id = yield* param("id");
+    const body = yield* optionalBodyOf(CompactBody);
+    return json(yield* nest.threads.compact(id, definedOf(body)));
+  }),
+  route("POST", "/threads/:id/rollback", function* (nest) {
+    const id = yield* param("id");
+    const body = yield* optionalBodyOf(RollbackBody);
+    return json(yield* nest.threads.rollback(id, definedOf(body)));
+  }),
+  route("GET", "/threads/:id/events", function* (nest) {
+    return json(yield* nest.export({ thread: yield* param("id") }));
+  }),
+  route("GET", "/threads/:id/diff", function* (nest) {
+    const id = yield* param("id");
+    return json(yield* nest.threads.diff(id, yield* diffFromQuery));
+  }),
 );
 
 const runRoutes = Layer.mergeAll(
-  HttpRouter.add(
-    "GET",
-    "/runs",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const query = yield* HttpServerRequest.schemaSearchParams(RunsQuery);
-        const states =
-          query.states === undefined
-            ? undefined
-            : yield* decodeStates(
-                query.states
-                  .split(",")
-                  .map((state) => state.trim())
-                  .filter((state) => state !== ""),
-              );
-        return json(
-          yield* nest.runs.list(
-            definedOf({
-              project: query.project,
-              agent: query.agent,
-              thread: query.thread,
-              parentRun: query.parentRun,
-              rootRun: query.rootRun,
-              idempotencyKey: query.idempotencyKey,
-              states,
-              since: query.since,
-              limit: query.limit,
-            }),
-          ),
-        );
-      }),
-    ),
-  ),
+  route("GET", "/runs", function* (nest) {
+    const query = yield* HttpServerRequest.schemaSearchParams(RunsQuery);
+    const states =
+      query.states === undefined
+        ? undefined
+        : yield* decodeStates(
+            query.states
+              .split(",")
+              .map((state) => state.trim())
+              .filter((state) => state !== ""),
+          );
+    return json(
+      yield* nest.runs.list(
+        definedOf({
+          project: query.project,
+          agent: query.agent,
+          thread: query.thread,
+          parentRun: query.parentRun,
+          rootRun: query.rootRun,
+          idempotencyKey: query.idempotencyKey,
+          states,
+          since: query.since,
+          limit: query.limit,
+        }),
+      ),
+    );
+  }),
   HttpRouter.add(
     "GET",
     "/runs/:id/record",
     respond(Effect.flatMap(runFromRequest, (run) => Effect.map(run.status, (one) => json(one)))),
   ),
-  HttpRouter.add(
-    "GET",
-    "/runs/:id/events",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        const query = yield* HttpServerRequest.schemaSearchParams(RunEventsQuery);
-        if (Option.isNone(yield* nest.runs.read(id))) {
-          return yield* new UnknownRun({ run: id });
-        }
-        return json(yield* nest.runs.events(id, definedOf(query)));
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/runs/:id/diff",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        return json(yield* nest.runs.diff(id, yield* diffFromQuery));
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "POST",
-    "/runs/:id/interrupt",
-    respond(
-      Effect.gen(function* () {
-        const run = yield* runFromRequest;
-        const body = yield* optionalBodyOf(InterruptBody);
-        return json({ interrupted: yield* run.interrupt(definedOf(body)) });
-      }),
-    ),
-  ),
+  route("GET", "/runs/:id/events", function* (nest) {
+    const id = yield* param("id");
+    const query = yield* HttpServerRequest.schemaSearchParams(RunEventsQuery);
+    if (Option.isNone(yield* nest.runs.read(id))) {
+      return yield* new UnknownRun({ run: id });
+    }
+    return json(yield* nest.runs.events(id, definedOf(query)));
+  }),
+  route("GET", "/runs/:id/diff", function* (nest) {
+    const id = yield* param("id");
+    return json(yield* nest.runs.diff(id, yield* diffFromQuery));
+  }),
+  route("POST", "/runs/:id/interrupt", function* () {
+    const run = yield* runFromRequest;
+    const body = yield* optionalBodyOf(InterruptBody);
+    return json({ interrupted: yield* run.interrupt(definedOf(body)) });
+  }),
 );
 
 const workspaceRoutes = Layer.mergeAll(
-  HttpRouter.add(
-    "GET",
-    "/workspaces",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const query = yield* HttpServerRequest.schemaSearchParams(WorkspacesQuery);
-        return json(yield* nest.workspaces.list(definedOf(query)));
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "DELETE",
-    "/workspaces/:id",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        const query = yield* HttpServerRequest.schemaSearchParams(ForceQuery);
-        yield* nest.workspaces.remove(id, definedOf({ force: flag(query.force) }));
-        return noContent();
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/workspaces/:id/diff",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        return json(yield* nest.workspaces.diff(id, yield* diffFromQuery));
-      }),
-    ),
-  ),
+  route("GET", "/workspaces", function* (nest) {
+    const query = yield* HttpServerRequest.schemaSearchParams(WorkspacesQuery);
+    return json(yield* nest.workspaces.list(definedOf(query)));
+  }),
+  route("DELETE", "/workspaces/:id", function* (nest) {
+    const id = yield* param("id");
+    const query = yield* HttpServerRequest.schemaSearchParams(ForceQuery);
+    yield* nest.workspaces.remove(id, definedOf({ force: flag(query.force) }));
+    return noContent();
+  }),
+  route("GET", "/workspaces/:id/diff", function* (nest) {
+    const id = yield* param("id");
+    return json(yield* nest.workspaces.diff(id, yield* diffFromQuery));
+  }),
 );
 
 const modelRoutes = Layer.mergeAll(
-  HttpRouter.add(
-    "GET",
-    "/default-model",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const saved = yield* nest.defaultModel.get;
-        return Option.isNone(saved)
-          ? json({ error: "No default model is saved.", tag: "NoDefaultModel" }, 404)
-          : json(saved.value);
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "PUT",
-    "/default-model",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const body = yield* bodyOf(DefaultModelBody);
-        return json(yield* nest.defaultModel.set(body.model, body.options));
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "DELETE",
-    "/default-model",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        yield* nest.defaultModel.clear;
-        return noContent();
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/harnesses",
-    respond(
-      Effect.flatMap(Nest, (nest) => Effect.map(nest.harnesses.names, (names) => json(names))),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/models",
-    respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.models.list, json))),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/models/:name",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const name = yield* param("name");
-        const saved = yield* nest.models.get(name);
-        return Option.isNone(saved)
-          ? json({ error: "No list of models is saved by that name.", tag: "NoModels" }, 404)
-          : json(saved.value);
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "PUT",
-    "/models/:name",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const name = yield* param("name");
-        const { models } = yield* bodyOf(ModelsBody);
-        return json(yield* nest.models.set(name, models));
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "DELETE",
-    "/models/:name",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        yield* nest.models.remove(yield* param("name"));
-        return noContent();
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/favorite-models",
-    respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.models.favorites, json))),
-  ),
-  HttpRouter.add(
-    "PUT",
-    "/favorite-models",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const { models } = yield* bodyOf(FavoriteModelsBody);
-        return json(yield* nest.models.setFavorites(models));
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/cooldowns",
-    respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.cooldowns.list, json))),
-  ),
-  HttpRouter.add(
-    "DELETE",
-    "/cooldowns",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const { ref } = yield* HttpServerRequest.schemaSearchParams(CooldownsQuery);
-        return json({ cleared: yield* nest.cooldowns.clear(ref) });
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/limits",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const { refresh } = yield* HttpServerRequest.schemaSearchParams(CatalogQuery);
-        return json(yield* nest.usage.limits(definedOf({ refresh: flag(refresh) })));
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/usage",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const query = yield* HttpServerRequest.schemaSearchParams(UsageQuery);
-        return json(yield* nest.usage.totals(definedOf(query)));
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/prices",
-    respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.usage.prices, json))),
-  ),
-  HttpRouter.add(
-    "PUT",
-    "/prices",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const { model, price } = yield* bodyOf(PriceBody);
-        yield* nest.usage.setPrice(model, price);
-        return noContent();
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "DELETE",
-    "/prices",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const { model } = yield* HttpServerRequest.schemaSearchParams(PriceQuery);
-        yield* nest.usage.clearPrice(model);
-        return noContent();
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/plan-usage/:harness",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        return json(yield* nest.planUsage(yield* param("harness")));
-      }),
-    ),
-  ),
+  route("GET", "/default-model", function* (nest) {
+    const saved = yield* nest.defaultModel.get;
+    return Option.isNone(saved)
+      ? json({ error: "No default model is saved.", tag: "NoDefaultModel" }, 404)
+      : json(saved.value);
+  }),
+  route("PUT", "/default-model", function* (nest) {
+    const body = yield* bodyOf(DefaultModelBody);
+    return json(yield* nest.defaultModel.set(body.model, body.options));
+  }),
+  route("DELETE", "/default-model", function* (nest) {
+    yield* nest.defaultModel.clear;
+    return noContent();
+  }),
+  route("GET", "/harnesses", function* (nest) {
+    return json(yield* nest.harnesses.names);
+  }),
+  route("GET", "/models", function* (nest) {
+    return json(yield* nest.models.list);
+  }),
+  route("GET", "/models/:name", function* (nest) {
+    const name = yield* param("name");
+    const saved = yield* nest.models.get(name);
+    return Option.isNone(saved)
+      ? json({ error: "No list of models is saved by that name.", tag: "NoModels" }, 404)
+      : json(saved.value);
+  }),
+  route("PUT", "/models/:name", function* (nest) {
+    const name = yield* param("name");
+    const { models } = yield* bodyOf(ModelsBody);
+    return json(yield* nest.models.set(name, models));
+  }),
+  route("DELETE", "/models/:name", function* (nest) {
+    yield* nest.models.remove(yield* param("name"));
+    return noContent();
+  }),
+  route("GET", "/favorite-models", function* (nest) {
+    return json(yield* nest.models.favorites);
+  }),
+  route("PUT", "/favorite-models", function* (nest) {
+    const { models } = yield* bodyOf(FavoriteModelsBody);
+    return json(yield* nest.models.setFavorites(models));
+  }),
+  route("GET", "/cooldowns", function* (nest) {
+    return json(yield* nest.cooldowns.list);
+  }),
+  route("DELETE", "/cooldowns", function* (nest) {
+    const { ref } = yield* HttpServerRequest.schemaSearchParams(CooldownsQuery);
+    return json({ cleared: yield* nest.cooldowns.clear(ref) });
+  }),
+  route("GET", "/limits", function* (nest) {
+    const { refresh } = yield* HttpServerRequest.schemaSearchParams(CatalogQuery);
+    return json(yield* nest.usage.limits(definedOf({ refresh: flag(refresh) })));
+  }),
+  route("GET", "/usage", function* (nest) {
+    const query = yield* HttpServerRequest.schemaSearchParams(UsageQuery);
+    return json(yield* nest.usage.totals(definedOf(query)));
+  }),
+  route("GET", "/prices", function* (nest) {
+    return json(yield* nest.usage.prices);
+  }),
+  route("PUT", "/prices", function* (nest) {
+    const { model, price } = yield* bodyOf(PriceBody);
+    yield* nest.usage.setPrice(model, price);
+    return noContent();
+  }),
+  route("DELETE", "/prices", function* (nest) {
+    const { model } = yield* HttpServerRequest.schemaSearchParams(PriceQuery);
+    yield* nest.usage.clearPrice(model);
+    return noContent();
+  }),
+  route("GET", "/plan-usage/:harness", function* (nest) {
+    return json(yield* nest.planUsage(yield* param("harness")));
+  }),
 );
 
 /** A body that is not what its route takes, where to say more could quote a secret. */
@@ -2036,131 +1819,62 @@ const manageRoutes = (options: Options) => {
       "/provider-kinds",
       respond(Effect.map(Nest, (nest) => json(nest.providers.kinds))),
     ),
-    HttpRouter.add(
-      "GET",
-      "/providers",
-      respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.providers.list, json))),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/providers",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const { id, ...settings } = yield* secretBodyOf(ProviderBody);
-          return json(yield* nest.providers.add(id, settings), 201);
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "PATCH",
-      "/providers/:id",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const id = yield* param("id");
-          return json(yield* nest.providers.update(id, yield* secretBodyOf(ProviderChanges)));
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "DELETE",
-      "/providers/:id",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          yield* nest.providers.remove(yield* param("id"));
-          return noContent();
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/providers/:id/check",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const entry = yield* nest.providers.check(yield* param("id"));
-          return json({ entry: Option.getOrNull(entry) });
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/providers/:id/install",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          return json(yield* nest.providers.install(yield* param("id")));
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/provider-registry",
-      respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.providers.registry, json))),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/provider-registry/:agent",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          return json(yield* nest.providers.addFromRegistry(yield* param("agent")), 201);
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "PUT",
-      "/provider-order",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const { providers } = yield* bodyOf(ProviderOrderBody);
-          yield* nest.providers.reorder(providers);
-          return noContent();
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/providers-page",
-      respond(Effect.flatMap(Nest, (nest) => Effect.map(nest.providers.page, json))),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/providers-page",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          return json(yield* nest.providers.save(yield* secretBodyOf(ProvidersPage.Change)));
-        }),
-      ),
-    ),
+    route("GET", "/providers", function* (nest) {
+      return json(yield* nest.providers.list);
+    }),
+    route("POST", "/providers", function* (nest) {
+      const { id, ...settings } = yield* secretBodyOf(ProviderBody);
+      return json(yield* nest.providers.add(id, settings), 201);
+    }),
+    route("PATCH", "/providers/:id", function* (nest) {
+      const id = yield* param("id");
+      return json(yield* nest.providers.update(id, yield* secretBodyOf(ProviderChanges)));
+    }),
+    route("DELETE", "/providers/:id", function* (nest) {
+      yield* nest.providers.remove(yield* param("id"));
+      return noContent();
+    }),
+    route("POST", "/providers/:id/check", function* (nest) {
+      const entry = yield* nest.providers.check(yield* param("id"));
+      return json({ entry: Option.getOrNull(entry) });
+    }),
+    route("POST", "/providers/:id/install", function* (nest) {
+      return json(yield* nest.providers.install(yield* param("id")));
+    }),
+    route("GET", "/provider-registry", function* (nest) {
+      return json(yield* nest.providers.registry);
+    }),
+    route("POST", "/provider-registry/:agent", function* (nest) {
+      return json(yield* nest.providers.addFromRegistry(yield* param("agent")), 201);
+    }),
+    route("PUT", "/provider-order", function* (nest) {
+      const { providers } = yield* bodyOf(ProviderOrderBody);
+      yield* nest.providers.reorder(providers);
+      return noContent();
+    }),
+    route("GET", "/providers-page", function* (nest) {
+      return json(yield* nest.providers.page);
+    }),
+    route("POST", "/providers-page", function* (nest) {
+      return json(yield* nest.providers.save(yield* secretBodyOf(ProvidersPage.Change)));
+    }),
     HttpRouter.add(
       "GET",
       "/auth/:harness",
       auth((nest, harness) => nest.auth.state(harness)),
     ),
-    HttpRouter.add(
-      "GET",
-      "/auth/:harness/watch",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const request = yield* HttpServerRequest.HttpServerRequest;
-          const harness = yield* param("harness");
-          // One it does not have is refused before the feed begins.
-          yield* nest.auth.state(harness);
-          return sseResponse(
-            Stream.map(nest.auth.watch(harness), (state) =>
-              encoder.encode(`event: state\ndata: ${JSON.stringify(state)}\n\n`),
-            ),
-            { nest, request, options },
-          );
-        }),
-      ),
-    ),
+    route("GET", "/auth/:harness/watch", function* (nest) {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const harness = yield* param("harness");
+      // One it does not have is refused before the feed begins.
+      yield* nest.auth.state(harness);
+      return sseResponse(
+        Stream.map(nest.auth.watch(harness), (state) =>
+          encoder.encode(`event: state\ndata: ${JSON.stringify(state)}\n\n`),
+        ),
+        { nest, request, options },
+      );
+    }),
     HttpRouter.add(
       "POST",
       "/auth/:harness/sign-in",
@@ -2201,58 +1915,33 @@ const noAttachment = (id: string) =>
   });
 
 const attachmentRoutes = Layer.mergeAll(
-  HttpRouter.add(
-    "GET",
-    "/attachments",
-    respond(
-      Effect.flatMap(Nest, (nest) => Effect.map(nest.attachments.list(), (all) => json(all))),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/attachments/:id/meta",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        const found = yield* nest.attachments.meta(id);
-        return Option.isNone(found) ? yield* noAttachment(id) : json(found.value);
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "GET",
-    "/attachments/:id",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        const found = yield* nest.attachments.get(id);
-        if (Option.isNone(found)) {
-          return yield* noAttachment(id);
-        }
-        const { meta, bytes } = found.value;
-        return HttpServerResponse.uint8Array(bytes, {
-          contentType: meta.mediaType,
-          headers: attachmentHeaders(meta),
-        });
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "DELETE",
-    "/attachments/:id",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const id = yield* param("id");
-        if (yield* nest.attachments.remove(id)) {
-          return noContent();
-        }
-        return yield* noAttachment(id);
-      }),
-    ),
-  ),
+  route("GET", "/attachments", function* (nest) {
+    return json(yield* nest.attachments.list());
+  }),
+  route("GET", "/attachments/:id/meta", function* (nest) {
+    const id = yield* param("id");
+    const found = yield* nest.attachments.meta(id);
+    return Option.isNone(found) ? yield* noAttachment(id) : json(found.value);
+  }),
+  route("GET", "/attachments/:id", function* (nest) {
+    const id = yield* param("id");
+    const found = yield* nest.attachments.get(id);
+    if (Option.isNone(found)) {
+      return yield* noAttachment(id);
+    }
+    const { meta, bytes } = found.value;
+    return HttpServerResponse.uint8Array(bytes, {
+      contentType: meta.mediaType,
+      headers: attachmentHeaders(meta),
+    });
+  }),
+  route("DELETE", "/attachments/:id", function* (nest) {
+    const id = yield* param("id");
+    if (yield* nest.attachments.remove(id)) {
+      return noContent();
+    }
+    return yield* noAttachment(id);
+  }),
 );
 
 const machineManageRoutes = Layer.mergeAll(
@@ -2261,42 +1950,21 @@ const machineManageRoutes = Layer.mergeAll(
     "/machine-kinds",
     respond(Effect.map(Nest, (nest) => json(nest.machines.kinds))),
   ),
-  HttpRouter.add(
-    "POST",
-    "/machines",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const { name, ...input } = yield* bodyOf(Machine.MachineBody);
-        return HttpServerResponse.jsonUnsafe(yield* nest.machines.add(name, input), {
-          status: 201,
-        });
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "DELETE",
-    "/machines/:id",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        yield* nest.machines.remove(yield* param("id"));
-        return noContent();
-      }),
-    ),
-  ),
-  HttpRouter.add(
-    "POST",
-    "/machines/:id/update",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const body = yield* optionalBodyOf(MachineUpdateBody);
-        yield* nest.machines.update(yield* param("id"), body);
-        return noContent();
-      }),
-    ),
-  ),
+  route("POST", "/machines", function* (nest) {
+    const { name, ...input } = yield* bodyOf(Machine.MachineBody);
+    return HttpServerResponse.jsonUnsafe(yield* nest.machines.add(name, input), {
+      status: 201,
+    });
+  }),
+  route("DELETE", "/machines/:id", function* (nest) {
+    yield* nest.machines.remove(yield* param("id"));
+    return noContent();
+  }),
+  route("POST", "/machines/:id/update", function* (nest) {
+    const body = yield* optionalBodyOf(MachineUpdateBody);
+    yield* nest.machines.update(yield* param("id"), body);
+    return noContent();
+  }),
 );
 
 /** The machine a caller may ask for by its name or id; one it may not is as one there is not. */
@@ -2544,306 +2212,164 @@ export const routes = (options: Options = {}) => {
     HttpRouter.add("POST", "/agents/:agent/runs", respond(Effect.map(dispatched, accepted))),
     HttpRouter.add("POST", "/dispatch", respond(Effect.flatMap(dispatched, awaitRun))),
     HttpRouter.add("POST", "/runs", respond(Effect.map(dispatched, accepted))),
-    HttpRouter.add(
-      "GET",
-      "/catalog",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const query = yield* HttpServerRequest.schemaSearchParams(CatalogQuery);
-          const refresh = query.refresh === "true" || query.refresh === "1";
-          const entries = yield* nest.catalog({ refresh });
-          return HttpServerResponse.jsonUnsafe(
-            options.manage === true ? entries : entries.map(Catalog.withoutAccount),
-          );
+    route("GET", "/catalog", function* (nest) {
+      const query = yield* HttpServerRequest.schemaSearchParams(CatalogQuery);
+      const refresh = query.refresh === "true" || query.refresh === "1";
+      const entries = yield* nest.catalog({ refresh });
+      return HttpServerResponse.jsonUnsafe(
+        options.manage === true ? entries : entries.map(Catalog.withoutAccount),
+      );
+    }),
+    route("POST", "/signals", function* (nest) {
+      const { name, ...signal } = yield* bodyOf(SignalBody);
+      return HttpServerResponse.jsonUnsafe(yield* nest.signal(name, signal), { status: 201 });
+    }),
+    route("GET", "/follows", function* (nest) {
+      const { states, project, thread } = yield* HttpServerRequest.schemaSearchParams(FollowsQuery);
+      return HttpServerResponse.jsonUnsafe(
+        yield* nest.follows.list(
+          definedOf({ project, thread, states: states?.split(",").filter(isFollowState) }),
+        ),
+      );
+    }),
+    route("POST", "/follows", function* (nest) {
+      const body = yield* bodyOf(FollowBody);
+      return HttpServerResponse.jsonUnsafe(yield* nest.follows.create(Following.fromPlain(body)), {
+        status: 201,
+      });
+    }),
+    route("GET", "/follows/:id", function* (nest) {
+      const id = yield* param("id");
+      const found = yield* nest.follows.read(id);
+      return Option.isSome(found)
+        ? HttpServerResponse.jsonUnsafe(found.value)
+        : yield* new FollowError({ reason: "not_found", follow: id });
+    }),
+    route("DELETE", "/follows/:id", function* (nest) {
+      const why = yield* optionalBodyOf(ReasonBody);
+      return HttpServerResponse.jsonUnsafe(
+        yield* nest.follows.cancel(yield* param("id"), definedOf(why)),
+      );
+    }),
+    route("GET", "/schedules", function* (nest) {
+      const query = yield* HttpServerRequest.schemaSearchParams(SchedulesQuery);
+      return HttpServerResponse.jsonUnsafe(
+        yield* nest.schedules.list({
+          ...(query.project === undefined ? {} : { project: query.project }),
+          ...(query.thread === undefined ? {} : { thread: query.thread }),
+          ...(query.name === undefined ? {} : { name: query.name }),
+          ...(query.enabled === undefined ? {} : { enabled: flag(query.enabled) === true }),
         }),
-      ),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/signals",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const { name, ...signal } = yield* bodyOf(SignalBody);
-          return HttpServerResponse.jsonUnsafe(yield* nest.signal(name, signal), { status: 201 });
+      );
+    }),
+    route("POST", "/schedules", function* (nest) {
+      const body = yield* bodyOf(ScheduleBody);
+      const made = yield* nest.schedules.create({
+        ...Schedules.fromPlain(body),
+        raiseAccess: options.raiseAccess === true && body.raiseAccess !== false,
+      });
+      return HttpServerResponse.jsonUnsafe(made, { status: 201 });
+    }),
+    route("GET", "/schedules/:id", function* (nest) {
+      const id = yield* param("id");
+      const found = yield* nest.schedules.read(id);
+      return Option.isSome(found)
+        ? json(found.value)
+        : yield* new ScheduleError({ reason: "not_found", schedule: id });
+    }),
+    route("PATCH", "/schedules/:id", function* (nest) {
+      const id = yield* param("id");
+      const changes = yield* bodyOf(ScheduleChanges);
+      const { raiseAccess } = yield* bodyOf(ScheduleCaller);
+      return HttpServerResponse.jsonUnsafe(
+        yield* nest.schedules.update(id, Schedules.fromPlain(changes), {
+          raiseAccess: options.raiseAccess === true && raiseAccess !== false,
         }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/follows",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const { states, project, thread } =
-            yield* HttpServerRequest.schemaSearchParams(FollowsQuery);
-          return HttpServerResponse.jsonUnsafe(
-            yield* nest.follows.list(
-              definedOf({ project, thread, states: states?.split(",").filter(isFollowState) }),
-            ),
-          );
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/follows",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const body = yield* bodyOf(FollowBody);
-          return HttpServerResponse.jsonUnsafe(
-            yield* nest.follows.create(Following.fromPlain(body)),
-            { status: 201 },
-          );
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/follows/:id",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const id = yield* param("id");
-          const found = yield* nest.follows.read(id);
-          return Option.isSome(found)
-            ? HttpServerResponse.jsonUnsafe(found.value)
-            : yield* new FollowError({ reason: "not_found", follow: id });
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "DELETE",
-      "/follows/:id",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const why = yield* optionalBodyOf(ReasonBody);
-          return HttpServerResponse.jsonUnsafe(
-            yield* nest.follows.cancel(yield* param("id"), definedOf(why)),
-          );
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/schedules",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const query = yield* HttpServerRequest.schemaSearchParams(SchedulesQuery);
-          return HttpServerResponse.jsonUnsafe(
-            yield* nest.schedules.list({
-              ...(query.project === undefined ? {} : { project: query.project }),
-              ...(query.thread === undefined ? {} : { thread: query.thread }),
-              ...(query.name === undefined ? {} : { name: query.name }),
-              ...(query.enabled === undefined ? {} : { enabled: flag(query.enabled) === true }),
-            }),
-          );
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/schedules",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const body = yield* bodyOf(ScheduleBody);
-          const made = yield* nest.schedules.create({
-            ...Schedules.fromPlain(body),
-            raiseAccess: options.raiseAccess === true && body.raiseAccess !== false,
-          });
-          return HttpServerResponse.jsonUnsafe(made, { status: 201 });
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/schedules/:id",
-      scheduleFromRequest(
-        (nest, id) =>
-          Effect.flatMap(nest.schedules.read(id), (found) =>
-            Option.isSome(found)
-              ? Effect.succeed(found.value)
-              : Effect.fail(new ScheduleError({ reason: "not_found", schedule: id })),
-          ),
-        "schedule",
-      ),
-    ),
-    HttpRouter.add(
-      "PATCH",
-      "/schedules/:id",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const id = yield* param("id");
-          const changes = yield* bodyOf(ScheduleChanges);
-          const { raiseAccess } = yield* bodyOf(ScheduleCaller);
-          return HttpServerResponse.jsonUnsafe(
-            yield* nest.schedules.update(id, Schedules.fromPlain(changes), {
-              raiseAccess: options.raiseAccess === true && raiseAccess !== false,
-            }),
-          );
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/schedules/:id/history",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const id = yield* param("id");
-          const query = yield* HttpServerRequest.schemaSearchParams(HistoryQuery);
-          return HttpServerResponse.jsonUnsafe(yield* nest.schedules.history(id, query));
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/schedules/:id/pause",
-      scheduleFromRequest((nest, id) => nest.schedules.pause(id), "schedule"),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/schedules/:id/resume",
-      scheduleFromRequest((nest, id) => nest.schedules.resume(id), "schedule"),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/schedules/:id/trigger",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const id = yield* param("id");
-          const by = yield* optionalBodyOf(ActorBody);
-          return json(yield* nest.schedules.trigger(id, definedOf(by)));
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "DELETE",
-      "/schedules/:id",
-      scheduleFromRequest((nest, id) => nest.schedules.remove(id), 204),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/schedules/:id/enable",
-      scheduleFromRequest((nest, id) => nest.schedules.enable(id), "schedule"),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/schedules/:id/disable",
-      scheduleFromRequest((nest, id) => nest.schedules.disable(id), "schedule"),
-    ),
+      );
+    }),
+    route("GET", "/schedules/:id/history", function* (nest) {
+      const id = yield* param("id");
+      const query = yield* HttpServerRequest.schemaSearchParams(HistoryQuery);
+      return HttpServerResponse.jsonUnsafe(yield* nest.schedules.history(id, query));
+    }),
+    route("POST", "/schedules/:id/pause", function* (nest) {
+      return json(yield* nest.schedules.pause(yield* param("id")));
+    }),
+    route("POST", "/schedules/:id/resume", function* (nest) {
+      return json(yield* nest.schedules.resume(yield* param("id")));
+    }),
+    route("POST", "/schedules/:id/trigger", function* (nest) {
+      const id = yield* param("id");
+      const by = yield* optionalBodyOf(ActorBody);
+      return json(yield* nest.schedules.trigger(id, definedOf(by)));
+    }),
+    route("DELETE", "/schedules/:id", function* (nest) {
+      yield* nest.schedules.remove(yield* param("id"));
+      return noContent();
+    }),
+    route("POST", "/schedules/:id/enable", function* (nest) {
+      return json(yield* nest.schedules.enable(yield* param("id")));
+    }),
+    route("POST", "/schedules/:id/disable", function* (nest) {
+      return json(yield* nest.schedules.disable(yield* param("id")));
+    }),
     HttpRouter.add("GET", "/runs/:id", respond(Effect.flatMap(runFromRequest, runState))),
-    HttpRouter.add(
-      "POST",
-      "/runs/:id/steer",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const run = yield* runFromRequest;
-          const body = yield* bodyOf(SteerBody);
-          const stored = yield* nest.runs.read(run.id);
-          if (Option.isNone(stored)) {
-            return yield* new UnknownRun({ run: run.id });
-          }
-          yield* checkSteer(options, nest, stored.value);
-          const request = yield* HttpServerRequest.HttpServerRequest;
-          const idempotencyKey = body.idempotencyKey ?? request.headers["idempotency-key"];
-          const outcome = yield* run.steer(body.message, {
-            ...(body.attachments === undefined ? {} : { attachments: body.attachments }),
-            ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-            ...(body.queue === undefined ? {} : { queue: body.queue }),
-            ...(body.actor === undefined ? {} : { actor: body.actor }),
-          });
-          return HttpServerResponse.jsonUnsafe(
-            outcome.outcome === "queued" ? { ...outcome, run: outcome.run.id } : outcome,
-          );
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/runs/:id/steers",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const run = yield* runFromRequest;
-          return HttpServerResponse.jsonUnsafe(yield* nest.steers.list({ run: run.id }));
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/steers",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const query = yield* HttpServerRequest.schemaSearchParams(SteersQuery);
-          const named = wordsOf(query.statuses);
-          const statuses = named === undefined ? undefined : yield* decodeStatuses(named);
-          return json(yield* nest.steers.list(definedOf({ ...query, statuses })));
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/steers/:id",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const found = yield* nest.steers.read(yield* param("id"));
-          return Option.isNone(found)
-            ? HttpServerResponse.jsonUnsafe(
-                { error: "There is no such steer.", tag: "UnknownSteer" },
-                { status: 404 },
-              )
-            : HttpServerResponse.jsonUnsafe(found.value);
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/runs/:id/cancel",
-      respond(
-        Effect.gen(function* () {
-          const run = yield* runFromRequest;
-          const body = yield* bodyOf(CancelBody);
-          yield* run.cancel(definedOf(body));
-          return HttpServerResponse.empty({ status: 204 });
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "POST",
-      "/requests/:id",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const id = yield* param("id");
-          const body = yield* bodyOf(AnswerBody);
-          const by = yield* bodyOf(ActorBody);
-          yield* nest.requests.answer(id, body, definedOf(by));
-          return HttpServerResponse.empty({ status: 204 });
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/requests",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const query = yield* HttpServerRequest.schemaSearchParams(RequestsQuery);
-          return HttpServerResponse.jsonUnsafe(yield* nest.requests.list(definedOf(query)));
-        }),
-      ),
-    ),
+    route("POST", "/runs/:id/steer", function* (nest) {
+      const run = yield* runFromRequest;
+      const body = yield* bodyOf(SteerBody);
+      const stored = yield* nest.runs.read(run.id);
+      if (Option.isNone(stored)) {
+        return yield* new UnknownRun({ run: run.id });
+      }
+      yield* checkSteer(options, nest, stored.value);
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const idempotencyKey = body.idempotencyKey ?? request.headers["idempotency-key"];
+      const outcome = yield* run.steer(body.message, {
+        ...(body.attachments === undefined ? {} : { attachments: body.attachments }),
+        ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+        ...(body.queue === undefined ? {} : { queue: body.queue }),
+        ...(body.actor === undefined ? {} : { actor: body.actor }),
+      });
+      return HttpServerResponse.jsonUnsafe(
+        outcome.outcome === "queued" ? { ...outcome, run: outcome.run.id } : outcome,
+      );
+    }),
+    route("GET", "/runs/:id/steers", function* (nest) {
+      const run = yield* runFromRequest;
+      return HttpServerResponse.jsonUnsafe(yield* nest.steers.list({ run: run.id }));
+    }),
+    route("GET", "/steers", function* (nest) {
+      const query = yield* HttpServerRequest.schemaSearchParams(SteersQuery);
+      const named = wordsOf(query.statuses);
+      const statuses = named === undefined ? undefined : yield* decodeStatuses(named);
+      return json(yield* nest.steers.list(definedOf({ ...query, statuses })));
+    }),
+    route("GET", "/steers/:id", function* (nest) {
+      const found = yield* nest.steers.read(yield* param("id"));
+      return Option.isNone(found)
+        ? HttpServerResponse.jsonUnsafe(
+            { error: "There is no such steer.", tag: "UnknownSteer" },
+            { status: 404 },
+          )
+        : HttpServerResponse.jsonUnsafe(found.value);
+    }),
+    route("POST", "/runs/:id/cancel", function* () {
+      const run = yield* runFromRequest;
+      const body = yield* bodyOf(CancelBody);
+      yield* run.cancel(definedOf(body));
+      return HttpServerResponse.empty({ status: 204 });
+    }),
+    route("POST", "/requests/:id", function* (nest) {
+      const id = yield* param("id");
+      const body = yield* bodyOf(AnswerBody);
+      const by = yield* bodyOf(ActorBody);
+      yield* nest.requests.answer(id, body, definedOf(by));
+      return HttpServerResponse.empty({ status: 204 });
+    }),
+    route("GET", "/requests", function* (nest) {
+      const query = yield* HttpServerRequest.schemaSearchParams(RequestsQuery);
+      return HttpServerResponse.jsonUnsafe(yield* nest.requests.list(definedOf(query)));
+    }),
     threadRoutes,
     runRoutes,
     workspaceRoutes,
@@ -2855,95 +2381,67 @@ export const routes = (options: Options = {}) => {
       "*",
       HttpServerResponse.empty({ status: 204, headers: { allow: CORS_METHODS } }),
     ),
-    HttpRouter.add(
-      "GET",
-      "/events/head",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          return json({ gseq: yield* nest.eventsHead });
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/events/stored",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const query = yield* HttpServerRequest.schemaSearchParams(StoredEventsQuery);
-          return json(yield* nest.readEvents(definedOf({ ...query, types: wordsOf(query.types) })));
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/events",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const request = yield* HttpServerRequest.HttpServerRequest;
-          const query = yield* HttpServerRequest.schemaSearchParams(EventsQuery);
-          // What is stored now: the feed says when it has sent all of it that matches.
-          const head = yield* nest.eventsHead;
-          const last = Number(request.headers["last-event-id"]);
-          const after =
-            Number.isSafeInteger(last) && last >= 0
-              ? last
-              : query.after === "now"
-                ? head
-                : (query.after ?? 0);
-          const filter = definedOf({
-            project: query.project,
-            thread: query.thread,
-            run: query.run,
-            types: wordsOf(query.types),
-          });
-          const coalesceMs = query.coalesceMs ?? 0;
-          const joined = (events: Stream.Stream<Events.FeedEvent, Store.StoreError>) =>
-            coalesceMs === 0
-              ? events
-              : events.pipe(
-                  Stream.groupedWithin(256, coalesceMs),
-                  Stream.map(coalesce),
-                  Stream.flattenIterable,
-                );
-          const feed = Stream.concat(
-            Stream.map(storedUntil(nest, filter, after, head), sse),
-            Stream.concat(
-              Stream.make(encoder.encode(`: sync ${head}\n\n`)),
-              Stream.map(
-                joined(
-                  nest.events({
-                    ...filter,
-                    after: Math.max(after, head),
-                    live: flag(query.live) !== false,
-                  }),
-                ),
-                sse,
-              ),
+    route("GET", "/events/head", function* (nest) {
+      return json({ gseq: yield* nest.eventsHead });
+    }),
+    route("GET", "/events/stored", function* (nest) {
+      const query = yield* HttpServerRequest.schemaSearchParams(StoredEventsQuery);
+      return json(yield* nest.readEvents(definedOf({ ...query, types: wordsOf(query.types) })));
+    }),
+    route("GET", "/events", function* (nest) {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const query = yield* HttpServerRequest.schemaSearchParams(EventsQuery);
+      // What is stored now: the feed says when it has sent all of it that matches.
+      const head = yield* nest.eventsHead;
+      const last = Number(request.headers["last-event-id"]);
+      const after =
+        Number.isSafeInteger(last) && last >= 0
+          ? last
+          : query.after === "now"
+            ? head
+            : (query.after ?? 0);
+      const filter = definedOf({
+        project: query.project,
+        thread: query.thread,
+        run: query.run,
+        types: wordsOf(query.types),
+      });
+      const coalesceMs = query.coalesceMs ?? 0;
+      const joined = (events: Stream.Stream<Events.FeedEvent, Store.StoreError>) =>
+        coalesceMs === 0
+          ? events
+          : events.pipe(
+              Stream.groupedWithin(256, coalesceMs),
+              Stream.map(coalesce),
+              Stream.flattenIterable,
+            );
+      const feed = Stream.concat(
+        Stream.map(storedUntil(nest, filter, after, head), sse),
+        Stream.concat(
+          Stream.make(encoder.encode(`: sync ${head}\n\n`)),
+          Stream.map(
+            joined(
+              nest.events({
+                ...filter,
+                after: Math.max(after, head),
+                live: flag(query.live) !== false,
+              }),
             ),
-          );
-          return sseResponse(feed, { nest, request, options });
-        }),
-      ),
-    ),
-    HttpRouter.add(
-      "GET",
-      "/changes",
-      respond(
-        Effect.gen(function* () {
-          const nest = yield* Nest;
-          const request = yield* HttpServerRequest.HttpServerRequest;
-          return sseResponse(
-            Stream.map(nest.changes, (change) =>
-              encoder.encode(`event: change\ndata: ${JSON.stringify(change)}\n\n`),
-            ),
-            { nest, request, options },
-          );
-        }),
-      ),
-    ),
+            sse,
+          ),
+        ),
+      );
+      return sseResponse(feed, { nest, request, options });
+    }),
+    route("GET", "/changes", function* (nest) {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      return sseResponse(
+        Stream.map(nest.changes, (change) =>
+          encoder.encode(`event: change\ndata: ${JSON.stringify(change)}\n\n`),
+        ),
+        { nest, request, options },
+      );
+    }),
   ).pipe(Layer.provide(guard(options)));
   const manage =
     options.manage === true
@@ -2954,35 +2452,21 @@ export const routes = (options: Options = {}) => {
         ]
       : [];
   // The bytes it keeps are the body, of whatever type.
-  const upload = HttpRouter.add(
-    "POST",
-    "/attachments",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const input = yield* attachmentFromRequest;
-        return HttpServerResponse.jsonUnsafe(yield* nest.attachments.put(input), { status: 201 });
-      }),
-    ),
-  ).pipe(Layer.provide(guard(options, "all", { rawBody: true })));
+  const upload = route("POST", "/attachments", function* (nest) {
+    const input = yield* attachmentFromRequest;
+    return HttpServerResponse.jsonUnsafe(yield* nest.attachments.put(input), { status: 201 });
+  }).pipe(Layer.provide(guard(options, "all", { rawBody: true })));
   // Which Nest answers is told to anyone who can reach it: a client looks whether it is the one it
   // means before it sends a token.
-  const environment = HttpRouter.add(
-    "GET",
-    "/environment",
-    respond(
-      Effect.gen(function* () {
-        const nest = yield* Nest;
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const known = yield* nest.environment;
-        if (options.token !== false && request.headers["authorization"] === undefined) {
-          return json({ id: known.id, protocol: known.protocol });
-        }
-        const found = yield* checked(request, options);
-        return found.refused ?? json(known);
-      }),
-    ),
-  ).pipe(Layer.provide(guard(options, "boundary")));
+  const environment = route("GET", "/environment", function* (nest) {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const known = yield* nest.environment;
+    if (options.token !== false && request.headers["authorization"] === undefined) {
+      return json({ id: known.id, protocol: known.protocol });
+    }
+    const found = yield* checked(request, options);
+    return found.refused ?? json(known);
+  }).pipe(Layer.provide(guard(options, "boundary")));
   return Layer.mergeAll(own, upload, environment, machineRoutes(options), ...manage);
 };
 

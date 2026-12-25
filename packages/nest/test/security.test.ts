@@ -7,19 +7,9 @@ import { assert, describe, it } from "vite-plus/test";
 import { createNest, defineAgent } from "@nest/core";
 import type { Nest } from "@nest/core";
 import { scripted } from "../src/testing.ts";
+import { untilWithin } from "./plain.ts";
 
-const until = async <A>(read: () => Promise<A>, done: (value: A) => boolean): Promise<A> => {
-  for (let tries = 0; tries < 300; tries++) {
-    const value = await read();
-    if (done(value)) {
-      return value;
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
-  }
-  throw new Error("It did not happen in time.");
-};
+const until = untilWithin(6000);
 
 const settle = (nest: Nest) =>
   until(

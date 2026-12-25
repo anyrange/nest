@@ -2,11 +2,9 @@
 // (the run suspends, and resumes when they end), read and cancelled; the limits and refusals
 // that bound it. The agents are scripted: each turn calls the tools a model would, by the role
 // in its instructions.
-import { spawn } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
@@ -16,7 +14,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 
 import * as Agent from "@nest/core/Agent";
 import * as Events from "@nest/core/Events";
@@ -27,7 +24,7 @@ import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Outcome, Script, ScriptedTurn } from "../src/testing.ts";
 import { memory } from "@nest/core/storage/memory";
-import { FIXTURES, faulty } from "./helpers.ts";
+import { faulty, killedWorker, lastLine, untilOnFeed } from "./helpers.ts";
 
 // --- the agents ------------------------------------------------------------------------------------
 
@@ -50,7 +47,6 @@ const typedLead = Agent.make({
 });
 
 const roleOf = (turn: ScriptedTurn) => /ROLE:([\w-]+)/.exec(turn.instructions)?.[1] ?? "";
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 const isChildren = (prompt: string) => prompt.includes("The runs you waited for");
 
 /** A tool's structured answer, failing the turn when the tool refused. */
@@ -139,26 +135,13 @@ const nestLayer = (
     ...overrides,
   });
 
-/**
- * `read` again after each event the store keeps, until `done`: a wait on Nest's feed, not a
- * timer. The feed replays the stored events first, so one that came before the wait counts.
- */
-const until = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  Effect.flatMap(Nest.Nest, (nest) =>
-    nest.events({ live: false }).pipe(
-      Stream.mapEffect(() => read),
-      Stream.filter(done),
-      Stream.runHead,
-      Effect.map(Option.getOrThrow),
-    ),
-  );
-
 const stateOf = (id: string) =>
   Effect.flatMap(Nest.Nest, (nest) =>
     Effect.map(nest.runs.read(id), (run) => Option.getOrThrow(run).state),
   );
 
-const reach = (id: string, state: Store.Run["state"]) => until(stateOf(id), (now) => now === state);
+const reach = (id: string, state: Store.Run["state"]) =>
+  untilOnFeed(stateOf(id), (now) => now === state);
 
 /** A run's log as the tests read it: its lifecycle events and its turns, with why. */
 const logOf = (id: string) =>
@@ -289,28 +272,9 @@ describe("wait_children: a run suspends until its children end", () => {
         Effect.gen(function* () {
           const database = fresh();
           // The first worker, in its own process, killed once the parent waits and its child runs.
-          const { parent, child } = yield* Effect.callback<
-            { parent: string; child: string },
-            Error
-          >((resume) => {
-            const worker = spawn(
-              process.execPath,
-              [`${FIXTURES}orchestrator.ts`, database, "1000", phase],
-              {
-                stdio: ["ignore", "pipe", "inherit"],
-              },
-            );
-            const lines = createInterface({ input: worker.stdout });
-            lines.once("line", (line) => {
-              worker.kill("SIGKILL");
-              resume(Effect.succeed(decodeIds(line)));
-            });
-            worker.once("exit", (code, signal) => {
-              if (signal !== "SIGKILL") {
-                resume(Effect.fail(new Error(`The worker exited with ${code}.`)));
-              }
-            });
-          });
+          const { parent, child } = decodeIds(
+            yield* Effect.promise(() => killedWorker("orchestrator.ts", database, "1000", phase)),
+          );
           const open = yield* Deferred.make<void>();
           const harness = harnessOf(
             (turn) =>
@@ -814,13 +778,13 @@ describe("notify: a child's end starts a run on its parent's thread", () => {
       return yield* Effect.gen(function* () {
         const nest = yield* Nest.Nest;
         const run = yield* nest.dispatch("lead", { message: "go" });
-        yield* until(
+        yield* untilOnFeed(
           nest.runs.list({ agent: "worker" }),
           (runs) => runs.length === 2 && runs.every((each) => each.state === "succeeded"),
         );
         yield* Deferred.succeed(ended, undefined);
         assert.strictEqual((yield* run.await).text, "started");
-        const delivered = yield* until(
+        const delivered = yield* untilOnFeed(
           nest.runs.list({ thread: run.thread }),
           (runs) => runs.length === 2 && runs.every((each) => each.state === "succeeded"),
         );
@@ -983,7 +947,7 @@ describe("what an agent inside a run reaches", () => {
         sibling = other.thread;
         const thread = (yield* nest.dispatch("lead", { message: "warm up" })).thread;
         // Its thread's next run, told its own thread's id.
-        yield* until(
+        yield* untilOnFeed(
           nest.threads.read(thread),
           (read) => Option.isSome(read) && read.value.thread.status === "idle",
         );
@@ -1256,7 +1220,7 @@ describe("what an agent inside a run reaches", () => {
         ]);
         // `deep` goes 1 deep: its children start none, and are not offered the tools to.
         assert.include(toolsAt.deep ?? [], "start_thread");
-        yield* until(
+        yield* untilOnFeed(
           nest.runs.list({ agent: "shallow" }),
           (runs) => runs.length === 3 && runs.every((run) => run.state === "succeeded"),
         );
@@ -1303,7 +1267,7 @@ describe("a client limited to a project", () => {
     Effect.gen(function* () {
       const nest = yield* Nest.Nest;
       const run = yield* nest.dispatch(asker, { message: "go", project: "mine" });
-      const [request] = yield* until(run.requests.pending, (pending) => pending.length === 1);
+      const [request] = yield* untilOnFeed(run.requests.pending, (pending) => pending.length === 1);
       const id = request?.id ?? "";
       const answer = { request: id, outcome: "allow_once" };
       const elsewhere = nest.tools({ actor: { kind: "user", id: "me" }, project: "theirs" });
@@ -1322,7 +1286,7 @@ describe("a client limited to a project", () => {
     Effect.gen(function* () {
       const nest = yield* Nest.Nest;
       const run = yield* nest.dispatch(asker, { message: "go", project: "mine" });
-      yield* until(run.requests.pending, (pending) => pending.length === 1);
+      yield* untilOnFeed(run.requests.pending, (pending) => pending.length === 1);
       const thread = run.thread;
       const elsewhere = nest.tools({ actor: { kind: "user", id: "me" }, project: "theirs" });
       const later = new Date(Date.now() + 3_600_000).toISOString();

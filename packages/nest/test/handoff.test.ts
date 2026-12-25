@@ -14,7 +14,6 @@ import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import * as Agent from "@nest/core/Agent";
 import type * as Events from "@nest/core/Events";
 import * as Handoff from "@nest/core/Handoff";
 import { HarnessError } from "@nest/core/Harness";
@@ -25,13 +24,11 @@ import { memory } from "@nest/core/storage/memory";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedTurn } from "../src/testing.ts";
-import { withoutTimeLimit } from "./helpers.ts";
+import { withoutTimeLimit, echo, lastLine } from "./helpers.ts";
 
-const echo = Agent.make({ name: "echo", instructions: "Echo." });
 const A = { models: ["a/one"] };
 const B = { models: ["b/two"] };
 
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 const fail = (kind: FailureKind, harness = "a") =>
   new HarnessError({ kind, harness, reason: "failed" });
 

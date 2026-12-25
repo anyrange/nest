@@ -81,7 +81,7 @@ export interface ThreadDetail {
 }
 
 /** Which events `events` gives: after a `gseq`, of a project, thread or run, of some types. */
-export interface EventsFilter extends Omit<Store.EventFilter, "after"> {
+export interface EventsFilter extends Store.EventScope {
   /**
    * After this `gseq`: the last one you have, to go on without repeats. `"now"` is the store's
    * head as the feed starts: only what comes from then on. Default: from the first.

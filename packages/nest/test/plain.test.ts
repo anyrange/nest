@@ -27,10 +27,9 @@ import * as Mcp from "../src/mcp.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { HarnessFailure, scripted } from "../src/testing.ts";
 import type { Turn } from "../src/testing.ts";
+import { lastLine, untilWithin } from "./plain.ts";
 
 const FAKE_ACP = fileURLToPath(new URL("fixtures/fake-acp-agent.ts", import.meta.url));
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 
 /** The text of a run's or a steer's input. */
 const textOf = (input: unknown) =>
@@ -44,18 +43,7 @@ const aborted = (signal: AbortSignal) =>
     });
   });
 
-const until = async <A>(read: () => Promise<A>, done: (value: A) => boolean): Promise<A> => {
-  for (let tries = 0; tries < 200; tries++) {
-    const value = await read();
-    if (done(value)) {
-      return value;
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 10);
-    });
-  }
-  throw new Error("Timed out waiting.");
-};
+const until = untilWithin(2000);
 
 const lookUp = defineTool({
   name: "look_up",

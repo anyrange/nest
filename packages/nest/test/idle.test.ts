@@ -10,8 +10,7 @@ import * as Nest from "@nest/core/Nest";
 import * as Tool from "@nest/core/Tool";
 import { memory } from "@nest/core/storage/memory";
 import { layer, scriptedEffect } from "../src/testing.ts";
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
+import { lastLine } from "./plain.ts";
 
 /** Goes quiet for 600 ms on `quiet`, else answers with its own name. */
 const harnessNamed = (name: string) =>

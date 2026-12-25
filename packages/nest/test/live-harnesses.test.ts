@@ -7,11 +7,9 @@ import { join } from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
-import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 
 import * as Access from "@nest/core/Access";
 import * as Agent from "@nest/core/Agent";
@@ -26,9 +24,8 @@ import { createNest } from "../src/index.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scripted, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedOptions } from "../src/testing.ts";
-import { FAKE_ACP } from "./helpers.ts";
+import { FAKE_ACP, awaitRunWithin, echo, until } from "./helpers.ts";
 
-const echo = Agent.make({ name: "echo", instructions: "Echo." });
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-live-")), "nest.db");
 
 const listing = (...models: Array<string>): Discovery => ({
@@ -80,19 +77,6 @@ const open = (options: Nest.Options) =>
     Context.get(context, NestService),
   );
 
-const until = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-  done: (value: A) => boolean,
-  within: Duration.Input = "5 seconds",
-) =>
-  effect.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced("10 millis") }),
-    Effect.timeoutOrElse({
-      duration: within,
-      orElse: () => Effect.die(new Error("The condition was not met in time.")),
-    }),
-  );
-
 /** Waits for a harness to stop: a run settles a moment before it lets go of its harnesses. */
 const stopped = ({ counts }: ReturnType<typeof counted>) =>
   until(
@@ -104,15 +88,7 @@ const stateOf = (nest: NestService["Service"], id: string) =>
   Effect.map(nest.runs.read(id), (run) => Option.getOrThrow(run).state);
 
 /** A run's end by its id, which fails as its `await` does. */
-const ended = (nest: NestService["Service"], id: string) =>
-  Effect.flatMap(nest.run(id), (run) =>
-    Option.getOrThrow(run).await.pipe(
-      Effect.timeoutOrElse({
-        duration: "5 seconds",
-        orElse: () => Effect.die(new Error(`Run ${id} did not end in time.`)),
-      }),
-    ),
-  );
+const ended = awaitRunWithin("5 seconds");
 
 /** What a run that no model could answer says of each. */
 const attemptsOf = (nest: NestService["Service"], id: string) =>

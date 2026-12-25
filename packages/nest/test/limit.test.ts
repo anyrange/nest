@@ -20,9 +20,8 @@ import { memory } from "@nest/core/storage/memory";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedTurn } from "../src/testing.ts";
-import { faulty } from "./helpers.ts";
+import { faulty, echo, inTime, lastLine, until } from "./helpers.ts";
 
-const echo = Agent.make({ name: "echo", instructions: "Echo." });
 const reporter = Agent.make({ name: "reporter", instructions: "Report.", onInterrupted: "report" });
 const lead = Agent.make({
   name: "lead",
@@ -30,7 +29,6 @@ const lead = Agent.make({
   toolkits: { orchestration: { agents: ["echo", "lead"] } },
 });
 
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
 const isChildren = (prompt: string) => prompt.includes("The runs you waited for");
 
 /** Runs a script, with how many turns were in progress at once, and the messages in order. */
@@ -70,24 +68,10 @@ const open = (script: Script, options: Nest.Options = {}) => {
 };
 
 const ended = (run: Nest.Run) =>
-  run.await.pipe(
-    Effect.timeoutOrElse({
-      duration: "5 seconds",
-      orElse: () => Effect.die(new Error(`Run ${run.id} did not end in time.`)),
-    }),
-  );
+  inTime(run.await, "5 seconds", `Run ${run.id} did not end in time.`);
 
 const untilState = (run: Nest.Run, state: string) =>
-  run.status.pipe(
-    Effect.repeat({
-      until: (now) => now.state === state,
-      schedule: Schedule.spaced("10 millis"),
-    }),
-    Effect.timeoutOrElse({
-      duration: "5 seconds",
-      orElse: () => Effect.die(new Error(`Run ${run.id} was not ${state} in time.`)),
-    }),
-  );
+  until(run.status, (now) => now.state === state);
 
 /** Starts a thread of `agent` for each message, and arms a wait on them. */
 const fanOut = (turn: ScriptedTurn, agent: string, messages: ReadonlyArray<string>) =>

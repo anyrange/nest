@@ -11,7 +11,7 @@ import * as Agent from "@nest/core/Agent";
 import type { WorkflowUpdated } from "@nest/core/Harness";
 import * as Nest from "@nest/core/Nest";
 import { memory } from "@nest/core/storage/memory";
-import * as Timeline from "@nest/core/Timeline";
+import type * as Timeline from "@nest/core/Timeline";
 import { claude } from "@nest/provider-acp";
 import { withWorkflows } from "@nest/provider-acp/Claude";
 import * as Workflows from "@nest/provider-acp/Workflows";
@@ -181,7 +181,7 @@ describe("what the SDK says of workflows", () => {
     task_type: "local_workflow",
     workflow_name: "audit",
   };
-  const agent = (index: number, state: string, more: object = {}) => ({
+  const agent = (index: number, state: string, more: Record<string, unknown> = {}) => ({
     type: "workflow_agent",
     index,
     label: `a${index}`,

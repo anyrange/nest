@@ -74,7 +74,7 @@ import * as Usage from "./Usage.ts";
 import * as Worker from "./Worker.ts";
 import * as Workspace from "./Workspace.ts";
 
-export type { DispatchOptions, SteerOptions } from "./Commands.ts";
+export type { DispatchOptions, PlainDispatchOptions, SteerOptions } from "./Commands.ts";
 export type {
   EventsFilter,
   RunResult,

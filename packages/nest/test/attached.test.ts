@@ -6,11 +6,9 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import * as Agent from "@nest/core/Agent";
 import * as Nest from "@nest/core/Nest";
 import { layer, scriptedEffect } from "../src/testing.ts";
-
-const echo = Agent.make({ name: "echo", instructions: "Echo." });
+import { echo } from "./helpers.ts";
 
 const base64 = (text: string) => Buffer.from(text).toString("base64");
 

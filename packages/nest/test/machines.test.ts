@@ -11,10 +11,11 @@ import { afterEach, assert, describe, it } from "vite-plus/test";
 import { createNest, MachineProblem } from "@nest/core";
 import type { FeedEvent, MachineKind, Nest, NestOptions } from "@nest/core";
 import { sqlite } from "@nest/core/storage/sqlite";
-import { errorOf, serve, until } from "./serving.ts";
+import { errorOf, serve } from "./serving.ts";
 import { connectNest } from "../src/remote.ts";
 import { scripted } from "../src/testing.ts";
 import type { Turn } from "../src/testing.ts";
+import { until } from "./plain.ts";
 
 const HOST = "host-secret";
 const BOX = "box-secret";

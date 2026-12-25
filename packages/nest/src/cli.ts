@@ -208,6 +208,16 @@ export const activity = (console: Console.Console) => {
   return { onEvent, flush };
 };
 
+const optional = (name: string, description: string) =>
+  Flag.String(name).pipe(Flag.withDescription(description), Flag.optional);
+const optionalInt = (name: string, description: string) =>
+  Flag.Int(name).pipe(Flag.withDescription(description), Flag.optional);
+
+/** A flag as an option of that name, when it was given. */
+const given = <K extends string, A>(name: K, flag: Option.Option<A>) =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one key, whose name `K` is; a computed key's type is any string.
+  (Option.isSome(flag) ? { [name]: flag.value } : {}) as { readonly [P in K]?: A };
+
 const root = Flag.String("root").pipe(
   Flag.withDescription("The project's directory. Default: the working directory."),
   Flag.withDefault("."),
@@ -227,6 +237,10 @@ const withNest = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
   role: Nest.Role = "client",
 ) => report(effect.pipe(Effect.provide(nestLayer(root, role))));
+
+/** Ends a command's handler: it works on the Nest of its `--root`. */
+const onNest = <A, E, R>(effect: Effect.Effect<A, E, R>, input: { readonly root: string }) =>
+  withNest(input.root, effect);
 
 /**
  * Prints a failure as `[nest] message` with its causes (the operator's own terminal is where an
@@ -308,20 +322,20 @@ const accessOfFlags = (input: {
   readonly enforce: Option.Option<Access.Enforce>;
   readonly permissions: Option.Option<Access.Permissions>;
 }): { readonly access?: Events.RunAccess; readonly permissions?: Access.Permissions } => {
-  const given =
+  const limited =
     Option.isSome(input.access) || input.noShell || input.noNetwork || Option.isSome(input.enforce);
   return {
-    ...(given
+    ...(limited
       ? {
           access: {
-            ...(Option.isSome(input.access) ? { level: input.access.value } : {}),
+            ...given("level", input.access),
             ...(input.noNetwork ? { network: false } : {}),
             ...(input.noShell ? { shell: false } : {}),
-            ...(Option.isSome(input.enforce) ? { enforce: input.enforce.value } : {}),
+            ...given("enforce", input.enforce),
           },
         }
       : {}),
-    ...(Option.isSome(input.permissions) ? { permissions: input.permissions.value } : {}),
+    ...given("permissions", input.permissions),
   };
 };
 
@@ -361,31 +375,17 @@ const runCommand = Command.make(
       ),
       Argument.variadic({ min: 1 }),
     ),
-    agent: Flag.String("agent").pipe(
-      Flag.withDescription("The agent, by name. Default: the first word, or Nest's own."),
-      Flag.optional,
+    agent: optional("agent", "The agent, by name. Default: the first word, or Nest's own."),
+    thread: optional("thread", "Go on with this thread, by its id. Default: a new one."),
+    key: optional("key", "Go on with the agent's thread of this key, or start one with it."),
+    project: optional(
+      "project",
+      "The project a new thread is in. Default: the config's, or default.",
     ),
-    thread: Flag.String("thread").pipe(
-      Flag.withDescription("Go on with this thread, by its id. Default: a new one."),
-      Flag.optional,
-    ),
-    key: Flag.String("key").pipe(
-      Flag.withDescription("Go on with the agent's thread of this key, or start one with it."),
-      Flag.optional,
-    ),
-    project: Flag.String("project").pipe(
-      Flag.withDescription("The project a new thread is in. Default: the config's, or default."),
-      Flag.optional,
-    ),
-    title: Flag.String("title").pipe(
-      Flag.withDescription("The thread's title, for a new thread. Default: the message."),
-      Flag.optional,
-    ),
-    supersede: Flag.String("supersede").pipe(
-      Flag.withDescription(
-        "Cancel the thread's unfinished runs sent with this key before this one starts.",
-      ),
-      Flag.optional,
+    title: optional("title", "The thread's title, for a new thread. Default: the message."),
+    supersede: optional(
+      "supersede",
+      "Cancel the thread's unfinished runs sent with this key before this one starts.",
     ),
     model: Flag.String("model").pipe(
       Flag.withDescription(
@@ -393,41 +393,18 @@ const runCommand = Command.make(
       ),
       Flag.atLeast(0),
     ),
-    effort: Flag.String("effort").pipe(
-      Flag.withDescription("The model's effort, one the catalog lists for it."),
-      Flag.optional,
-    ),
-    instructions: Flag.String("instructions").pipe(
-      Flag.withDescription("Instructions for the run, after the agent's own."),
-      Flag.optional,
-    ),
+    effort: optional("effort", "The model's effort, one the catalog lists for it."),
+    instructions: optional("instructions", "Instructions for the run, after the agent's own."),
     ...accessFlags,
-    cwd: Flag.String("cwd").pipe(
-      Flag.withDescription("Where the agent works, from its workspace. Default: the workspace."),
-      Flag.optional,
+    cwd: optional("cwd", "Where the agent works, from its workspace. Default: the workspace."),
+    workspace: optional(
+      "workspace",
+      "Where the run works: current (the root), worktree (a worktree of the thread's own), or a directory.",
     ),
-    workspace: Flag.String("workspace").pipe(
-      Flag.withDescription(
-        "Where the run works: current (the root), worktree (a worktree of the thread's own), or a directory.",
-      ),
-      Flag.optional,
-    ),
-    worktree: Flag.String("worktree").pipe(
-      Flag.withDescription("Work in this worktree, by its id (`nest workspace ls`)."),
-      Flag.optional,
-    ),
-    ref: Flag.String("ref").pipe(
-      Flag.withDescription("The commit, branch or tag the run's worktree is put at."),
-      Flag.optional,
-    ),
-    data: Flag.String("data").pipe(
-      Flag.withDescription("The thread's creation data, as JSON, for a new thread."),
-      Flag.optional,
-    ),
-    runData: Flag.String("run-data").pipe(
-      Flag.withDescription("This run's own data, as JSON, for its tools and its check."),
-      Flag.optional,
-    ),
+    worktree: optional("worktree", "Work in this worktree, by its id (`nest workspace ls`)."),
+    ref: optional("ref", "The commit, branch or tag the run's worktree is put at."),
+    data: optional("data", "The thread's creation data, as JSON, for a new thread."),
+    runData: optional("run-data", "This run's own data, as JSON, for its tools and its check."),
     attach,
     root,
     json: Flag.Boolean("json").pipe(
@@ -435,9 +412,9 @@ const runCommand = Command.make(
       Flag.withDefault(false),
     ),
   },
-  Effect.fnUntraced(function* (input) {
-    const path = yield* Path.Path;
-    const program = Effect.gen(function* () {
+  Effect.fnUntraced(
+    function* (input) {
+      const path = yield* Path.Path;
       const nest = yield* Nest.Nest;
       const log = activity(yield* Console.Console);
       const workspace = Option.isSome(input.worktree)
@@ -457,16 +434,16 @@ const runCommand = Command.make(
         message: words.join(" "),
         ...models,
         ...(Option.isSome(input.effort) ? { options: { effort: input.effort.value } } : {}),
-        ...(Option.isSome(input.instructions) ? { instructions: input.instructions.value } : {}),
+        ...given("instructions", input.instructions),
         ...access,
-        ...(Option.isSome(input.thread) ? { thread: input.thread.value } : {}),
-        ...(Option.isSome(input.key) ? { key: input.key.value } : {}),
-        ...(Option.isSome(input.project) ? { project: input.project.value } : {}),
-        ...(Option.isSome(input.title) ? { title: input.title.value } : {}),
-        ...(Option.isSome(input.supersede) ? { supersede: input.supersede.value } : {}),
-        ...(Option.isSome(input.cwd) ? { cwd: input.cwd.value } : {}),
+        ...given("thread", input.thread),
+        ...given("key", input.key),
+        ...given("project", input.project),
+        ...given("title", input.title),
+        ...given("supersede", input.supersede),
+        ...given("cwd", input.cwd),
         ...(workspace === undefined ? {} : { workspace }),
-        ...(Option.isSome(input.ref) ? { ref: input.ref.value } : {}),
+        ...given("ref", input.ref),
         ...(input.attach.length > 0 ? { attachments: input.attach.map(attachmentOf) } : {}),
         ...(Option.isSome(input.data) ? { data: yield* parseData(input.data.value) } : {}),
         ...(Option.isSome(input.runData)
@@ -526,9 +503,9 @@ const runCommand = Command.make(
             ? JSON.stringify(result.output, null, 2)
             : result.text,
       );
-    });
-    return yield* withNest(input.root, Effect.scoped(program), "auto");
-  }),
+    },
+    (effect, input) => withNest(input.root, Effect.scoped(effect), "auto"),
+  ),
 ).pipe(Command.withDescription("Send an agent one message and print its answer."));
 
 /** `nest serve` was given flags it cannot serve with. */
@@ -546,13 +523,11 @@ const isWildcard = (host: string) => host === "0.0.0.0" || host === "::" || host
 const serveCommand = Command.make(
   "serve",
   {
-    port: Flag.Int("port").pipe(Flag.withDescription("Default: $PORT, else 3000."), Flag.optional),
+    port: optionalInt("port", "Default: $PORT, else 3000."),
     host: Flag.String("host").pipe(Flag.withDefault("127.0.0.1")),
-    token: Flag.String("token").pipe(
-      Flag.withDescription(
-        "The bearer token every request needs. Default: $NEST_TOKEN, else one generated and printed.",
-      ),
-      Flag.optional,
+    token: optional(
+      "token",
+      "The bearer token every request needs. Default: $NEST_TOKEN, else one generated and printed.",
     ),
     noAuth: Flag.Boolean("no-auth").pipe(
       Flag.withDescription("Take requests with no token: only on a loopback host."),
@@ -707,31 +682,28 @@ const workspaceList = Command.make(
   "ls",
   { json, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const workspaces = yield* nest.workspaces.list();
-      if (input.json) {
-        return yield* Console.log(JSON.stringify(workspaces, null, 2));
-      }
-      if (workspaces.length === 0) {
-        return yield* Console.error("[nest] no worktrees");
-      }
-      return yield* Console.log(
-        workspaces
-          .map((workspace) =>
-            [
-              workspace.id,
-              workspace.kind,
-              `${workspace.agent} ${workspace.thread}`,
-              workspace.retain === "run" ? "for a run" : "for the thread",
-              workspace.path,
-            ].join("\t"),
-          )
-          .join("\n"),
-      );
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const workspaces = yield* nest.workspaces.list();
+    if (input.json) {
+      return yield* Console.log(JSON.stringify(workspaces, null, 2));
+    }
+    if (workspaces.length === 0) {
+      return yield* Console.error("[nest] no worktrees");
+    }
+    return yield* Console.log(
+      workspaces
+        .map((workspace) =>
+          [
+            workspace.id,
+            workspace.kind,
+            `${workspace.agent} ${workspace.thread}`,
+            workspace.retain === "run" ? "for a run" : "for the thread",
+            workspace.path,
+          ].join("\t"),
+        )
+        .join("\n"),
+    );
+  }, onNest),
 ).pipe(Command.withDescription("List the worktrees Nest made: id, kind, thread, path."));
 
 const workspaceRemove = Command.make(
@@ -748,15 +720,12 @@ const workspaceRemove = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      for (const id of input.ids) {
-        yield* nest.workspaces.remove(id, { force: input.force });
-        yield* Console.error(`[nest] removed ${id}`);
-      }
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    for (const id of input.ids) {
+      yield* nest.workspaces.remove(id, { force: input.force });
+      yield* Console.error(`[nest] removed ${id}`);
+    }
+  }, onNest),
 ).pipe(Command.withDescription("Remove worktrees, and what Nest kept of them."));
 
 const workspaceCommand = Command.make("workspace").pipe(
@@ -778,11 +747,8 @@ const firstLine = (value: string, length = 100) => {
 const threadList = Command.make(
   "ls",
   {
-    agent: Flag.String("agent").pipe(Flag.withDescription("Only this agent's."), Flag.optional),
-    project: Flag.String("project").pipe(
-      Flag.withDescription("Only this project's."),
-      Flag.optional,
-    ),
+    agent: optional("agent", "Only this agent's."),
+    project: optional("project", "Only this project's."),
     archived: Flag.Boolean("archived").pipe(
       Flag.withDescription("Include archived threads."),
       Flag.withDefault(false),
@@ -791,33 +757,30 @@ const threadList = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const threads = yield* nest.threads.list({
-        ...(Option.isSome(input.agent) ? { agent: input.agent.value } : {}),
-        ...(Option.isSome(input.project) ? { project: input.project.value } : {}),
-        archived: input.archived,
-      });
-      if (input.json) {
-        return yield* Console.log(JSON.stringify(threads, null, 2));
-      }
-      if (threads.length === 0) {
-        return yield* Console.error("[nest] no threads");
-      }
-      const rows = threads.map((thread) =>
-        [
-          thread.id,
-          `${thread.agent}${thread.key === undefined ? "" : ` ${thread.key}`}`,
-          `${thread.status}${thread.archived ? " (archived)" : ""}`,
-          `${thread.runs} run${thread.runs === 1 ? "" : "s"}`,
-          thread.updatedAt,
-          thread.title,
-        ].join("\t"),
-      );
-      return yield* Console.log(rows.join("\n"));
+    const nest = yield* Nest.Nest;
+    const threads = yield* nest.threads.list({
+      ...given("agent", input.agent),
+      ...given("project", input.project),
+      archived: input.archived,
     });
-    return yield* withNest(input.root, program);
-  }),
+    if (input.json) {
+      return yield* Console.log(JSON.stringify(threads, null, 2));
+    }
+    if (threads.length === 0) {
+      return yield* Console.error("[nest] no threads");
+    }
+    const rows = threads.map((thread) =>
+      [
+        thread.id,
+        `${thread.agent}${thread.key === undefined ? "" : ` ${thread.key}`}`,
+        `${thread.status}${thread.archived ? " (archived)" : ""}`,
+        `${thread.runs} run${thread.runs === 1 ? "" : "s"}`,
+        thread.updatedAt,
+        thread.title,
+      ].join("\t"),
+    );
+    return yield* Console.log(rows.join("\n"));
+  }, onNest),
 ).pipe(
   Command.withDescription("List threads, most recently changed first: id, agent, status, title."),
 );
@@ -856,51 +819,42 @@ const threadShow = Command.make(
   "show",
   { thread: threadArgument, json, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const found = yield* nest.threads.read(input.thread);
-      if (Option.isNone(found)) {
-        return yield* new ThreadError({ thread: input.thread, reason: "not_found" });
-      }
-      const detail = found.value;
-      if (input.json) {
-        return yield* Console.log(JSON.stringify(detail, null, 2));
-      }
-      const { thread } = detail;
-      const requests = yield* nest.requests.list({ thread: thread.id });
-      yield* Console.log(
-        `${thread.id} ${thread.agent}${thread.key === undefined ? "" : ` ${thread.key}`}: ${thread.title}\n${thread.status}${thread.archived ? ", archived" : ""}, ${thread.runs} run${thread.runs === 1 ? "" : "s"}, created ${thread.createdAt}${thread.workspace === undefined ? "" : `, worktree ${thread.workspace.id}`}`,
-      );
-      return yield* Console.log(
-        detail.runs.map((run) => describeRun(run, requests).join("\n")).join("\n"),
-      );
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const found = yield* nest.threads.read(input.thread);
+    if (Option.isNone(found)) {
+      return yield* new ThreadError({ thread: input.thread, reason: "not_found" });
+    }
+    const detail = found.value;
+    if (input.json) {
+      return yield* Console.log(JSON.stringify(detail, null, 2));
+    }
+    const { thread } = detail;
+    const requests = yield* nest.requests.list({ thread: thread.id });
+    yield* Console.log(
+      `${thread.id} ${thread.agent}${thread.key === undefined ? "" : ` ${thread.key}`}: ${thread.title}\n${thread.status}${thread.archived ? ", archived" : ""}, ${thread.runs} run${thread.runs === 1 ? "" : "s"}, created ${thread.createdAt}${thread.workspace === undefined ? "" : `, worktree ${thread.workspace.id}`}`,
+    );
+    return yield* Console.log(
+      detail.runs.map((run) => describeRun(run, requests).join("\n")).join("\n"),
+    );
+  }, onNest),
 ).pipe(Command.withDescription("Show a thread: its runs, each message and its answer."));
 
 const threadArchive = Command.make(
   "archive",
   { thread: threadArgument, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      yield* (yield* Nest.Nest).threads.archive(input.thread, { actor: CLI });
-      yield* Console.error(`[nest] archived ${input.thread}`);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    yield* (yield* Nest.Nest).threads.archive(input.thread, { actor: CLI });
+    yield* Console.error(`[nest] archived ${input.thread}`);
+  }, onNest),
 ).pipe(Command.withDescription("Archive a thread: `thread ls` leaves it out."));
 
 const threadUnarchive = Command.make(
   "unarchive",
   { thread: threadArgument, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      yield* (yield* Nest.Nest).threads.unarchive(input.thread, { actor: CLI });
-      yield* Console.error(`[nest] unarchived ${input.thread}`);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    yield* (yield* Nest.Nest).threads.unarchive(input.thread, { actor: CLI });
+    yield* Console.error(`[nest] unarchived ${input.thread}`);
+  }, onNest),
 ).pipe(Command.withDescription("Bring an archived thread back."));
 
 const threadRemove = Command.make(
@@ -916,12 +870,9 @@ const threadRemove = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      yield* (yield* Nest.Nest).threads.remove(input.thread, { force: input.force, actor: CLI });
-      yield* Console.error(`[nest] removed ${input.thread}`);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    yield* (yield* Nest.Nest).threads.remove(input.thread, { force: input.force, actor: CLI });
+    yield* Console.error(`[nest] removed ${input.thread}`);
+  }, onNest),
 ).pipe(Command.withDescription("Delete a thread: its key is free again, and its worktree goes."));
 
 const threadCommand = Command.make("thread").pipe(
@@ -949,24 +900,18 @@ const cancelCommand = Command.make(
   "cancel",
   {
     run: runArgument,
-    reason: Flag.String("reason").pipe(
-      Flag.withDescription("Why, as the run keeps it."),
-      Flag.optional,
-    ),
+    reason: optional("reason", "Why, as the run keeps it."),
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const run = yield* findRun(input.run);
-      yield* run.cancel({
-        actor: CLI,
-        ...(Option.isSome(input.reason) ? { reason: input.reason.value } : {}),
-      });
-      const info = yield* run.status;
-      yield* Console.error(`[nest] ${run.id}: ${info.state}`);
+    const run = yield* findRun(input.run);
+    yield* run.cancel({
+      actor: CLI,
+      ...given("reason", input.reason),
     });
-    return yield* withNest(input.root, program);
-  }),
+    const info = yield* run.status;
+    yield* Console.error(`[nest] ${run.id}: ${info.state}`);
+  }, onNest),
 ).pipe(
   Command.withDescription(
     "Cancel a run, whichever process runs it (through the store), and wait for it to end.",
@@ -982,23 +927,20 @@ const answerCommand = Command.make(
       Argument.withDescription("The request's id, as `nest thread show` prints it."),
     ),
     outcome: Argument.Literals("outcome", ["allow", "allow-always", "reject"]),
-    reason: Flag.String("reason").pipe(Flag.withDescription("Told to the agent."), Flag.optional),
+    reason: optional("reason", "Told to the agent."),
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      yield* (yield* Nest.Nest).requests.answer(
-        input.request,
-        {
-          outcome: OUTCOMES[input.outcome],
-          ...(Option.isSome(input.reason) ? { reason: input.reason.value } : {}),
-        },
-        { actor: CLI },
-      );
-      yield* Console.error(`[nest] ${input.request}: ${OUTCOMES[input.outcome]}`);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    yield* (yield* Nest.Nest).requests.answer(
+      input.request,
+      {
+        outcome: OUTCOMES[input.outcome],
+        ...given("reason", input.reason),
+      },
+      { actor: CLI },
+    );
+    yield* Console.error(`[nest] ${input.request}: ${OUTCOMES[input.outcome]}`);
+  }, onNest),
 ).pipe(Command.withDescription("Answer a permission request a run waits on, in any process."));
 
 const steerCommand = Command.make(
@@ -1010,11 +952,9 @@ const steerCommand = Command.make(
       Argument.variadic({ min: 1 }),
     ),
     attach,
-    idempotencyKey: Flag.String("idempotency-key").pipe(
-      Flag.withDescription(
-        "A name for this message, one per run: given again, it is not sent again, and says what came of it.",
-      ),
-      Flag.optional,
+    idempotencyKey: optional(
+      "idempotency-key",
+      "A name for this message, one per run: given again, it is not sent again, and says what came of it.",
     ),
     nowOnly: Flag.Boolean("now-only").pipe(
       Flag.withDescription(
@@ -1025,36 +965,31 @@ const steerCommand = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const run = yield* findRun(input.run);
-      const outcome = yield* run.steer(input.message.join(" "), {
-        actor: CLI,
-        ...(input.attach.length > 0 ? { attachments: input.attach.map(attachmentOf) } : {}),
-        ...(Option.isSome(input.idempotencyKey)
-          ? { idempotencyKey: input.idempotencyKey.value }
-          : {}),
-        ...(input.nowOnly ? { queue: false } : {}),
-      });
-      if (
-        outcome.outcome === "uncertain" ||
-        outcome.outcome === "cancelled" ||
-        outcome.outcome === "not_taken"
-      ) {
-        // It did not reach the turn, or no one knows: an exit code other than 0, with why.
-        return yield* new SteerError({
-          steer: outcome.steer,
-          run: run.id,
-          reason: outcome.outcome,
-        });
-      }
-      return yield* Console.error(
-        outcome.outcome === "accepted"
-          ? `[nest] ${run.id}: steered`
-          : `[nest] ${run.id}: queued as run ${outcome.run.id}`,
-      );
+    const run = yield* findRun(input.run);
+    const outcome = yield* run.steer(input.message.join(" "), {
+      actor: CLI,
+      ...(input.attach.length > 0 ? { attachments: input.attach.map(attachmentOf) } : {}),
+      ...given("idempotencyKey", input.idempotencyKey),
+      ...(input.nowOnly ? { queue: false } : {}),
     });
-    return yield* withNest(input.root, program);
-  }),
+    if (
+      outcome.outcome === "uncertain" ||
+      outcome.outcome === "cancelled" ||
+      outcome.outcome === "not_taken"
+    ) {
+      // It did not reach the turn, or no one knows: an exit code other than 0, with why.
+      return yield* new SteerError({
+        steer: outcome.steer,
+        run: run.id,
+        reason: outcome.outcome,
+      });
+    }
+    return yield* Console.error(
+      outcome.outcome === "accepted"
+        ? `[nest] ${run.id}: steered`
+        : `[nest] ${run.id}: queued as run ${outcome.run.id}`,
+    );
+  }, onNest),
 ).pipe(
   Command.withDescription(
     "Add a message to a run's turn, or queue it as the thread's next message when the turn cannot take it.",
@@ -1064,28 +999,22 @@ const steerCommand = Command.make(
 const exportCommand = Command.make(
   "export",
   {
-    thread: Flag.String("thread").pipe(
-      Flag.withDescription("A thread's events, its own and its runs'."),
-      Flag.optional,
-    ),
-    run: Flag.String("run").pipe(Flag.withDescription("A run's events."), Flag.optional),
+    thread: optional("thread", "A thread's events, its own and its runs'."),
+    run: optional("run", "A run's events."),
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      if (Option.isSome(input.thread) === Option.isSome(input.run)) {
-        return yield* new BadExport();
-      }
-      const events = yield* nest.export(
-        Option.isSome(input.thread)
-          ? { thread: input.thread.value }
-          : { run: Option.getOrElse(input.run, () => "") },
-      );
-      return yield* Console.log(events.map((event) => JSON.stringify(event)).join("\n"));
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    if (Option.isSome(input.thread) === Option.isSome(input.run)) {
+      return yield* new BadExport();
+    }
+    const events = yield* nest.export(
+      Option.isSome(input.thread)
+        ? { thread: input.thread.value }
+        : { run: Option.getOrElse(input.run, () => "") },
+    );
+    return yield* Console.log(events.map((event) => JSON.stringify(event)).join("\n"));
+  }, onNest),
 ).pipe(Command.withDescription("Print a thread's or a run's events as JSON lines, oldest first."));
 
 // --- schedules ---------------------------------------------------------------------------------
@@ -1136,31 +1065,25 @@ const printSchedule = (schedule: Store.Schedule, asJson: boolean) =>
 const scheduleList = Command.make(
   "ls",
   {
-    project: Flag.String("project").pipe(
-      Flag.withDescription("Only this project's."),
-      Flag.optional,
-    ),
-    thread: Flag.String("thread").pipe(Flag.withDescription("Only this thread's."), Flag.optional),
+    project: optional("project", "Only this project's."),
+    thread: optional("thread", "Only this thread's."),
     json,
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const schedules = yield* nest.schedules.list({
-        ...(Option.isSome(input.project) ? { project: input.project.value } : {}),
-        ...(Option.isSome(input.thread) ? { thread: input.thread.value } : {}),
-      });
-      if (input.json) {
-        return yield* Console.log(JSON.stringify(schedules, null, 2));
-      }
-      if (schedules.length === 0) {
-        return yield* Console.error("[nest] no schedules");
-      }
-      return yield* Console.log(schedules.map(describeSchedule).join("\n"));
+    const nest = yield* Nest.Nest;
+    const schedules = yield* nest.schedules.list({
+      ...given("project", input.project),
+      ...given("thread", input.thread),
     });
-    return yield* withNest(input.root, program);
-  }),
+    if (input.json) {
+      return yield* Console.log(JSON.stringify(schedules, null, 2));
+    }
+    if (schedules.length === 0) {
+      return yield* Console.error("[nest] no schedules");
+    }
+    return yield* Console.log(schedules.map(describeSchedule).join("\n"));
+  }, onNest),
 ).pipe(
   Command.withDescription(
     "List the schedules: id, agent and thread, when, next, how it last went, name or message.",
@@ -1174,11 +1097,6 @@ class BadSchedule extends Schema.TaggedError<BadSchedule>()("BadSchedule", {
     return this.problem;
   }
 }
-
-const optional = (name: string, description: string) =>
-  Flag.String(name).pipe(Flag.withDescription(description), Flag.optional);
-const optionalInt = (name: string, description: string) =>
-  Flag.Int(name).pipe(Flag.withDescription(description), Flag.optional);
 
 /** The settings `schedule add` and `schedule update` take. */
 const scheduleFlags = {
@@ -1238,11 +1156,6 @@ const scheduleFlags = {
   timeout: optional("timeout", 'How long each run may take in all: "1 hour".'),
   ...accessFlags,
 };
-
-/** A flag as an option of that name, when it was given. */
-const given = <K extends string, A>(name: K, flag: Option.Option<A>) =>
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one key, whose name `K` is; a computed key's type is any string.
-  (Option.isSome(flag) ? { [name]: flag.value } : {}) as { readonly [P in K]?: A };
 
 /** The flags as `Schedules` takes them, with only what was given. */
 const settingsOfFlags = Effect.fnUntraced(function* (input: {
@@ -1317,24 +1230,21 @@ const scheduleAdd = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      if ([input.at, input.every, input.cron].filter(Option.isSome).length !== 1) {
-        return yield* new BadSchedule({ problem: "Give --at, --every or --cron, one of them." });
-      }
-      const nest = yield* Nest.Nest;
-      const [agent, words] = agentAndWords(nest, input.agent, input.message);
-      const schedule = yield* nest.schedules.create(
-        Schedules.fromPlain({
-          ...(yield* settingsOfFlags(input)),
-          agent,
-          message: words.join(" "),
-          ...(Option.isSome(input.project) ? { project: input.project.value } : {}),
-        }),
-      );
-      return yield* printSchedule(schedule, input.json);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    if ([input.at, input.every, input.cron].filter(Option.isSome).length !== 1) {
+      return yield* new BadSchedule({ problem: "Give --at, --every or --cron, one of them." });
+    }
+    const nest = yield* Nest.Nest;
+    const [agent, words] = agentAndWords(nest, input.agent, input.message);
+    const schedule = yield* nest.schedules.create(
+      Schedules.fromPlain({
+        ...(yield* settingsOfFlags(input)),
+        agent,
+        message: words.join(" "),
+        ...given("project", input.project),
+      }),
+    );
+    return yield* printSchedule(schedule, input.json);
+  }, onNest),
 ).pipe(
   Command.withDescription(
     "Schedule a message to an agent, once (--at) or repeating (--every, --cron). The store's worker (nest serve) fires it.",
@@ -1397,30 +1307,27 @@ const scheduleUpdate = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const cleared = Object.fromEntries(
-        input.clear.flatMap((name) =>
-          name === "model"
-            ? [
-                ["model", null],
-                ["models", null],
-              ]
-            : [[CLEARS[name], null]],
-        ),
-      );
-      const schedule = yield* nest.schedules.update(
-        input.id,
-        Schedules.fromPlain({
-          ...cleared,
-          ...(yield* settingsOfFlags(input)),
-          ...(Option.isSome(input.message) ? { message: input.message.value } : {}),
-        }),
-      );
-      return yield* printSchedule(schedule, input.json);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const cleared = Object.fromEntries(
+      input.clear.flatMap((name) =>
+        name === "model"
+          ? [
+              ["model", null],
+              ["models", null],
+            ]
+          : [[CLEARS[name], null]],
+      ),
+    );
+    const schedule = yield* nest.schedules.update(
+      input.id,
+      Schedules.fromPlain({
+        ...cleared,
+        ...(yield* settingsOfFlags(input)),
+        ...given("message", input.message),
+      }),
+    );
+    return yield* printSchedule(schedule, input.json);
+  }, onNest),
 ).pipe(
   Command.withDescription(
     "Change a schedule: each flag given replaces that setting, and --clear takes one away.",
@@ -1433,12 +1340,9 @@ const scheduleChange = (name: "pause" | "resume", description: string) =>
     name,
     { id: scheduleId, json, root },
     Effect.fnUntraced(function* (input) {
-      const program = Effect.gen(function* () {
-        const nest = yield* Nest.Nest;
-        return yield* printSchedule(yield* nest.schedules[name](input.id), input.json);
-      });
-      return yield* withNest(input.root, program);
-    }),
+      const nest = yield* Nest.Nest;
+      return yield* printSchedule(yield* nest.schedules[name](input.id), input.json);
+    }, onNest),
   ).pipe(Command.withDescription(description));
 
 const schedulePause = scheduleChange(
@@ -1454,15 +1358,12 @@ const scheduleTrigger = Command.make(
   "trigger",
   { id: scheduleId, json, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const execution = yield* nest.schedules.trigger(input.id);
-      return yield* Console.log(
-        input.json ? JSON.stringify(execution, null, 2) : describeExecution(execution),
-      );
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const execution = yield* nest.schedules.trigger(input.id);
+    return yield* Console.log(
+      input.json ? JSON.stringify(execution, null, 2) : describeExecution(execution),
+    );
+  }, onNest),
 ).pipe(
   Command.withDescription(
     "Run a schedule once now, beside its own times. The store's worker (nest serve) starts it.",
@@ -1478,20 +1379,17 @@ const scheduleHistory = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const executions = yield* nest.schedules.history(input.id, {
-        limit: Option.getOrUndefined(input.limit),
-      });
-      if (input.json) {
-        return yield* Console.log(JSON.stringify(executions, null, 2));
-      }
-      return executions.length === 0
-        ? yield* Console.error("[nest] no executions")
-        : yield* Console.log(executions.map(describeExecution).join("\n"));
+    const nest = yield* Nest.Nest;
+    const executions = yield* nest.schedules.history(input.id, {
+      limit: Option.getOrUndefined(input.limit),
     });
-    return yield* withNest(input.root, program);
-  }),
+    if (input.json) {
+      return yield* Console.log(JSON.stringify(executions, null, 2));
+    }
+    return executions.length === 0
+      ? yield* Console.error("[nest] no executions")
+      : yield* Console.log(executions.map(describeExecution).join("\n"));
+  }, onNest),
 ).pipe(
   Command.withDescription(
     "List a schedule's executions, the latest first: when due, how it ended, its runs.",
@@ -1508,15 +1406,12 @@ const scheduleRemove = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      for (const id of input.ids) {
-        yield* nest.schedules.remove(id);
-        yield* Console.error(`[nest] removed ${id}`);
-      }
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    for (const id of input.ids) {
+      yield* nest.schedules.remove(id);
+      yield* Console.error(`[nest] removed ${id}`);
+    }
+  }, onNest),
 ).pipe(Command.withDescription("Delete schedules."));
 
 const scheduleCommand = Command.make("schedule").pipe(
@@ -1545,36 +1440,27 @@ const signalCommand = Command.make(
       Argument.withDescription("What it carries, as JSON."),
       Argument.optional,
     ),
-    project: Flag.String("project").pipe(
-      Flag.withDescription("The project whose jobs and threads hear it. Default: this one."),
-      Flag.optional,
-    ),
-    id: Flag.String("id").pipe(
-      Flag.withDescription("Your name for this one: sent again with it, it is the same signal."),
-      Flag.optional,
-    ),
+    project: optional("project", "The project whose jobs and threads hear it. Default: this one."),
+    id: optional("id", "Your name for this one: sent again with it, it is the same signal."),
     json,
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const payload = Option.isNone(input.payload)
-        ? undefined
-        : yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(
-            input.payload.value,
-          );
-      const sent = yield* nest.signal(input.name, {
-        ...(payload === undefined ? {} : { payload }),
-        project: Option.getOrUndefined(input.project),
-        id: Option.getOrUndefined(input.id),
-      });
-      return yield* input.json
-        ? Console.log(JSON.stringify(sent, null, 2))
-        : Console.error(`[nest] sent ${sent.name} (${sent.id})`);
+    const nest = yield* Nest.Nest;
+    const payload = Option.isNone(input.payload)
+      ? undefined
+      : yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(
+          input.payload.value,
+        );
+    const sent = yield* nest.signal(input.name, {
+      ...(payload === undefined ? {} : { payload }),
+      project: Option.getOrUndefined(input.project),
+      id: Option.getOrUndefined(input.id),
     });
-    return yield* withNest(input.root, program);
-  }),
+    return yield* input.json
+      ? Console.log(JSON.stringify(sent, null, 2))
+      : Console.error(`[nest] sent ${sent.name} (${sent.id})`);
+  }, onNest),
 ).pipe(
   Command.withDescription(
     "Say that something happened outside Nest: jobs that wait for it go on, threads that follow it are told.",
@@ -1648,22 +1534,19 @@ const catalogCommand = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const entries = yield* nest.catalog({ refresh: input.refresh });
-      if (input.json) {
-        return yield* Console.log(JSON.stringify(entries, null, 2));
-      }
-      const saved = yield* nest.defaultModel.get;
-      return yield* Console.log(
-        [
-          ...entries.flatMap(describeEntry),
-          ...(Option.isSome(saved) ? [`saved default: ${describeModel(saved.value)}`] : []),
-        ].join("\n"),
-      );
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const entries = yield* nest.catalog({ refresh: input.refresh });
+    if (input.json) {
+      return yield* Console.log(JSON.stringify(entries, null, 2));
+    }
+    const saved = yield* nest.defaultModel.get;
+    return yield* Console.log(
+      [
+        ...entries.flatMap(describeEntry),
+        ...(Option.isSome(saved) ? [`saved default: ${describeModel(saved.value)}`] : []),
+      ].join("\n"),
+    );
+  }, onNest),
 ).pipe(
   Command.withDescription(
     "List the harnesses: installed and signed in or why not, their models with efforts, the access they hold.",
@@ -1782,13 +1665,13 @@ const changesOf = Effect.fnUntraced(function* (input: {
     ...Object.fromEntries(
       input.unset.filter((each) => SETTINGS.has(each)).map((name) => [name, null]),
     ),
-    ...(Option.isSome(input.label) ? { label: input.label.value } : {}),
-    ...(Option.isSome(input.command) ? { command: input.command.value } : {}),
+    ...given("label", input.label),
+    ...given("command", input.command),
     ...(input.arg.length > 0 ? { args: input.arg } : {}),
-    ...(Option.isSome(input.home) ? { home: input.home.value } : {}),
-    ...(Option.isSome(input.accountHome) ? { accountHome: input.accountHome.value } : {}),
-    ...(Option.isSome(input.signInMethod) ? { signInMethod: input.signInMethod.value } : {}),
-    ...(Option.isSome(input.color) ? { color: input.color.value } : {}),
+    ...given("home", input.home),
+    ...given("accountHome", input.accountHome),
+    ...given("signInMethod", input.signInMethod),
+    ...given("color", input.color),
     ...(input.modelOrder.length > 0 ? { modelOrder: input.modelOrder } : {}),
     ...(Object.keys(env).length === 0 ? {} : { env }),
   };
@@ -1803,17 +1686,12 @@ const providerList = Command.make(
   "list",
   { json, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const providers = yield* nest.providers.list;
-      yield* Console.log(
-        input.json
-          ? JSON.stringify(providers, null, 2)
-          : providers.map(describeProvider).join("\n"),
-      );
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const providers = yield* nest.providers.list;
+    yield* Console.log(
+      input.json ? JSON.stringify(providers, null, 2) : providers.map(describeProvider).join("\n"),
+    );
+  }, onNest),
 ).pipe(Command.withDescription("Print the providers and how each is set up."));
 
 const providerAdd = Command.make(
@@ -1829,50 +1707,41 @@ const providerAdd = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const changes = yield* changesOf(input);
-      const added = yield* nest.providers.add(input.name, { ...changes, kind: input.kind });
-      yield* Console.log(describeProvider(added));
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const changes = yield* changesOf(input);
+    const added = yield* nest.providers.add(input.name, { ...changes, kind: input.kind });
+    yield* Console.log(describeProvider(added));
+  }, onNest),
 ).pipe(Command.withDescription("Add a provider: another account, or another agent."));
 
 const providerSet = Command.make(
   "set",
   { name: providerId, ...providerFlags, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const changes = yield* changesOf(input);
-      yield* Console.log(describeProvider(yield* nest.providers.update(input.name, changes)));
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const changes = yield* changesOf(input);
+    yield* Console.log(describeProvider(yield* nest.providers.update(input.name, changes)));
+  }, onNest),
 ).pipe(Command.withDescription("Change how a provider is set up."));
 
 const providerAgents = Command.make(
   "agents",
   { json, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const agents = yield* nest.providers.registry;
-      yield* Console.log(
-        input.json
-          ? JSON.stringify(agents, null, 2)
-          : agents
-              .map(({ id, name, version, by }) =>
-                [`${id} (${name})`, version, by === undefined ? "not for this machine" : `by ${by}`]
-                  .filter((part) => part !== undefined)
-                  .join("  "),
-              )
-              .join("\n"),
-      );
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const agents = yield* nest.providers.registry;
+    yield* Console.log(
+      input.json
+        ? JSON.stringify(agents, null, 2)
+        : agents
+            .map(({ id, name, version, by }) =>
+              [`${id} (${name})`, version, by === undefined ? "not for this machine" : `by ${by}`]
+                .filter((part) => part !== undefined)
+                .join("  "),
+            )
+            .join("\n"),
+    );
+  }, onNest),
 ).pipe(Command.withDescription("Print the agents there are to add, from the registry of them."));
 
 const providerAddAgent = Command.make(
@@ -1884,12 +1753,9 @@ const providerAddAgent = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      yield* Console.log(describeProvider(yield* nest.providers.addFromRegistry(input.agent)));
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    yield* Console.log(describeProvider(yield* nest.providers.addFromRegistry(input.agent)));
+  }, onNest),
 ).pipe(Command.withDescription("Add an agent of the registry."));
 
 /** A command that does one thing to a provider by its name. */
@@ -1902,11 +1768,8 @@ const providerAct = <E>(
     name,
     { name: providerId, root },
     Effect.fnUntraced(function* (input) {
-      const program = Effect.gen(function* () {
-        yield* Console.log(yield* act(yield* Nest.Nest, input.name));
-      });
-      return yield* withNest(input.root, program);
-    }),
+      yield* Console.log(yield* act(yield* Nest.Nest, input.name));
+    }, onNest),
   ).pipe(Command.withDescription(description));
 
 const providerOrder = Command.make(
@@ -1919,13 +1782,10 @@ const providerOrder = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      yield* nest.providers.reorder(input.names);
-      yield* Console.log((yield* nest.harnesses.names).join("\n"));
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    yield* nest.providers.reorder(input.names);
+    yield* Console.log((yield* nest.harnesses.names).join("\n"));
+  }, onNest),
 ).pipe(Command.withDescription("Put the providers in order."));
 
 const providerCommand = Command.make("provider").pipe(
@@ -1968,18 +1828,15 @@ const modelGet = Command.make(
   "get",
   { json, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const saved = Option.getOrUndefined(yield* nest.defaultModel.get);
-      if (input.json) {
-        return yield* Console.log(JSON.stringify(saved ?? null, null, 2));
-      }
-      return yield* saved === undefined
-        ? Console.error("[nest] no default model is saved: `nest model set <harness/model>`")
-        : Console.log(describeModel(saved));
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const saved = Option.getOrUndefined(yield* nest.defaultModel.get);
+    if (input.json) {
+      return yield* Console.log(JSON.stringify(saved ?? null, null, 2));
+    }
+    return yield* saved === undefined
+      ? Console.error("[nest] no default model is saved: `nest model set <harness/model>`")
+      : Console.log(describeModel(saved));
+  }, onNest),
 ).pipe(Command.withDescription("Print the saved default model."));
 
 const modelSet = Command.make(
@@ -1988,40 +1845,28 @@ const modelSet = Command.make(
     model: Argument.String("model").pipe(
       Argument.withDescription("The model, as harness/model (`nest catalog` lists them)."),
     ),
-    effort: Flag.String("effort").pipe(
-      Flag.withDescription("Its effort, one the catalog lists for it."),
-      Flag.optional,
-    ),
+    effort: optional("effort", "Its effort, one the catalog lists for it."),
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const saved = yield* nest.defaultModel.set(
-        input.model,
-        Option.isSome(input.effort) ? { effort: input.effort.value } : {},
-      );
-      yield* Console.log(describeModel(saved));
-      const { models = [] } = yield* Project.load(input.root);
-      if (models.length > 0) {
-        yield* Console.error("[nest] this project's config names models, which go before it");
-      }
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const saved = yield* nest.defaultModel.set(input.model, given("effort", input.effort));
+    yield* Console.log(describeModel(saved));
+    const { models = [] } = yield* Project.load(input.root);
+    if (models.length > 0) {
+      yield* Console.error("[nest] this project's config names models, which go before it");
+    }
+  }, onNest),
 ).pipe(Command.withDescription("Save the model runs go to when nothing else names one."));
 
 const modelClear = Command.make(
   "clear",
   { root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      yield* nest.defaultModel.clear;
-      yield* Console.error("[nest] no default model is saved now");
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    yield* nest.defaultModel.clear;
+    yield* Console.error("[nest] no default model is saved now");
+  }, onNest),
 ).pipe(Command.withDescription("Forget the saved default model."));
 
 const modelCommand = Command.make("model").pipe(
@@ -2050,21 +1895,16 @@ const modelsList = Command.make(
   "list",
   { json, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const lists = yield* nest.models.list;
-      if (input.json) {
-        return yield* Console.log(JSON.stringify(lists, null, 2));
-      }
-      const saved = Object.entries(lists);
-      return yield* saved.length === 0
-        ? Console.error("[nest] no list is saved: `nest models set <name> <harness/model>...`")
-        : Console.log(
-            saved.map(([name, models]) => `${name}: ${describeModels(models)}`).join("\n"),
-          );
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const lists = yield* nest.models.list;
+    if (input.json) {
+      return yield* Console.log(JSON.stringify(lists, null, 2));
+    }
+    const saved = Object.entries(lists);
+    return yield* saved.length === 0
+      ? Console.error("[nest] no list is saved: `nest models set <name> <harness/model>...`")
+      : Console.log(saved.map(([name, models]) => `${name}: ${describeModels(models)}`).join("\n"));
+  }, onNest),
 ).pipe(Command.withDescription("Print the saved lists of models."));
 
 const modelsSet = Command.make(
@@ -2082,26 +1922,20 @@ const modelsSet = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const saved = yield* nest.models.set(input.name, input.models.map(entryOf));
-      yield* Console.log(`${input.name}: ${describeModels(saved)}`);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const saved = yield* nest.models.set(input.name, input.models.map(entryOf));
+    yield* Console.log(`${input.name}: ${describeModels(saved)}`);
+  }, onNest),
 ).pipe(Command.withDescription("Save a list of models by a name, for `models` to name."));
 
 const modelsClear = Command.make(
   "clear",
   { name: Argument.String("name").pipe(Argument.withDescription("The list's name.")), root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      yield* nest.models.remove(input.name);
-      yield* Console.error(`[nest] no list is saved as ${input.name} now`);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    yield* nest.models.remove(input.name);
+    yield* Console.error(`[nest] no list is saved as ${input.name} now`);
+  }, onNest),
 ).pipe(Command.withDescription("Forget a saved list."));
 
 const modelsCommand = Command.make("models").pipe(
@@ -2123,37 +1957,31 @@ const describeLimits = ({ harness, usage }: Limits.Limits): string => {
 const limitsCommand = Command.make(
   "limits",
   {
-    clear: Flag.String("clear").pipe(
-      Flag.withDescription("Try a model again now, every one of a harness (its name), or `all`."),
-      Flag.optional,
-    ),
+    clear: optional("clear", "Try a model again now, every one of a harness (its name), or `all`."),
     json,
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      if (Option.isSome(input.clear)) {
-        const ref = input.clear.value;
-        const cleared = yield* nest.cooldowns.clear(ref === "all" ? undefined : ref);
-        return yield* Console.error(`[nest] ${cleared} cooldown(s) ended`);
-      }
-      const cooldowns = yield* nest.cooldowns.list;
-      const limits = yield* nest.usage.limits({ refresh: true });
-      return yield* Console.log(
-        input.json
-          ? JSON.stringify({ limits, cooldowns }, null, 2)
-          : [
-              ...limits.map(describeLimits),
-              ...cooldowns.map(
-                ({ ref, scope, until }) =>
-                  `passed over: ${ref}${scope === "account" ? " (every model)" : ""} until ${until}`,
-              ),
-            ].join("\n"),
-      );
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    if (Option.isSome(input.clear)) {
+      const ref = input.clear.value;
+      const cleared = yield* nest.cooldowns.clear(ref === "all" ? undefined : ref);
+      return yield* Console.error(`[nest] ${cleared} cooldown(s) ended`);
+    }
+    const cooldowns = yield* nest.cooldowns.list;
+    const limits = yield* nest.usage.limits({ refresh: true });
+    return yield* Console.log(
+      input.json
+        ? JSON.stringify({ limits, cooldowns }, null, 2)
+        : [
+            ...limits.map(describeLimits),
+            ...cooldowns.map(
+              ({ ref, scope, until }) =>
+                `passed over: ${ref}${scope === "account" ? " (every model)" : ""} until ${until}`,
+            ),
+          ].join("\n"),
+    );
+  }, onNest),
 ).pipe(
   Command.withDescription("How much of each plan is used, and the models passed over for a limit."),
 );
@@ -2170,31 +1998,25 @@ const usageCommand = Command.make(
       Flag.withDescription("What a line is of."),
       Flag.withDefault("model"),
     ),
-    since: Flag.String("since").pipe(
-      Flag.withDescription('Runs since a time, or in the last while ("7 days").'),
-      Flag.optional,
-    ),
+    since: optional("since", 'Runs since a time, or in the last while ("7 days").'),
     json,
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const totals = yield* nest.usage.totals({
-        by: input.by,
-        ...(Option.isSome(input.since) ? { since: input.since.value } : {}),
-      });
-      return yield* Console.log(
-        input.json
-          ? JSON.stringify(totals, null, 2)
-          : [
-              ...totals.rows.map((row) => usageLine(row.key || "(no model)", row)),
-              usageLine("total", totals.total),
-            ].join("\n"),
-      );
+    const nest = yield* Nest.Nest;
+    const totals = yield* nest.usage.totals({
+      by: input.by,
+      ...given("since", input.since),
     });
-    return yield* withNest(input.root, program);
-  }),
+    return yield* Console.log(
+      input.json
+        ? JSON.stringify(totals, null, 2)
+        : [
+            ...totals.rows.map((row) => usageLine(row.key || "(no model)", row)),
+            usageLine("total", totals.total),
+          ].join("\n"),
+    );
+  }, onNest),
 ).pipe(Command.withDescription("What the runs in the store used: tokens, and cost where told."));
 
 // --- tokens ------------------------------------------------------------------------------------
@@ -2228,49 +2050,43 @@ const tokenAdd = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const made = yield* nest.tokens.create({
-        label: input.label,
-        access: input.access,
-        ...(input.machine.length === 0
-          ? {}
-          : { machines: input.machine.includes("all") ? "all" : input.machine }),
-      });
-      yield* Console.log(Redacted.value(made.token));
-      yield* Console.error(`[nest] ${made.id} (${made.label}): it is not shown again`);
+    const nest = yield* Nest.Nest;
+    const made = yield* nest.tokens.create({
+      label: input.label,
+      access: input.access,
+      ...(input.machine.length === 0
+        ? {}
+        : { machines: input.machine.includes("all") ? "all" : input.machine }),
     });
-    return yield* withNest(input.root, program);
-  }),
+    yield* Console.log(Redacted.value(made.token));
+    yield* Console.error(`[nest] ${made.id} (${made.label}): it is not shown again`);
+  }, onNest),
 ).pipe(Command.withDescription("Make a client's token, and print it this once."));
 
 const tokenList = Command.make(
   "ls",
   { json, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const tokens = yield* nest.tokens.list;
-      if (input.json) {
-        return yield* Console.log(JSON.stringify(tokens, null, 2));
-      }
-      const names = new Map((yield* nest.machines.list).map(({ id, name }) => [id, name]));
-      for (const token of tokens) {
-        const reached =
-          token.machines === undefined || token.machines.length === 0
-            ? ""
-            : `  machines: ${
-                token.machines === "all"
-                  ? "all"
-                  : token.machines.map((id) => names.get(id) ?? id).join(", ")
-              }`;
-        yield* Console.log(
-          `${token.id}  ${token.createdAt}  ${token.access ?? "full"}  ${token.label}${reached}`,
-        );
-      }
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const tokens = yield* nest.tokens.list;
+    if (input.json) {
+      return yield* Console.log(JSON.stringify(tokens, null, 2));
+    }
+    const names = new Map((yield* nest.machines.list).map(({ id, name }) => [id, name]));
+    for (const token of tokens) {
+      const reached =
+        token.machines === undefined || token.machines.length === 0
+          ? ""
+          : `  machines: ${
+              token.machines === "all"
+                ? "all"
+                : token.machines.map((id) => names.get(id) ?? id).join(", ")
+            }`;
+      yield* Console.log(
+        `${token.id}  ${token.createdAt}  ${token.access ?? "full"}  ${token.label}${reached}`,
+      );
+    }
+  }, onNest),
 ).pipe(Command.withDescription("List the clients' tokens, without the tokens themselves."));
 
 const tokenRemove = Command.make(
@@ -2280,16 +2096,13 @@ const tokenRemove = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const revoked = yield* nest.tokens.revoke(input.id);
-      if (!revoked) {
-        return yield* new UnknownToken({ id: input.id });
-      }
-      return yield* Console.error(`[nest] ${input.id} is revoked`);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const revoked = yield* nest.tokens.revoke(input.id);
+    if (!revoked) {
+      return yield* new UnknownToken({ id: input.id });
+    }
+    return yield* Console.error(`[nest] ${input.id} is revoked`);
+  }, onNest),
 ).pipe(Command.withDescription("Revoke a client's token: a feed it has open ends."));
 
 const tokenCommand = Command.make("token").pipe(
@@ -2318,82 +2131,66 @@ const machineAdd = Command.make(
   "add",
   {
     name: Argument.String("name").pipe(Argument.withDescription("What to call it: box, builds.")),
-    ssh: Flag.String("ssh").pipe(
-      Flag.withDescription(
-        "Reach it by this SSH host: `nest serve` is put there and started, if it is not.",
-      ),
-      Flag.optional,
+    ssh: optional(
+      "ssh",
+      "Reach it by this SSH host: `nest serve` is put there and started, if it is not.",
     ),
-    directory: Flag.String("directory").pipe(
-      Flag.withDescription("With --ssh, the folder its server works in, there (default: home)."),
-      Flag.optional,
+    directory: optional(
+      "directory",
+      "With --ssh, the folder its server works in, there (default: home).",
     ),
-    url: Flag.String("url").pipe(
-      Flag.withDescription("Or where its `nest serve` answers, from this machine."),
-      Flag.optional,
-    ),
-    secret: Flag.String("secret").pipe(
-      Flag.withDescription(
-        "The token its Nest takes: env:VARIABLE of Nest's own environment, or a reference of the project's `secrets`. The token is not kept.",
-      ),
-      Flag.optional,
+    url: optional("url", "Or where its `nest serve` answers, from this machine."),
+    secret: optional(
+      "secret",
+      "The token its Nest takes: env:VARIABLE of Nest's own environment, or a reference of the project's `secrets`. The token is not kept.",
     ),
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      if (Option.isSome(input.url) === Option.isSome(input.ssh)) {
-        return yield* new BadMachine();
-      }
-      const added = yield* nest.machines.add(
-        input.name,
-        {
-          ...(Option.isSome(input.ssh)
-            ? {
-                kind: "ssh",
-                settings: {
-                  host: input.ssh.value,
-                  ...(Option.isSome(input.directory) ? { directory: input.directory.value } : {}),
-                },
-              }
-            : { kind: "url", settings: { url: Option.getOrElse(input.url, () => "") } }),
-          ...(Option.isSome(input.secret) ? { token: { secret: input.secret.value } } : {}),
-        },
-        { onProgress },
-      );
-      yield* Console.log(describeMachine(added));
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    if (Option.isSome(input.url) === Option.isSome(input.ssh)) {
+      return yield* new BadMachine();
+    }
+    const added = yield* nest.machines.add(
+      input.name,
+      {
+        ...(Option.isSome(input.ssh)
+          ? {
+              kind: "ssh",
+              settings: {
+                host: input.ssh.value,
+                ...given("directory", input.directory),
+              },
+            }
+          : { kind: "url", settings: { url: Option.getOrElse(input.url, () => "") } }),
+        ...(Option.isSome(input.secret) ? { token: { secret: input.secret.value } } : {}),
+      },
+      { onProgress },
+    );
+    yield* Console.log(describeMachine(added));
+  }, onNest),
 ).pipe(Command.withDescription("Reach another machine's Nest, and keep it by a name."));
 
 const machineList = Command.make(
   "ls",
   { json, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const machines = yield* nest.machines.list;
-      yield* input.json
-        ? Console.log(JSON.stringify(machines, null, 2))
-        : Effect.forEach(machines, (machine) => Console.log(describeMachine(machine)));
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const machines = yield* nest.machines.list;
+    yield* input.json
+      ? Console.log(JSON.stringify(machines, null, 2))
+      : Effect.forEach(machines, (machine) => Console.log(describeMachine(machine)));
+  }, onNest),
 ).pipe(Command.withDescription("List the machines this Nest reaches."));
 
 const machineStatus = Command.make(
   "status",
   { name: machineName, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const { state, detail } = yield* nest.machines.status(input.name);
-      yield* Console.log(detail === undefined ? state : `${state}: ${detail}`);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    const { state, detail } = yield* nest.machines.status(input.name);
+    yield* Console.log(detail === undefined ? state : `${state}: ${detail}`);
+  }, onNest),
 ).pipe(Command.withDescription("Ask a machine whether it is there: ready, or why not."));
 
 const machineUpdate = Command.make(
@@ -2407,26 +2204,20 @@ const machineUpdate = Command.make(
     root,
   },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      yield* nest.machines.update(input.name, { force: input.force, onProgress });
-      yield* Console.error(`[nest] ${input.name} is up to date`);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    yield* nest.machines.update(input.name, { force: input.force, onProgress });
+    yield* Console.error(`[nest] ${input.name} is up to date`);
+  }, onNest),
 ).pipe(Command.withDescription("Bring a machine reached by SSH to this version of Nest."));
 
 const machineRemove = Command.make(
   "rm",
   { name: machineName, root },
   Effect.fnUntraced(function* (input) {
-    const program = Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      yield* nest.machines.remove(input.name);
-      yield* Console.error(`[nest] ${input.name} is forgotten: what runs there goes on`);
-    });
-    return yield* withNest(input.root, program);
-  }),
+    const nest = yield* Nest.Nest;
+    yield* nest.machines.remove(input.name);
+    yield* Console.error(`[nest] ${input.name} is forgotten: what runs there goes on`);
+  }, onNest),
 ).pipe(Command.withDescription("Forget a machine."));
 
 const machineCommand = Command.make("machine").pipe(

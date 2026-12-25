@@ -2,22 +2,17 @@
 // stand on their own. What each may do, for whom, how many and how often, and who may change
 // them: every refusal here is one a model would meet.
 import { assert, describe, it } from "@effect/vitest";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Schedule from "effect/Schedule";
 
 import * as Agent from "@nest/core/Agent";
 import * as Nest from "@nest/core/Nest";
 import type * as Store from "@nest/core/Store";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Outcome, ScriptedTurn } from "../src/testing.ts";
+import { untilWithin } from "./helpers.ts";
 
-const eventually = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
-  read.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced(Duration.millis(15)) }),
-    Effect.timeout(Duration.seconds(10)),
-  );
+const eventually = untilWithin("10 seconds");
 
 const worker = Agent.make({
   name: "upstream-sync",

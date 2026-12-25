@@ -1,12 +1,10 @@
 // Several processes on one store: a worker that runs the runs, clients that write commands for it
 // and read what it stores, a worker that dies and the one that takes over. Each Nest here plays a
 // process; two on one SQLite file share the store, as two processes would.
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -22,9 +20,7 @@ import * as Nest from "@nest/core/Nest";
 import type * as Project from "../src/project/index.ts";
 import { scriptedEffect } from "../src/testing.ts";
 import type { Script } from "../src/testing.ts";
-import { FIXTURES, PROJECT, projectLayer } from "./helpers.ts";
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
+import { PROJECT, projectLayer, killedWorker, lastLine } from "./helpers.ts";
 
 const script: Script = (turn) =>
   Effect.gen(function* () {
@@ -354,21 +350,9 @@ describe("a worker that dies", () => {
       const database = fresh();
       return Effect.gen(function* () {
         // The worker, in its own process, killed once both its runs are running.
-        const runs = yield* Effect.callback<{ echo: string; writer: string }, Error>((resume) => {
-          const child = spawn(process.execPath, [`${FIXTURES}worker.ts`, database, "1500"], {
-            stdio: ["ignore", "pipe", "inherit"],
-          });
-          const lines = createInterface({ input: child.stdout });
-          lines.once("line", (line) => {
-            child.kill("SIGKILL");
-            resume(Effect.succeed(JSON.parse(line) as { echo: string; writer: string }));
-          });
-          child.once("exit", (code, signal) => {
-            if (signal !== "SIGKILL") {
-              resume(Effect.fail(new Error(`The worker exited with ${code}.`)));
-            }
-          });
-        });
+        const runs = JSON.parse(
+          yield* Effect.promise(() => killedWorker("worker.ts", database, "1500")),
+        ) as { echo: string; writer: string };
         yield* Effect.gen(function* () {
           const nest = yield* Nest.Nest;
           // Its lease holds a while: this process starts as a client, and takes over once it runs out.

@@ -10,8 +10,7 @@ import { z } from "zod";
 import { Agent, dispatch, Tool } from "@nest/core/effect";
 import { createNest, defineAgent, defineTool } from "@nest/core";
 import { layer, scripted, scriptedEffect } from "../src/testing.ts";
-
-const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
+import { lastLine } from "./plain.ts";
 
 describe("schemas across the entries", () => {
   it.live("the plain API takes an Effect Schema as a Standard Schema, encoded as JSON", () =>
