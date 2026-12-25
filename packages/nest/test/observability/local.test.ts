@@ -153,13 +153,14 @@ describe("local", () => {
     }),
   );
 
-  it.live("tells nothing of the requests to telemetry's own routes", () =>
+  it.live("tells nothing of the requests to telemetry's own routes, nor to its page", () =>
     Effect.gen(function* () {
       const opened = yield* Observability.open({});
       const scope = yield* Effect.scope;
       const routes = Layer.mergeAll(
         opened.ingestRoutes,
         opened.routes,
+        opened.page,
         HttpRouter.add(
           "GET",
           "/hello",
@@ -174,6 +175,8 @@ describe("local", () => {
         Effect.promise(() => web.handler(new Request(`http://nest${path}`, init)));
       assert.strictEqual((yield* ask("/telemetry/spans?limit=1")).status, 200);
       assert.strictEqual((yield* ask("/telemetry/traces/none")).status, 404);
+      yield* ask("/console/?view=issues");
+      yield* ask("/console/assets/nope.js");
       yield* ask("/otlp/v1/traces", {
         method: "POST",
         body: "{",
@@ -183,8 +186,9 @@ describe("local", () => {
       yield* opened.flush;
       const spans = yield* spansOf(opened);
       assert.deepStrictEqual(
-        spans.map(({ attributes }) => attributes["url.path"]),
-        ["/hello"],
+        spans.map(({ name, attributes }) => [name, attributes["url.path"]]),
+        // And it is named by its route, which is not known yet when it begins.
+        [["GET /hello", "/hello"]],
       );
       const logs = (yield* opened.store.logs({})).items;
       assert.include(

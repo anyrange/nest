@@ -378,6 +378,9 @@ importers:
       '@nest/channel-github':
         specifier: workspace:*
         version: link:../channel-github
+      '@nest/console':
+        specifier: workspace:*
+        version: link:../../apps/console
       '@nest/core':
         specifier: workspace:*
         version: link:../core

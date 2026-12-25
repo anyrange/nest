@@ -40,6 +40,8 @@ export default defineConfig({
       "../provider-pi/src/pi-extension.js",
       { from: "../remote/src/machine-find-node.sh", to: "dist/remote" },
       { from: "../remote/src/machine-up.js", to: "dist/remote" },
+      // The page `nest serve --ui` serves, which its own build made before this one.
+      { from: "../../apps/console/dist", to: "dist", rename: "console" },
     ],
   },
 });

@@ -279,7 +279,7 @@ const Unwritten = () => {
           {new URL("../otlp", document.baseURI).href}
         </code>
         , with a token that may send and nothing else:{" "}
-        <code className={code}>nest tokens create --access ingest</code>
+        <code className={code}>nest token add my-app --access ingest</code>
       </p>
     </Alone>
   );

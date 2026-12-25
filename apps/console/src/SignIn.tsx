@@ -57,7 +57,7 @@ export const SignIn = ({
           <p className="text-muted-foreground">
             One that may read is enough:
             <code className="mt-0.5 block font-mono text-xs text-foreground">
-              nest tokens create --access read
+              nest token add console --access read
             </code>
           </p>
         </div>

@@ -182,6 +182,26 @@ describe("ingest", () => {
     }),
   );
 
+  it.live("names a request by its method and its route, where it was told only the first", () =>
+    Effect.gen(function* () {
+      const { store, ingest } = yield* pipeline();
+      const route = { attributes: { "http.route": "/runs/:id" } };
+      ingest.offer([
+        span(1, { name: "GET", ...route }),
+        span(2, { name: "GET" }),
+        span(3, { name: "read a run", ...route }),
+        span(4, { name: "GET", kind: "client", ...route }),
+      ]);
+      yield* ingest.flush;
+      assert.deepStrictEqual((yield* store.spans({})).items.map(({ name }) => name).toReversed(), [
+        "GET /runs/:id",
+        "GET",
+        "read a run",
+        "GET",
+      ]);
+    }),
+  );
+
   it("has the time in nanoseconds", () => {
     const now = Effect.runSync(Ingest.now);
     assert.closeTo(Number(now / 1_000_000n), Date.now(), 1000);

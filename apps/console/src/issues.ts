@@ -43,5 +43,5 @@ export const useIssueActions = () => {
 /** What to do about a token that may only read. */
 export const adviceOf = (error: NestError): string | undefined =>
   error.reason === "unauthorized"
-    ? "To change an issue, sign in with a token that may use this Nest: nest tokens create --access use"
+    ? "To change an issue, sign in with a token that may use this Nest: nest token add console --access use"
     : undefined;

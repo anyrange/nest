@@ -31,10 +31,12 @@ export const Issues = () => {
   };
   const filter: IssueFilter = {
     ...narrowed,
+    ...(place.project === undefined ? {} : { project: place.project }),
     from,
     ...(to === undefined ? {} : { to }),
     ...(place.state === undefined ? {} : { state: place.state }),
   };
+  // An issue that is told of names no project: one of another has it look, and see nothing new.
   const beats = useBeats(narrowed, ["issue"]);
   const issues = usePages(
     JSON.stringify(filter),
@@ -75,11 +77,6 @@ export const Issues = () => {
           </ul>
         </nav>
       </div>
-      {place.project === undefined ? null : (
-        <p className="text-[13px] text-muted-foreground">
-          These are the issues of every project: Nest cannot narrow them to one.
-        </p>
-      )}
       <Problem error={issues.outdated} onRetry={reload} />
       {error === undefined ? null : (
         <Problem error={error}>

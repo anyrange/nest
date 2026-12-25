@@ -73,6 +73,9 @@ The code is in private workspace packages, after t3code's `provider-*` layout. O
 | `packages/remote`         | `@anyrange/nest/remote/ssh`                                                                                                                                                       | `core`      |
 | `packages/nest`           | `@anyrange/nest`, `@anyrange/nest/effect` (with the built-ins), `@anyrange/nest/mcp`, `@anyrange/nest/project`, `@anyrange/nest/testing`, the CLI, and the re-exports of the rest | all of them |
 
+`apps/console` is no package of these: `packages/nest`'s build copies its files into `dist/console`, where
+`Page.ts` of `packages/observability` finds them, as it does in `apps/console/dist` here.
+
 A package imports only what its `package.json` lists, so the direction of the table is held by
 the package manager.
 

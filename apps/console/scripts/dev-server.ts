@@ -44,7 +44,7 @@ const POLICY = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 's
 
 const TOKENS = ["read", "use", "ingest"] as const;
 
-/** Lets a request through by its token, as `nest serve` does by one of `nest tokens`. */
+/** Lets a request through by its token, as `nest serve` does by one of `nest token`. */
 const guarded = (
   allowed: (request: HttpServerRequest.HttpServerRequest) => ReadonlyArray<string>,
 ) =>

@@ -79,11 +79,12 @@ export const Overview = ({ status }: { readonly status: TelemetryStatus }) => {
   const issues = useAsk(
     key,
     async (client, signal) => {
-      const { from, to, service } = filter;
+      const { from, to, service, project } = filter;
       const asked = {
         ...(from === undefined ? {} : { from }),
         ...(to === undefined ? {} : { to }),
         ...(service === undefined ? {} : { service }),
+        ...(project === undefined ? {} : { project }),
         limit: ISSUES + 1,
       };
       const pages = await Promise.all(

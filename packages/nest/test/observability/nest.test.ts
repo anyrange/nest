@@ -24,6 +24,12 @@ const { harness: agent } = scripted(async (turn) => {
   if (turn.prompt.includes("break")) {
     throw new Error("the disk is full");
   }
+  if (turn.prompt.includes("stumble")) {
+    const item = { item: "t1", title: "make test", kind: "execute" } as const;
+    turn.emit({ type: "tool.started", ...item, tool: "Bash" });
+    turn.emit({ type: "tool.completed", ...item, status: "failed" });
+    return "it fails";
+  }
   if (turn.prompt.includes("look")) {
     return JSON.stringify(await turn.callTool("issues_list", {}));
   }
@@ -185,6 +191,21 @@ describe("a Nest's own telemetry", () => {
     assert.include(items[0]?.message, "the disk is full");
     const issue = await telemetry.resolve(items[0]!.id);
     assert.strictEqual(issue.status, "resolved");
+  });
+
+  it("puts a tool's failures together by the tool, with none of Nest's own code for a cause", async () => {
+    const { nest, telemetry } = await make();
+    await nest.run({ message: "stumble", model: { provider: "agent", model: "m1" } });
+    await nest.run({ message: "stumble", model: { provider: "agent", model: "m1" } });
+    const { items } = await eventually(
+      () => telemetry.issues(),
+      (page) => page.items[0]?.count === 2,
+    );
+    assert.deepStrictEqual(
+      items.map(({ type, message, culprit }) => [type, message, culprit]),
+      [["tool_error", "Bash failed", undefined]],
+    );
+    assert.isUndefined((await telemetry.issue(items[0]!.id))?.stack);
   });
 
   it("lets an agent find what went wrong, with the toolkit it is given", async () => {

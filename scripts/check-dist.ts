@@ -7,7 +7,7 @@
 // in their graph.
 //
 //   node scripts/check-dist.ts packages/nest/dist
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const dist = process.argv[2];
@@ -33,6 +33,13 @@ const leaks = readdirSync(dist, { recursive: true, encoding: "utf8" })
 
 if (leaks.length > 0) {
   console.error(`dist imports private packages:\n${leaks.join("\n")}`);
+  process.exit(1);
+}
+
+// What the page asks for is all beside it: `nest serve --ui` has nothing else to give.
+const page = join(dist, "console", "index.html");
+if (!existsSync(page)) {
+  console.error(`${page} is missing: the console was not built, or not copied.`);
   process.exit(1);
 }
 
