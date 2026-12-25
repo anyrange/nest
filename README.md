@@ -34,6 +34,14 @@ Pick a model, send a message, get a typed answer. A **model** is one of a **prov
 
 Embed it in your product for anything from in-app AI workflows to a full agentic development environment (ADE). [Project mode](#project-mode) adds a folder convention for presets, jobs and skills. A [CLI](#cli) is included for sending messages, inspecting providers, and serving HTTP or MCP.
 
+## nestcn
+
+[nestcn](https://nestcn.anyranges.workers.dev) is a shadcn registry of agent UI components: transcripts, tool calls, approvals, composers, model pickers, usage and traces. It works with or without Nest.
+
+```sh
+npx shadcn@latest add anyrange/nest/tool-call
+```
+
 ## Install
 
 ```sh
@@ -90,8 +98,8 @@ Go on with its thread, on another model if you like:
 
 ```ts
 await nest.threads.send(run.thread, {
-  message: "Now as a haiku.",
-  model: { provider: "codex", model: "default" },
+  message: "Check that summary against the code.",
+  model: { provider: "codex", model: "gpt-6.3-astra" },
 });
 ```
 
@@ -299,8 +307,7 @@ All commands and flags: [docs/integrations/cli.md](docs/integrations/cli.md).
   routes and a GitHub webhook.
 
 [`playground/perch`](playground/perch) is a desktop app for coding agents with Nest as its only
-engine. Its interface is [nestcn](packages/components), a shadcn registry of agent UI components
-that lives here and does not need Nest.
+engine, and its interface is built with [nestcn](packages/components).
 
 ## Documentation
 
