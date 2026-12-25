@@ -14,6 +14,7 @@ import * as Agents from "./Agents.ts";
 import * as Catalog from "./Catalog.ts";
 import * as Commands from "./Commands.ts";
 import * as Delegation from "./Delegation.ts";
+import { definedOf } from "./definedOf.ts";
 import { storedErrorMessage } from "./Errors.ts";
 import * as Elsewhere from "./Elsewhere.ts";
 import * as Events from "./Events.ts";
@@ -220,15 +221,6 @@ const checkRaise = (
 /** Whether a caller may have an agent do more than its own access: every client not told it may not. */
 const mayRaise = (scope: Toolkit.CallerScope) =>
   scope.kind === "client" && scope.raiseAccess !== false;
-
-/** An object without its `undefined` fields, as an optional field must be left out. */
-const definedOf = <T extends Record<string, unknown>>(
-  fields: T,
-): { [K in keyof T]?: Exclude<T[K], undefined> } =>
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the entries left are those whose value is not undefined.
-  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as {
-    [K in keyof T]?: Exclude<T[K], undefined>;
-  };
 
 const agentOf = (call: Toolkit.Call): Toolkit.AgentCaller | undefined =>
   call.scope.kind === "agent" ? call.scope : undefined;

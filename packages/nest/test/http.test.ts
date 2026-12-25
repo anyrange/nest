@@ -285,8 +285,10 @@ describe("HTTP", () => {
       );
       assert.strictEqual(made.status, 201);
       const follow = yield* readJson(made);
-      const waiting = `/follows?thread=${me.thread}&states=waiting,met`;
+      // Its states as `/runs` takes them: a space after the comma, and a typo refused.
+      const waiting = `/follows?thread=${me.thread}&states=met,%20waiting`;
       assert.strictEqual((yield* readJson(yield* send(get(waiting)))).length, 1);
+      assert.strictEqual((yield* send(get("/follows?states=wating"))).status, 400);
       const sent = yield* send(post("/signals", { name: "paid", payload: { sum: 5 }, id: "p1" }));
       assert.strictEqual(sent.status, 201);
       assert.notStrictEqual(
@@ -514,6 +516,14 @@ describe("HTTP", () => {
       const read = yield* send(new Request(`http://nest/runs/${waiting.run}`));
       assert.strictEqual(read.status, 409);
       assert.strictEqual((yield* readJson(read)).tag, "RunCancelled");
+
+      // `curl -X POST`: no body, as every field of it may be left out.
+      const plain = yield* readJson(
+        yield* send(post("/agents/echo/runs", { message: "wait", key: randomUUID() })),
+      );
+      const bare = new Request(`http://nest/runs/${plain.run}/cancel`, { method: "POST" });
+      assert.strictEqual((yield* send(bare)).status, 204);
+      assert.strictEqual((yield* send(get(`/runs/${plain.run}`))).status, 409);
 
       const unknown = yield* send(post("/requests/req_nope", { outcome: "allow_once" }));
       assert.strictEqual(unknown.status, 404);
