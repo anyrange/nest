@@ -9,6 +9,7 @@ import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -82,6 +83,8 @@ interface Flow {
   readonly done: Deferred.Deferred<void, Auth.AuthError>;
   /** Whether the harness's sign-in may have changed. */
   changed: boolean;
+  /** Whether it was told to stop: it takes no answer any more, and no one joins it. */
+  stopping: boolean;
   /** How many interactions it had, for their ids. */
   asked: number;
   /** The interaction that waits for an answer. */
@@ -188,10 +191,15 @@ export const make = Effect.fnUntraced(function* (
     ...(entry.problem === undefined ? {} : { message: entry.problem }),
     ...entry.now,
   });
+  /** Tells who watches of a new state. One told already, or of a harness since removed, is none. */
   const tell = (entry: Entry) =>
-    Effect.suspend(() => {
-      options.onState?.();
-      return SubscriptionRef.set(entry.told, stateOf(entry));
+    Effect.gen(function* () {
+      const now = stateOf(entry);
+      const before = yield* SubscriptionRef.get(entry.told);
+      if (entries.get(entry.name) === entry && !Equal.equals(before, now)) {
+        options.onState?.();
+        yield* SubscriptionRef.set(entry.told, now);
+      }
     });
 
   /** The harness of the name there now, with nothing known of it and no flow. */
@@ -341,6 +349,7 @@ export const make = Effect.fnUntraced(function* (
       stop: yield* Deferred.make<string>(),
       done: yield* Deferred.make<void, Auth.AuthError>(),
       changed: false,
+      stopping: false,
       asked: 0,
       pending: undefined,
     };
@@ -376,12 +385,14 @@ export const make = Effect.fnUntraced(function* (
   const stop = (entry: Entry, why: string) =>
     Effect.suspend(() => {
       const flow = entry.active;
-      return flow === undefined
-        ? Effect.void
-        : Effect.andThen(
-            Deferred.succeed(flow.stop, why),
-            Effect.ignore(Deferred.await(flow.done)),
-          );
+      if (flow === undefined) {
+        return Effect.void;
+      }
+      flow.stopping = true;
+      return Effect.andThen(
+        Deferred.succeed(flow.stop, why),
+        Effect.ignore(Deferred.await(flow.done)),
+      );
     });
 
   /** The flow as the harness sees it. */
@@ -446,15 +457,20 @@ export const make = Effect.fnUntraced(function* (
     const entry = yield* entryOf(name);
     const browser = signInOptions.browser ?? "remote";
     /** The sign-in under way, when it is the one asked for; another is in the way. */
-    const under = Effect.suspend(() => {
+    const under = Effect.gen(function* () {
+      // One that was cancelled is over once its program is.
+      while (entry.active?.stopping === true) {
+        yield* Effect.ignore(Deferred.await(entry.active.done));
+      }
       const flow = entry.active;
-      return flow === undefined
-        ? Effect.succeed(undefined)
-        : flow.kind === "sign_in" &&
-            flow.browser === browser &&
-            (signInOptions.method === undefined || signInOptions.method === flow.method)
-          ? Effect.succeed(stateOf(entry))
-          : Effect.fail(inProgress());
+      if (flow === undefined) {
+        return undefined;
+      }
+      return flow.kind === "sign_in" &&
+        flow.browser === browser &&
+        (signInOptions.method === undefined || signInOptions.method === flow.method)
+        ? stateOf(entry)
+        : yield* inProgress();
     });
     const already = yield* under;
     if (already !== undefined) {
@@ -512,7 +528,12 @@ export const make = Effect.fnUntraced(function* (
     yield* Effect.suspend(() => {
       const flow = entry.active;
       const pending = flow?.pending;
-      if (flow === undefined || flow.id !== id || pending?.interaction.id !== interaction) {
+      if (
+        flow === undefined ||
+        flow.stopping ||
+        flow.id !== id ||
+        pending?.interaction.id !== interaction
+      ) {
         return Effect.fail(
           new Auth.AuthError({
             reason: "not_waiting",

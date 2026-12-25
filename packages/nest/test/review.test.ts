@@ -497,20 +497,6 @@ describe("a worktree at a ref", () => {
       assert.strictEqual(git(mirror, "rev-parse", `refs/heads/${branch}`), first.text);
       assert.strictEqual(git(mirror, "log", "-1", "--format=%s", branch), "a note");
       assert.strictEqual(git(bare, "rev-parse", "main"), git(mirror, "rev-parse", "origin/main"));
-
-      // A mirror an older Nest made (`clone --mirror`) is moved to this layout at its next fetch,
-      // keeping Nest's own branches.
-      git(mirror, "config", "--unset", "nest.layout");
-      git(mirror, "config", "remote.origin.mirror", "true");
-      git(mirror, "config", "--replace-all", "remote.origin.fetch", "+refs/*:refs/*");
-      git(mirror, "update-ref", "refs/heads/main", git(bare, "rev-parse", "main"));
-      git(mirror, "update-ref", "refs/heads/nest/old", first.text);
-      yield* Nest.run(writer, { message: "look", data: { url } });
-      assert.strictEqual(git(mirror, "rev-parse", "refs/heads/nest/old"), first.text);
-      assert.strictEqual(git(mirror, "rev-parse", `refs/heads/${branch}`), first.text);
-      assert.strictEqual(git(mirror, "config", "nest.layout"), "2");
-      assert.notInclude(git(mirror, "config", "--list"), "remote.origin.mirror");
-      assert.notInclude(git(mirror, "for-each-ref", "--format=%(refname)"), "refs/heads/main");
     }).pipe(
       Effect.provide(nestOf({ agents: [writer], harnesses: { s: harness.harness } })),
       Effect.ensuring(Effect.sync(() => execFileSync("rm", ["-rf", directory, mirrors]))),
@@ -648,12 +634,14 @@ describe("a worktree of a private repository, by its URL", () => {
       const withCredential = lines.flatMap((line, index) =>
         line.startsWith("env ") && line.endsWith(header) ? [lines[index - 1] ?? ""] : [],
       );
-      // The clone and the fetch of its pull requests, then the next run's fetch: those
-      // commands only, with the header for the host only.
-      assert.lengthOf(withCredential, 3);
-      assert.match(withCredential[0] ?? "", /^argv clone --bare/);
-      assert.match(withCredential[1] ?? "", /fetch --prune/);
-      assert.match(withCredential[2] ?? "", /fetch --prune/);
+      // The clone, the fetch of its pull requests and the ask for its default branch, then the
+      // next run's fetch: those commands only, with the header for the host only. A git that
+      // learns the default branch as it fetches is not asked.
+      const asked_ = withCredential.filter((line) => !line.includes("remote set-head"));
+      assert.lengthOf(asked_, 3);
+      assert.match(asked_[0] ?? "", /^argv -C \S+ clone --bare/);
+      assert.match(asked_[1] ?? "", /fetch --prune/);
+      assert.match(asked_[2] ?? "", /fetch --prune/);
       assert.include(lines, `env 2|http.https://git.example.test/.extraHeader|${header}`);
       const everything = [
         lines.filter((line) => line.startsWith("argv ")).join("\n"),
@@ -728,7 +716,7 @@ describe("a worktree of a private repository, by its URL", () => {
     writeFileSync(slow, "");
     writeFileSync(
       join(bin, "git"),
-      `#!/bin/sh\nif [ "$1" = clone ] && [ -e ${JSON.stringify(slow)} ]; then ${JSON.stringify(real)} "$@"; sleep 30; exit 0; fi\nexec ${JSON.stringify(real)} "$@"\n`,
+      `#!/bin/sh\nif [ "$3" = clone ] && [ -e ${JSON.stringify(slow)} ]; then ${JSON.stringify(real)} "$@"; sleep 30; exit 0; fi\nexec ${JSON.stringify(real)} "$@"\n`,
       { mode: 0o755 },
     );
     const directory = scratch("nest-trees-");

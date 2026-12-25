@@ -22,7 +22,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as UrlParams from "effect/http/UrlParams";
 
-import { HEADER } from "./Environment.ts";
+import { Environment, HEADER } from "./Environment.ts";
 import * as Machine_ from "./Machine.ts";
 import type { Caller, Machine, MachineInput, MachineStatus } from "./Machine.ts";
 import * as Providers from "./Providers.ts";
@@ -248,9 +248,7 @@ export interface Service {
   /** Forgets it. What runs there goes on. */
   readonly remove: (machine: string) => Effect.Effect<void, Failure>;
   /** Asks it now whether it is there. */
-  readonly status: (
-    machine: string,
-  ) => Effect.Effect<MachineStatus, MachineError | Store.StoreError>;
+  readonly status: (machine: string) => Effect.Effect<MachineStatus, Failure>;
   /** Brings its server to the version this one ships, where its kind can. */
   readonly update: (
     machine: string,
@@ -394,15 +392,15 @@ export const targetOf = (
   }
 };
 
-/** A host that is never looked up: the client of a machine asks this process. */
+/** A host that is never looked up: the client of a machine asks this process, not a network. */
 const INSIDE = "http://nest.internal/";
 
-/** What to give a client to reach a machine through the Nest whose routes are at `base`. */
-export const addressOf = (id: string, base = INSIDE) => {
+/** What to give a client in this process (`inside`) to reach a machine. */
+export const addressOf = (id: string) => {
   const paths = Machine_.pathsOf(id);
   return {
-    url: new URL(paths.nest, base).href,
-    app: new URL(paths.app, base).href,
+    url: new URL(paths.nest, INSIDE).href,
+    app: new URL(paths.app, INSIDE).href,
     environment: id,
   };
 };
@@ -426,6 +424,9 @@ const problemOf = Schema.decodeUnknownOption(
   }),
 );
 
+const replaced = (name: string) =>
+  fail("wrong_environment", name, `Another Nest answers where ${name} was.`);
+
 /** Has a kind do something: what it throws, as a `MachineError`. */
 const asked = <A>(name: string, ask: (signal: AbortSignal) => Promise<A>) =>
   Effect.tryPromise({
@@ -442,6 +443,9 @@ const asked = <A>(name: string, ask: (signal: AbortSignal) => Promise<A>) =>
           ),
       }),
   });
+
+/** Where a machine's token is kept in the host's secret store. */
+const tokenOf = (name: string) => `nest/machines/${name}`;
 
 export const make = Effect.fnUntraced(function* (options: Options) {
   const { store, identity } = options;
@@ -620,11 +624,21 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       return { ...held, at: yield* Deferred.await(held.ready) };
     });
 
-  /** Which Nest answers at a base, asked without a token; fails when none does in time. */
-  const answers = (at: Live) =>
+  /** Fails unless the machine's own Nest answers in time, asked without a token. */
+  const answers = (name: string, at: Live) =>
     Effect.flatMap(http, (client) =>
       client.execute(HttpClientRequest.get(new URL("environment", at.base))),
-    ).pipe(Effect.scoped, Effect.timeout(ANSWER));
+    ).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.flatMap(HttpClientResponse.schemaBodyJson(Environment)),
+      Effect.scoped,
+      Effect.timeout(ANSWER),
+      Effect.mapError((cause) => fail("unreachable", name, `${name} does not answer.`, cause)),
+      Effect.filterOrFail(
+        ({ id }) => id === at.id,
+        () => replaced(name),
+      ),
+    );
 
   const sendOver = Effect.fnUntraced(function* (
     saved: Saved,
@@ -674,7 +688,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       )
       .pipe(
         // It may be long at it. Whether it is there at all is asked beside.
-        Effect.raceFirst(Effect.sleep(QUIET).pipe(Effect.andThen(answers(at)), Effect.forever)),
+        Effect.raceFirst(
+          Effect.sleep(QUIET).pipe(Effect.andThen(answers(saved.name, at)), Effect.forever),
+        ),
         Effect.mapError(lost),
       );
     if (
@@ -683,7 +699,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     ) {
       yield* Effect.forkIn(drop(saved.id, held), scope);
       return yield* response.status === 421
-        ? fail("wrong_environment", saved.name, `Another Nest answers where ${saved.name} was.`)
+        ? replaced(saved.name)
         : fail(
             "unauthorized",
             saved.name,
@@ -714,7 +730,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           Effect.gen(function* () {
             // Unless it is there after all, the way to it is found anew: what only reads is asked
             // again then, and the rest is for its caller, who knows whether it may be done twice.
-            const isThere = yield* Effect.isSuccess(answers(held.at));
+            const isThere = yield* Effect.isSuccess(answers(saved.name, held.at));
             if (isThere) {
               return yield* error;
             }
@@ -786,7 +802,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
     const { token: given } = input;
     const reference =
-      given === undefined ? undefined : "secret" in given ? given.secret : `nest/machines/${name}`;
+      given === undefined
+        ? undefined
+        : "secret" in given
+          ? given.secret
+          : // Each its own: one that is refused leaves another's of the name alone.
+            `${tokenOf(name)}/${crypto.randomUUID()}`;
     const forget =
       given !== undefined && "secretValue" in given && reference !== undefined
         ? Effect.ignore(secrets?.remove?.(reference) ?? Effect.void)
@@ -850,7 +871,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const remove: Service["remove"] = Effect.fnUntraced(function* (machine) {
     const saved = yield* need(machine);
     yield* store.transaction((tx) => tx.settings.clear(PREFIX + saved.id));
-    if (saved.token === `nest/machines/${saved.name}`) {
+    const kept = tokenOf(saved.name);
+    // The name alone is one that an earlier version kept.
+    if (saved.token === kept || saved.token?.startsWith(`${kept}/`) === true) {
       yield* Effect.ignore(secrets?.remove?.(saved.token) ?? Effect.void);
     }
     failures.delete(saved.id);
@@ -861,12 +884,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const saved = yield* need(machine);
     return yield* live(saved, true).pipe(
       Effect.flatMap((held) =>
-        answers(held.at).pipe(
-          Effect.mapError((cause) =>
-            fail("unreachable", saved.name, `${saved.name} does not answer.`, cause),
-          ),
-          Effect.tapError(() => drop(saved.id, held)),
-        ),
+        Effect.tapError(answers(saved.name, held.at), () => drop(saved.id, held)),
       ),
       Effect.as<MachineStatus>({ state: "ready" }),
       Effect.catchTag("MachineError", (error) =>
@@ -902,7 +920,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           ? Effect.void
           : Effect.flatMap(Effect.exit(Deferred.await(held.ready)), (exit) =>
               Exit.isSuccess(exit)
-                ? Effect.catch(answers(exit.value), () => drop(saved.id, held))
+                ? Effect.catch(answers(saved.name, exit.value), () => drop(saved.id, held))
                 : Effect.void,
             );
       }),
@@ -944,12 +962,11 @@ export const forwardedOf = (header: string | undefined): Machine_.Forwarded | un
     return undefined;
   }
   try {
-    const found = Schema.decodeUnknownOption(Schema.fromJsonString(Machine_.Forwarded))(
+    return Schema.decodeUnknownSync(Schema.fromJsonString(Machine_.Forwarded))(
       decodeURIComponent(header),
     );
-    // One that cannot be read lets its caller do the least.
-    return Option.getOrElse(found, () => ({ via: "unknown", access: "read" as const }));
   } catch {
+    // One that cannot be read lets its caller do the least.
     return { via: "unknown", access: "read" };
   }
 };

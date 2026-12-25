@@ -459,7 +459,7 @@ The entry also has the `account` the harness says it is signed in with (`email`,
 
 `claude()` and `codex()` ask the machine's `claude` and `codex`, which their adapters run; with none, or with a `command` of your own, they ask the adapter as `acp()` does. Each start is a process with nothing it would load or keep, in the system's temporary directory; none runs a model.
 
-The catalog gathers this for every harness Nest has, with its capabilities and its access table (whether, and by what, it holds each access: [agents.md](agents.md#what-holds-it)), keeps each answer for `maxAge` (default 5 minutes), and asks again on `refresh`. A harness that does not answer within `timeout` (default 30 seconds) is listed `failed`; one whose program is not on `PATH` is `not_installed`, with what to install or set. A harness without `discover` is listed as installed, `auth: "unknown"`, with no models: its models are whatever its agent takes, and Nest passes any model to it as given. `scripted(script, { discovery })` in `@anyrange/nest/testing` says a fixed one.
+The catalog gathers this for every harness Nest has, with its capabilities and its access table (whether, and by what, it holds each access: [agents.md](agents.md#what-holds-it)), keeps each answer for 5 minutes, and asks again on `refresh`. A harness that does not answer within `timeout` (default 30 seconds) is listed `failed`; one whose program is not on `PATH` is `not_installed`, with what to install or set. A harness without `discover` is listed as installed, `auth: "unknown"`, with no models: its models are whatever its agent takes, and Nest passes any model to it as given. `scripted(script, { discovery })` in `@anyrange/nest/testing` says a fixed one.
 
 It is on every surface:
 

@@ -25,11 +25,9 @@ export const makeId = (prefix: string): string =>
   `${prefix}_${base64url(globalThis.crypto.getRandomValues(new Uint8Array(ID_BYTES)))}`;
 
 /** A thread's global id, `thr_<random>`, made by Nest. */
-export const ThreadId = Schema.String.check(Schema.isPattern(/^thr_[\w-]+$/));
 export const makeThreadId = (): string => makeId("thr");
 
 /** A run's id, `run_<random>`. */
-export const RunId = Schema.String.check(Schema.isPattern(/^run_[\w-]+$/));
 export const makeRunId = (): string => makeId("run");
 
 /** The scope above threads; lists, the event feed and schedules filter by it. */

@@ -68,6 +68,22 @@ const fake = (caps: Record<string, unknown> = {}, mode?: string) =>
 const fakeClaude = build(claude({ command: process.execPath, args: [FAKE_ACP], label: "fake" }));
 const fakeCodex = build(codex({ command: process.execPath, args: [FAKE_ACP], label: "fake" }));
 
+it.live("a program's stderr is kept by lines, however it was written", () =>
+  Effect.gen(function* () {
+    const script = `const say = (text) => process.stderr.write(text);
+      say("one\\nthe key is sk-"); setTimeout(() => { say("live-1"); setTimeout(() => say("23\\nend"), 50); }, 50);`;
+    const child = yield* JsonLines.spawn({
+      label: "it",
+      command: process.execPath,
+      args: ["-e", script],
+      env: {},
+      onRecord: () => Effect.void,
+    });
+    yield* Effect.flip(child.closed);
+    assert.strictEqual(yield* child.stderr, "one\nthe key is sk-live-123\nend");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 describe("acp harness", () => {
   // Real processes, so the real clock.
   it.layer(Layer.mergeAll(NodeServices.layer, ToolHost.layer), { excludeTestServices: true })(

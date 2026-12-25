@@ -324,7 +324,8 @@ const liveLease = (tx: Store.Tx, run: string) =>
       : Option.none(),
   );
 
-const cancelFields = (cancel: Cancel) => ({
+/** A cancel, as its events and its outbox row have it. */
+export const cancelFields = (cancel: Cancel) => ({
   ...(cancel.by === undefined ? {} : { by: cancel.by }),
   ...(cancel.reason === undefined ? {} : { reason: cancel.reason }),
   ...(cancel.supersededBy === undefined ? {} : { supersededBy: cancel.supersededBy }),

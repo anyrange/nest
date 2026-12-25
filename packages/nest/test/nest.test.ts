@@ -175,7 +175,14 @@ describe("loading a project", () => {
       };
       skill(join(dir, "skills", "unslop"), "Plain words.");
       skill(join(dir, "skills", "unused"), "Not named.");
-      skill(join(dir, "agents", "review", "skills", "run-checks"), "Runs the checks.");
+      // Over several lines, as YAML folds them, a paragraph more, and a file beside the folders.
+      skill(
+        join(dir, "agents", "review", "skills", "run-checks"),
+        "\n  Runs the checks,\n  all of them.\n\n  Before a commit.",
+      );
+      writeFileSync(join(dir, "agents", "review", "skills", "README.md"), "Our skills.");
+      // Not quite YAML, for its colon, and in wide use.
+      skill(join(dir, "agents", "review", "skills", "ship"), "Use when: it is done.");
       writeFileSync(join(dir, "agents", "review", "instructions.md"), "Review.");
       writeFileSync(
         join(dir, "agents", "review", "agent.ts"),
@@ -194,8 +201,9 @@ describe("loading a project", () => {
       assert.include(result.text, `- unslop: Plain words. (${join(dir, "skills", "unslop")})`);
       assert.include(
         result.text,
-        `- run-checks: Runs the checks. (${join(dir, "agents", "review", "skills", "run-checks")})`,
+        `- run-checks: Runs the checks, all of them.\nBefore a commit. (${join(dir, "agents", "review", "skills", "run-checks")})`,
       );
+      assert.include(result.text, "- ship: Use when: it is done. (");
       assert.notInclude(result.text, "unused");
     }),
   );

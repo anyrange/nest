@@ -1372,12 +1372,9 @@ const sseResponse = (
   });
 };
 
-/** The event types `coalesceMs` joins. */
-const DELTAS = new Set(["message.delta", "reasoning.delta", "tool.output.delta"]);
-
 /** What a delta joins another by: its run, type, item, agent and stream; none for another event. */
 const deltaKey = (event: Events.FeedEvent): string | undefined => {
-  if (!Events.isLive(event) || !DELTAS.has(event.event.type)) {
+  if (!Events.isLive(event) || !Harness.isDelta(event.event)) {
     return undefined;
   }
   const { type, item, agent, stream, text } = event.event;

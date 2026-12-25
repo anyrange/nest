@@ -9,6 +9,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -390,6 +391,93 @@ describe("a write that must not be dropped is tried again", () => {
       const types = typesOf(yield* nest.export({ run: run.id }));
       assert.strictEqual(types.filter((type) => type === "run.succeeded").length, 1);
       assert.notInclude(types, "run.resumed");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("a run cancelled as its pause is being written ends cancelled", () =>
+    Effect.gen(function* () {
+      const faults = faulty(memory());
+      const nest = yield* open(nestOn(limitedOnce(60_000), { storage: faults.storage }));
+      const pausing = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      onAppend(faults, (_stream, types) =>
+        types.includes("run.paused")
+          ? Effect.andThen(Deferred.succeed(pausing, undefined), Deferred.await(gate))
+          : undefined,
+      );
+      const run = yield* nest.dispatch("echo", { message: "x" });
+      yield* Deferred.await(pausing);
+      const cancelling = yield* Effect.forkChild(run.cancel({ reason: "enough" }));
+      yield* Effect.sleep("50 millis");
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(cancelling);
+      assert.strictEqual(yield* stateOf(nest, run.id), "cancelled");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("a store that does not answer once does not stop a run at a tool call", () =>
+    Effect.gen(function* () {
+      const faults = faulty(memory());
+      let failed = 0;
+      const harness = scriptedEffect((turn) =>
+        Effect.gen(function* () {
+          faults.reads = (reads) => ({
+            ...reads,
+            runs: {
+              ...reads.runs,
+              lease: (run) =>
+                Effect.suspend(() => {
+                  failed += 1;
+                  return failed === 1 ? Effect.fail(busy("runs.lease")) : reads.runs.lease(run);
+                }),
+            },
+          });
+          return (yield* turn.callTool("list_schedules", {})).isError ? "refused" : "listed";
+        }),
+      );
+      const nest = yield* open(nestOn(harness, { storage: faults.storage }));
+      const run = yield* nest.dispatch("planner", { message: "x" });
+      assert.strictEqual((yield* awaitRun(nest, run.id)).text, "listed");
+      assert.isAbove(failed, 1);
+      assert.strictEqual(harness.prompts.length, 1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("what a tool call had come to is kept when its turn is cancelled", () =>
+    Effect.gen(function* () {
+      const said = yield* Deferred.make<void>();
+      const harness = scriptedEffect((turn) =>
+        Effect.gen(function* () {
+          turn.emit({ type: "usage", inputTokens: 100, outputTokens: 20 });
+          turn.emit({ type: "usage", contextUsed: 5 });
+          turn.emit({ type: "tool.started", item: "t", kind: "execute", title: "Terminal" });
+          turn.emit({ type: "tool.updated", item: "t", title: "make", input: { command: "make" } });
+          turn.emit({ type: "tool.output.delta", item: "t", text: "compiling " });
+          turn.emit({ type: "tool.output.delta", item: "t", text: "a.c" });
+          turn.emit({ type: "message.delta", item: "m", text: "Building" });
+          yield* Deferred.succeed(said, undefined);
+          return yield* Effect.never;
+        }),
+      );
+      const nest = yield* open(nestOn(harness));
+      const run = yield* nest.dispatch("echo", { message: "build" });
+      yield* Deferred.await(said);
+      // Read meanwhile, the turn's usage is what both reports said.
+      const read = Effect.map(nest.threads.timeline(run.thread), ({ runs }) => runs[0]);
+      const live = yield* until(read, (now) => (now?.items.length ?? 0) > 1);
+      assert.deepInclude(live?.usage, { inputTokens: 100, outputTokens: 20, contextUsed: 5 });
+      yield* run.cancel();
+      const ended = (yield* nest.export({ run: run.id })).find(
+        ({ event }) => event.type === "tool.completed",
+      );
+      assert.deepInclude(ended?.event, {
+        item: "t",
+        title: "make",
+        kind: "execute",
+        status: "failed",
+        input: { command: "make" },
+        output: "compiling a.c",
+      });
     }).pipe(Effect.scoped),
   );
 

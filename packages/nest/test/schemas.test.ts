@@ -8,9 +8,59 @@ import * as Schema from "effect/Schema";
 import { z } from "zod";
 
 import { Agent, dispatch, Tool } from "@nest/core/effect";
+import * as Schemas from "@nest/core/Schemas";
 import { createNest, defineAgent, defineTool } from "@nest/core";
 import { layer, scripted, scriptedEffect } from "../src/testing.ts";
 import { lastLine } from "./plain.ts";
+
+describe("the JSON Schema an agent is shown", () => {
+  const shown = (schema: Schemas.Any) => Schemas.objectSchemaOf(Schemas.inputCodecOf(schema, "it"));
+
+  it("has the fields of a class, a named struct and a union of objects", () => {
+    class Label extends Schema.Class<Label>("Label")({ name: Schema.String }) {}
+    const Named = Schema.Struct({ name: Schema.String }).annotate({ identifier: "Named" });
+    for (const schema of [Label, Named]) {
+      const { type, properties, required } = shown(schema);
+      assert.deepStrictEqual(
+        { type, properties, required },
+        { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+      );
+    }
+    const union = z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("fix"), patch: z.string() }),
+      z.object({ kind: z.literal("skip"), why: z.string() }),
+    ]);
+    for (const schema of [union, Schema.Union([Label, Named, Schema.Struct({ n: Schema.Int })])]) {
+      const merged = shown(schema);
+      assert.strictEqual(merged["type"], "object");
+      // Claude's API refuses a tool's input with one of these at its top.
+      for (const key of ["anyOf", "oneOf", "allOf", "$ref"]) {
+        assert.notProperty(merged, key);
+      }
+    }
+    const merged = shown(union);
+    assert.hasAllKeys(merged["properties"], ["kind", "patch", "why"]);
+    assert.deepStrictEqual(merged["required"], ["kind"]);
+    assert.match(String(merged["description"]), /^One of these: .*"skip"/);
+  });
+
+  it("takes a schema of anything as any object, and refuses one that is for no object", () => {
+    assert.strictEqual(shown(Schema.Struct({}))["type"], "object");
+    assert.strictEqual(shown(z.unknown())["type"], "object");
+    const refused = /Tool list's input: an agent writes it as an object/;
+    const run = () => Effect.succeed("");
+    for (const input of [
+      Schema.Array(Schema.String),
+      Schema.Union([Schema.String, Schema.Struct({ a: Schema.String })]),
+    ]) {
+      assert.throws(() => Tool.make("list", { description: "L.", input, run }), refused);
+    }
+    assert.throws(
+      () => defineAgent({ name: "lister", instructions: "L.", result: z.array(z.string()) }),
+      /result: an agent writes it as an object/,
+    );
+  });
+});
 
 describe("schemas across the entries", () => {
   it.live("the plain API takes an Effect Schema as a Standard Schema, encoded as JSON", () =>

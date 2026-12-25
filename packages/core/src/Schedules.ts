@@ -17,6 +17,7 @@ import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
 import type * as Models from "./Models.ts";
 import * as Recurrence from "./Recurrence.ts";
+import * as Queries from "./Queries.ts";
 import type { Runtime } from "./Runtime.ts";
 import * as Store from "./Store.ts";
 import * as Workspace from "./Workspace.ts";
@@ -718,7 +719,7 @@ export const history = Effect.fnUntraced(function* (
   return yield* rt.store.schedules.executions({
     schedule: id,
     order: "desc",
-    limit: options.limit ?? HISTORY,
+    limit: Queries.countOf(options.limit ?? HISTORY),
   });
 });
 

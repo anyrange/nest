@@ -403,6 +403,19 @@ describe("a provider's secrets", () => {
     });
   });
 
+  it("are left as they were by a change that is refused", async () => {
+    const { kept, secrets } = keychain();
+    const needy = { ...kindOf(), required: ["command"] as const };
+    await using({ secrets, providerKinds: { needy } }, async (nest) => {
+      const env = { TOKEN: secret("newer") };
+      assert.match(await failure(nest.providers.add("a", { kind: "needy", env })), /^invalid/);
+      assert.strictEqual(kept.size, 0);
+      await nest.providers.add("a", { kind: "needy", command: "x", env: { TOKEN: secret("old") } });
+      assert.match(await failure(nest.providers.update("a", { command: null, env })), /^invalid/);
+      assert.deepStrictEqual([...kept.values()], ["old"]);
+    });
+  });
+
   it("may be variables of Nest's own process, and are read again when it is checked", async () => {
     await using({}, async (nest) => {
       assert.match(
@@ -472,6 +485,53 @@ describe("providers across processes", () => {
         await listening;
         assert.include(seen, "providers");
       });
+    });
+  });
+});
+
+describe("a provider's record", () => {
+  it("has both changes two processes make at once", async () => {
+    const storage = sqlite(file());
+    let meanwhile = async () => {};
+    const slow: KindDefinition = {
+      ...kindOf(),
+      check: async () => {
+        const once = meanwhile;
+        meanwhile = async () => {};
+        await once();
+        return undefined;
+      },
+    };
+    await using({ storage, providerKinds: { slow } }, async (one) => {
+      await using({ storage, providerKinds: { slow }, role: "client" }, async (other) => {
+        await one.providers.add("a", { kind: "slow" });
+        meanwhile = async () => {
+          await other.providers.update("a", { label: "Mine" });
+        };
+        const changed = await one.providers.update("a", { home: "/b" });
+        assert.deepInclude(changed, { label: "Mine", home: "/b" });
+        meanwhile = async () => {
+          await other.providers.remove("a");
+        };
+        assert.match(await failure(one.providers.update("a", { home: "/c" })), /^not_found/);
+        assert.deepStrictEqual(await one.providers.list(), []);
+      });
+    });
+  });
+
+  it("is no provider once the host's code gives none of its name, and makes way", async () => {
+    const storage = file();
+    const { harness } = scripted(async () => "ok");
+    await using(
+      { storage: sqlite(storage), harnesses: { ...off, mine: harness } },
+      async (nest) => {
+        await nest.providers.update("mine", { label: "Mine" });
+      },
+    );
+    await using({ storage: sqlite(storage) }, async (nest) => {
+      assert.deepStrictEqual(await nest.providers.list(), []);
+      const added = await nest.providers.add("mine", { kind: "fake" });
+      assert.deepInclude(added, { source: "added", label: "Fake" });
     });
   });
 });

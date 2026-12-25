@@ -15,7 +15,7 @@ import * as Workspace from "./Workspace.ts";
  * What is wrong with what Nest was given: an agent without a name (`no_name`) or instructions
  * (`no_instructions`), a name that is not one (`bad_agent_name`), two agents of one name
  * (`duplicate_agent`), tools that break a rule (`bad_tools`), a workspace that is not one
- * (`bad_workspace`), a limit that is not a whole number of at least 1 (`bad_limit`), MCP servers
+ * (`bad_workspace`), a limit or a length of time that is not one (`bad_limit`), MCP servers
  * that are not ones (`bad_mcp_servers`), a question about usage or a price that is not one
  * (`bad_usage`), or something that is not a harness or storage value.
  */
@@ -74,7 +74,7 @@ export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("Invali
       case "bad_usage":
         return `${this.name ?? "The usage"}: ${this.problem ?? "it is not valid."}`;
       case "bad_limit":
-        return `${this.name ?? "A limit"} is a whole number, 1 or more; leave it out for no limit.`;
+        return `${this.name ?? "A limit"} ${this.problem ?? "is a whole number, 1 or more; leave it out for no limit."}`;
       default:
         return "storage is not a storage: make it with memory() or sqlite(file).";
     }

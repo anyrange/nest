@@ -191,6 +191,33 @@ describe("a machine that is kept", () => {
     assert.deepStrictEqual(await machines.status("box"), { state: "ready" });
   });
 
+  it("keeps its token when it is added twice at once", async () => {
+    const there = await box();
+    const secrets = keychain();
+    const { machines } = (await hub({ secrets })).nest;
+    const input = { settings: { url: there.server.url }, token: { secretValue: BOX } };
+    const added = await Promise.allSettled([
+      machines.add("box", input),
+      machines.add("box", input),
+    ]);
+    assert.sameMembers(
+      added.map(({ status }) => status),
+      ["fulfilled", "rejected"],
+    );
+    assert.deepStrictEqual([...secrets.kept.values()], [BOX]);
+    await machines.remove("box");
+    assert.strictEqual(secrets.kept.size, 0);
+  });
+
+  it("is not ready while a proxy answers for it", async () => {
+    const { there, here } = await both();
+    const port = Number(new URL(there.server.url).port);
+    await there.server.stop();
+    const proxy = await serve(async () => new Response("down", { status: 502 }), port);
+    ending.push(() => proxy.stop());
+    assert.deepInclude(await here.nest.machines.status("box"), { state: "unreachable" });
+  });
+
   it("is there after a restart", async () => {
     const dir = await mkdtemp(join(tmpdir(), "nest-machines-"));
     ending.push(() => rm(dir, { recursive: true, force: true }));
@@ -221,7 +248,7 @@ describe("a machine that is kept", () => {
     const taking = await serve((request) => other.fetch(request), port);
     ending.push(() => taking.stop());
 
-    assert.deepInclude(await here.nest.machines.status("box"), { state: "ready" });
+    assert.deepInclude(await here.nest.machines.status("box"), { state: "wrong_environment" });
     const reached = await errorOf(here.nest.machines.connect("box"));
     assert.deepStrictEqual(reached.slice(0, 2), ["MachineError", "wrong_environment"]);
     // Its token was sent with the id that was meant alone.

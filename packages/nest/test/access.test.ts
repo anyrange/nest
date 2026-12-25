@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -66,6 +66,51 @@ describe("the auto policy, by level", () => {
     assert.strictEqual(policy(ask("other", undefined, "mcp__nest__lookup")).outcome, "allow_once");
     assert.strictEqual(policy(ask("read", { file_path: "a.ts" })).outcome, "reject");
     assert.strictEqual(policy(ask("fetch")).outcome, "reject");
+    // With the network on, its web tools are its own to use.
+    const online = Policy.accessPolicy([], access("none", "auto", true), scope);
+    assert.strictEqual(online(ask("fetch")).outcome, "allow_once");
+    assert.strictEqual(online(ask("read", { file_path: "a.ts" })).outcome, "reject");
+  });
+
+  it("follows links as the system does, one to a file not there yet too", () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "nest-links-")));
+    const cwd = join(base, "work");
+    mkdirSync(join(cwd, "src"), { recursive: true });
+    mkdirSync(join(base, "out", "deep"), { recursive: true });
+    symlinkSync(join(base, "out", "new.txt"), join(cwd, "dangling"));
+    symlinkSync(join(cwd, "src", "new.txt"), join(cwd, "within"));
+    symlinkSync(join(base, "out", "deep"), join(cwd, "link"));
+    symlinkSync(join(cwd, "loop"), join(cwd, "loop"));
+    const policy = Policy.accessPolicy([], access("workspace"), { cwd, roots: [cwd], skills: [] });
+    const edit = (file_path: string) => policy(ask("edit", { file_path })).outcome;
+    assert.strictEqual(edit("src/new.ts"), "allow_once");
+    assert.strictEqual(edit("within"), "allow_once");
+    assert.strictEqual(edit("dangling"), "reject");
+    assert.strictEqual(edit("loop"), "reject");
+    // The system applies the `..` where the link leads, not to its name.
+    assert.strictEqual(edit("link/../file"), "reject");
+    assert.strictEqual(edit("src/../file"), "allow_once");
+    assert.strictEqual(edit("src/../../file"), "reject");
+  });
+
+  it("a glob is held to the directories by where it starts", () => {
+    const policy = Policy.accessPolicy([], access("read"), scope);
+    const glob = (pattern: string, path?: string) =>
+      policy(ask("search", { pattern, ...(path === undefined ? {} : { path }) }, "Glob")).outcome;
+    for (const pattern of ["**/*.ts", "src/**", "./a*", "/work/tree/**"]) {
+      assert.strictEqual(glob(pattern), "allow_once", pattern);
+    }
+    for (const pattern of [
+      "../out/**",
+      "src/../../out/*",
+      "*/../../out/*",
+      "{..,a}/*",
+      "/etc/**",
+    ]) {
+      assert.strictEqual(glob(pattern), "reject", pattern);
+    }
+    assert.strictEqual(glob("../*.ts", "src"), "allow_once");
+    assert.strictEqual(glob("../../*.ts", "src"), "reject");
   });
 
   it("knows Nest's own tools by their exact names only", () => {
@@ -139,6 +184,9 @@ describe("the auto policy, by level", () => {
 
   it("keeps Nest's own variables, the host's MCP servers among them, from a child's environment", () => {
     const env = childEnv({ HOME: "/home/agent" });
+    // What a git hook sets for the Nest it starts would point its git at that repository.
+    assert.isTrue("GIT_DIR" in env && env["GIT_DIR"] === undefined);
+    assert.isTrue("GIT_INDEX_FILE" in env && env["GIT_INDEX_FILE"] === undefined);
     for (const name of [
       "NEST_TOKEN",
       "NEST_MCP_TOKEN",

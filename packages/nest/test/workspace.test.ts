@@ -337,12 +337,11 @@ describe("workspaces", () => {
   });
 
   it.live(
-    "a mirror tracks default branch renames, resolves refs/heads/*, and migrates safely across processes",
+    "a mirror tracks default branch renames, resolves refs/heads/*, and is fetched safely across processes",
     () =>
       Effect.gen(function* () {
         const { seed, origin, options, acquire } = yield* mirrored("main");
 
-        // Initial acquire builds the mirror at layout 2.
         const first = yield* acquire("t1");
         assert.isTrue(existsSync(first.path));
 
@@ -356,9 +355,7 @@ describe("workspaces", () => {
         const third = yield* acquire("t3", "refs/heads/trunk");
         assert.isTrue(existsSync(third.path));
 
-        // Downgrade the mirror to pre-v2 layout and run 3 concurrent processes migrating it at once.
-        const mirrorPath = first.details["repo"]!;
-        git(mirrorPath, "config", "--unset", "nest.layout");
+        // Three processes that need the mirror at once.
         const workspaceModule = new URL("../../core/src/Workspace.ts", import.meta.url).href;
         const script = `
         import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -382,9 +379,9 @@ describe("workspaces", () => {
       `;
         const cwd = new URL("..", import.meta.url).pathname;
         // Each fails with what it wrote to stderr, if it exits with an error.
-        const migrate = (id: string) =>
+        const make = (id: string) =>
           promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, id], { cwd });
-        yield* Effect.promise(() => Promise.all(["p1", "p2", "p3"].map(migrate)));
+        yield* Effect.promise(() => Promise.all(["p1", "p2", "p3"].map(make)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
@@ -439,19 +436,124 @@ describe("workspaces", () => {
       assert.isTrue(existsSync(first.path));
       const mirrorPath = first.details["repo"]!;
       assert.strictEqual(git(mirrorPath, "for-each-ref", "--format=%(refname)", "refs/heads/"), "");
-
-      // Migrating a pre-v2 bare mirror that already has >32 KB of refs/heads/ removes every one.
-      execFileSync("git", ["-C", mirrorPath, "update-ref", "--stdin"], {
-        input: `${updates}\n`,
-        encoding: "utf8",
-      });
-      git(mirrorPath, "config", "--unset", "nest.layout");
-      const second = yield* acquire("many-2");
-      assert.isTrue(existsSync(second.path));
-      assert.strictEqual(
-        git(mirrorPath, "for-each-ref", "--format=%(refname)", "refs/heads/"),
-        "refs/heads/nest/many-2",
-      );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  describe("makeWorktrees", () => {
+    const trees = Effect.gen(function* () {
+      const { repo, home } = projectRepository();
+      const worktrees = yield* Workspace.makeWorktrees;
+      const options = { directory: join(home, "worktrees"), mirrors: join(home, "repos") };
+      const acquire = (
+        id: string,
+        request: Partial<Pick<Workspace.AcquireRequest, "details" | "ref">> = {},
+        repository?: string,
+      ) =>
+        worktrees.acquire({
+          id,
+          root: repo,
+          details: request.details,
+          ref: request.ref,
+          options: { ...options, ...(repository === undefined ? {} : { repository }) },
+        });
+      return { repo, home, worktrees, acquire };
+    });
+
+    it.live("new files count as uncommitted whatever git's own settings hide, and are kept", () =>
+      Effect.gen(function* () {
+        const { repo, worktrees, acquire } = yield* trees;
+        git(repo, "config", "status.showUntrackedFiles", "no");
+        const made = yield* acquire("t1");
+        const file = join(made.path, "new.txt");
+        writeFileSync(file, "work\n");
+        assert.include(yield* worktrees.uncommitted("t1", made.details), "new.txt");
+        const start = git(repo, "rev-parse", "HEAD");
+        assert.isTrue((yield* worktrees.report("t1", made.path, start)).uncommitted);
+        const refused = yield* Effect.flip(worktrees.remove("t1", made.details, false));
+        assert.strictEqual(refused.reason, "uncommitted");
+        assert.isTrue(existsSync(file));
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.live("what git warns of or traces is not read as its answer", () =>
+      Effect.gen(function* () {
+        const { worktrees, acquire } = yield* trees;
+        yield* withEnv("GIT_TRACE", "1");
+        const made = yield* acquire("t1");
+        assert.strictEqual(yield* worktrees.uncommitted("t1", made.details), "");
+        yield* worktrees.remove("t1", made.details, false);
+        assert.isFalse(existsSync(made.path));
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+    );
+
+    it.live("a branch whose commits git cannot count is kept", () =>
+      Effect.gen(function* () {
+        const { repo, worktrees, acquire } = yield* trees;
+        const made = yield* acquire("t1");
+        yield* worktrees.remove("t1", { ...made.details, baseCommit: "0".repeat(40) }, false);
+        assert.include(git(repo, "branch", "--list", "nest/*"), "nest/t1");
+        // With nothing on it, for certain, it goes.
+        const again = yield* acquire("t1");
+        yield* worktrees.remove("t1", again.details, false);
+        assert.strictEqual(git(repo, "branch", "--list", "nest/*"), "");
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.live("a worktree deleted by hand is made again at the run's ref", () =>
+      Effect.gen(function* () {
+        const { repo, acquire } = yield* trees;
+        const made = yield* acquire("t1");
+        git(repo, "commit", "-q", "--allow-empty", "-m", "later");
+        const later = git(repo, "rev-parse", "HEAD");
+        rmSync(made.path, { recursive: true });
+        const again = yield* acquire("t1", { details: made.details, ref: "main" });
+        assert.strictEqual(git(again.path, "rev-parse", "HEAD"), later);
+        assert.strictEqual(again.details["commit"], later);
+        // Without one it is on its branch again.
+        rmSync(made.path, { recursive: true });
+        const back = yield* acquire("t1", { details: made.details });
+        assert.strictEqual(git(back.path, "symbolic-ref", "--short", "HEAD"), "nest/t1");
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.live("a diff's ref that a branch and a tag share is the branch's", () =>
+      Effect.gen(function* () {
+        const { repo } = yield* trees;
+        git(repo, "tag", "release");
+        git(repo, "branch", "release");
+        git(repo, "switch", "-q", "release");
+        git(repo, "commit", "-q", "--allow-empty", "-m", "on the branch");
+        assert.strictEqual(
+          yield* Workspace.commitAt(repo, "release"),
+          git(repo, "rev-parse", "refs/heads/release"),
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+
+    it.live("a mirror's lock: a wait for it can be interrupted, and a dead holder's is taken", () =>
+      Effect.gen(function* () {
+        const { repo, home, acquire } = yield* trees;
+        const url = `file://${repo}`;
+        const mirror = (yield* acquire("t1", {}, url)).details["repo"] ?? "";
+        const lock = `${mirror}.lock`;
+        assert.isFalse(existsSync(lock));
+        // Held by a live process: this one's parent.
+        writeFileSync(lock, `${process.ppid}\nanother\n`);
+        const waiting = yield* Effect.forkChild(acquire("t2", {}, url));
+        yield* Effect.sleep("200 millis");
+        assert.isTrue(
+          Option.isSome(yield* Fiber.interrupt(waiting).pipe(Effect.timeoutOption("2 seconds"))),
+        );
+        assert.strictEqual(readFileSync(lock, "utf8"), `${process.ppid}\nanother\n`);
+        const dead = Number(execSync("sh -c 'echo $$'", { encoding: "utf8" }));
+        writeFileSync(lock, `${dead}\nanother\n`);
+        assert.isTrue(existsSync((yield* acquire("t3", {}, url)).path));
+        // Nothing of it is left behind.
+        assert.deepStrictEqual(
+          readdirSync(join(home, "repos")).filter((name) => name.includes(".lock")),
+          [],
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
+    );
+  });
 });
