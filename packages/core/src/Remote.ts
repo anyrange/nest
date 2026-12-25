@@ -597,9 +597,6 @@ const resultOf = (
     : Effect.succeed(result);
 };
 
-const isSettle = (event: Events.FeedEvent) =>
-  !Events.isLive(event) && Events.SETTLE_TYPES.includes(event.event.type);
-
 const baseOf = (given: string | URL): Effect.Effect<URL, RemoteError> =>
   Effect.try({
     try: () => {
@@ -902,7 +899,7 @@ export const connect: (
               (yield* untilRead(runEvents(id))).filter(({ gseq }) => gseq > after),
             );
           }
-          return Stream.takeUntil(feed({ run: id, after }), isSettle);
+          return Stream.takeUntil(feed({ run: id, after }), Events.endsRun);
         }),
       );
 

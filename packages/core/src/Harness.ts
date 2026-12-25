@@ -596,7 +596,14 @@ const textEvents = <K extends string>(kind: K) =>
       offset,
     }),
     /** The whole text: what a log keeps, as deltas are for watching it come. */
-    Schema.Struct({ type: Schema.Literal(`${kind}.completed`), item, agent, text: Schema.String }),
+    Schema.Struct({
+      type: Schema.Literal(`${kind}.completed`),
+      item,
+      agent,
+      text: Schema.String,
+      /** When it began (ISO), which Nest adds: what came meanwhile is after it. */
+      startedAt: Schema.optional(Schema.String),
+    }),
   ] as const;
 
 /** The assistant's message, a piece at a time. */

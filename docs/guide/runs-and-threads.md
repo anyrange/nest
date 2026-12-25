@@ -482,11 +482,13 @@ its state, model, effort and mode, its usage, and its `items` in order: `message
 left out.
 
 - With `limit`, the newest runs; `hasMore` says there are older ones, which `beforeRun: nextCursor`
-  reads. `totalRuns` counts them all.
+  reads. `totalRuns` counts them all. The newest page has every run that has not ended, whatever
+  the limit, so that its events have a run to go to.
 - `after` is the `gseq` of the last event folded in. `applyEvent(timeline, event)` folds one more,
   stored or live, so a client keeps it current from `nest.events({ thread, after })`. It is pure,
   and is in `@anyrange/nest/schemas` (with `buildTimeline`), which loads in a browser, as well as
-  in `@anyrange/nest/effect` (`Timeline.applyEvent`).
+  in `@anyrange/nest/effect` (`Timeline.applyEvent`). A page read with a `limit` is read again after
+  a rollback: the runs before it are not in what the client holds.
 - A delta is placed by its `offset`: one the timeline has already (a feed that overlaps the read,
   a reconnect that sends it again) adds nothing, and one that overlaps the end adds the rest.
 - A run's `error` is the error encoded (`_tag` and its fields) with its `message`, so a client

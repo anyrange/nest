@@ -692,6 +692,10 @@ describe("threads.timeline and threads.rename", () => {
       const kinds = whole.runs[0]?.items.map((item) => item.kind) ?? [];
       assert.includeMembers(kinds, ["plan", "message"]);
 
+      // A limit is taken as a whole number, and one below 1 gives none.
+      assert.lengthOf(yield* nest.threads.list({ limit: 1.5 }), 1);
+      assert.lengthOf(yield* nest.threads.list({ limit: -1 }), 0);
+
       // The newest first, a page at a time.
       const page = yield* nest.threads.timeline(first.thread, { limit: 1 });
       assert.deepStrictEqual(
