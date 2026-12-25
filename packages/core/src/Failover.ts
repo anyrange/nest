@@ -44,7 +44,6 @@ const make = (cooldownMillis: number) =>
     const run = Effect.fn("Failover.run")(function* <M extends Models.ModelRef, A, E, R>(
       models: ReadonlyArray<M>,
       attempt: (model: M) => Effect.Effect<A, E | HarnessError, R>,
-      onFailover?: (from: string, to: string, reason: string) => void,
     ): Effect.fn.Return<A, E | HarnessError | Models.ModelsExhausted, R> {
       const now = yield* Clock.currentTimeMillis;
       const coolingUntil = yield* coolingNow;
@@ -59,7 +58,7 @@ const make = (cooldownMillis: number) =>
       /** The harnesses whose account hit its limit in this run: their other models wait too. */
       const spent = new Map<string, number>();
 
-      for (const [index, model] of order.entries()) {
+      for (const model of order) {
         const spentUntil = spent.get(model.harness);
         if (spentUntil !== undefined) {
           attempts.push(skippedOf(model, spentUntil));
@@ -96,10 +95,6 @@ const make = (cooldownMillis: number) =>
           ...(until === undefined ? {} : { until: new Date(until).toISOString() }),
           cause: error,
         });
-        const next = order.slice(index + 1).find(({ harness }) => !spent.has(harness));
-        if (next !== undefined) {
-          onFailover?.(model.ref, next.ref, error.message);
-        }
       }
       return yield* new Models.ModelsExhausted({ attempts });
     });

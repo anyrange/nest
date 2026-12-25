@@ -132,5 +132,5 @@ Node): the events, `Run`, `Thread`, `Request`, `Steer`, schedules and plan usage
 - questions: `QuestionRequest`, `QuestionItem`, `QuestionOption`, `QuestionAnswer`,
   `RequestAnswer`, `QuestionRequested`, `QuestionResolved`, `QuestionCancelled`;
 - the thread's own events: `ThreadForked`, `ThreadRolledBack`, `CheckpointCaptured`,
-  `TurnInterrupted`, and `Checkpoint`, `CheckpointEntry`, `CheckpointSnapshot`;
+  `TurnInterrupted`, and `Checkpoint`, `CheckpointSnapshot`;
 - `Attachment`, `AttachmentMeta`, `DiffFile`, `DiffResult`, `McpServerConfig`, `ModelOptions`.

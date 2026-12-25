@@ -17,7 +17,7 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
-import type { CheckpointEntry, CheckpointSnapshot } from "./Snapshots.ts";
+import type { CheckpointSnapshot } from "./Snapshots.ts";
 import * as Workspace from "./Workspace.ts";
 
 // --- errors and schemas ------------------------------------------------------------------------
@@ -57,7 +57,7 @@ export class CheckpointError extends Schema.TaggedError<CheckpointError>()("Chec
   }
 }
 
-export { CheckpointEntry, CheckpointSnapshot } from "./Snapshots.ts";
+export { CheckpointSnapshot } from "./Snapshots.ts";
 
 export interface CaptureOptions {
   /** Its name in the repository, shared by its worktrees. One captured again is replaced. */
@@ -562,31 +562,6 @@ export const restore: (
   },
   Effect.scoped,
   (effect, dir, ref) => Effect.mapError(effect, failure(dir, ref)),
-);
-
-/** The checkpoints of the repository `dir` is in, by id; a bare one (a mirror) too. */
-export const list: (
-  dir: string,
-) => Effect.Effect<ReadonlyArray<CheckpointEntry>, CheckpointError, Services> = Effect.fn(
-  "Checkpoints.list",
-)(
-  function* (dir: string) {
-    const root = yield* gitDirOf(dir);
-    const { stdout } = yield* git(root, [
-      "for-each-ref",
-      "--format=%(objectname) %(refname)",
-      REFS,
-    ]);
-    return stdout
-      .split("\n")
-      .filter((entry) => entry !== "")
-      .map((entry) => {
-        const space = entry.indexOf(" ");
-        const ref = entry.slice(space + 1);
-        return { id: ref.slice(REFS.length), ref, commit: entry.slice(0, space) };
-      });
-  },
-  (effect, dir) => Effect.mapError(effect, failure(dir)),
 );
 
 /**

@@ -84,7 +84,7 @@ const cronBefore = (cron: string, timezone: string | undefined, now: number) => 
 };
 
 /** The time after `now` an `every` schedule due at `due` fires next: once, however many it missed. */
-export const nextAfter = (due: number, every: number, now: number): number =>
+const nextAfter = (due: number, every: number, now: number): number =>
   due + every * (Math.floor(Math.max(0, now - due) / every) + 1);
 
 /** The first time after `now` of a timing whose times are counted from `due`, one of them. */

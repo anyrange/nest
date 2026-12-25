@@ -512,7 +512,7 @@ export const Schedule = Schema.Struct({
     }),
   ),
   enabled: Schema.Boolean,
-  /** Why it is not enabled; none for one that is (or that an older Nest disabled). */
+  /** Why it is not enabled; none for one that is. */
   stopped: Schema.optional(
     Schema.Struct({
       /**

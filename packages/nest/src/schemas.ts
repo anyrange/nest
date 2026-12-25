@@ -47,7 +47,7 @@ export {
 } from "@nest/core/Events";
 export { AttachmentMeta } from "@nest/core/Attachments";
 export { Entry as CatalogEntry } from "@nest/core/Catalog";
-export { CheckpointEntry, CheckpointSnapshot, DiffFile, DiffResult } from "@nest/core/Snapshots";
+export { CheckpointSnapshot, DiffFile, DiffResult } from "@nest/core/Snapshots";
 export {
   Checkpoint,
   Request,
