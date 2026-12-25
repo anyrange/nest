@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react";
@@ -21,5 +23,5 @@ export default defineConfig({
     react(),
     tailwindcss(),
   ],
-  resolve: { alias: { "@": new URL("src", import.meta.url).pathname } },
+  resolve: { alias: { "@": fileURLToPath(new URL("src", import.meta.url)) } },
 });

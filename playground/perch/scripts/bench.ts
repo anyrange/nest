@@ -9,6 +9,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import * as NodePath from "node:path";
 import { createInterface } from "node:readline";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import * as Schema from "effect/Schema";
 
@@ -24,10 +25,20 @@ const Metrics = Schema.Struct({
 const decodeMetrics = Schema.decodeUnknownSync(Metrics);
 const decodeNumber = Schema.decodeUnknownSync(Schema.Number);
 
-const sleep = (ms: number) =>
-  new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
+/** What `work` gives, or an error once it has taken `ms`: an unbuilt page never draws a thread. */
+const within = async <T>(ms: number, work: Promise<T>): Promise<T> => {
+  const timer = new AbortController();
+  try {
+    return await Promise.race([
+      work,
+      sleep(ms, undefined, { signal: timer.signal }).then(() => {
+        throw new Error(`Nothing came of it in ${ms / 1000}s. Is the page built?`);
+      }),
+    ]);
+  } finally {
+    timer.abort();
+  }
+};
 
 // --- the backend, in a process of its own --------------------------------------------------------
 
@@ -127,21 +138,36 @@ const click = (index: number) =>
   `[...document.querySelectorAll(".thread-row")][${index}].click(); const was = document.querySelector('[data-slot="run"]')`;
 
 const drive = async () => {
-  const { app, BrowserWindow } = await import("electron");
+  const { app } = await import("electron");
+  // Else Electron quits as the window goes, before what is made here is taken away.
+  app.on("window-all-closed", () => {});
   const dir = await mkdtemp(NodePath.join(tmpdir(), "perch-bench-"));
-  const project = NodePath.join(dir, "project");
-  await mkdir(project);
   const child = spawn(process.execPath, [import.meta.filename, NodePath.join(dir, "data")], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     stdio: ["ignore", "pipe", "inherit"],
   });
-  const [base = "", token = ""] = await new Promise<Array<string>>((resolve) => {
-    createInterface({ input: child.stdout }).on("line", (line) => {
-      if (line.startsWith("READY ")) {
-        resolve(line.split(" ").slice(1));
-      }
+  try {
+    const ready = new Promise<Array<string>>((resolve, reject) => {
+      createInterface({ input: child.stdout }).on("line", (line) => {
+        if (line.startsWith("READY ")) {
+          resolve(line.split(" ").slice(1));
+        }
+      });
+      child.once("exit", (code) => reject(new Error(`The backend ended with ${code}.`)));
     });
-  });
+    const [base = "", token = ""] = await ready;
+    await measure(base, token, NodePath.join(dir, "project"));
+  } finally {
+    child.kill();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+  app.quit();
+};
+
+/** Fills the backend at `base` with threads, and times the window over them. */
+const measure = async (base: string, token: string, project: string) => {
+  const { BrowserWindow } = await import("electron");
+  await mkdir(project);
   const call = async (path: string, body?: unknown) => {
     const response = await fetch(`${base}${path}`, {
       method: body === undefined ? "GET" : "POST",
@@ -201,7 +227,7 @@ const drive = async () => {
     return (list.find(({ name }) => name === "TaskDuration")?.value ?? 0) * 1000;
   };
   const page = async (js: string): Promise<number> =>
-    decodeNumber(await window.webContents.executeJavaScript(js, true));
+    decodeNumber(await within(60_000, window.webContents.executeJavaScript(js, true)));
   /** Runs in the page until `condition` holds and two frames after it were drawn. */
   const until = (condition: string, before = "") =>
     page(`new Promise((resolve) => {
@@ -262,9 +288,6 @@ const drive = async () => {
     return performance.now() - from;
   });
   window.destroy();
-  child.kill();
-  await rm(dir, { recursive: true, force: true, maxRetries: 5 });
-  app.quit();
 };
 
 const data = process.argv.find((argument) => argument.endsWith(`${NodePath.sep}data`));

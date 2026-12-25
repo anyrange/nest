@@ -136,6 +136,15 @@ function FirstTurn() {
   );
 }
 
+/** Gives back the memory of pictures no longer shown. */
+const release = (gone: ReadonlyArray<Attachment>) => {
+  for (const { url } of gone) {
+    if (url !== undefined) {
+      URL.revokeObjectURL(url);
+    }
+  }
+};
+
 interface Turn {
   readonly id: number;
   readonly text: string;
@@ -162,7 +171,12 @@ export function AgentChat({
   });
   const [attachments, setAttachments] = useState<ReadonlyArray<Attachment>>([]);
   // How many there ever were: two files may have one name.
-  const attached = useRef(0);
+  const added = useRef(0);
+  const attached = useRef(attachments);
+  useEffect(() => {
+    attached.current = attachments;
+  }, [attachments]);
+  useEffect(() => () => release(attached.current), []);
   const files = useRef<HTMLInputElement>(null);
   const working = turns.find(({ state }) => state === "working");
 
@@ -189,9 +203,9 @@ export function AgentChat({
     return () => clearTimeout(timer);
   }, [working, queued]);
 
-  const attach = (added: ReadonlyArray<File>) => {
-    const next = added.map((file) => ({
-      id: `${attached.current++}`,
+  const attach = (picked: ReadonlyArray<File>) => {
+    const next = picked.map((file) => ({
+      id: `${added.current++}`,
       kind: file.type.startsWith("image/") ? ("image" as const) : ("file" as const),
       name: file.name,
       url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
@@ -250,6 +264,7 @@ export function AgentChat({
           onSend={() => {
             send(text);
             setText("");
+            release(attachments);
             setAttachments([]);
           }}
           onQueue={(message) => {
@@ -263,7 +278,10 @@ export function AgentChat({
             attachments.length === 0 ? null : (
               <Attachments
                 attachments={attachments}
-                onRemove={({ id }) => setAttachments((was) => was.filter((each) => each.id !== id))}
+                onRemove={(removed) => {
+                  release([removed]);
+                  setAttachments((was) => was.filter((each) => each.id !== removed.id));
+                }}
               />
             )
           }

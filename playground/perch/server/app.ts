@@ -7,7 +7,8 @@
 // SSH and passes the window's requests on to it, so what is here is written once for both.
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile } from "node:fs/promises";
+import { once } from "node:events";
+import { mkdir } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as NodePath from "node:path";
 import { Readable } from "node:stream";
@@ -22,7 +23,6 @@ import { sqlite } from "nest/storage/sqlite";
 import { AddProjectBody, CheckoutBody, OpenBody, RenameProjectBody } from "../shared/api.ts";
 import type { Boot, Places } from "../shared/api.ts";
 import { AGENT, coder } from "./agent.ts";
-import { moveAgents } from "./agents.ts";
 import { demoHarness } from "./demo.ts";
 import { bundle, ENTRY } from "./bundle.ts";
 import { checkout, GitError, gitInfo, searchFiles } from "./git.ts";
@@ -46,8 +46,6 @@ export interface PerchOptions {
   readonly providerRegistry?: NestOptions["providerRegistry"];
   /** The ways to reach other machines. Default: SSH, which puts this server there. */
   readonly machineKinds?: Readonly<Record<string, MachineKind>>;
-  /** The worker lease, in ms. */
-  readonly lease?: number;
 }
 
 export interface Perch {
@@ -73,7 +71,7 @@ const json = (response: ServerResponse, status: number, body: unknown) => {
   response.end(JSON.stringify(body));
 };
 
-const readBytes = async (request: IncomingMessage, limit: number): Promise<Buffer> => {
+const readBytes = async (request: IncomingMessage, limit: number): Promise<Buffer<ArrayBuffer>> => {
   const chunks: Array<Buffer> = [];
   let size = 0;
   for await (const chunk of request) {
@@ -141,15 +139,6 @@ const perchOver = (dataDir: string): MachineKind => {
   return { ...kind, fields: kind.fields.filter((field) => field.required === true) };
 };
 
-const VERSION = await readFile(NodePath.join(import.meta.dirname, "..", "package.json"), "utf8")
-  .then(
-    (text) =>
-      Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ version: Schema.String })))(
-        text,
-      ).version,
-  )
-  .catch(() => "0.0.0");
-
 export const openPerch = async (options: PerchOptions): Promise<Perch> => {
   const dataDir = NodePath.resolve(options.dataDir);
   await mkdir(dataDir, { recursive: true });
@@ -165,7 +154,6 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
     ...(options.providerRegistry === undefined
       ? {}
       : { providerRegistry: options.providerRegistry }),
-    ...(options.lease === undefined ? {} : { lease: options.lease }),
     cwd: dataDir,
     machineKinds: options.machineKinds ?? { ssh: perchOver(dataDir) },
     // The window is the person at this machine: what it dispatches may raise the agent's access
@@ -173,7 +161,6 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
     // and the other machines (`manage`).
     http: { token, raiseAccess: true, manage: true, sseHeartbeatMillis: 10_000 },
   });
-  await moveAgents(dataDir, nest);
   // One the code gives comes before Nest's own, and a dispatch with no model takes the first
   // that is available: the demo one is for when there is no other.
   const order = (await nest.providers.list()).map(({ id }) => id);
@@ -190,6 +177,19 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
       throw new HttpError(404, "There is no such project.");
     }
     return project;
+  };
+
+  /** The folder of a project a request reads: its own, or a worktree of one of its threads. */
+  const folderOf = async (id: string, given: string | null) => {
+    const { path } = projectOrFail(id);
+    if (given === null || given === path) {
+      return path;
+    }
+    const worktrees = await nest.workspaces.list({ project: id });
+    if (!worktrees.some((each) => each.path === given)) {
+      throw new HttpError(403, "That folder is not one of the project's.");
+    }
+    return given;
   };
 
   /** Passes a request on to Nest's own routes, which check it, and its answer back. */
@@ -214,13 +214,7 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
         signal: aborted.signal,
       }),
     );
-    const out: Record<string, string> = {};
-    answer.headers.forEach((value, name) => {
-      if (!name.startsWith("access-control-")) {
-        out[name] = value;
-      }
-    });
-    response.writeHead(answer.status, out);
+    response.writeHead(answer.status, Object.fromEntries(answer.headers));
     if (answer.body === null) {
       response.end();
       return;
@@ -240,7 +234,7 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
       .slice(1);
     const [resource, id, sub] = parts;
     if (resource === "boot" && method === "GET") {
-      const boot: Boot = { version: VERSION, dataDir, home, fake: demo, agent: AGENT };
+      const boot: Boot = { dataDir, fake: demo, agent: AGENT };
       return json(response, 200, boot);
     }
     if (resource === "places" && method === "GET") {
@@ -288,11 +282,10 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
         return json(response, 200, await gitInfo(dir));
       }
       if (id !== undefined && sub === "git" && method === "GET") {
-        const dir = url.searchParams.get("path") ?? projectOrFail(id).path;
-        return json(response, 200, await gitInfo(dir));
+        return json(response, 200, await gitInfo(await folderOf(id, url.searchParams.get("path"))));
       }
       if (id !== undefined && sub === "files" && method === "GET") {
-        const dir = url.searchParams.get("path") ?? projectOrFail(id).path;
+        const dir = await folderOf(id, url.searchParams.get("path"));
         return json(response, 200, await searchFiles(dir, url.searchParams.get("q") ?? ""));
       }
     }
@@ -306,7 +299,11 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
   };
 
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<boolean> => {
-    const url = new URL(request.url ?? "/", "http://127.0.0.1");
+    const url = URL.parse(request.url ?? "/", "http://127.0.0.1");
+    if (url === null) {
+      json(response, 400, { error: "That is not an address." });
+      return true;
+    }
     const isApi = url.pathname.startsWith("/api/");
     const isNest = url.pathname.startsWith("/nest/");
     if (!isApi && !isNest) {
@@ -366,9 +363,7 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
   };
 
   return {
-    get nest() {
-      return nest;
-    },
+    nest,
     projects,
     token,
     handle,
@@ -379,7 +374,10 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
 /** Opens a path in Finder, the person's editor or a terminal. */
 const openPath = async (path: string, app: "finder" | "editor" | "terminal") => {
   if (process.platform !== "darwin") {
-    spawn(process.platform === "win32" ? "explorer" : "xdg-open", [path], { detached: true });
+    const opener = process.platform === "win32" ? "explorer" : "xdg-open";
+    await once(spawn(opener, [path], { detached: true, stdio: "ignore" }), "spawn").catch(() => {
+      throw new HttpError(501, "Nothing on this machine could open the folder.");
+    });
     return;
   }
   if (app === "finder") {

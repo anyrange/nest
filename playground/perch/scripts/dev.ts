@@ -24,7 +24,6 @@ if (!existsSync(pathFile)) {
 const binary = NodePath.join(electronDir, "dist", readFileSync(pathFile, "utf8").trim());
 const child = spawn(binary, [root, ...process.argv.slice(2)], {
   stdio: "inherit",
-  env: { ...process.env, PERCH_DEV: "1" },
 });
 child.on("exit", (code) => process.exit(code ?? 0));
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

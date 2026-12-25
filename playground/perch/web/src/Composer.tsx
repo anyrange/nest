@@ -20,40 +20,28 @@ import type {
   ComposerSuggestion,
   ComposerTrigger,
 } from "@/components/nestcn/composer";
+import { basename, dirname, formatAgo } from "@/lib/agent-format";
 import { cn } from "@/lib/utils";
 
 import type { AccessMode } from "../../shared/api.ts";
 import { attachedOf, Attachments } from "./Attachments.tsx";
 import type { Attached } from "./Attachments.tsx";
-import { api } from "./lib/api.ts";
+import { ACCESS, api } from "./lib/api.ts";
 import type { Attachment, SendSettings } from "./lib/api.ts";
 import { openTarget } from "./lib/attachments.ts";
-import { ago, basename, dirname, findModel, startingModel } from "./lib/model.ts";
+import { findModel, startingModel } from "./lib/model.ts";
 import { THREAD_DRAG, threadFile } from "./lib/mention.ts";
 import { load, save } from "./lib/persist.ts";
 import { fail, useStore } from "./lib/store.ts";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { MenuButton, mod } from "./ui.tsx";
 
-export interface ComposerSettings {
-  readonly model?: string | undefined;
-  readonly effort?: string | undefined;
-  readonly access: AccessMode;
-  readonly plan: boolean;
-  readonly delegate: boolean;
-}
-
-/** Perch's word for each of the picker's levels, and what Nest calls it. */
-const ACCESS: ReadonlyArray<{
-  readonly id: Access;
-  readonly mode: AccessMode;
-  readonly level: string;
-  readonly permissions: string;
-}> = [
-  { id: "read", mode: "read", level: "read", permissions: "auto" },
-  { id: "ask", mode: "ask", level: "workspace", permissions: "ask" },
-  { id: "workspace", mode: "auto", level: "workspace", permissions: "auto" },
-  { id: "full", mode: "full", level: "full", permissions: "auto" },
+/** The access picker's levels, by Perch's word for each. */
+const LEVELS: ReadonlyArray<{ readonly id: Access; readonly mode: AccessMode }> = [
+  { id: "read", mode: "read" },
+  { id: "ask", mode: "ask" },
+  { id: "workspace", mode: "auto" },
+  { id: "full", mode: "full" },
 ];
 
 interface Pending {
@@ -77,24 +65,41 @@ const attachedOfPending = ({ key, name, kind, preview, meta, failed }: Pending):
   return { ...attachedOf(key, openTarget({ ...meta, name }, api.attachmentUrl)), status };
 };
 
+/** Gives back the memory of pictures no longer shown. */
+const release = (gone: ReadonlyArray<Pending>) => {
+  for (const { preview } of gone) {
+    if (preview !== undefined) {
+      URL.revokeObjectURL(preview);
+    }
+  }
+};
+
+type Restore = (message: string, attached: ReadonlyArray<Pending>) => void;
+
+/** The boxes on the page by their draft: a message that was not sent goes back where it was. */
+const boxes = new Map<string, Restore>();
+
+const joined = (...texts: ReadonlyArray<string>) =>
+  texts.filter((text) => text !== "").join("\n\n");
+
 /** The settings a composer starts with, for `key` (a thread, or a new one). */
-export const useComposerSettings = (key: string, from?: Partial<ComposerSettings>) => {
+export const useComposerSettings = (key: string, from?: Partial<SendSettings>) => {
   const catalog = useStore((state) => state.catalog);
   const saved = useStore((state) => state.defaultModel);
   // Chosen here once the person changes a setting (or did before): until then a thread's own
   // model, known only once its timeline is read, wins over the last one used anywhere.
   const [chosen, setChosen] = useState(
-    () => load<ComposerSettings | undefined>(`settings.${key}`, undefined) !== undefined,
+    () => load<SendSettings | undefined>(`settings.${key}`, undefined) !== undefined,
   );
-  const [settings, setSettings] = useState<ComposerSettings>(() => {
-    const stored = load<ComposerSettings | undefined>(`settings.${key}`, undefined);
-    const last = load<ComposerSettings | undefined>("settings.last", undefined);
-    return stored ?? { access: "auto", plan: false, delegate: true, ...last, ...from };
+  const [settings, setSettings] = useState<SendSettings>(() => {
+    const stored = load<SendSettings | undefined>(`settings.${key}`, undefined);
+    const last = load<SendSettings | undefined>("settings.last", undefined);
+    return stored ?? { access: "auto", plan: false, ...last, ...from };
   });
   // The model shown: a thread's own until the person picks one, and one the catalog does not list
   // (or none yet) becomes the starting one once the catalog is read.
   const fromKnown = from?.model !== undefined && findModel(catalog, from.model) !== undefined;
-  const shown: ComposerSettings =
+  const shown: SendSettings =
     catalog === undefined
       ? settings
       : !chosen && fromKnown
@@ -107,7 +112,7 @@ export const useComposerSettings = (key: string, from?: Partial<ComposerSettings
                 : startingModel(catalog, saved)),
             }
           : settings;
-  const update = (change: Partial<ComposerSettings>) => {
+  const update = (change: Partial<SendSettings>) => {
     setChosen(true);
     const next = { ...shown, ...change };
     setSettings(next);
@@ -144,8 +149,8 @@ export const Composer = ({
   /** How full the thread's context is, beside the model. */
   readonly meter?: ReactNode;
   readonly draftKey: string;
-  readonly settings: ComposerSettings;
-  readonly onSettings: (change: Partial<ComposerSettings>) => void;
+  readonly settings: SendSettings;
+  readonly onSettings: (change: Partial<SendSettings>) => void;
   readonly project: string | undefined;
   readonly root: string | undefined;
   readonly running: boolean;
@@ -161,7 +166,7 @@ export const Composer = ({
     text: string,
     attachments: ReadonlyArray<{ id: string }>,
     settings: SendSettings,
-  ) => void;
+  ) => Promise<boolean>;
   readonly onStop?: () => void;
 }) => {
   const catalog = useStore((state) => state.catalog);
@@ -183,6 +188,20 @@ export const Composer = ({
     const timer = setTimeout(() => save(`draft.${draftKey}`, text === "" ? undefined : text), 200);
     return () => clearTimeout(timer);
   }, [text, draftKey]);
+  const attached = useRef(pending);
+  useEffect(() => {
+    attached.current = pending;
+  }, [pending]);
+  useEffect(() => {
+    boxes.set(draftKey, (message, kept) => {
+      setText((now) => joined(message, now));
+      setPending((now) => [...kept, ...now]);
+    });
+    return () => {
+      boxes.delete(draftKey);
+      release(attached.current);
+    };
+  }, [draftKey]);
   useEffect(() => {
     if (autoFocus === true) {
       box.current?.focus();
@@ -192,9 +211,10 @@ export const Composer = ({
   const model = findModel(catalog, settings.model);
   const entry = catalog?.find((each) => each.name === model?.harness);
   const unavailable: Partial<Record<Access, string>> = {};
-  for (const { id, level, permissions } of ACCESS) {
+  for (const { id, mode } of LEVELS) {
+    const { access, permissions } = ACCESS[mode];
     const rows = entry?.access.filter(
-      (each) => each.level === level && each.permissions === permissions,
+      (each) => each.level === access && each.permissions === permissions,
     );
     if (rows !== undefined && rows.length > 0 && !rows.some((each) => each.held)) {
       unavailable[id] = `${model?.harnessLabel ?? "This harness"} cannot hold this`;
@@ -245,32 +265,35 @@ export const Composer = ({
     effort: settings.effort,
     access: settings.access,
     plan: settings.plan && planAvailable,
-    // A thread may always start others, as in T3; read-only runs cannot (api.ts).
-    delegate: true,
   };
 
-  const clear = () => {
+  /** Sends the box's message: gone from the box at once, as in T3, and back in it if that fails. */
+  const deliver = async (message: string, send: () => Promise<boolean>) => {
     setText("");
     setPending([]);
     save(`draft.${draftKey}`, undefined);
+    if (await send()) {
+      release(pending);
+      return;
+    }
+    const restore = boxes.get(draftKey);
+    if (restore === undefined) {
+      // The person is elsewhere: it is the draft they come back to.
+      release(pending);
+      save(`draft.${draftKey}`, joined(message, load(`draft.${draftKey}`, "")));
+    } else {
+      restore(message, pending);
+    }
   };
 
   const submit = async (message: string) => {
     setSending(true);
     try {
-      if (running && onSteer !== undefined) {
-        if (await onSteer(message, attachments)) {
-          clear();
-        }
-        return;
-      }
-      // Gone from the box at once, as in T3; back in it if the send fails.
-      const kept = pending;
-      clear();
-      if (!(await onSend(message, attachments, sendSettings))) {
-        setText((now) => (now === "" ? message : now));
-        setPending((now) => (now.length === 0 ? kept : now));
-      }
+      await deliver(message, () =>
+        running && onSteer !== undefined
+          ? onSteer(message, attachments)
+          : onSend(message, attachments, sendSettings),
+      );
     } finally {
       setSending(false);
     }
@@ -316,7 +339,7 @@ export const Composer = ({
           .map((each): ComposerSuggestion => ({
             id: each.id,
             label: each.title,
-            detail: ago(each.updatedAt),
+            detail: formatAgo(Date.parse(each.updatedAt), Date.now()),
             icon: <MessagesSquareIcon />,
             group: "Threads",
           })),
@@ -366,10 +389,8 @@ export const Composer = ({
           onQueue={
             onQueue === undefined
               ? undefined
-              : (message) => {
-                  onQueue(message, attachments, sendSettings);
-                  clear();
-                }
+              : (message) =>
+                  void deliver(message, () => onQueue(message, attachments, sendSettings))
           }
           onStop={onStop}
           onFiles={(files) => void upload(files)}
@@ -377,7 +398,10 @@ export const Composer = ({
             pending.length === 0 ? undefined : (
               <Attachments
                 attached={pending.map(attachedOfPending)}
-                onRemove={(key) => setPending((was) => was.filter((each) => each.key !== key))}
+                onRemove={(key) => {
+                  release(pending.filter((each) => each.key === key));
+                  setPending((was) => was.filter((each) => each.key !== key));
+                }}
               />
             )
           }
@@ -404,10 +428,10 @@ export const Composer = ({
                 ]}
               />
               <AccessPicker
-                value={ACCESS.find((each) => each.mode === settings.access)?.id ?? "workspace"}
+                value={LEVELS.find((each) => each.mode === settings.access)?.id ?? "workspace"}
                 unavailable={unavailable}
                 onValueChange={(access) => {
-                  const mode = ACCESS.find((each) => each.id === access)?.mode;
+                  const mode = LEVELS.find((each) => each.id === access)?.mode;
                   if (mode !== undefined) {
                     onSettings({ access: mode });
                   }

@@ -66,6 +66,13 @@ describe("the main process's checks", () => {
       checkedFileUrl("http://127.0.0.1:5123/nest/attachments/a1?token=t", backend),
       "http://127.0.0.1:5123/nest/attachments/a1?token=t",
     );
+    // One of a machine it reaches.
+    const there = "http://127.0.0.1:5123/nest/machines/m1/app/nest/attachments/a1?token=t";
+    assert.strictEqual(checkedFileUrl(there, backend), there);
+    assert.strictEqual(
+      checkedFileUrl("http://127.0.0.1:5123/nest/machines/m1/attachments/a1", backend),
+      undefined,
+    );
     assert.strictEqual(
       checkedFileUrl("data:text/plain;base64,aGk=", backend),
       "data:text/plain;base64,aGk=",

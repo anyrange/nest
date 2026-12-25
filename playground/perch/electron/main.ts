@@ -16,7 +16,7 @@ import { checkedFileUrl, checkedPath, runsWhenOpened, safeName } from "./open.ts
 
 const here = import.meta.dirname;
 const root = NodePath.dirname(here);
-const dev = process.env["PERCH_DEV"] === "1" || !app.isPackaged;
+const dev = !app.isPackaged;
 const dataDir = process.env["PERCH_DATA"] ?? NodePath.join(app.getPath("userData"), "data");
 
 app.setName("Perch");

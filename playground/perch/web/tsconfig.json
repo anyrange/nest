@@ -7,5 +7,5 @@
     "jsx": "react-jsx",
     "paths": { "@/*": ["../../../packages/components/src/*"] }
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "../shared/**/*.ts"]
+  "include": ["src/**/*.ts", "src/**/*.tsx", "../shared/**/*.ts", "../test/window.test.ts"]
 }

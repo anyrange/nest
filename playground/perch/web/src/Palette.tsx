@@ -14,9 +14,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 
+import { useNow } from "@/hooks/use-now";
+import { formatAgo } from "@/lib/agent-format";
+
 import { addProjectFlow, newThreadIn } from "./actions.ts";
-import { ago } from "./lib/model.ts";
 import { getState, go, openSettings, setState, useStore } from "./lib/store.ts";
+import { matches } from "./Picker.tsx";
 import { mod } from "./ui.tsx";
 
 interface Entry {
@@ -28,21 +31,13 @@ interface Entry {
   readonly run: () => void;
 }
 
-const matches = (text: string, query: string) => {
-  const lower = text.toLowerCase();
-  return query
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((word) => word !== "")
-    .every((word) => lower.includes(word));
-};
-
 const close = () => setState({ palette: false });
 
 export const Palette = () => {
   const threads = useStore((state) => state.threads);
   const archived = useStore((state) => state.archived);
   const projects = useStore((state) => state.projects);
+  const now = useNow(true, 30_000);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -55,7 +50,7 @@ export const Palette = () => {
         icon: <SquarePen size={15} />,
         label: "New thread",
         sub: `${mod}N`,
-        run: () => newThreadIn(undefined),
+        run: () => newThreadIn(),
       },
       {
         key: "add",
@@ -90,7 +85,7 @@ export const Palette = () => {
       icon: thread.archived ? <Archive size={15} /> : <MessageSquare size={15} />,
       label: thread.title,
       detail: projectName(thread.project),
-      sub: ago(thread.updatedAt),
+      sub: formatAgo(Date.parse(thread.updatedAt), now),
       run: () => go({ kind: "thread", thread: thread.id }),
     }));
     const projectEntries = projects.map((project): Entry => ({
@@ -105,11 +100,9 @@ export const Palette = () => {
         ? [...threadEntries.slice(0, 8), ...commands]
         : [...threadEntries, ...projectEntries, ...commands];
     return all
-      .filter(
-        (entry) => query.trim() === "" || matches(`${entry.label} ${entry.detail ?? ""}`, query),
-      )
+      .filter((entry) => matches(`${entry.label} ${entry.detail ?? ""}`, query))
       .slice(0, 60);
-  }, [threads, archived, projects, query]);
+  }, [threads, archived, projects, query, now]);
 
   useEffect(() => {
     list.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });

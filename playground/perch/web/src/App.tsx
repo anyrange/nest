@@ -6,7 +6,7 @@ import { useEffect } from "react";
 import { newThreadIn } from "./actions.ts";
 import { Home } from "./Home.tsx";
 import { Inspector } from "./Inspector.tsx";
-import { fail, getState, go, openSettings, setState, start, useStore } from "./lib/store.ts";
+import { getState, go, openSettings, setState, start, useStore } from "./lib/store.ts";
 import { machine } from "./lib/persist.ts";
 import { MachineConnecting, MachineDown } from "./Machines.tsx";
 import { AddProject } from "./AddProject.tsx";
@@ -57,12 +57,8 @@ export const App = () => {
   const isConnecting = useStore((state) => state.boot === undefined);
 
   useEffect(() => {
-    void start().catch((error: unknown) => {
-      setState({ feed: "reconnecting" });
-      if (machine === undefined) {
-        fail(error);
-      }
-    });
+    // Another machine that does not answer is `MachineDown`'s to say.
+    void start().catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -76,12 +72,7 @@ export const App = () => {
         setState({ palette: !getState().palette });
       } else if (key === "n") {
         event.preventDefault();
-        const current = getState().route;
-        const thread =
-          current.kind === "thread"
-            ? getState().threads.find((each) => each.id === current.thread)
-            : undefined;
-        newThreadIn(thread?.project ?? (current.kind === "home" ? current.project : undefined));
+        newThreadIn();
       } else if (key === "b") {
         event.preventDefault();
         setState({ sidebar: !getState().sidebar });
@@ -102,7 +93,7 @@ export const App = () => {
     window.addEventListener("keydown", onKey);
     const offMenu = window.perch?.onMenu((command) => {
       if (command === "new-thread") {
-        newThreadIn(undefined);
+        newThreadIn();
       } else if (command === "settings") {
         openSettings();
       } else if (command === "palette") {

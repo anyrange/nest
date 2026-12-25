@@ -4,7 +4,6 @@
 // for a browser. One process: the Nest that is the store's worker, the app's routes, and the
 // window's page (Vite's dev server with `--dev`, else the built `web/dist`). Once it listens it
 // prints one line, `PERCH_READY {"url","token"}`, which Electron reads.
-import { mkdir } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import * as NodePath from "node:path";
@@ -16,12 +15,12 @@ import { serveStatic } from "./static.ts";
 const { values } = parseArgs({
   options: {
     dev: { type: "boolean", default: false },
-    port: { type: "string", default: process.env["PERCH_PORT"] ?? process.env["PORT"] ?? "0" },
+    port: { type: "string", default: process.env["PORT"] ?? "0" },
     data: {
       type: "string",
       default: process.env["PERCH_DATA"] ?? process.env["NEST_DATA"] ?? ".perch",
     },
-    token: { type: "string", default: process.env["PERCH_TOKEN"] ?? process.env["NEST_TOKEN"] },
+    token: { type: "string", default: process.env["NEST_TOKEN"] },
     "no-demo": { type: "boolean", default: false },
   },
 });
@@ -30,10 +29,8 @@ const here = NodePath.dirname(import.meta.dirname);
 const web = NodePath.join(here, "web");
 const host = "127.0.0.1";
 
-const dataDir = NodePath.resolve(values.data);
-await mkdir(dataDir, { recursive: true });
 const perch = await openPerch({
-  dataDir,
+  dataDir: values.data,
   ...(values.token === undefined ? {} : { token: values.token }),
   demo: !values["no-demo"],
 });
@@ -42,19 +39,28 @@ let viteMiddlewares:
   | ((request: IncomingMessage, response: ServerResponse, next: () => void) => void)
   | undefined;
 let closeVite = async () => {};
+const answer = async (request: IncomingMessage, response: ServerResponse) => {
+  if (await perch.handle(request, response)) {
+    return;
+  }
+  if (viteMiddlewares === undefined) {
+    await serveStatic(request, response);
+    return;
+  }
+  viteMiddlewares(request, response, () => {
+    response.writeHead(404);
+    response.end();
+  });
+};
 const server = createServer((request, response) => {
-  void perch.handle(request, response).then((handled) => {
-    if (handled) {
-      return;
+  // One request's failure is never the end of the process, and of the runs in it.
+  void answer(request, response).catch((error: unknown) => {
+    console.error("[perch]", error);
+    if (response.headersSent) {
+      response.destroy();
+    } else {
+      response.writeHead(500).end();
     }
-    if (viteMiddlewares !== undefined) {
-      viteMiddlewares(request, response, () => {
-        response.writeHead(404);
-        response.end();
-      });
-      return;
-    }
-    void serveStatic(request, response);
   });
 });
 

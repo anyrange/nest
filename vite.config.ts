@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import { defineConfig } from "vite-plus";
@@ -86,7 +87,7 @@ export default defineConfig({
     options: { typeAware: true, typeCheck: true },
   },
   // The registry's components name each other as they do in an app they are copied to.
-  resolve: { alias: { "@": new URL("packages/components/src", import.meta.url).pathname } },
+  resolve: { alias: { "@": fileURLToPath(new URL("packages/components/src", import.meta.url)) } },
   test: {
     include: [
       "packages/*/test/**/*.test.{ts,tsx}",
@@ -97,7 +98,7 @@ export default defineConfig({
     env: {
       PATH: testPath.join(delimiter),
       // Tests start Node on the TypeScript source over and over: the CLI, workers, fake agents.
-      NODE_COMPILE_CACHE: new URL("node_modules/.cache/nest-tests", import.meta.url).pathname,
+      NODE_COMPILE_CACHE: fileURLToPath(new URL("node_modules/.cache/nest-tests", import.meta.url)),
     },
   },
 });

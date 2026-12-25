@@ -11,17 +11,10 @@ import type { ProvidersPageChange } from "nest";
 import { applyEvent } from "nest/schemas";
 
 import type { Boot, GitInfo, Project } from "../../../shared/api.ts";
-import { api, follow, followChanges } from "./api.ts";
-import type {
-  Catalog,
-  Feed,
-  MachineInfo,
-  Providers,
-  RequestInfo,
-  ThreadInfo,
-  Timeline,
-} from "./api.ts";
-import { load, save } from "./persist.ts";
+import { api, follow, followChanges, pause } from "./api.ts";
+import type { Catalog, Feed, MachineInfo, Providers, ThreadInfo, Timeline } from "./api.ts";
+import { load, machine, save } from "./persist.ts";
+import { isLive } from "./model.ts";
 
 export type Route =
   | { readonly kind: "home"; readonly project?: string | undefined }
@@ -46,7 +39,6 @@ export interface State {
   readonly threads: ReadonlyArray<ThreadInfo>;
   readonly threadsLoaded: boolean;
   readonly archived: ReadonlyArray<ThreadInfo> | undefined;
-  readonly requests: ReadonlyArray<RequestInfo>;
   readonly catalog: Catalog | undefined;
   readonly defaultModel:
     | { readonly model: string; readonly effort?: string | undefined }
@@ -76,7 +68,19 @@ export interface State {
   readonly providers: Providers | undefined;
   /** The open section of the Settings dialog, when it is open. */
   readonly settings: string | undefined;
+  /** The machine being added: it takes about a minute, and Settings may be closed meanwhile. */
+  readonly newMachine: NewMachine;
 }
+
+export interface NewMachine {
+  readonly name: string;
+  readonly settings: Readonly<Record<string, string>>;
+  readonly busy: boolean;
+  /** Why it could not be added, when it could not. */
+  readonly wrong?: string;
+}
+
+export const NO_MACHINE: NewMachine = { name: "", settings: {}, busy: false };
 
 export interface Outgoing {
   readonly key: string;
@@ -95,14 +99,9 @@ const initial: State = {
   threads: [],
   threadsLoaded: false,
   archived: undefined,
-  requests: [],
   catalog: undefined,
   defaultModel: undefined,
-  // A route saved when Settings was a page of its own opens the home view instead.
-  route: ((saved: Route) =>
-    saved.kind === "thread" || saved.kind === "home" ? saved : { kind: "home" })(
-    load<Route>("route", { kind: "home" }),
-  ),
+  route: load<Route>("route", { kind: "home" }),
   timelines: {},
   timelineErrors: {},
   unread: load("unread", {}),
@@ -115,6 +114,7 @@ const initial: State = {
   outgoing: {},
   providers: undefined,
   settings: undefined,
+  newMachine: NO_MACHINE,
   adding: false,
   showArchived: false,
   toasts: [],
@@ -175,25 +175,55 @@ export const fail = (error: unknown) => {
 
 // --- loading -----------------------------------------------------------------------------------
 
-export const refreshMachines = async () => {
-  const machines = await api.machines();
-  setState((current) => ({ machines: keepRows(current.machines, machines) }));
-};
+let asked = 0;
+/** For each thing read, which request the answer kept last was to. */
+const answered = new Map<string, number>();
 
-export const refreshProjects = async () => {
-  const projects = await api.projects();
-  setState({ projects });
-  for (const project of projects) {
-    void refreshGit(project.id);
+/**
+ * Keeps what `read` answers, unless a request for the same thing made after it has answered
+ * already: on a slow connection answers do not come in order.
+ */
+const inOrder = async <T>(what: string, read: () => Promise<T>, keep: (value: T) => void) => {
+  const number = ++asked;
+  const value = await read();
+  if (number > (answered.get(what) ?? 0)) {
+    answered.set(what, number);
+    keep(value);
   }
 };
 
-export const refreshGit = async (project: string) => {
-  const info = await api.git(project).catch(() => undefined);
-  if (info !== undefined) {
-    setState((current) => ({ git: { ...current.git, [project]: info } }));
+/** Reads until it has an answer, and says once why it had none: what starts the window needs it. */
+const insist = async <T>(read: () => Promise<T>): Promise<T> => {
+  for (let wait = 1000; ; wait = Math.min(wait * 2, 30_000)) {
+    try {
+      return await read();
+    } catch (error) {
+      if (wait === 1000) {
+        fail(error);
+      }
+      await pause(wait);
+    }
   }
 };
+
+export const refreshMachines = () =>
+  inOrder("machines", api.machines, (machines) =>
+    setState((current) => ({ machines: keepRows(current.machines, machines) })),
+  );
+
+export const refreshProjects = () =>
+  inOrder("projects", api.projects, (projects) => {
+    setState({ projects });
+    for (const project of projects) {
+      void refreshGit(project.id).catch(() => {});
+    }
+  });
+
+/** Reads a project's git, or keeps what `read` answers of it. */
+export const refreshGit = (project: string, read = () => api.git(project)) =>
+  inOrder(`git ${project}`, read, (info) =>
+    setState((current) => ({ git: { ...current.git, [project]: info } })),
+  );
 
 /** The rows as read, each the same object as before when it says the same. */
 const keepRows = <Row extends { readonly id: string }>(
@@ -210,76 +240,62 @@ const keepRows = <Row extends { readonly id: string }>(
     : rows;
 };
 
-const readThreads = async () => {
-  const threads = await api.threads();
-  setState((current) => ({
-    threads: keepRows(
-      current.threads,
-      threads.filter((thread) => !thread.archived),
-    ),
-    threadsLoaded: true,
-  }));
-};
+const readThreads = () =>
+  inOrder("threads", api.threads, (threads) =>
+    setState((current) => ({
+      threads: keepRows(
+        current.threads,
+        threads.filter((thread) => !thread.archived),
+      ),
+      threadsLoaded: true,
+    })),
+  );
 
-const readArchived = async () => {
-  const threads = await api.threads({ archived: true });
-  setState((current) => ({
-    archived: keepRows(
-      current.archived ?? [],
-      threads.filter((thread) => thread.archived),
-    ),
-  }));
-};
+const readArchived = () =>
+  inOrder(
+    "archived",
+    () => api.threads({ archived: true }),
+    (threads) =>
+      setState((current) => ({
+        archived: keepRows(
+          current.archived ?? [],
+          threads.filter((thread) => thread.archived),
+        ),
+      })),
+  );
 
+/** Reads the lists of threads again. It does not fail: the feed has them read after each change. */
 export const refreshThreads = async () => {
-  await Promise.all([readThreads(), readArchived()]);
+  await Promise.allSettled([readThreads(), readArchived()]);
 };
 
-export const refreshRequests = async () => {
-  const requests = await api.requests();
-  setState((current) => ({ requests: keepRows(current.requests, requests) }));
-};
+/** The starred models as the person has them, while Nest does not yet. */
+let stars: ReadonlyArray<string> | undefined;
+const withStars = (providers: Providers): Providers =>
+  stars === undefined ? providers : { ...providers, favorites: stars };
 
-export const refreshCatalog = async (refresh = false) => {
-  const [catalog, defaultModel, providers] = await Promise.all([
-    api.catalog(refresh),
-    api.defaultModel(),
-    api.providers(),
-  ]);
-  setState({
-    providers,
-    catalog,
-    defaultModel:
-      defaultModel === undefined
-        ? undefined
-        : { model: defaultModel.model, effort: defaultModel.options?.effort },
-  });
-};
+export const refreshCatalog = (refresh = false) =>
+  inOrder(
+    "providers",
+    () => Promise.all([api.catalog(refresh), api.defaultModel(), api.providers()]),
+    ([catalog, defaultModel, providers]) =>
+      setState({
+        providers: withStars(providers),
+        catalog,
+        defaultModel:
+          defaultModel === undefined
+            ? undefined
+            : { model: defaultModel.model, effort: defaultModel.options?.effort },
+      }),
+  );
 
 /** Makes a change to the providers, their models or the saved lists: Nest answers with all of it. */
-export const changeProviders = async (change: ProvidersPageChange) => {
-  setState({ providers: await api.changeProviders(change) });
-};
-
-/** Gives Nest the models starred and switched off here, once. */
-const moveModels = async () => {
-  const starred = load<ReadonlyArray<string>>("favoriteModels", []);
-  const { favorites = [], providers = [] } = state.providers ?? {};
-  if (starred.length > 0) {
-    await changeProviders({ type: "favorites", models: [...new Set([...favorites, ...starred])] });
-  }
-  save("favoriteModels", undefined);
-  const hidden = Object.keys(load<Record<string, true>>("hiddenModels", {}));
-  for (const { id } of providers) {
-    const own = hidden
-      .filter((model) => model.startsWith(`${id}/`))
-      .map((model) => model.slice(id.length + 1));
-    if (own.length > 0) {
-      await changeProviders({ type: "update", id, changes: { hiddenModels: own } });
-    }
-  }
-  save("hiddenModels", undefined);
-};
+export const changeProviders = (change: ProvidersPageChange) =>
+  inOrder(
+    "providers",
+    () => api.changeProviders(change),
+    (providers) => setState({ providers: withStars(providers) }),
+  );
 
 /**
  * Reads again some time after it is asked to, once for all that ask meanwhile. One asked for
@@ -311,13 +327,24 @@ const soon = (read: () => Promise<void>, ms: number) => {
 };
 const scheduleThreads = soon(readThreads, 120);
 const scheduleArchived = soon(readArchived, 120);
-const scheduleRequests = soon(refreshRequests, 80);
 const scheduleCatalog = soon(refreshCatalog, 80);
 
 // --- the feed ----------------------------------------------------------------------------------
 
-/** The feed's events for each thread whose timeline is being read, to fold in once it comes. */
-const loading = new Map<string, Array<Feed>>();
+/** The reads of timelines in progress, each with what the feed brought of its thread since. */
+const reads = new Set<{ readonly thread: string; readonly came: Array<Feed> }>();
+
+/** `timelines` put in the state, and what was sent gone from `outgoing` once its run is in them. */
+const shown = (current: State, timelines: Readonly<Record<string, Timeline>>) => {
+  const outgoing = { ...current.outgoing };
+  for (const [thread, { runs }] of Object.entries(timelines)) {
+    const sent = outgoing[thread];
+    if (sent !== undefined && sent.length > 0) {
+      outgoing[thread] = sent.filter(({ run }) => !runs.some((each) => each.run === run));
+    }
+  }
+  return { timelines: { ...current.timelines, ...timelines }, outgoing };
+};
 
 const SETTLED = new Set(["run.succeeded", "run.failed", "run.cancelled", "run.interrupted"]);
 
@@ -342,7 +369,11 @@ const takeArrived = () => {
   for (const item of items) {
     const { thread } = item;
     const { type } = item.event;
-    loading.get(thread)?.push(item);
+    for (const read of reads) {
+      if (read.thread === thread) {
+        read.came.push(item);
+      }
+    }
     const timeline = timelines[thread] ?? state.timelines[thread];
     if (timeline !== undefined) {
       const next = applyEvent(timeline, item);
@@ -358,13 +389,6 @@ const takeArrived = () => {
     }
     if (ARCHIVE_TYPES.has(type)) {
       scheduleArchived();
-    }
-    if (
-      type.startsWith("request.") ||
-      type.startsWith("permission.") ||
-      type.startsWith("question.")
-    ) {
-      scheduleRequests();
     }
     if (FILE_TYPES.has(type)) {
       changed.add(thread);
@@ -382,7 +406,7 @@ const takeArrived = () => {
   }
   const now: { -readonly [K in keyof State]?: State[K] } = {};
   if (Object.keys(timelines).length > 0) {
-    now.timelines = { ...state.timelines, ...timelines };
+    Object.assign(now, shown(state, timelines));
   }
   if (changed.size > 0) {
     now.changes = {
@@ -424,22 +448,43 @@ const NEWEST = 6;
 const PAGE = 40;
 
 /**
- * Reads a thread's timeline (in a turn, with what it has said so far), and folds into it what the
- * feed brought meanwhile: a delta it has already, the fold places by its offset once. The newest
- * runs come first, as they are what is seen, and a page of those before them after.
+ * Reads runs of a thread (one in a turn with what it has said so far), and folds into them what
+ * the feed brought meanwhile: a delta they have already, the fold places by its offset once.
  */
-export const loadTimeline = async (thread: string, force = false) => {
-  if (!force && (state.timelines[thread] !== undefined || loading.has(thread))) {
-    return;
-  }
-  loading.set(thread, []);
+const readTimeline = async (thread: string, options: Parameters<typeof api.timeline>[1]) => {
+  const read = { thread, came: [] };
+  reads.add(read);
   try {
-    let timeline = await api.timeline(thread, { limit: NEWEST });
-    for (const item of loading.get(thread) ?? []) {
+    let timeline = await api.timeline(thread, options);
+    for (const item of read.came) {
       timeline = applyEvent(timeline, item);
     }
+    return timeline;
+  } finally {
+    reads.delete(read);
+  }
+};
+
+/** The last read of each thread's newest runs, while it is in progress: the one that counts. */
+const newest = new Map<string, symbol>();
+
+/**
+ * Reads a thread's timeline: the newest runs first, as they are what is seen, and a page of those
+ * before them after.
+ */
+export const loadTimeline = async (thread: string, force = false) => {
+  if (!force && (state.timelines[thread] !== undefined || newest.has(thread))) {
+    return;
+  }
+  const read = Symbol(thread);
+  newest.set(thread, read);
+  try {
+    const timeline = await readTimeline(thread, { limit: NEWEST });
+    if (newest.get(thread) !== read) {
+      return;
+    }
     setState((current) => ({
-      timelines: { ...current.timelines, [thread]: timeline },
+      ...shown(current, { [thread]: timeline }),
       timelineErrors: Object.fromEntries(
         Object.entries(current.timelineErrors).filter(([key]) => key !== thread),
       ),
@@ -447,14 +492,18 @@ export const loadTimeline = async (thread: string, force = false) => {
     // What is seen does not wait for it, nor fail with it: the button reads it too.
     void loadOlder(thread).catch(() => {});
   } catch (error) {
-    setState((current) => ({
-      timelineErrors: {
-        ...current.timelineErrors,
-        [thread]: error instanceof Error ? error.message : String(error),
-      },
-    }));
+    if (newest.get(thread) === read) {
+      setState((current) => ({
+        timelineErrors: {
+          ...current.timelineErrors,
+          [thread]: error instanceof Error ? error.message : String(error),
+        },
+      }));
+    }
   } finally {
-    loading.delete(thread);
+    if (newest.get(thread) === read) {
+      newest.delete(thread);
+    }
   }
 };
 
@@ -464,24 +513,22 @@ export const loadOlder = async (thread: string) => {
   if (timeline === undefined || !timeline.hasMore || timeline.nextCursor === undefined) {
     return;
   }
-  const older = await api.timeline(thread, { limit: PAGE, beforeRun: timeline.nextCursor });
+  const { nextCursor } = timeline;
+  const older = await readTimeline(thread, { limit: PAGE, beforeRun: nextCursor });
   setState((current) => {
     const now = current.timelines[thread];
-    if (now === undefined) {
+    // Read again meanwhile, or this page is there already.
+    if (now?.nextCursor !== nextCursor) {
       return {};
     }
-    const known = new Set(now.runs.map((run) => run.run));
-    return {
-      timelines: {
-        ...current.timelines,
-        [thread]: {
-          ...now,
-          runs: [...older.runs.filter((run) => !known.has(run.run)), ...now.runs],
-          hasMore: older.hasMore,
-          ...(older.nextCursor === undefined ? {} : { nextCursor: older.nextCursor }),
-        },
+    return shown(current, {
+      [thread]: {
+        ...now,
+        runs: [...older.runs, ...now.runs],
+        hasMore: older.hasMore,
+        nextCursor: older.nextCursor,
       },
-    };
+    });
   });
 };
 
@@ -497,11 +544,26 @@ export const toggleFavorite = (model: string) => {
   const models = favorites.includes(model)
     ? favorites.filter((each) => each !== model)
     : [...favorites, model];
+  const isSaving = stars !== undefined;
+  stars = models;
   setState({ providers: { ...providers, favorites: models } });
-  void changeProviders({ type: "favorites", models }).catch((error: unknown) => {
-    fail(error);
-    scheduleCatalog();
-  });
+  if (!isSaving) {
+    void saveStars().catch((error: unknown) => {
+      stars = undefined;
+      fail(error);
+      scheduleCatalog();
+    });
+  }
+};
+
+/** Sends the stars, and again while they change: the whole list goes each time, one at a time. */
+const saveStars = async () => {
+  for (let models = stars; models !== undefined; models = stars) {
+    await changeProviders({ type: "favorites", models });
+    if (stars === models) {
+      stars = undefined;
+    }
+  }
 };
 
 /** Settings is a dialog over the window, open on one of its sections. */
@@ -530,33 +592,46 @@ window.addEventListener("focus", () => {
 
 // --- start -------------------------------------------------------------------------------------
 
+/** What the feed says of its connection. Text streamed while there was none is in no event after. */
+const onFeed = (feed: "live" | "reconnecting") => {
+  const isBack = feed === "live" && state.feed === "reconnecting";
+  setState({ feed });
+  if (isBack) {
+    for (const [thread, { runs }] of Object.entries(state.timelines)) {
+      if (runs.some(isLive)) {
+        void loadTimeline(thread, true);
+      }
+    }
+  }
+};
+
+const readHead = () => Promise.all([api.boot(), api.head()]);
+
 let started = false;
 export const start = async () => {
   if (started) {
     return;
   }
   started = true;
-  void refreshMachines().catch(fail);
-  const [boot, head] = await Promise.all([api.boot(), api.head()]).catch((error: unknown) => {
-    started = false;
-    setState({ down: error instanceof Error ? error.message : String(error) });
-    throw error;
-  });
+  void insist(refreshMachines);
+  // Another machine that does not answer is said in place of a thread, with a way back.
+  const [boot, head] = await (machine === undefined ? insist(readHead) : readHead()).catch(
+    (error: unknown) => {
+      started = false;
+      setState({ down: error instanceof Error ? error.message : String(error) });
+      throw error;
+    },
+  );
   setState({ boot, down: undefined });
   // Read the state as of `head`, then follow from it: nothing is missed and nothing is read twice.
-  follow(head.gseq, onEvent, (feed) => setState({ feed }));
-  await Promise.all([
-    refreshProjects(),
-    refreshThreads(),
-    refreshRequests(),
-    refreshCatalog().catch(fail),
-  ]);
-  // What a Perch before this one kept in the window, and Nest keeps now.
-  void moveModels().catch(fail);
+  void follow(head.gseq, onEvent, onFeed);
   void followChanges(scheduleCatalog);
-  const route = state.route;
+  void insist(refreshProjects);
+  void insist(refreshCatalog);
+  await Promise.all([insist(readThreads), insist(readArchived)]);
+  const { route, threads, archived = [] } = state;
   if (route.kind === "thread") {
-    if (state.threads.some((thread) => thread.id === route.thread)) {
+    if ([...threads, ...archived].some((thread) => thread.id === route.thread)) {
       void loadTimeline(route.thread);
     } else {
       setState({ route: { kind: "home" } });

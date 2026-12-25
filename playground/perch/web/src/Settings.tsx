@@ -23,7 +23,6 @@ import { ProvidersSettings } from "@/components/blocks/providers-settings";
 import { addProjectFlow, removeProject } from "./actions.ts";
 import { api } from "./lib/api.ts";
 import type { CatalogEntry, Usage } from "./lib/api.ts";
-import { harnessLabel } from "./lib/model.ts";
 import {
   changeProviders,
   closeSettings,
@@ -51,7 +50,7 @@ interface Section {
 
 const GROUPS = ["", "Agents", "Code", "More"];
 
-const SECTIONS: ReadonlyArray<Section> = [
+const SECTIONS: readonly [Section, ...ReadonlyArray<Section>] = [
   {
     id: "providers",
     label: "Providers",
@@ -82,16 +81,8 @@ const SECTIONS: ReadonlyArray<Section> = [
     group: 3,
     words: "ssh server remote host box add update remove",
   },
-  { id: "about", label: "About", icon: Info, group: 3, words: "version data store sqlite" },
+  { id: "about", label: "About", icon: Info, group: 3, words: "data store sqlite" },
 ];
-
-const FIRST: Section = SECTIONS[0] ?? {
-  id: "providers",
-  label: "Providers",
-  icon: Bot,
-  group: 0,
-  words: "",
-};
 
 /** The sections that show nothing of the harnesses. */
 const CATALOG_FREE = new Set(["projects", "machines", "about"]);
@@ -124,11 +115,6 @@ const resetLabel = (at: string) => {
     ? time
     : `${date.toLocaleDateString([], { weekday: "short" })} ${time}`;
 };
-
-const recheck = () =>
-  void refreshCatalog(true)
-    .then(() => toast("Checked every harness again"))
-    .catch(fail);
 
 /** The catalog's access rows folded to one per level: how it is held, with what approvals. */
 const levelsOf = (entry: CatalogEntry) => {
@@ -212,8 +198,8 @@ const Permissions = () => {
       key={entry.name}
       head={
         <>
-          <HarnessIcon harness={entry.name} size={16} />
-          <b>{harnessLabel(entry)}</b>
+          <HarnessIcon harness={entry.name} />
+          <b>{entry.label}</b>
         </>
       }
     >
@@ -243,28 +229,51 @@ const Permissions = () => {
   ));
 };
 
-const UsageCard = ({ entry }: { readonly entry: CatalogEntry }) => {
+const UsageCard = ({
+  entry,
+  checks,
+}: {
+  readonly entry: CatalogEntry;
+  /** Read again each time this changes. */
+  readonly checks: number;
+}) => {
   const [usage, setUsage] = useState<Usage | undefined>();
+  const [error, setError] = useState<string | undefined>();
   useEffect(() => {
     if (!entry.available) {
       return;
     }
-    void api
-      .planUsage(entry.name)
-      .then(setUsage)
-      .catch(() => setUsage(undefined));
-  }, [entry.name, entry.available]);
+    let isLast = true;
+    void api.planUsage(entry.name).then(
+      (read) => {
+        if (isLast) {
+          setUsage(read);
+          setError(undefined);
+        }
+      },
+      (error_: unknown) => {
+        if (isLast) {
+          setError(error_ instanceof Error ? error_.message : String(error_));
+        }
+      },
+    );
+    return () => {
+      isLast = false;
+    };
+  }, [entry.name, entry.available, checks]);
+  const why =
+    error ?? (usage?.available === false ? usage.message : undefined) ?? "No plan usage to show";
   return (
     <Card
       head={
         <>
-          <HarnessIcon harness={entry.name} size={16} />
-          <b>{harnessLabel(entry)}</b>
+          <HarnessIcon harness={entry.name} />
+          <b>{entry.label}</b>
         </>
       }
     >
-      {usage === undefined || !usage.available || usage.windows.length === 0 ? (
-        <Row label={<span className="set-dim">No plan usage to show</span>} />
+      {error !== undefined || usage?.available !== true || usage.windows.length === 0 ? (
+        <Row label={<span className="set-dim">{why}</span>} />
       ) : (
         usage.windows.map((window) => (
           <Row
@@ -355,9 +364,6 @@ const About = () => {
           <span className="set-dim">{machine.name}</span>
         </Row>
       )}
-      <Row label="Version">
-        <span className="set-dim">{boot?.version}</span>
-      </Row>
       <Row label="Data">
         <code className="set-dim">{boot?.dataDir}</code>
       </Row>
@@ -374,8 +380,16 @@ export const Settings = ({ section: open }: { readonly section: string }) => {
   const catalog = useStore((state) => state.catalog);
   const [query, setQuery] = useState("");
   const [login, setLogin] = useState(false);
+  const [checks, setChecks] = useState(0);
+  const recheck = () =>
+    void refreshCatalog(true)
+      .then(() => {
+        setChecks((was) => was + 1);
+        toast("Checked every harness again");
+      })
+      .catch(fail);
   const search = useRef<HTMLInputElement>(null);
-  const section = SECTIONS.find((each) => each.id === open) ?? FIRST;
+  const section = SECTIONS.find((each) => each.id === open) ?? SECTIONS[0];
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -495,7 +509,9 @@ export const Settings = ({ section: open }: { readonly section: string }) => {
               ) : section.id === "permissions" ? (
                 <Permissions />
               ) : section.id === "usage" ? (
-                (catalog ?? []).map((entry) => <UsageCard key={entry.name} entry={entry} />)
+                (catalog ?? []).map((entry) => (
+                  <UsageCard key={entry.name} entry={entry} checks={checks} />
+                ))
               ) : section.id === "projects" ? (
                 <Projects />
               ) : section.id === "machines" ? (

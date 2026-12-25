@@ -39,20 +39,12 @@ import {
 } from "./actions.ts";
 import { Composer, useComposerSettings } from "./Composer.tsx";
 import { api } from "./lib/api.ts";
-import type { ThreadInfo, Timeline } from "./lib/api.ts";
-import {
-  fail,
-  go,
-  loadOlder,
-  loadTimeline,
-  refreshGit,
-  setState,
-  toast,
-  useStore,
-} from "./lib/store.ts";
+import type { SendSettings, ThreadInfo, Timeline } from "./lib/api.ts";
+import { fail, go, loadOlder, loadTimeline, setState, toast, useStore } from "./lib/store.ts";
+import { isLive } from "./lib/model.ts";
 import { machine } from "./lib/persist.ts";
 import { ProjectIcon } from "./Picker.tsx";
-import { runIsLive, Transcript } from "./Transcript.tsx";
+import { Transcript } from "./Transcript.tsx";
 import { MenuButton, mod, useConfirm } from "./ui.tsx";
 
 const decodeData = Schema.decodeUnknownOption(ThreadData);
@@ -63,7 +55,6 @@ export const workspaceOf = (thread: ThreadInfo | undefined) => {
   const root = data === undefined || data._tag === "None" ? undefined : data.value.root;
   return {
     root: thread?.workspace?.path ?? root,
-    projectRoot: root,
     worktree: thread?.workspace?.kind === "worktree",
   };
 };
@@ -126,7 +117,7 @@ const useOutline = (thread: string) => {
     contextSize: of((timeline) => timeline.contextSize),
     model: of((timeline) => timeline.runs.at(-1)?.model),
     effort: of((timeline) => timeline.runs.at(-1)?.effort),
-    liveRun: of((timeline) => timeline.runs.findLast((run) => runIsLive(run))?.run),
+    liveRun: of((timeline) => timeline.runs.findLast(isLive)?.run),
     branch: of(
       (timeline) => timeline.runs.findLast((run) => run.worktree !== undefined)?.worktree?.branch,
     ),
@@ -141,6 +132,13 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
   );
   const timeline = useOutline(threadId);
   const error = useStore((state) => state.timelineErrors[threadId]);
+  // Not in the lists yet, or one just started that they were read before.
+  const isComing = useStore(
+    (state) =>
+      !state.threadsLoaded ||
+      state.archived === undefined ||
+      (state.outgoing[threadId] ?? []).length > 0,
+  );
   const projects = useStore((state) => state.projects);
   const sidebar = useStore((state) => state.sidebar);
   const inspector = useStore((state) => state.inspector);
@@ -175,21 +173,33 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
     }
   };
 
-  const projectOf = thread?.project;
-  useEffect(() => {
-    if (projectOf !== undefined) {
-      void refreshGit(projectOf);
-    }
-  }, [projectOf]);
-
   if (thread === undefined) {
     return (
       <div className="conversation">
         <div className={`header drag${sidebar ? "" : " collapsed-sidebar"}`} />
-        <div className="inspector-empty">This thread is not here any more.</div>
+        <div className="inspector-empty">
+          {isComing ? <Working>Loading</Working> : "This thread is not here any more."}
+        </div>
       </div>
     );
   }
+
+  /** Whether it was sent, with `then` once it was. */
+  const send = async (
+    message: string,
+    sendSettings: SendSettings,
+    attachments: ReadonlyArray<{ id: string }>,
+    then: () => void,
+  ) => {
+    try {
+      await sendMessage(threadId, message, sendSettings, attachments);
+      then();
+      return true;
+    } catch (error_) {
+      fail(error_);
+      return false;
+    }
+  };
 
   const stop = () => {
     if (liveRun === undefined) {
@@ -401,16 +411,9 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
               <ContextMeter used={contextUsed} limit={contextSize} />
             )
           }
-          onSend={async (message, attachments, sendSettings) => {
-            try {
-              await sendMessage(threadId, message, sendSettings, attachments);
-              toEnd();
-              return true;
-            } catch (error_) {
-              fail(error_);
-              return false;
-            }
-          }}
+          onSend={(message, attachments, sendSettings) =>
+            send(message, sendSettings, attachments, toEnd)
+          }
           onSteer={async (message, attachments) => {
             if (liveRun === undefined) {
               return false;
@@ -421,6 +424,7 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
                 toast("It could not take it now, so it is the next message");
               } else if (answer.outcome === "cancelled") {
                 toast("The run ended before it could take it", "error");
+                return false;
               }
               toEnd();
               return true;
@@ -429,11 +433,11 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
               return false;
             }
           }}
-          onQueue={(message, attachments, sendSettings) => {
-            void sendMessage(threadId, message, sendSettings, attachments)
-              .then(() => toast("Queued after the run in progress"))
-              .catch(fail);
-          }}
+          onQueue={(message, attachments, sendSettings) =>
+            send(message, sendSettings, attachments, () =>
+              toast("Queued after the run in progress"),
+            )
+          }
           onStop={stop}
         />
       </div>
