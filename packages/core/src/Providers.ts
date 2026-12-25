@@ -165,7 +165,12 @@ export const readSecret = (
   reference.startsWith("env:")
     ? Effect.sync(() => process.env[reference.slice("env:".length)])
     : (secrets?.get(reference) ?? Effect.succeed(undefined)).pipe(
-        Effect.catchCause(() => Effect.succeed(undefined)),
+        Effect.catchCause((cause) =>
+          Effect.as(
+            Effect.logWarning(`Nest: the secret ${reference} could not be read`, cause),
+            undefined,
+          ),
+        ),
       );
 
 export interface Service {
@@ -246,6 +251,9 @@ const arranged = (
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Whether a person added it, and did not only set something of one that was there. */
+const isAdded = (record: Saved | undefined) => record?.kind !== undefined;
 
 /** Where a value typed for a provider's variable is kept in the host's secret store. */
 const referenceOf = (id: string, name: string) => `nest/${id}/${name}`;
@@ -416,7 +424,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const known = [
       ...[...base.keys()].filter((id) => !isBuiltin(id)),
       ...[...base.keys()].filter(isBuiltin),
-      ...saved.keys(),
+      ...[...saved.keys()].filter((id) => isAdded(saved.get(id))),
     ];
     return [...new Set([...order.filter((id) => known.includes(id)), ...known])];
   };
@@ -451,18 +459,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   });
   const sync = Effect.uninterruptible(syncNow).pipe(lock.withPermits(1));
 
-  const fieldsOf = (kind: string | undefined) => (kind === undefined ? [] : kinds[kind]?.fields);
-
   const providerOf = (id: string): Provider => {
     const record = saved.get(id) ?? {};
     const kind = kindOf(id, record);
+    const definition = kind === undefined ? undefined : kinds[kind];
     const problem = problems.get(id);
     return {
       id,
       source: base.has(id) ? (isBuiltin(id) ? "built-in" : "code") : "added",
       enabled: record.enabled !== false,
-      fields: fieldsOf(kind) ?? [],
-      label: record.label ?? (kind === undefined ? undefined : kinds[kind]?.label) ?? id,
+      fields: definition?.fields ?? [],
+      label: record.label ?? definition?.label ?? id,
       env: record.env ?? {},
       hiddenModels: record.hiddenModels ?? [],
       customModels: record.customModels ?? [],
@@ -475,7 +482,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     };
   };
 
-  const known = (id: string) => base.has(id) || saved.has(id);
+  const known = (id: string) => base.has(id) || isAdded(saved.get(id));
 
   /** Forgets the values typed for a provider's variables that no variable names any more. */
   const forget = (id: string, before: Saved | undefined, after: Saved | undefined) =>
@@ -493,7 +500,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       { discard: true },
     );
 
-  /** The settings a record has after `changes`, with the secrets given among them kept. */
+  /**
+   * The settings a record has after `changes`, and what keeps the secrets given among them: for
+   * once nothing else can refuse the change.
+   */
   const changed = Effect.fnUntraced(function* (id: string, before: Saved, given: Changes) {
     if (typeof given.color === "string" && !isColor(given.color)) {
       return yield* fail("invalid", id, "A color is six hexadecimal digits after a #: #d97757.");
@@ -504,7 +514,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     );
     const { env, ...rest } = changes;
     const kind = kindOf(id, before);
-    const fields = fieldsOf(kind) ?? [];
+    const definition = kind === undefined ? undefined : kinds[kind];
+    const fields = definition?.fields ?? [];
     for (const field of FIELDS) {
       if (changes[field] !== undefined && changes[field] !== null && !fields.includes(field)) {
         return yield* fail(
@@ -512,11 +523,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           id,
           kind === undefined
             ? `${id} is set up in the host's code: its ${field} cannot be changed here.`
-            : `${kinds[kind]?.label ?? kind} takes no ${field}.`,
+            : `${definition?.label ?? kind} takes no ${field}.`,
         );
       }
     }
-    const definition = kind === undefined ? undefined : kinds[kind];
     const ways = definition?.form?.find(({ field }) => field === "signInMethod")?.options;
     const way = changes.signInMethod;
     if (typeof way === "string" && ways?.every((option) => option.id !== way) === true) {
@@ -526,7 +536,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         `${definition?.label ?? id} is not signed in by ${way}. Ways: ${ways.map((option) => option.id).join(", ")}.`,
       );
     }
-    // Before a secret among them is kept.
     const settings = connectionOf(
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `compact` drops every `null`.
       compact({ ...before, ...rest } as Saved),
@@ -542,6 +551,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       return yield* fail("invalid", id, wrong);
     }
     const next: Record<string, Record_.EnvValue> = { ...before.env };
+    const typed: Array<Effect.Effect<void, ProviderError>> = [];
     for (const [name, value] of Object.entries(env ?? {})) {
       if (!VARIABLE.test(name)) {
         return yield* fail("invalid", id, `"${name}" is not the name of a variable.`);
@@ -561,19 +571,37 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           );
         }
         const reference = referenceOf(id, name);
-        yield* withSecrets(id, secrets.set(reference, value.secretValue));
+        typed.push(withSecrets(id, secrets.set(reference, value.secretValue)));
         next[name] = { secret: reference, changedAt: Date.now() };
       }
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `compact` drops every `null`.
     const after = compact({ ...before, ...rest, env: next } as Saved);
-    for (const field of (kind === undefined ? undefined : kinds[kind]?.required) ?? []) {
+    for (const field of definition?.required ?? []) {
       if (after[field] === undefined) {
-        return yield* fail("invalid", id, `${kinds[kind ?? ""]?.label ?? id} needs a ${field}.`);
+        return yield* fail("invalid", id, `${definition?.label ?? id} needs a ${field}.`);
       }
     }
-    return after;
+    return { after, keepSecrets: Effect.all(typed, { discard: true }) };
   });
+
+  /**
+   * Writes a record in the place of `before`, which another process may have changed since it was
+   * read: then nothing is written, and it answers `false`.
+   */
+  const replace = (id: string, before: Saved | undefined, after: Saved) =>
+    store.transaction((tx) =>
+      Effect.gen(function* () {
+        const now = yield* Settings.get(tx, PREFIX + id, Record_.Saved);
+        if (JSON.stringify(Option.getOrUndefined(now)) !== JSON.stringify(before)) {
+          return false;
+        }
+        yield* Object.keys(after).length === 0
+          ? tx.settings.clear(PREFIX + id)
+          : tx.settings.set(PREFIX + id, after);
+        return true;
+      }),
+    );
 
   /** Now, or after the last one when that was this very moment. */
   const addedNow = () =>
@@ -600,19 +628,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         );
       }
       const first: Saved = { kind, addedAt: addedNow(), ...(from === undefined ? {} : { from }) };
-      const record = yield* changed(id, first, given);
-      const taken = yield* store.transaction((tx) =>
-        Effect.gen(function* () {
-          if (Option.isSome(yield* tx.settings.get(PREFIX + id))) {
-            return true;
-          }
-          yield* tx.settings.set(PREFIX + id, record);
-          return false;
-        }),
-      );
-      if (taken) {
+      const { after, keepSecrets } = yield* changed(id, first, given);
+      yield* keepSecrets;
+      // What is left of one that the host's code no longer gives makes way.
+      const left = saved.get(id);
+      if (!(yield* replace(id, left, after))) {
         return yield* fail("taken", id, `There is a provider ${id} already.`);
       }
+      yield* forget(id, left, after);
       yield* syncNow;
       return providerOf(id);
     },
@@ -620,24 +643,29 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     lock.withPermits(1),
   );
 
+  const updated = Effect.fnUntraced(function* (
+    id: string,
+    changes: Changes,
+    from: Record_.From | undefined,
+  ): Effect.fn.Return<Provider, ProviderError | Store.StoreError> {
+    yield* syncNow;
+    if (!known(id)) {
+      return yield* notFound(id);
+    }
+    const before = saved.get(id);
+    const as = { ...before, ...(from === undefined ? {} : { from }) };
+    const { after, keepSecrets } = yield* changed(id, as, changes);
+    yield* keepSecrets;
+    if (!(yield* replace(id, before, after))) {
+      yield* forget(id, after, before);
+      return yield* updated(id, changes, from);
+    }
+    yield* forget(id, before, after);
+    yield* syncNow;
+    return providerOf(id);
+  });
   const update: Service["update"] = Effect.fn("Nest.providers.update")(
-    function* (id, changes, from) {
-      yield* syncNow;
-      if (!known(id)) {
-        return yield* notFound(id);
-      }
-      const before = saved.get(id);
-      const as = { ...before, ...(from === undefined ? {} : { from }) };
-      const after = yield* changed(id, as, changes);
-      yield* store.transaction((tx) =>
-        Object.keys(after).length === 0
-          ? tx.settings.clear(PREFIX + id)
-          : tx.settings.set(PREFIX + id, after),
-      );
-      yield* forget(id, before, after);
-      yield* syncNow;
-      return providerOf(id);
-    },
+    updated,
     Effect.uninterruptible,
     lock.withPermits(1),
   );

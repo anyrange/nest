@@ -8,6 +8,7 @@ import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
 import type { PlanUsage } from "@nest/core/Harness";
+import { spentWindow } from "@nest/core/Limits";
 import * as Nest from "@nest/core/Nest";
 import { PROBE_ARGS, planUsageOf, probe } from "@nest/provider-acp/ClaudeUsage";
 import * as CodexUsage from "@nest/provider-acp/CodexUsage";
@@ -44,6 +45,20 @@ const fakeProbe = (mode: string, timeout?: Duration.Input) =>
       .map((line) => JSON.parse(line) as Logged);
     return { usage, logged };
   });
+
+it("names the used up window that resets last, whatever another leaves out", () => {
+  const spent = { label: "", usedPercent: 100 };
+  const usage: PlanUsage = {
+    available: true,
+    checkedAt: AT,
+    windows: [
+      { ...spent, id: "monthly" },
+      { ...spent, id: "five_hour", resetsAt: AT },
+      { ...spent, id: "seven_day", resetsAt: "2026-12-14T12:00:00.000Z" },
+    ],
+  };
+  assert.strictEqual(spentWindow(usage, "m")?.id, "seven_day");
+});
 
 describe("Claude Code's plan usage", () => {
   it("reads each window, the models' own, and the spend", () => {

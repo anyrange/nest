@@ -1,5 +1,5 @@
 // How much of each harness's plan is used, kept for a minute: a harness is a program that has to
-// start to say it, and a page, a failover and a reserve all ask.
+// start to say it, and a page may ask often. A failover asks anew.
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -61,16 +61,8 @@ export const make = Effect.fnUntraced(function* (
   const read: Service["read"] = Effect.fnUntraced(function* (name, options = {}) {
     const slot = harnesses.current(name);
     if (slot === undefined) {
-      return yield* Effect.map(Effect.scoped(harnesses.use(name)), ({ harness }): Limits => ({
-        harness: name,
-        label: harness.label,
-        usage: {
-          available: false,
-          checkedAt: new Date(0).toISOString(),
-          reason: "failed",
-          message: `${harness.label} was replaced.`,
-        },
-      }));
+      // It fails as any use of an unknown one does. One that came meanwhile is read.
+      return yield* Effect.andThen(Effect.scoped(harnesses.use(name)), read(name, options));
     }
     const last = kept.get(slot);
     if (
@@ -111,5 +103,8 @@ export const spentWindow = (
   usage.available
     ? usage.windows
         .filter(({ id, usedPercent }) => usedPercent >= 100 && Models.windowCovers(id, model))
-        .toSorted((a, b) => Date.parse(b.resetsAt ?? "") - Date.parse(a.resetsAt ?? "") || 0)[0]
+        .toSorted((a, b) => resetOf(b) - resetOf(a))[0]
     : undefined;
+
+/** When a window resets; one that does not say is taken as the first to. */
+const resetOf = ({ resetsAt }: Harness.UsageWindow) => Date.parse(resetsAt ?? "") || 0;

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -16,9 +17,9 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
-import { AuthError } from "@nest/core/Auth";
-import type * as Auth from "@nest/core/Auth";
+import * as Auth from "@nest/core/Auth";
 import { NestError } from "@nest/core/adapter";
+import { build, define } from "@nest/core/Harness";
 import type { Definition, Discovery } from "@nest/core/Harness";
 import * as Harnesses from "@nest/core/Harnesses";
 import * as Http from "@nest/core/Http";
@@ -310,6 +311,91 @@ describe("a sign-in", () => {
     }).pipe(Effect.scoped),
   );
 
+  /** A harness with this `auth`, and its sign-ins, which count the states they tell. */
+  const signInsOf = (auth: Partial<Auth.Capability>) =>
+    Effect.gen(function* () {
+      const base = build(scripted(async () => "ok").harness);
+      const harnesses = yield* Harnesses.make(
+        new Map([
+          [
+            "it",
+            define(
+              Effect.map(base, (harness) => ({
+                ...harness,
+                auth: {
+                  describe: Effect.succeed({
+                    methods: [{ id: "account", name: "Account", type: "agent" as const }],
+                    canSignOut: false,
+                  }),
+                  signIn: () => Effect.never,
+                  signOut: Effect.void,
+                  ...auth,
+                },
+              })),
+            ),
+          ],
+        ]),
+      );
+      const told = { count: 0 };
+      const signIns = yield* SignIns.make(harnesses, { onState: () => (told.count += 1) });
+      return { harnesses, signIns, told };
+    });
+
+  it.live("is told of once while it stays the same, however often it is read", () =>
+    Effect.gen(function* () {
+      const { signIns, told } = yield* signInsOf({
+        describe: Effect.fail(Auth.failed("It is not installed.")),
+      });
+      for (let read = 0; read < 3; read++) {
+        assert.strictEqual((yield* signIns.state("it")).message, "It is not installed.");
+      }
+      assert.strictEqual(told.count, 1);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("started again while the one before is stopping is a new one", () =>
+    Effect.gen(function* () {
+      const { signIns } = yield* signInsOf({
+        signIn: (_method, flow) =>
+          Effect.gen(function* () {
+            yield* Effect.addFinalizer(() => Effect.sleep("100 millis"));
+            yield* flow.ask(PAGE);
+          }),
+      });
+      const first = yield* signIns.signIn("it");
+      const asked = yield* signIns
+        .state("it")
+        .pipe(Effect.repeat({ until: waiting, schedule: Schedule.spaced("5 millis") }));
+      const cancelling = yield* Effect.forkChild(signIns.cancel("it"), { startImmediately: true });
+      assert.strictEqual(
+        yield* reasonOf(signIns.respond("it", answer(asked, { type: "code", code: "good" }))),
+        "not_waiting",
+      );
+      assert.notStrictEqual((yield* signIns.signIn("it")).flow, first.flow);
+      yield* Fiber.join(cancelling);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("ends for who watches when its harness goes while it is asked", () =>
+    Effect.gen(function* () {
+      const asking = yield* Deferred.make<void>();
+      const open = yield* Deferred.make<void>();
+      const { harnesses, signIns } = yield* signInsOf({
+        describe: Effect.gen(function* () {
+          yield* Deferred.succeed(asking, undefined);
+          yield* Deferred.await(open);
+          return { methods: [], canSignOut: false };
+        }),
+      });
+      const watched = yield* Effect.forkChild(Stream.runDrain(signIns.watch("it")));
+      yield* Deferred.await(asking);
+      yield* Effect.forkChild(harnesses.remove("it"), { startImmediately: true });
+      yield* signIns.closeRetired;
+      yield* Deferred.succeed(open, undefined);
+      yield* Fiber.join(watched).pipe(Effect.timeout("5 seconds"));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live("is given up after its time limit, and says what cannot be done", () =>
     Effect.gen(function* () {
       const { counts, harness } = account();
@@ -350,7 +436,7 @@ describe("a sign-in", () => {
     Effect.gen(function* () {
       const statusOf = (reason: Auth.AuthErrorReason) =>
         Effect.map(
-          Http.respond(Effect.fail(new AuthError({ reason, detail: "Why." }))),
+          Http.respond(Effect.fail(new Auth.AuthError({ reason, detail: "Why." }))),
           (response) => response.status,
         );
       assert.strictEqual(yield* statusOf("unknown_method"), 400);

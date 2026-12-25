@@ -8,7 +8,6 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -50,20 +49,21 @@ export interface Options {
 }
 
 /** `NEST_DEBUG`, read as config: the protocols whose traffic to write to stderr (`acp`, `pi`). */
-export const debugTopics = Config.String("NEST_DEBUG").pipe(
-  Config.withDefault(""),
-  Effect.orElseSucceed(() => ""),
-);
+export const debugTopics = Config.String("NEST_DEBUG").pipe(Effect.orElseSucceed(() => ""));
 
 const MAX_RECORD = 64 * 1024 * 1024;
-const STDERR_LINES = 20;
+const STDERR_LINES = 5;
+
+/** What of a program's stderr is kept: its last lines that say something. */
+const lastLines = (lines: ReadonlyArray<string>) =>
+  lines.filter((line) => line.trim() !== "").slice(-STDERR_LINES);
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
-/** Splits text into LF-terminated records, keeping what is left for the next chunk. */
+/** Splits text into LF-terminated records, keeping what is left (`rest`) for the next chunk. */
 const framer = () => {
   let buffer = "";
-  return (chunk: string): ReadonlyArray<string> => {
+  const push = (chunk: string): ReadonlyArray<string> => {
     buffer += chunk;
     const lines: Array<string> = [];
     let newline = buffer.indexOf("\n");
@@ -79,6 +79,7 @@ const framer = () => {
     }
     return lines;
   };
+  return { push, rest: () => buffer };
 };
 
 /**
@@ -95,7 +96,9 @@ export const spawn = Effect.fnUntraced(function* (
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const outgoing = yield* Queue.unbounded<string, Cause.Done>();
   const down = yield* Deferred.make<never, HarnessError>();
-  const stderr = yield* Ref.make<ReadonlyArray<string>>([]);
+  /** The last lines of its stderr that ended, and the one it is at. */
+  let ended: ReadonlyArray<string> = [];
+  const errors = framer();
   const endStdin = options.endStdinOnStop ?? true;
 
   const handle = yield* spawner
@@ -128,29 +131,28 @@ export const spawn = Effect.fnUntraced(function* (
     yield* Effect.addFinalizer(() => Queue.end(outgoing));
   }
 
-  const tail = Ref.get(stderr).pipe(Effect.map((lines) => lines.slice(-5).join("\n")));
+  const tail = Effect.sync(() => lastLines([...ended, errors.rest()]).join("\n"));
 
   yield* handle.stderr.pipe(
     Stream.decodeText(),
-    Stream.runForEach(
-      Effect.fnUntraced(function* (chunk) {
+    Stream.runForEach((chunk) =>
+      Effect.sync(() => {
         if (options.debug === true) {
           process.stderr.write(chunk);
         }
-        const lines = chunk.split("\n").filter((line) => line.trim() !== "");
-        yield* Ref.update(stderr, (kept) => [...kept, ...lines].slice(-STDERR_LINES));
+        ended = lastLines([...ended, ...errors.push(chunk)]);
       }),
     ),
     Effect.ignore,
     Effect.forkScoped,
   );
 
-  const frame = framer();
+  const records = framer();
   yield* handle.stdout.pipe(
     Stream.decodeText(),
     Stream.runForEach((chunk) =>
       Effect.forEach(
-        frame(chunk),
+        records.push(chunk),
         (line) => {
           if (line.trim() === "") {
             return Effect.void;
@@ -214,16 +216,14 @@ export const spawn = Effect.fnUntraced(function* (
 
 /**
  * Runs a command to its end, as for its `--version`: its stdout, trimmed, or `undefined` when it
- * cannot start, exits with another code than 0, or takes longer than `timeout` (5 seconds by
- * default). With `anyExit`, its stdout whatever code it exits with: `claude auth status` says
- * "signed out" with a 1. Never fails.
+ * cannot start, exits with another code than 0, or takes longer than 5 seconds. With `anyExit`,
+ * its stdout whatever code it exits with: `claude auth status` says "signed out" with a 1. Never
+ * fails.
  */
 export const output = (options: {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
-  readonly cwd?: string | undefined;
-  readonly timeout?: Duration.Input | undefined;
   readonly anyExit?: boolean | undefined;
 }): Effect.Effect<string | undefined, never, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
@@ -232,23 +232,22 @@ export const output = (options: {
       ChildProcess.make(options.command, [...options.args], {
         env: childEnv(options.env ?? {}),
         extendEnv: true,
-        ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
         forceKillAfter: Duration.seconds(1),
       }),
     );
-    const [text, code] = yield* Effect.all(
+    const [text, , code] = yield* Effect.all(
       [
         handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
         handle.stderr.pipe(Stream.runDrain),
         handle.exitCode,
       ],
       { concurrency: "unbounded" },
-    ).pipe(Effect.map(([stdout, , exit]) => [stdout, exit] as const));
+    );
     return Number(code) === 0 || options.anyExit === true ? text.trim() : undefined;
   }).pipe(
     Effect.scoped,
     Effect.timeoutOrElse({
-      duration: options.timeout ?? Duration.seconds(5),
+      duration: Duration.seconds(5),
       orElse: () => Effect.succeed(undefined),
     }),
     Effect.orElseSucceed(() => undefined),
