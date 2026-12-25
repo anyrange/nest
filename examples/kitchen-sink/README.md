@@ -28,8 +28,8 @@ NEST_TOKEN=dev node main.ts serve 4317
 ```
 
 - The store is SQLite in `.nest/nest.db`, so threads and runs outlive the process.
-- A run tries Claude Code, then Codex, then Pi: the next takes over when one is missing, signed
-  out or out of quota. `NEST_MODEL=claude/claude-haiku-5-5` picks one (`models` lists them).
+- A run tries Claude Code, then Codex, then Antigravity, then Pi: the next takes over when one is
+  missing, signed out or out of quota. `NEST_MODEL=claude/claude-haiku-5-5` picks one (`models` lists them).
 - `edit` makes its worktree under `~/.nest/worktrees`, on a branch `nest/<id>`; your checkout is
   untouched.
 

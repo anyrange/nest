@@ -31,11 +31,11 @@ Importing `@anyrange/nest` loads the core and lazy built-in harness definitions;
 | `@anyrange/nest/effect`         | `layer`, `dispatch`, `run`, `builtins`, `Nest`, `Agent`, `Job`, `Tool`, `Toolkit`, `Workspace`, `Http`, `Harness`, `Store`     |
 | `@anyrange/nest/core`           | Same as `@anyrange/nest`, with no built-in harnesses                                                                           |
 | `@anyrange/nest/core/effect`    | Same as `@anyrange/nest/effect`, with no built-in harnesses                                                                    |
-| `@anyrange/nest/acp`            | `claude()`, `codex()`, `acp()`                                                                                                 |
+| `@anyrange/nest/acp`            | `claude()`, `codex()`, `antigravity()`, `acp()`, `acpRegistry()`                                                               |
 | `@anyrange/nest/pi`             | `pi()`                                                                                                                         |
 | `@anyrange/nest/storage/memory` | `memory()` (default), `layer`                                                                                                  |
 | `@anyrange/nest/storage/sqlite` | `sqlite(file)`, `layer`                                                                                                        |
-| `@anyrange/nest/github`         | `handler()`, `webhook()`, `issueOf`, `key`, `parseKey`                                                                         |
+| `@anyrange/nest/github`         | `handler()`, `webhook()`, `signalsOf`, `issueOf`, `key`, `parseKey`                                                            |
 | `@anyrange/nest/mcp`            | `handler()`, `serveStdio()`, `route()`, `routes()`, `stdio`, `toolSet()`                                                       |
 | `@anyrange/nest/project`        | `defineConfig()`, `loadProject()`, `load()`, `loadApp()`, `loadAgents()`, `loadConfig()`                                       |
 | `@anyrange/nest/testing`        | `scripted()`, `HarnessFailure`, `scriptedEffect()`, `layer()`, `projectLayer()`                                                |

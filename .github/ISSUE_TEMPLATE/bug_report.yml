@@ -15,7 +15,7 @@ body:
       label: Area
       options:
         - Dispatch, conversations or models
-        - Harness (ACP, Claude Code, Codex, T3 Code)
+        - Harness (Claude Code, Codex, Antigravity, Pi, other ACP)
         - Typed results or tools
         - HTTP (app.ts, nest serve)
         - GitHub channel

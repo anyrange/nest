@@ -6,7 +6,8 @@ Nest serves its own routes as a Web handler (`nest.fetch`) and as `effect/http` 
 ## Who may call them
 
 Every route needs a token, unless the host turns authentication off by name; `GET /environment`
-alone answers without one, with no more than which Nest it is. The same checks guard `/mcp` ([mcp.md](mcp.md#over-http)), with the same token.
+and a machine's (`GET /machines/:id/nest/environment`) alone answer without one, with no more than
+which Nest it is. The same checks guard `/mcp` ([mcp.md](mcp.md#over-http)), with the same token.
 
 | Check         | Refused with | What passes                                                                                                                                                                          |
 | ------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -125,15 +126,11 @@ A host that mounts `nest.fetch` (or `Http.routes`) in its own server must:
 #### Rolling back
 
 Where the thread's runs kept checkpoints, a rollback puts the workspace's files back as they were
-at one ([workspaces.md](../guide/workspaces.md#checkpoints)). **Without `force`, it discards**
-every edit to a file since then, and every file made since, tracked or not, that git does not
-ignore: they are in a checkpoint, so nothing is lost for good, but they are gone from the
-workspace. What it refuses to touch, with `409` (`CheckpointError`, `unsafe_restore`) and nothing
-changed, is what no checkpoint holds that is in the way of a file it must write or delete: an
-ignored file, or a repository nested in this one. `force: true` deletes those too, and cancels
-the thread's runs that have not ended (`409`, `ThreadError` `busy`, without it). A path the
-checkpoint excluded is never deleted: one in the way is `409` even with `force`. Diff first
-(`GET /threads/:id/diff`) to see what a rollback would discard.
+at one, by [the rules of `nest.threads.rollback`](../guide/runs-and-threads.md#rolling-a-thread-back).
+**Without `force`, it discards** what was edited and made since, so diff first
+(`GET /threads/:id/diff`). It is `409` while the thread has a run that has not ended (`ThreadError`,
+`busy`) and for files in the way that no checkpoint holds (`CheckpointError`, `unsafe_restore`),
+whose message names no path.
 
 ### Workspaces, attachments, models
 
@@ -240,11 +237,11 @@ The dispatch routes' body is what `nest.dispatch` takes, as JSON, but `tools` an
 `idempotency`, `supersede`, `actor`, `model` with `options` (`{ effort, mode, fastMode,
 serviceTier, thinking, extra }`) or `models`, `instructions`, `instructionsMode`, `context`,
 `mode`, `access`, `ceiling`, `permissions`, `workspace`, `cwd`, `ref`, `toolkits`, `mcpServers`,
-`checkpoints`, `budget` (`{ cost?, tokens? }`), `turnTimeout`, `idleTimeout` and `maxPause` (milliseconds, or a number and its unit: `"90
+`checkpoints`, `notify` (`{ thread, message? }`: [a thread to tell](../guide/follows.md#a-dispatch-that-tells-a-thread)),
+`budget` (`{ cost?, tokens? }`), `turnTimeout`, `idleTimeout` and `maxPause` (milliseconds, or a number and its unit: `"90
 seconds"`, `"1.5 minutes"`). A duration that is negative, endless or in other words (`"-5
-seconds"`, `".5 seconds"`, `"1e3 seconds"`, `"Infinity"`) is `400`. Without `raiseAccess`,
-`workspace`, `cwd`, `mcpServers` and `toolkits` are held to the agent's own, and the worker holds
-the `cwd` inside the workspace with links resolved ([above](#who-may-call-them)).
+seconds"`, `".5 seconds"`, `"1e3 seconds"`, `"Infinity"`) is `400`. What a request
+may not raise without `raiseAccess` is [above](#who-may-call-them).
 
 - The dispatch routes name the thread as a dispatch does: by `thread` (its id), by `key`, or
   neither for a new one ([runs-and-threads.md](../guide/runs-and-threads.md#threads)). An
@@ -377,23 +374,25 @@ export default Layer.mergeAll(
 
 ### Statuses (`Http.respond`)
 
-| Error                                                                       | Status                                                                                                                   |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `InvalidDispatch`, `InvalidAnswer`, a body or query that does not decode    | `400`                                                                                                                    |
-| `ProviderError`                                                             | `404` (`not_found`), `409` (`taken`), `501` (`no_secrets`), `502` (`secret_failed`, `install_failed`), else `400`        |
-| `UnknownAgent`, `UnknownRun`, `UnknownRequest`, `ThreadError` (`not_found`) | `404`                                                                                                                    |
-| `ThreadError` (`busy`, `deleted`), `ThreadKeyTaken`, `RunCancelled`         | `409`                                                                                                                    |
-| A body over 1 MiB, an attachment over its store's limit                     | `413`                                                                                                                    |
-| `CheckpointError`                                                           | `404` (`missing_checkpoint`), `409` (`unsafe_restore`), `400` (`not_a_repo`), `500`                                      |
-| `AttachmentError`                                                           | `404` (`not_found`), `413` (`too_large`), `400` (`invalid_id`, `invalid_data`), `500`                                    |
-| `WorkspaceError`                                                            | `404` (`not_found`), `409` (`in_use`, `uncommitted`), `400` (`not_git`, `invalid_ref`, `invalid_repository`), else `500` |
-| `UnsupportedCapability`                                                     | `501`                                                                                                                    |
-| `AuthError`                                                                 | `400`; `409` (`in_progress`, `not_waiting`); `502` (`failed`)                                                            |
-| `BudgetSpent`                                                               | `402`                                                                                                                    |
-| `NoResult`, `HarnessError`                                                  | `502`                                                                                                                    |
-| `ModelsExhausted`, `RunInterrupted`, `HarnessError` (`cancelled`)           | `503`                                                                                                                    |
-| `HarnessError` (`timeout`, `idle`)                                          | `504`                                                                                                                    |
-| Anything else                                                               | `500`                                                                                                                    |
+| Error                                                                                                     | Status                                                                                                                                                                                                       |
+| --------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `InvalidDispatch`, `InvalidOptions`, `InvalidAnswer`, `SignalError`, a body or query that does not decode | `400`                                                                                                                                                                                                        |
+| `ProviderError`                                                                                           | `404` (`not_found`), `409` (`taken`), `501` (`no_secrets`), `502` (`secret_failed`, `install_failed`), else `400`                                                                                            |
+| `UnknownAgent`, `UnknownRun`, `UnknownRequest`, `UnknownHarness`, `ThreadError` (`not_found`)             | `404`                                                                                                                                                                                                        |
+| `ScheduleError`, `FollowError`                                                                            | `404` (`not_found`), else `400`                                                                                                                                                                              |
+| `MachineError`                                                                                            | `404` (`not_found`), `409` (`taken`), `424` (`no_credential`, `unauthorized`, `wrong_environment`, `incompatible`), `501` (`no_secrets`, `not_updatable`), `502` (`unreachable`, `setup_failed`), else `400` |
+| `ThreadError` (`busy`, `deleted`), `ThreadKeyTaken`, `RunCancelled`                                       | `409`                                                                                                                                                                                                        |
+| A body over 1 MiB, an attachment over its store's limit                                                   | `413`                                                                                                                                                                                                        |
+| `CheckpointError`                                                                                         | `404` (`missing_checkpoint`), `409` (`unsafe_restore`), `400` (`not_a_repo`), `500`                                                                                                                          |
+| `AttachmentError`                                                                                         | `404` (`not_found`), `413` (`too_large`), `400` (`invalid_id`, `invalid_data`), `500`                                                                                                                        |
+| `WorkspaceError`                                                                                          | `404` (`not_found`), `409` (`in_use`, `uncommitted`), `400` (`not_git`, `invalid_ref`, `invalid_repository`), else `500`                                                                                     |
+| `UnsupportedCapability`                                                                                   | `501`                                                                                                                                                                                                        |
+| `AuthError`                                                                                               | `400`; `409` (`in_progress`, `not_waiting`); `502` (`failed`)                                                                                                                                                |
+| `BudgetSpent`                                                                                             | `402`                                                                                                                                                                                                        |
+| `NoResult`, `HarnessError`                                                                                | `502`                                                                                                                                                                                                        |
+| `ModelsExhausted`, `RunInterrupted`, `HarnessError` (`cancelled`)                                         | `503`                                                                                                                                                                                                        |
+| `HarnessError` (`timeout`, `idle`)                                                                        | `504`                                                                                                                                                                                                        |
+| Anything else                                                                                             | `500`                                                                                                                                                                                                        |
 
 An error's body is `{ error, tag, reason? }`: its message, its kind and, where it has one, its
 reason (`not_found`, `access_raised`), for a client to act on.

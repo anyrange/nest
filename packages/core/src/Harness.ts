@@ -1000,8 +1000,8 @@ export const isDelta = (event: SessionEvent): boolean =>
 /** One of a plan's usage windows, as its harness read it. */
 export const UsageWindow = Schema.Struct({
   /**
-   * Which window: `five_hour`, `seven_day`, or `seven_day_<model>` for a model's own weekly
-   * window (`seven_day_fable`).
+   * Which window: `five_hour`, `seven_day`, `seven_day_<model>` for a model's own weekly window
+   * (`seven_day_fable`), or Codex's `monthly` and `monthly_credits`.
    */
   id: Schema.String,
   /** The name the provider gives the window, where it gives one: `Fable`. */
@@ -1031,8 +1031,8 @@ export type ExtraUsage = typeof ExtraUsage.Type;
 /**
  * Why a harness has no plan usage to tell.
  *
- * - `unsupported`: the harness cannot read its plan's usage (one other than Claude Code, or a
- *   Claude Code too old to say).
+ * - `unsupported`: the harness cannot read its plan's usage (one other than Claude Code and
+ *   Codex, or one of them too old to say).
  * - `no_plan`: it is signed in without a plan that has usage limits (an API key, Bedrock, Vertex).
  * - `failed`: it could not answer this time: it did not start, or not in time.
  */

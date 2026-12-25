@@ -43,9 +43,9 @@ await nest.follows.cancel(follow.id);
 - A **thread** is over when no run of it is open, nor any run those started, and nothing is still to
   be told to it: a thread whose agent handed work out and will hear of it is not.
 - What is over when the follow is made counts, so there is no race with a run that ends just before.
-  A signal counts from when the follow is made.
+  A signal counts from when the follow is made. One follow names 64 runs, threads and signals at most.
 - It tells its thread **once**, as a run with origin `{ kind: "follow", follow }`, when the thread is
-  free. Follows met while it was busy are told in one run. That run is on the models the
+  free. Follows of one maker (your code, or one run of an agent) met while it was busy are told in one run. That run is on the models the
   thread ran on last.
 - `state` is `waiting`, `met` (its thread is still to be told), `told` (by `run`), `cancelled`, or
   `dropped` (`reason` says why: its thread was archived, say). One that ended is kept a week.
@@ -57,7 +57,8 @@ signals?, mode?, message?, timeoutSeconds? })`, and ends its turn instead of ask
 whether something is done. It is told on its own thread, by a run in the tree of the run that asked:
 under its access, counted against its `maxRuns`, and not once that run was cancelled. `runs` and
 `threads` are those it may read: with `read: "project"`, any of its project, whoever started them.
-`cancel_notify` takes one back. An agent with a typed `result` is refused it, since its run's answer is not
+A signal counts from when the agent's run was created, so one that came while it worked is not
+missed. A thread has 16 follows of its agent open at most. `cancel_notify` takes one back. An agent with a typed `result` is refused it, since its run's answer is not
 a message: it waits with `wait_children`.
 
 Tell the agent which signals your application sends, and how they are named: it cannot list them.
@@ -85,7 +86,7 @@ or issue's key and what happened:
 
 ```ts
 const github = GitHub.handler({
-  secret: process.env.GITHUB_WEBHOOK_SECRET,
+  secret: process.env.GITHUB_WEBHOOK_SECRET!,
   handle: async (delivery) => {
     for (const { name, ...signal } of GitHub.signalsOf(delivery)) {
       await nest.signal(name, signal);

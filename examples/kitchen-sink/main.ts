@@ -12,7 +12,8 @@
 //
 // The store is SQLite in .nest/nest.db: threads, runs and their events outlive the process, and
 // another process on the same file sees them. NEST_MODEL picks the model (`claude/claude-haiku-5-5`,
-// as `models` lists them); without it, Claude Code, then Codex, then Pi: the first one that can run.
+// as `models` lists them); without it, Claude Code, then Codex, then Antigravity, then Pi: the
+// first one that can run.
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { createServer } from "node:http";

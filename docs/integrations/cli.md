@@ -50,7 +50,7 @@ import { loadProject } from "@anyrange/nest/project";
 const nest = await createNest(await loadProject("."));
 ```
 
-In `@anyrange/nest/effect`, `load(root)` and `loadApp(root)` are Effects failing with `ProjectError`.
+For Effect, `load(root)` and `loadApp(root)` of `@anyrange/nest/project` are Effects failing with `ProjectError`.
 
 ## Workers and clients
 
@@ -75,30 +75,30 @@ nest run [options] [agent] <message...>
 The first word is the agent when it names one of the project's agents and is not the whole
 message; otherwise the message goes to Nest's own agent. `--agent <name>` says it outright.
 
-| Flag                  | Description                                                                       |
-| --------------------- | --------------------------------------------------------------------------------- |
-| `--thread <id>`       | Go on with this thread, by its id. Default: a new one                             |
-| `--key <key>`         | Go on with the agent's thread of this key, or start one with it                   |
-| `--project <name>`    | The project a new thread is in                                                    |
-| `--title <text>`      | The title of a new thread. Default: the message                                   |
-| `--agent <name>`      | The agent. Default: the first word, if it names one, else Nest's own              |
-| `--model <m>`         | A model (`harness/model`, from `nest catalog`); repeat for a failover list        |
-| `--effort <e>`        | The model's effort, one the catalog lists for it                                  |
-| `--instructions <t>`  | Instructions for this run, after the agent's                                      |
-| `--access <level>`    | `none`, `read`, `workspace` or `full`, in place of the agent's                    |
-| `--no-shell`          | Take the harness's own shell away; its file tools stay                            |
-| `--no-network`        | Take the network away from the harness's own tools                                |
-| `--enforce <how>`     | `strict` refuses a harness that cannot hold the access; `best` runs with a notice |
-| `--permissions <how>` | `auto` answers by the access; `ask` waits for `nest answer`                       |
-| `--workspace <w>`     | `current` (the root), `worktree` (a worktree of the thread's own), or a directory |
-| `--worktree <id>`     | Work in this worktree, by its id (`nest workspace ls`)                            |
-| `--ref <ref>`         | The commit, branch or tag the run's worktree is put at                            |
-| `--cwd <dir>`         | Where the agent works, from its workspace                                         |
-| `--data <json>`       | The creation data of a new thread, as JSON                                        |
-| `--run-data <json>`   | This run's own data, as JSON                                                      |
-| `--attach <path       | url>`                                                                             | A file or URL the message refers to; repeat for more |
-| `--supersede <key>`   | Cancel the thread's unfinished runs sent with this key                            |
-| `--json`              | Print the whole run as JSON                                                       |
+| Flag                   | Description                                                                       |
+| ---------------------- | --------------------------------------------------------------------------------- |
+| `--thread <id>`        | Go on with this thread, by its id. Default: a new one                             |
+| `--key <key>`          | Go on with the agent's thread of this key, or start one with it                   |
+| `--project <name>`     | The project a new thread is in                                                    |
+| `--title <text>`       | The title of a new thread. Default: the message                                   |
+| `--agent <name>`       | The agent. Default: the first word, if it names one, else Nest's own              |
+| `--model <m>`          | A model (`harness/model`, from `nest catalog`); repeat for a failover list        |
+| `--effort <e>`         | The model's effort, one the catalog lists for it                                  |
+| `--instructions <t>`   | Instructions for this run, after the agent's                                      |
+| `--access <level>`     | `none`, `read`, `workspace` or `full`, in place of the agent's                    |
+| `--no-shell`           | Take the harness's own shell away; its file tools stay                            |
+| `--no-network`         | Take the network away from the harness's own tools                                |
+| `--enforce <how>`      | `strict` refuses a harness that cannot hold the access; `best` runs with a notice |
+| `--permissions <how>`  | `auto` answers by the access; `ask` waits for `nest answer`                       |
+| `--workspace <w>`      | `current` (the root), `worktree` (a worktree of the thread's own), or a directory |
+| `--worktree <id>`      | Work in this worktree, by its id (`nest workspace ls`)                            |
+| `--ref <ref>`          | The commit, branch or tag the run's worktree is put at                            |
+| `--cwd <dir>`          | Where the agent works, from its workspace                                         |
+| `--data <json>`        | The creation data of a new thread, as JSON                                        |
+| `--run-data <json>`    | This run's own data, as JSON                                                      |
+| `--attach <path\|url>` | A file or URL the message refers to; repeat for more                              |
+| `--supersede <key>`    | Cancel the thread's unfinished runs sent with this key                            |
+| `--json`               | Print the whole run as JSON                                                       |
 
 - What the run does goes to stderr, with the thread's and the run's ids first; the answer goes to
   stdout (JSON for a typed agent, its text otherwise), so it pipes:

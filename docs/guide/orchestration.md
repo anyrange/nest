@@ -6,10 +6,12 @@ next message, steer it while it works, wait for what they answer, read and cance
 
 ```ts
 import { defineAgent } from "@anyrange/nest";
+import { z } from "zod";
 
 const lead = defineAgent({
   name: "lead",
   instructions: "Split the review by package, and merge what the reviewers find.",
+  data: z.object({ repo: z.string() }),
   toolkits: {
     orchestration: {
       // The agents it may start; `data` makes a child thread's creation data from this one's.
@@ -66,7 +68,9 @@ refused, as a tool error that says the limit, when it does not hold:
   worktree only where the host [lets it](#a-childs-model-and-worktree).
   The child thread's data is what the host's `data` function makes of the parent's; its
   permissions are `ask` when the parent's are; its project is the parent's.
-- A child never has more access than its parent.
+- A child never has more access than its parent. Where the parent's run was given less than its agent
+  has, a child whose own access is above it runs at the parent's (the lower level; the network and a
+  shell only where both have them), rather than being refused.
 
 ## Runs another run caused
 
@@ -97,8 +101,10 @@ None of them has more than its cause, on every path:
 
 ## A child's model and worktree
 
-By default a child runs on its agent's models, or, when its agent names none, on its parent's, and
-works where its agent's `workspace` says. Two options let the model choose, when a person says "do it
+By default a child runs on its agent's models, or, when its agent names none, on its parent's: the
+parent's list, the model the parent runs on now first, with each one's effort and the parent's model
+settings (`mode`, `fastMode`, ...), not Nest's default model. It works where its agent's `workspace`
+says. Two options let the model choose, when a person says "do it
 on Opus" or two children would edit the same files:
 
 - `models`: the models `start_thread` and `send_message` take as `model`, each `harness/model`, or

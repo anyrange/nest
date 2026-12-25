@@ -61,29 +61,36 @@ an agent: `nest.dispatch({ message })`, `POST /dispatch` and `POST /runs`, the M
 
 ## Options
 
-| Option           | Type                                              | Default                                                | Description                                                                                                      |
-| ---------------- | ------------------------------------------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `name`           | `string`                                          | required                                               | Identifier matching `[a-z0-9_-]+`                                                                                |
-| `instructions`   | `string`                                          | `""`                                                   | System prompt                                                                                                    |
-| `description`    | `string`                                          | —                                                      | Shown in `list_agents` (MCP) and listings                                                                        |
-| `models`         | `Array<string \| { model, effort }>`              | Nest's `models`                                        | Ordered failover list for this agent                                                                             |
-| `result`         | Standard Schema / Effect Schema                   | —                                                      | Typed output schema; omitted returns final message string                                                        |
-| `check`          | `(value, ctx) => CheckOutcome \| Promise<...>`    | —                                                      | Post-schema validator that can accept, transform, or reject results                                              |
-| `resultRetries`  | `number`                                          | `1`                                                    | Extra turns allowed for missing, invalid, or rejected results                                                    |
-| `data`           | Standard Schema / Effect Schema                   | —                                                      | Thread creation data schema                                                                                      |
-| `runData`        | Standard Schema / Effect Schema                   | —                                                      | Schema of a run's own data, which each dispatch may give ([below](#a-runs-own-data-rundata))                     |
-| `tools`          | `Tool[] \| ((data) => Tool[])`                    | `[]`                                                   | Tools available to the agent ([tools.md](tools.md))                                                              |
-| `skills`         | `Array<string \| { name, description, path }>`    | `[]`                                                   | Skill folders or directories of skill folders                                                                    |
-| `reportProblems` | `boolean`                                         | `true`                                                 | Attaches the built-in `report_problem` tool                                                                      |
-| `access`         | `"none" \| "read" \| "workspace" \| "full"`       | `"read"`                                               | What the harness's own tools may do ([below](#access-and-permissions))                                           |
-| `network`        | `boolean`                                         | `true` at `full`, else `false`                         | Whether the harness's own tools reach the network                                                                |
-| `shell`          | `boolean`                                         | `true`, except at `none`                               | Whether the harness's own shell is there; `false` leaves its file tools ([below](#without-a-shell))              |
-| `subagents`      | `boolean`                                         | `false` below `full`; at `full`, the harness's own way | Whether its harness's agent may launch subagents of the harness's own ([below](#subagents))                      |
-| `enforce`        | `"strict" \| "best"`                              | `"strict"`                                             | Refuse a harness that cannot hold `access`, or run it on what it can                                             |
-| `permissions`    | `"auto" \| "ask"`                                 | `"auto"`                                               | Answer the harness's prompts by `access` at once, or pause for an approval                                       |
-| `workspace`      | `WorkspaceChoice \| ((data) => WorkspaceChoice)`  | `"current"`                                            | Where its runs work: `current`, `{ path }`, `worktree` ([workspaces.md](workspaces.md))                          |
-| `onInterrupted`  | `"resume" \| "report"`                            | `"resume"` (`none`, `read`), else `"report"`           | What the next worker does with a run its worker left ([runs-and-threads.md](runs-and-threads.md#crash-recovery)) |
-| `toolkits`       | `{ orchestration?, schedules?, [name]: options }` | none                                                   | Toolkits for its runs: other agents to start and wait for, schedules, a host's own ([toolkits.md](toolkits.md))  |
+| Option             | Type                                              | Default                                                | Description                                                                                                                               |
+| ------------------ | ------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `name`             | `string`                                          | required                                               | Identifier matching `[a-z0-9_-]+`                                                                                                         |
+| `instructions`     | `string`                                          | `""`                                                   | System prompt                                                                                                                             |
+| `description`      | `string`                                          | —                                                      | Shown in `list_agents` (MCP) and listings                                                                                                 |
+| `models`           | `Array<string \| { model, effort }>`, `string`    | Nest's `models`                                        | Ordered failover list for this agent, or the name of a [saved one](models.md#saved-lists)                                                 |
+| `result`           | Standard Schema / Effect Schema                   | —                                                      | Typed output schema; omitted returns final message string                                                                                 |
+| `check`            | `(value, ctx) => CheckOutcome \| Promise<...>`    | —                                                      | Post-schema validator that can accept, transform, or reject results                                                                       |
+| `resultRetries`    | `number`                                          | `1`                                                    | Extra turns allowed for missing, invalid, or rejected results                                                                             |
+| `data`             | Standard Schema / Effect Schema                   | —                                                      | Thread creation data schema                                                                                                               |
+| `runData`          | Standard Schema / Effect Schema                   | —                                                      | Schema of a run's own data, which each dispatch may give ([below](#a-runs-own-data-rundata))                                              |
+| `tools`            | `Tool[] \| ((data) => Tool[])`                    | `[]`                                                   | Tools available to the agent ([tools.md](tools.md))                                                                                       |
+| `skills`           | `Array<string \| { name, description, path }>`    | `[]`                                                   | Skill folders or directories of skill folders                                                                                             |
+| `reportProblems`   | `boolean`                                         | `true`                                                 | Attaches the built-in `report_problem` tool                                                                                               |
+| `access`           | `"none" \| "read" \| "workspace" \| "full"`       | `"read"`                                               | What the harness's own tools may do ([below](#access-and-permissions))                                                                    |
+| `network`          | `boolean`                                         | `true` at `full`, else `false`                         | Whether the harness's own tools reach the network                                                                                         |
+| `shell`            | `boolean`                                         | `true`, except at `none`                               | Whether the harness's own shell is there; `false` leaves its file tools ([below](#without-a-shell))                                       |
+| `subagents`        | `boolean`                                         | `false` below `full`; at `full`, the harness's own way | Whether its harness's agent may launch subagents of the harness's own ([below](#subagents))                                               |
+| `enforce`          | `"strict" \| "best"`                              | `"strict"`                                             | Refuse a harness that cannot hold `access`, or run it on what it can                                                                      |
+| `permissions`      | `"auto" \| "ask"`                                 | `"auto"`                                               | Answer the harness's prompts by `access` at once, or pause for an approval                                                                |
+| `workspace`        | `WorkspaceChoice \| ((data) => WorkspaceChoice)`  | `"current"`                                            | Where its runs work: `current`, `{ path }`, `worktree` ([workspaces.md](workspaces.md))                                                   |
+| `onInterrupted`    | `"resume" \| "report"`                            | `"resume"` (`none`, `read`), else `"report"`           | What the next worker does with a run its worker left ([runs-and-threads.md](runs-and-threads.md#crash-recovery))                          |
+| `toolkits`         | `{ orchestration?, schedules?, [name]: options }` | none                                                   | Toolkits for its runs: other agents to start and wait for, schedules, a host's own ([toolkits.md](toolkits.md))                           |
+| `idleTimeout`      | `number` (ms)                                     | Nest's (10 minutes)                                    | How long a turn may go without a harness event before the next model is tried; `0` never                                                  |
+| `budget`           | `{ cost?, tokens? }`                              | none                                                   | What a run and all it leads to may use ([runs-and-threads.md](runs-and-threads.md#a-budget))                                              |
+| `mcpServers`       | `McpServerConfig[]`                               | `[]`                                                   | MCP servers the harness's agent connects to itself ([tools.md](tools.md#mcp-servers-of-your-own))                                         |
+| `mode`             | `string`                                          | Nest's, else the harness's                             | The mode its sessions work in, such as `plan` ([runs-and-threads.md](runs-and-threads.md#what-a-session-is-given))                        |
+| `instructionsMode` | `"append" \| "replace"`                           | `"append"`                                             | Whether `instructions` add to the harness's own system prompt or take its place ([the same](runs-and-threads.md#what-a-session-is-given)) |
+| `context`          | `string \| ((data) => string)`                    | —                                                      | Facts to read beside the instructions with each message ([the same](runs-and-threads.md#what-a-session-is-given))                         |
+| `checkpoints`      | `boolean`                                         | Nest's, else `false`                                   | Keep the workspace's files before and after each run ([workspaces.md](workspaces.md#checkpoints))                                         |
 
 ## Schemas
 
@@ -344,7 +351,6 @@ Checked live (Claude Code 2.1.337 and Codex 0.174.0 on macOS), with a command ru
 - Writing is held: a write in the workspace failed with `EPERM` under both. Claude Code's sandbox let a write to the system's temporary directory through; Codex's `read-only` refused it.
 - Reading is not: under both, a command read a file outside the workspace and one in the user's home. Their file tools stay in the workspace (Claude Code's by its settings, Nest's policy for any harness that asks), but a shell reads whatever the machine's user can.
 - So a test runner that writes a cache in the workspace (most do) fails at `read`: give a reviewer that runs tests `access: "workspace"` in a worktree kept only for the run, or no shell at all (`shell: false`) when reading is enough.
-- Codex's adapter marks every session's directory as a trusted project, so a checkout's own `.codex/config.toml` applies at every level; Nest has no way to turn that off.
 
 > [!WARNING]
 > A harness on the host runs as the host's user. Nest strips its own secrets from the processes it starts, but ambient ones (`~/.ssh`, cloud credentials, tokens in the home directory) are only as safe as the harness's sandbox keeps them, and the sandboxes above do not keep reads out of the home directory. Real separation needs a container or another machine.
@@ -353,18 +359,7 @@ Checked live (Claude Code 2.1.337 and Codex 0.174.0 on macOS), with a command ru
 
 Set `workspace` to where the agent's runs work: `"current"` (Nest's `cwd`, the default),
 `{ path }`, `"worktree"` or `worktree({...})` (a git worktree of each thread's own), or a function
-of the creation `data`:
-
-```ts
-import { defineAgent, worktree } from "@anyrange/nest";
-
-defineAgent({
-  name: "review",
-  instructions: "...",
-  access: "read",
-  workspace: (data) => worktree({ repository: data.repository, retain: "run" }),
-});
-```
+of the creation `data`.
 
 A workspace is where the agent works, not what it may do there: that is `access`. See
 [workspaces.md](workspaces.md).

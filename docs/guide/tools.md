@@ -23,13 +23,13 @@ export const searchIssues = defineTool({
 
 ### Options
 
-| Option        | Required | Description                                                              |
-| ------------- | -------- | ------------------------------------------------------------------------ |
-| `name`        | yes      | `snake_case` identifier. `submit_result` is reserved by Nest.            |
-| `description` | yes      | Shown to the model                                                       |
-| `input`       | yes      | Standard Schema with JSON Schema. Validated before `run` is called.      |
-| `output`      | no       | Optional output schema; adds MCP `structuredContent` alongside JSON text |
-| `run`         | yes      | `async (input, context) => result`                                       |
+| Option        | Required | Description                                                                         |
+| ------------- | -------- | ----------------------------------------------------------------------------------- |
+| `name`        | yes      | `snake_case` identifier. Nest keeps `submit_result` and `report_problem` for itself |
+| `description` | yes      | Shown to the model                                                                  |
+| `input`       | yes      | Standard Schema with JSON Schema. Validated before `run` is called.                 |
+| `output`      | no       | Optional output schema; adds MCP `structuredContent` alongside JSON text            |
+| `run`         | yes      | `async (input, context) => result`                                                  |
 
 ### `context` (`ToolContext`)
 

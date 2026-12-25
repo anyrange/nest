@@ -21,7 +21,7 @@ pnpm add @anyrange/nest
 
 ## Configure
 
-The machine that runs Nest needs Node.js 22.18+ and at least one harness CLI installed and signed in: Claude Code (`claude`), Codex (`codex`), Pi (`pi`), or any ACP agent. Run `pnpm nest catalog` or call `nest.catalog()` to see what is available.
+The machine that runs Nest needs Node.js 22.18+ and at least one harness CLI installed and signed in: Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), Pi (`pi`), or any ACP agent. Run `pnpm nest catalog` or call `nest.catalog()` to see what is available.
 
 ## Usage
 
@@ -74,7 +74,7 @@ To not name it every time, [save a default model](#nestdefaultmodel).
 
 ### `createNest(options?)`
 
-Starts Nest with lazy built-in harnesses (`claude`, `codex`, `pi`) and an in-memory store. Pass `harnesses` to add, override, or disable (`false`) harnesses, `agents` to register, or `storage` (such as `sqlite(file)`) for persistence across processes. All options: [docs/guide/harnesses.md](docs/guide/harnesses.md) and [docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md).
+Starts Nest with lazy built-in harnesses (`claude`, `codex`, `antigravity`, `pi`) and an in-memory store. Pass `harnesses` to add, override, or disable (`false`) harnesses, `agents` to register, or `storage` (such as `sqlite(file)`) for persistence across processes. All options: [docs/guide/harnesses.md](docs/guide/harnesses.md) and [docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md).
 
 ```ts
 import { createNest } from "@anyrange/nest";

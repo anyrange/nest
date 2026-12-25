@@ -76,7 +76,7 @@ it("checks the pantry and returns a typed result", async () => {
 - Inspect recorded calls via `harness.opened` (each session's `SessionOptions`, with its tool set), `harness.prompts`, `harness.steers`, `harness.closed` (sessions closed, by ID), `harness.compactions`, `harness.forks`, `harness.modes` and `harness.interrupts`.
 - Return a string (final message) or `{ text, output }` to complete the turn.
 - Throw `new HarnessFailure(kind, message?, { resetsAt? })` to simulate failures:
-  - Failover kinds: `"usage_limit"`, `"auth"`, `"provider"`, `"timeout"` (`resetsAt` takes a `Date` or Unix seconds)
+  - Failover kinds: `"usage_limit"`, `"auth"`, `"provider"`, `"timeout"`, `"idle"` (`resetsAt` takes a `Date` or Unix seconds)
   - Stop kind: `"cancelled"`
   - Any other thrown error is treated as a defect.
 

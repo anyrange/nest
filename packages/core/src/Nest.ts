@@ -122,7 +122,8 @@ export interface Options {
   /**
    * The kinds of harness a person may add more of (`Nest.providers`), by the name each is saved
    * with: how one is made of a command, a home and variables. A built-in harness of a kind's name
-   * may be set up as one too. `nest` gives `claude`, `codex`, `pi` and `acp`.
+   * may be set up as one too. `nest` gives `claude`, `codex`, `antigravity`,
+   * `pi` and `acp`.
    */
   readonly providerKinds?: Readonly<Record<string, Providers.KindDefinition>>;
   /**
