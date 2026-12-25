@@ -11,6 +11,7 @@ runs it (Claude Code, Codex, ...), the model as that provider names it, and its 
 - [Getting started](./guide/getting-started.md) · [Runs and threads](./guide/runs-and-threads.md) · [Run options and presets](./guide/presets.md)
 - [Models and failover](./guide/models.md) · [Providers](./guide/providers.md) · [Workspaces](./guide/workspaces.md)
 - [Tools](./guide/tools.md) · [Delegation](./guide/delegation.md) · [Toolkits](./guide/toolkits.md) · [Jobs](./guide/jobs.md) · [Follows and signals](./guide/follows.md)
+- [Observability](./guide/observability.md)
 
 ## Integrations
 

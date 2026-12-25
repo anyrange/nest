@@ -427,6 +427,7 @@ const started = (
     ...(event.previousRun === undefined ? {} : { previousRun: event.previousRun }),
     origin,
     ...tree,
+    ...(event.trace === undefined ? {} : { trace: event.trace }),
     input: event.input,
     models: event.models,
     permissions: event.permissions,

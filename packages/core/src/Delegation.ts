@@ -28,6 +28,7 @@ import type { ArmedWait, Runtime } from "./Runtime.ts";
 import * as Steers from "./Steers.ts";
 import * as Store from "./Store.ts";
 import type * as Toolkit from "./Toolkit.ts";
+import * as Tracing from "./Tracing.ts";
 import * as Workspace from "./Workspace.ts";
 
 // --- options -------------------------------------------------------------------------------------
@@ -768,8 +769,9 @@ const begin = (
     if (mode === "wait") {
       yield* awaitChildren(rt, scope, [run.id]);
     }
+    yield* Effect.annotateCurrentSpan({ "nest.delegate.run": run.id, "nest.delegate.mode": mode });
     return { run, mode } satisfies Began;
-  }).pipe(Effect.catch(failWith));
+  }).pipe(Tracing.withSpan("nest.delegate"), Effect.catch(failWith));
 
 /**
  * Starts a child of the calling run on a thread of its own. Its data, project and access are never

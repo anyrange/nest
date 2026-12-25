@@ -33,6 +33,7 @@ import * as Job from "./Job.ts";
 import type { Runtime } from "./Runtime.ts";
 import * as Schemas from "./Schemas.ts";
 import * as Store from "./Store.ts";
+import * as Tracing from "./Tracing.ts";
 
 /**
  * How often a step's work is begun at most, its process stopping in it each time, before it fails:
@@ -65,6 +66,8 @@ interface Entry {
   readonly signal?: string | undefined;
   readonly after?: number | undefined;
   readonly until?: number | undefined;
+  /** When it last began, in epoch milliseconds. */
+  readonly at?: number | undefined;
   readonly end?: End | undefined;
 }
 
@@ -81,7 +84,7 @@ const journalOf = (events: ReadonlyArray<Events.Stored>): Map<string, Entry> => 
       journal.set(step, { ...entry, end });
     }
   };
-  for (const { event } of events) {
+  for (const { event, at } of events) {
     switch (event.type) {
       case "step.started": {
         const started = Option.getOrUndefined(decodeStarted(event));
@@ -95,6 +98,7 @@ const journalOf = (events: ReadonlyArray<Events.Stored>): Map<string, Entry> => 
             signal,
             after,
             until: until === undefined ? undefined : Date.parse(until),
+            at: Date.parse(at),
           });
         }
         break;
@@ -160,8 +164,22 @@ interface Wait {
     | undefined;
   /** Epoch milliseconds. */
   readonly until?: number | undefined;
+  /** When it began, likewise. */
+  readonly at: number;
   readonly ended: Deferred.Deferred<unknown, JobError>;
 }
+
+const STEP_SPAN = "nest.job.step";
+
+/** The kind of step that waits so. */
+const kindOf = ({ run, request, signal }: Wait): Events.StepKind =>
+  run !== undefined
+    ? "delegate"
+    : request !== undefined
+      ? "ask"
+      : signal !== undefined
+        ? "wait"
+        : "sleep";
 
 const decodeAnswer = Schema.decodeUnknownOption(Harness.QuestionAnswer);
 
@@ -404,6 +422,7 @@ export const make = (
     const write = (events: ReadonlyArray<Events.Fields>) => fence((tx) => append(tx, events));
 
     yield* write([Events.encode({ type: "job.started" })]);
+    const traced = yield* Tracing.within;
 
     /** The steps of the code since it began: a name is used once. */
     const named = new Set<string>();
@@ -449,6 +468,21 @@ export const make = (
         }
         for (const { wait, end } of met) {
           waits.delete(wait.step);
+          // Its span is of all it waited, which more than one process may have.
+          yield* traced(
+            Tracing.tell({
+              name: STEP_SPAN,
+              start: wait.at,
+              attributes: {
+                "nest.job.step": wait.step,
+                "nest.job.step.kind": kindOf(wait),
+                ...(wait.run === undefined ? {} : { "nest.delegate.run": wait.run }),
+              },
+              error: end.ok
+                ? undefined
+                : new Tracing.Failed({ kind: "step_failed", message: end.error.message }),
+            }),
+          );
           yield* Deferred.completeWith(wait.ended, endOf(wait.step, end));
         }
         // The code may have nothing to go on with until the rest is met too.
@@ -543,16 +577,17 @@ export const make = (
     /** Waits for a step that began: no longer at work, unless something else of the job is. */
     const waitFor = (
       step: string,
-      entry: Pick<Entry, "run" | "request" | "signal" | "after" | "until">,
+      entry: Pick<Entry, "run" | "request" | "signal" | "after" | "until" | "at">,
     ) =>
       Effect.gen(function* () {
+        const at = entry.at ?? (yield* Clock.currentTimeMillis);
         const { run: child, request, until } = entry;
         const signal =
           entry.signal === undefined
             ? undefined
             : { project: run.project, name: entry.signal, after: entry.after ?? 0 };
         const ended = Deferred.makeUnsafe<unknown, JobError>();
-        waits.set(step, { step, run: child, request, signal, until, ended });
+        waits.set(step, { step, run: child, request, signal, until, at, ended });
         // It may have ended before anything here waited for it.
         yield* lookSoon;
         if (until !== undefined) {
@@ -633,6 +668,12 @@ export const make = (
             Effect.provideContext(
               Effect.suspend(() => (typeof work === "function" ? work(context) : work)),
               rt.services,
+            ).pipe(
+              Tracing.withSpan(STEP_SPAN, {
+                "nest.job.step": name,
+                "nest.job.step.kind": "step",
+                "nest.job.step.attempt": starts + 1,
+              }),
             ),
           );
           rt.unfinished.set(run.id, unfinishedBut(name));

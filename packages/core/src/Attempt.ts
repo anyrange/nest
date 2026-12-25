@@ -45,6 +45,7 @@ import * as Skills from "./Skills.ts";
 import type * as Steers from "./Steers.ts";
 import * as Store from "./Store.ts";
 import * as Tool from "./Tool.ts";
+import * as Tracing from "./Tracing.ts";
 import * as Toolkit from "./Toolkit.ts";
 import * as ToolHost from "./ToolHost.ts";
 import * as Workspace from "./Workspace.ts";
@@ -236,6 +237,8 @@ interface LiveTurn {
   readonly report: (problem: string, details: string | undefined) => Effect.Effect<void>;
   /** Stores one of the run's events, fenced on its lease. */
   readonly record: (event: Events.Fields) => Effect.Effect<void>;
+  /** Has what is done for the turn in progress traced as its. */
+  traced: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 }
 
 /**
@@ -974,6 +977,10 @@ export const make = Effect.fnUntraced(function* (
         ),
         Effect.onInterrupt(() => cancelled),
         Effect.ensuring(Effect.sync(() => waiters.delete(id))),
+        Tracing.withSpan("nest.request.wait", {
+          "nest.request.id": id,
+          "nest.request.kind": request.kind,
+        }),
       );
     });
 
@@ -1275,7 +1282,7 @@ export const make = Effect.fnUntraced(function* (
                       isError: true,
                     })
                   : result.decode(input).pipe(
-                      Effect.map((value) => {
+                      Effect.map((value): Harness.Outcome => {
                         const turn = current()?.turn;
                         if (turn !== undefined) {
                           turn.submitted = Option.some(value);
@@ -1288,6 +1295,7 @@ export const make = Effect.fnUntraced(function* (
                           isError: true,
                         }),
                       ),
+                      Tracing.toolSpan(name, input),
                     ),
           }
         : undefined;
@@ -1310,7 +1318,17 @@ export const make = Effect.fnUntraced(function* (
       set: {
         list: untracked.list,
         call: (name, input) =>
-          busyWhile(activity, Effect.andThen(taken, untracked.call(name, input))),
+          busyWhile(
+            activity,
+            Effect.andThen(
+              taken,
+              // The harness calls it from a process, or a fiber, of its own.
+              Effect.suspend(() => {
+                const call = untracked.call(name, input);
+                return current()?.turn?.traced(call) ?? call;
+              }),
+            ),
+          ),
       } satisfies Harness.ToolSet,
     };
   });
@@ -1903,8 +1921,13 @@ export const make = Effect.fnUntraced(function* (
         ),
       );
 
-    const attempt = Effect.fn("Nest.attempt")(
+    yield* Tracing.annotate({
+      "nest.isolation": workspace.id === undefined ? "none" : "worktree",
+      "nest.access": access.level,
+    });
+    const attempt = Effect.fn("nest.attempt")(
       function* (model: Usable) {
+        yield* Tracing.annotate(Tracing.modelAttributes(model));
         // Read again for each attempt: after a failover it has this run's turns so far.
         const thread = Handoff.threadOf(store, run);
         // A session of the harness that had this one's name before is not gone on with.
@@ -1925,8 +1948,8 @@ export const make = Effect.fnUntraced(function* (
           permit: (request) =>
             run.permissions === "auto" || isOurs(entry.tools, request)
               ? Effect.succeed(entry.policy(request))
-              : busyWhile(entry.activity, approve(run, request, fence)),
-          ask: (request) => busyWhile(entry.activity, question(run, request, fence)),
+              : busyWhile(entry.activity, turn.traced(approve(run, request, fence))),
+          ask: (request) => busyWhile(entry.activity, turn.traced(question(run, request, fence))),
           record: events.record,
           report: (problem, details) =>
             events.record(
@@ -1936,7 +1959,27 @@ export const make = Effect.fnUntraced(function* (
                 ...(details === undefined ? {} : { details }),
               }),
             ),
+          traced: (effect) => effect,
         };
+        /** The spans of the turn in progress. */
+        let spans: Tracing.TurnSpans | undefined;
+        /** A turn of the agent's as a span, which what it does is beneath. */
+        const asChat = <E, R>(text: string, turned: Effect.Effect<Harness.Reply, E, R>) =>
+          Effect.gen(function* () {
+            spans = yield* Tracing.turnSpans((call) => isOurs(entry.tools, call));
+            turn.traced = yield* Tracing.within;
+            yield* Tracing.asked(text);
+            const reply = yield* turned;
+            yield* Tracing.answered(reply.text);
+            return reply;
+          }).pipe(
+            Effect.ensuring(Effect.suspend(() => spans?.end ?? Effect.void)),
+            Tracing.withSpan("chat", {
+              "gen_ai.operation.name": "chat",
+              ...Tracing.modelAttributes(model),
+              "nest.turn": turnIndex,
+            }),
+          );
         const firstInput = nextInput;
         const goesOn = !entry.fresh || entry.session.resumed;
         const told = yield* Handoff.tell(thread, model, firstInput, goesOn ? held : undefined);
@@ -2037,6 +2080,7 @@ export const make = Effect.fnUntraced(function* (
         // Every event the harness sends is a word from it: the idle timer starts again.
         const observe = (given: Harness.SessionEvent) =>
           Effect.flatMap(Clock.currentTimeMillis, (now) => {
+            spans?.observe(given);
             const event = numbered(given);
             activity.last = now;
             if (event.type === "workflow.updated") {
@@ -2187,11 +2231,10 @@ export const make = Effect.fnUntraced(function* (
             Effect.sync(() => {
               interrupts.set(run.id, takeInterrupt);
             }),
-            () =>
-              Effect.raceFirst(
-                converse(`${prefix}${History.textOf(given, !native)}`, attachments),
-                interrupted,
-              ),
+            () => {
+              const text = `${prefix}${History.textOf(given, !native)}`;
+              return asChat(text, Effect.raceFirst(converse(text, attachments), interrupted));
+            },
             () =>
               Effect.sync(() => {
                 if (interrupts.get(run.id) === takeInterrupt) {

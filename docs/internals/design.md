@@ -109,6 +109,7 @@ the package manager.
 | `ProvidersPage.ts`                                    | What a settings page of providers shows, whole, and the changes it makes, as data: pure, for a client too                  |
 | `Installs.ts`                                         | Installing and updating the programs of providers, one at a time, and adding agents of a registry; the host gives how      |
 | `Lineups.ts`, `Settings.ts`                           | The lists of models saved by a name, and favourites; what people set, read from the store through a schema                 |
+| `Tracing.ts`, `Redact.ts`                             | A run as spans, and the trace a tree of runs is; what looks like a credential, taken out                                   |
 | `Cooldowns.ts`, `Limits.ts`                           | What is passed over after a usage limit, and ending it; every plan's usage, kept a minute                                  |
 | `UsageReport.ts`, `Usage.ts`                          | What the runs used, summed (pure, and no Node); reading it from the store, and the prices of models                        |
 | `Changes.ts`                                          | Which of the things a settings page shows changed                                                                          |

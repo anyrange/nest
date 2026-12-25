@@ -15,6 +15,7 @@ import * as PubSub from "effect/PubSub";
 import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 
 import type * as Preset from "./Preset.ts";
 import * as Presets from "./Presets.ts";
@@ -70,6 +71,7 @@ import * as Tokens from "./Tokens.ts";
 import * as ToolHost from "./ToolHost.ts";
 import * as Toolkit from "./Toolkit.ts";
 import * as Toolkits from "./Toolkits.ts";
+import type * as Tracing from "./Tracing.ts";
 import * as Usage from "./Usage.ts";
 import * as Worker from "./Worker.ts";
 import * as Workspace from "./Workspace.ts";
@@ -229,6 +231,11 @@ export interface Options {
    */
   readonly checkpoints?: boolean;
   /**
+   * Whether spans hold what was said: messages, and what tools were given and answered. `redacted`
+   * takes out what looks like a credential, `full` nothing. Default `none`.
+   */
+  readonly captureContent?: Tracing.CaptureContent;
+  /**
    * The host's own toolkits, beside the built-in `delegation` and `schedules`: presets and
    * dispatches switch them on by name (`toolkits: { browser: {...} }`).
    */
@@ -265,6 +272,7 @@ const OPTIONS = {
   instructionsMode: true,
   mcpServers: true,
   checkpoints: true,
+  captureContent: true,
   toolkits: true,
 } as const satisfies Record<keyof Options, true>;
 
@@ -1049,7 +1057,8 @@ const make = Effect.fnUntraced(function* (
 ) {
   const store = yield* Store.Store;
   const path = yield* Path.Path;
-  const services = yield* Effect.context<Services>();
+  // Not the span Nest was made in: what is run with them later is of another.
+  const services = Context.omit(Tracer.ParentSpan)(yield* Effect.context<Services>());
   const scope = yield* Effect.scope;
   const harnesses = yield* Harnesses.make(definitions);
   const told = yield* PubSub.unbounded<Changes.Kind>();
@@ -1155,6 +1164,7 @@ const make = Effect.fnUntraced(function* (
         mcpServers: options.mcpServers ?? [],
         checkpoints: options.checkpoints ?? false,
       },
+      captureContent: options.captureContent ?? "none",
     },
     presets: Elsewhere.reaching(presets, full),
     harnesses,

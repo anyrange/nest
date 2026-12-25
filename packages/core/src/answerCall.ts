@@ -8,6 +8,7 @@ import { withCauses } from "./errorText.ts";
 import type { Outcome } from "./Harness.ts";
 import type * as Schemas from "./Schemas.ts";
 import { outcomeOf } from "./Tool.ts";
+import * as Tracing from "./Tracing.ts";
 
 /**
  * Answers one call of `tool`: its input decoded, `run`, its output checked. A failure or a defect
@@ -40,4 +41,5 @@ export const answerCall = (
         isError: true,
       });
     }),
+    Tracing.toolSpan(tool.name, input),
   );

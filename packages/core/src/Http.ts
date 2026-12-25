@@ -837,7 +837,7 @@ const checked = (
 /** The methods and headers a browser may send to an allowed origin's routes. */
 const CORS_METHODS = "GET, POST, PUT, PATCH, DELETE, OPTIONS";
 const CORS_HEADERS =
-  "Authorization, Content-Type, Last-Event-ID, X-Attachment-Name, Idempotency-Key, Nest-Environment";
+  "Authorization, Content-Type, Last-Event-ID, X-Attachment-Name, Idempotency-Key, Nest-Environment, traceparent, tracestate, b3";
 
 /** The CORS headers of a response to an allowed origin. */
 const corsHeaders = (origin: string): Record<string, string> => ({

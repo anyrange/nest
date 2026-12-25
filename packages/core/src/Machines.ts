@@ -28,6 +28,7 @@ import type { Caller, Machine, MachineInput, MachineStatus } from "./Machine.ts"
 import * as Providers from "./Providers.ts";
 import * as Remote from "./Remote.ts";
 import * as Settings from "./Settings.ts";
+import * as Tracing from "./Tracing.ts";
 import type * as Store from "./Store.ts";
 
 // --- errors ------------------------------------------------------------------------------------
@@ -464,11 +465,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     Effect.promise(() => import("@effect/platform-node/NodeHttpClient")).pipe(
       Effect.flatMap(({ layerNodeHttp }) => Layer.buildWithScope(layerNodeHttp, scope)),
       Effect.flatMap((context) => Effect.provideContext(HttpClient.HttpClient, context)),
-      Effect.map(
-        HttpClient.transformResponse(
-          Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-        ),
-      ),
     ),
   );
 
@@ -687,6 +683,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         ),
       )
       .pipe(
+        // With no spans of its own here, the trace the request came with goes on as it is.
+        Effect.provideService(HttpClient.TracerPropagationEnabled, yield* Tracing.isOn),
         // It may be long at it. Whether it is there at all is asked beside.
         Effect.raceFirst(
           Effect.sleep(QUIET).pipe(Effect.andThen(answers(saved.name, at)), Effect.forever),

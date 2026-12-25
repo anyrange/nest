@@ -36,6 +36,7 @@ import * as Models from "./Models.ts";
 import type { Cancel, Runtime } from "./Runtime.ts";
 import * as Schemas from "./Schemas.ts";
 import * as Steers from "./Steers.ts";
+import * as Tracing from "./Tracing.ts";
 import * as Store from "./Store.ts";
 import * as Tool from "./Tool.ts";
 import * as Workspace from "./Workspace.ts";
@@ -1332,6 +1333,7 @@ export const write = Effect.fnUntraced(function* (
       project: inProject,
       ...(previousRun === undefined ? {} : { previousRun }),
       origin,
+      trace: yield* Tracing.traceFor(tx, origin),
       input: extra.input ?? {
         kind: "message",
         text: options.message,
@@ -1416,6 +1418,7 @@ export const goOn = Effect.fnUntraced(function* (
       project: last.project,
       previousRun: last.id,
       origin: next.origin,
+      trace: yield* Tracing.traceFor(tx, next.origin),
       input: next.input,
       ...Steers.settingsOf(last),
       ...(last.ref === undefined ? {} : { ref: last.ref }),

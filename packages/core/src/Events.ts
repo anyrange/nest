@@ -619,6 +619,17 @@ export const Tree = Schema.Struct({
 });
 export type Tree = typeof Tree.Type;
 
+/** The span a run came of, as W3C's trace context has one: its own spans are beneath it. */
+export const Trace = Schema.Struct({
+  /** 32 hex digits. */
+  traceId: Schema.String,
+  /** 16 hex digits. */
+  spanId: Schema.String,
+  /** Set when whoever began the trace did not want it kept. */
+  sampled: Schema.optional(Schema.Literal(false)),
+});
+export type Trace = typeof Trace.Type;
+
 /** The dispatch was accepted: always its run's first event. The run is `queued`. */
 export const RunStarted = Schema.Struct({
   type: Schema.Literal("run.started"),
@@ -636,6 +647,8 @@ export const RunStarted = Schema.Struct({
   /** The run before it on the thread. */
   previousRun: Schema.optional(Schema.String),
   origin: Origin,
+  /** Where its spans belong: one trace for a tree of runs. */
+  trace: Schema.optional(Trace),
   input: TurnInput,
   /** The models it is tried on, in order, each with its settings; none for a job. */
   models: Schema.Array(Models.ModelSelection),

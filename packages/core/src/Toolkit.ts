@@ -386,10 +386,7 @@ export const callTool = <Rt>(
   input: unknown,
   call: Call,
   rt: Rt,
-): Effect.Effect<Outcome> =>
-  answerCall(each, input, (value) => each.run(value, call, rt)).pipe(
-    Effect.withSpan(`Toolkit.${each.name}`),
-  );
+): Effect.Effect<Outcome> => answerCall(each, input, (value) => each.run(value, call, rt));
 
 /**
  * Serves toolkits as a tool set. `scope` is read on every call: for an agent, from the live run

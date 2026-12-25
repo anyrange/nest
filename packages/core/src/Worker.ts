@@ -40,6 +40,7 @@ import { accessOf } from "./Policy.ts";
 import * as Steers from "./Steers.ts";
 import * as Store from "./Store.ts";
 import type * as Toolkit from "./Toolkit.ts";
+import * as Tracing from "./Tracing.ts";
 import * as Workspace from "./Workspace.ts";
 
 /** Whether this Nest works runs: `auto` when it can, always (`worker`), or never (`client`). */
@@ -456,6 +457,18 @@ export const make = Effect.fnUntraced(function* (
       // What the run did in its worktree, read before a worktree kept for the run goes.
       const report = cut || paused ? undefined : yield* worktreeReport(run.id);
       const reported = report === undefined ? {} : { worktree: report };
+      yield* Effect.annotateCurrentSpan(
+        "nest.run.state",
+        entry.stopped !== undefined
+          ? "cancelled"
+          : cut
+            ? "interrupted"
+            : Exit.isSuccess(exit)
+              ? exit.value.kind === "answered"
+                ? "succeeded"
+                : exit.value.kind
+              : "failed",
+      );
       // A worktree kept for the run goes before the run ends, so the thread's next run makes a
       // new one. Not when the worker stops or the run pauses: the run goes on in it.
       if (retained.id !== undefined && !cut && !paused) {
@@ -549,7 +562,7 @@ export const make = Effect.fnUntraced(function* (
         // Its session, and then the run itself, let go of a harness replaced meanwhile.
         Effect.ensuring(executor.closeRetired),
         Effect.scoped,
-        Effect.withSpan("Nest.run", { attributes: { of: Presets.labelOf(run), run: run.id } }),
+        Tracing.runSpan(run, rt.config.captureContent, store.stream(Events.runStream(run.id))),
       );
       const fiber = yield* Effect.forkIn(body, runs, { startImmediately: false });
       running.set(run.id, Object.assign(entry, { fiber, done }));

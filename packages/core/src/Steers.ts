@@ -206,6 +206,8 @@ const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, stee
         : { kind: "caller", ...(steer.by === undefined ? {} : { actor: steer.by }) },
       input: input.kind === "steer" ? { ...input, kind: "message" } : input,
       ...settingsOf(run),
+      // It was said for the run it was to steer.
+      ...(run.trace === undefined ? {} : { trace: run.trace }),
       ...(ref === undefined ? {} : { ref }),
       ...(caused && run.limits !== undefined ? { limits: run.limits } : {}),
       ...(caused && run.notify === true ? { notify: true } : {}),
