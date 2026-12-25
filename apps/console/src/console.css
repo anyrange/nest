@@ -1,0 +1,11 @@
+/* The console in nestcn's own theme, with what its components and the console's own files use. */
+@import "@nest/components/src/styles.css";
+
+@source "../../../packages/components/src/components";
+
+/* `main.tsx` puts `.dark` on the page: until it has, a dark system must not flash white. */
+@media (prefers-color-scheme: dark) {
+  :root:not(.dark) body {
+    background: #1a1a1f;
+  }
+}

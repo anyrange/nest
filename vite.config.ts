@@ -63,6 +63,7 @@ export default defineConfig({
           "examples/**",
           "scripts/**",
           "packages/*/scripts/**",
+          "apps/*/scripts/**",
           "packages/*/bench/**",
           "playground/*/server/**",
           "playground/*/scripts/**",
