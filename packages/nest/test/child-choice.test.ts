@@ -1,6 +1,5 @@
 // What a host lets an agent choose for the runs it starts: their model and effort, a git worktree
 // of their own, and messages to the threads of its project it did not start. Off by default.
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,10 +14,7 @@ import type { Discovery } from "@nest/core/Harness";
 import * as Nest from "@nest/core/Nest";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Outcome, Script, ScriptedTurn } from "../src/testing.ts";
-import { withEnv } from "./helpers.ts";
-
-const git = (cwd: string, ...args: Array<string>) =>
-  execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+import { git, withEnv } from "./helpers.ts";
 
 const commit = (cwd: string, message: string) =>
   git(

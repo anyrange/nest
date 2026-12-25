@@ -361,7 +361,7 @@ describe("buildTimeline", () => {
     assert.strictEqual(timeline.status, "queued");
   });
 
-  it("gives what the store's own projections say", () =>
+  it.effect("gives what the store's own projections say", () =>
     Effect.gen(function* () {
       const store = Context.get(yield* Layer.build(Store.layerMemory()), Store.Store);
       const log = feed();
@@ -399,7 +399,8 @@ describe("buildTimeline", () => {
         timeline.runs.map(({ run, state, usage }) => [run, state, usage]),
         runs.map(({ id, state, usage }) => [id, state, usage]),
       );
-    }).pipe(Effect.scoped, Effect.runPromise));
+    }).pipe(Effect.scoped),
+  );
 });
 
 describe("items", () => {

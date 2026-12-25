@@ -88,15 +88,14 @@ const script = async (turn: Turn) => {
     return (await turn.ask({ kind: "edit", title: "Edit README.md" }))?.outcome ?? "released";
   }
   if (command === "review") {
-    const names = (await turn.tools()).map(({ name }) => name);
     const found = await turn.callTool("look_up", { word: "nest" });
+    assert.strictEqual(found.text, "nest is in review's dictionary");
     await speak;
     turn.say("Looks ");
     turn.say("good.");
     await turn.callTool("submit_result", {
       verdict: "approve",
       score: 3,
-      names,
       found: found.text,
     });
     return "Looks good.";
@@ -135,10 +134,7 @@ describe("the plain API", () => {
       data: { repo: "acme/app" },
     });
     const settled = await run.wait();
-    assert.strictEqual(settled.status, "succeeded");
-    if (settled.status !== "succeeded") {
-      return;
-    }
+    assert(settled.status === "succeeded", settled.status);
     // Zod strips what its schema does not name.
     assert.deepStrictEqual(settled.output, { verdict: "approve", score: 3 });
     assert.strictEqual(settled.text, "Looks good.");
@@ -152,10 +148,7 @@ describe("the plain API", () => {
       data: { repo: "acme/app" },
     });
     const settled = await run.wait();
-    assert.strictEqual(settled.status, "succeeded");
-    if (settled.status !== "succeeded") {
-      return;
-    }
+    assert(settled.status === "succeeded", settled.status);
     assert.deepStrictEqual(settled.output, { verdict: "reject", score: 1 });
     assert.match(settled.text, /word/);
   });
@@ -164,10 +157,8 @@ describe("the plain API", () => {
     const silent = await (
       await nest.dispatch(review, { key: thread(), message: "hello", data: { repo: "x/y" } })
     ).wait();
-    assert.strictEqual(silent.status, "failed");
-    if (silent.status === "failed") {
-      assert.strictEqual(silent.reason, "no_result");
-    }
+    assert(silent.status === "failed", silent.status);
+    assert.strictEqual(silent.reason, "no_result");
   });
 
   it("streams a run's events as an AsyncIterable, deltas included", async () => {
@@ -219,10 +210,8 @@ describe("the plain API", () => {
     );
     controller.abort();
     const settled = await run.wait();
-    assert.strictEqual(settled.status, "cancelled");
-    if (settled.status === "cancelled") {
-      assert.deepStrictEqual(settled.by, { kind: "system", id: "nest" });
-    }
+    assert(settled.status === "cancelled", settled.status);
+    assert.deepStrictEqual(settled.by, { kind: "system", id: "nest" });
   });
 
   it("stops waiting, not the run, when wait's own signal aborts", async () => {
@@ -566,8 +555,9 @@ describe("what a review agent needs, plainly", () => {
 
       const reported = await plain.dispatch(reporting, { key: thread(), message: "work" });
       const done = await reported.wait();
-      assert.strictEqual(done.status === "succeeded" && done.text, "effort high");
-      assert.strictEqual(done.status === "succeeded" && done.usage?.totalTokens, 7);
+      assert(done.status === "succeeded", done.status);
+      assert.strictEqual(done.text, "effort high");
+      assert.strictEqual(done.usage?.totalTokens, 7);
       const status = await reported.status();
       assert.deepStrictEqual(
         status.problems.map(({ problem }) => problem),
@@ -730,8 +720,8 @@ describe("what a review agent needs, plainly", () => {
     try {
       const run = await plain.dispatch(echo, { key: thread(), message: "hello" });
       const settled = await run.wait();
-      assert.strictEqual(settled.status, "succeeded");
-      const said = settled.status === "succeeded" ? JSON.parse(settled.text) : {};
+      assert(settled.status === "succeeded", settled.status);
+      const said = JSON.parse(settled.text);
       assert.strictEqual(said.model, "opus");
       assert.strictEqual(said.effort, "high");
       const status = await run.status();
@@ -833,10 +823,8 @@ describe("steering and attachments, plainly", () => {
     try {
       const run = await taking.dispatch(echo, { key: thread(), message: "look", attachments });
       const settled = await run.wait();
-      const told = (settled.status === "succeeded" ? JSON.parse(settled.text) : {}) as {
-        prompt: string;
-        attachments: unknown;
-      };
+      assert(settled.status === "succeeded", settled.status);
+      const told = JSON.parse(settled.text);
       assert.deepStrictEqual(told.attachments, attachments);
       assert.notInclude(told.prompt, "Attached:");
       // The run's log keeps them.
@@ -848,13 +836,11 @@ describe("steering and attachments, plainly", () => {
         attachments,
       });
       const answered = await listed.wait();
-      const heard = (answered.status === "succeeded" ? JSON.parse(answered.text) : {}) as {
-        prompt: string;
-        attachments: unknown;
-      };
+      assert(answered.status === "succeeded", answered.status);
+      const heard = JSON.parse(answered.text);
       assert.deepStrictEqual(heard.attachments, []);
       assert.isTrue(
-        heard.prompt.endsWith(
+        String(heard.prompt).endsWith(
           "look\n\nAttached:\n- plan.md (text/markdown): docs/plan.md\n- Screenshot: https://example.com/shot.png",
         ),
       );
@@ -920,8 +906,8 @@ describe("rich tool results and kept attachments, plainly", () => {
         attachments: [{ id: kept.id }, { data: pixel, mediaType: "image/png" }],
       });
       const settled = await run.wait();
-      assert.strictEqual(settled.status, "succeeded");
-      const told = JSON.parse(settled.status === "succeeded" ? settled.text : "{}");
+      assert(settled.status === "succeeded", settled.status);
+      const told = JSON.parse(settled.text);
       assert.deepStrictEqual(told.outcome.content, [
         { type: "text", text: "The home page:" },
         { type: "image", data: pixel, mimeType: "image/png" },

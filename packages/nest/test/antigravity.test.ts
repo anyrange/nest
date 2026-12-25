@@ -74,6 +74,16 @@ const phaseIs = (nest: Nest, phase: string) =>
     assert.strictEqual((await nest.auth.state("antigravity")).phase, phase);
   });
 
+/** Answers what the sign-in under way asks with a code. */
+const answer = async (nest: Nest, code: string) => {
+  const { flow = "", interaction } = await nest.auth.state("antigravity");
+  await nest.auth.respond("antigravity", {
+    flow,
+    interaction: interaction?.id ?? "",
+    response: { type: "code", code },
+  });
+};
+
 describe("antigravity()", () => {
   it("does not start without a sign-in of its own, which would be on the machine's", async () => {
     const agy = setUp();
@@ -94,23 +104,15 @@ describe("antigravity()", () => {
     await using(agy, async (nest) => {
       await nest.auth.signIn("antigravity");
       await phaseIs(nest, "waiting");
-      const answer = async (code: string) => {
-        const { flow = "", interaction } = await nest.auth.state("antigravity");
-        await nest.auth.respond("antigravity", {
-          flow,
-          interaction: interaction?.id ?? "",
-          response: { type: "code", code },
-        });
-      };
       const asked = (await nest.auth.state("antigravity")).interaction;
       assert.strictEqual(asked?.type, "browser");
       // What cannot be the code is asked for again: `agy` would end the sign-in over it.
-      await answer("https://example.com/?code=4/good");
+      await answer(nest, "https://example.com/?code=4/good");
       await until(async () => {
         const state = await nest.auth.state("antigravity");
         assert.match(state.message ?? "", /That is not the code/);
       });
-      await answer("4/good");
+      await answer(nest, "4/good");
       await phaseIs(nest, "succeeded");
       assert.isTrue(existsSync(agy.token));
 
@@ -141,12 +143,7 @@ describe("antigravity()", () => {
     await using(agy, async (nest) => {
       await nest.auth.signIn("antigravity");
       await phaseIs(nest, "waiting");
-      const { flow = "", interaction } = await nest.auth.state("antigravity");
-      await nest.auth.respond("antigravity", {
-        flow,
-        interaction: interaction?.id ?? "",
-        response: { type: "code", code: "4/s3cr3t" },
-      });
+      await answer(nest, "4/s3cr3t");
       await phaseIs(nest, "failed");
       assert.notInclude(JSON.stringify(await nest.auth.state("antigravity")), "s3cr3t");
     });

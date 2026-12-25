@@ -74,9 +74,9 @@ const until = <A, E, R>(effect: Effect.Effect<A, E, R>, done: (value: A) => bool
 
 /** Runs `effect` in a client of the store in `database`. */
 const asClient =
-  (database: string, overrides: Partial<Project.Config> = {}) =>
+  (database: string) =>
   <A, E>(effect: Effect.Effect<A, E, Nest.Nest>) =>
-    effect.pipe(Effect.provide(on(database, { role: "client", ...overrides })));
+    effect.pipe(Effect.provide(on(database, { role: "client" })));
 
 describe("a worker and its clients on one store", () => {
   it.live("a client's dispatch runs on the worker; the client reads what it stores", () => {
@@ -249,7 +249,7 @@ describe("a worker and its clients on one store", () => {
         id: "cli",
       });
       assert.strictEqual((yield* Effect.flip(queued.await))._tag, "RunCancelled");
-      // Neither ran: the queued one never started a turn.
+      // The queued one never started a turn.
       assert.notInclude(
         (yield* (yield* Nest.Nest).export({ run: queued.id })).map(({ event }) => event.type),
         "turn.started",
@@ -389,7 +389,7 @@ describe("a worker that dies", () => {
                   harness: "s",
                   reason: "failed",
                   // In seconds since the epoch, as harnesses report it.
-                  resetsAt: (Date.now() + 600) / 1000,
+                  resetsAt: (Date.now() + 2000) / 1000,
                 }),
               )
             : Effect.succeed(`after the reset: ${lastLine(turn.prompt)}`);
@@ -404,10 +404,10 @@ describe("a worker that dies", () => {
           return run.id;
         }).pipe(Effect.provide(on(database, { ...pausing, role: "worker" })));
         // That worker stopped while the run was paused; the next one resumes it at its reset.
-        yield* Effect.sleep("700 millis");
         yield* Effect.gen(function* () {
           const nest = yield* Nest.Nest;
           const run = Option.getOrThrow(yield* nest.run(id));
+          assert.strictEqual((yield* run.status).state, "paused");
           assert.strictEqual((yield* run.await).text, "after the reset: hello");
           const types = (yield* nest.export({ run: id })).map(({ event }) => event.type);
           assert.includeMembers(types, ["run.paused", "run.resumed", "run.succeeded"]);

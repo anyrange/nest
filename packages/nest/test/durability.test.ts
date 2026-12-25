@@ -6,11 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
-import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -20,7 +18,7 @@ import type * as Events from "@nest/core/Events";
 import { HarnessError } from "@nest/core/Harness";
 import type { Discovery } from "@nest/core/Harness";
 import * as Harness from "@nest/core/Harness";
-import * as Nest from "@nest/core/Nest";
+import type * as Nest from "@nest/core/Nest";
 import * as Store from "@nest/core/Store";
 import * as Worker from "@nest/core/Worker";
 import * as Workspace from "@nest/core/Workspace";
@@ -30,13 +28,15 @@ import { pi } from "../src/pi.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import {
+  awaitRunWithin,
+  echo,
   FAKE_ACP,
   FAKE_PI,
   faulty,
-  awaitRunWithin,
-  echo,
   killedWorker,
   lastLine,
+  open,
+  repository,
   untilWithin,
 } from "./helpers.ts";
 import type { Faulty } from "./helpers.ts";
@@ -66,10 +66,6 @@ const nestOn = (harness: ReturnType<typeof scriptedEffect>, options: Partial<Nes
     maxPause: 60_000,
     ...options,
   });
-
-/** Builds a Nest in the test's scope: it closes when the test ends. */
-const open = (nest: ReturnType<typeof nestOn>) =>
-  Effect.map(Layer.build(nest), (context) => Context.get(context, Nest.Nest));
 
 /** `effect` again every 20 ms until `done`, failing after `within`. */
 const until = untilWithin("15 seconds");
@@ -558,16 +554,8 @@ describe("what is checked is checked where it is written", () => {
     () =>
       Effect.gen(function* () {
         const database = fresh();
-        const repo = mkdtempSync(join(tmpdir(), "nest-zombie-repo-"));
+        const repo = repository({ "a.txt": "one\n" });
         const home = mkdtempSync(join(tmpdir(), "nest-zombie-home-"));
-        const { execFileSync } = yield* Effect.promise(() => import("node:child_process"));
-        const { writeFileSync } = yield* Effect.promise(() => import("node:fs"));
-        execFileSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
-        execFileSync("git", ["-C", repo, "config", "user.email", "nest@example.com"]);
-        execFileSync("git", ["-C", repo, "config", "user.name", "Nest"]);
-        writeFileSync(join(repo, "a.txt"), "one\n");
-        execFileSync("git", ["-C", repo, "add", "."]);
-        execFileSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
 
         const agent = Agent.make({
           name: "builder",
@@ -620,10 +608,8 @@ describe("what is checked is checked where it is written", () => {
 
         const faultsA = faulty(sqlite(database));
         const nestA = yield* open(
-          layer({
+          nestOn(harnessA, {
             agents: [agent],
-            harnesses: { s: harnessA.harness },
-            models: ["s"],
             storage: faultsA.storage,
             role: "worker",
             lease: 400,
@@ -645,10 +631,8 @@ describe("what is checked is checked where it is written", () => {
         });
         yield* Effect.sleep("500 millis");
         const nestB = yield* open(
-          layer({
+          nestOn(harnessB, {
             agents: [agent],
-            harnesses: { s: harnessB.harness },
-            models: ["s"],
             storage: sqlite(database),
             role: "worker",
             lease: 5000,

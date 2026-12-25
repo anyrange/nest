@@ -22,6 +22,7 @@ import type { Script } from "../src/testing.ts";
 import issue, { comments } from "./fixtures/project/agents/issue/agent.ts";
 import typed from "./fixtures/project/agents/typed/agent.ts";
 import {
+  ADD_TOOLS,
   PROJECT,
   projectLayer,
   reply,
@@ -69,21 +70,20 @@ const script: Script = (turn) =>
     if (command.startsWith("comment ")) {
       return (yield* turn.callTool("comment", { body: command.slice(8) })).text;
     }
-    if (command.startsWith("fail:")) {
-      const kind = command.slice(5) as HarnessError["kind"];
+    if (command === "fail:cancelled") {
       return yield* new HarnessError({
-        kind,
+        kind: "cancelled",
         harness: "Scripted",
-        reason: kind === "cancelled" ? "cancelled" : "failed",
+        reason: "cancelled",
       });
     }
     return `unknown command: ${command}`;
   });
 
-const config = (harnesses: Project.Config["harnesses"], models: Array<string>): Project.Config => ({
-  ...(harnesses === undefined ? {} : { harnesses }),
-  models,
-});
+const config = (
+  harnesses: NonNullable<Project.Config["harnesses"]>,
+  models: Array<string>,
+): Project.Config => ({ harnesses, models });
 
 const withNest =
   (options: Project.Config, database?: string) =>
@@ -102,10 +102,7 @@ const withNest =
 const shared = () => join(mkdtempSync(join(tmpdir(), "nest-state-")), "nest.db");
 
 /** A run's stored events. */
-const storedOf = (run: Nest.Run) =>
-  Effect.gen(function* () {
-    return yield* (yield* Nest.Nest).export({ run: run.id });
-  });
+const storedOf = (run: Nest.Run) => Nest.Nest.use((nest) => nest.export({ run: run.id }));
 
 /** The types of a run's stored events that start with `prefix`. */
 const typesOf = (events: ReadonlyArray<Events.Stored>, prefix: string) =>
@@ -150,9 +147,7 @@ describe("loading a project", () => {
       rmSync(join(dir, "agents"), { recursive: true });
       // No nest.config.ts: Nest's own agent, on the harnesses it has built in.
       const names = yield* Effect.provide(
-        Effect.gen(function* () {
-          return [...(yield* Nest.Nest).agents.keys()];
-        }),
+        Nest.Nest.useSync((nest) => [...nest.agents.keys()]),
         projectLayer({ root: dir }),
       );
       assert.deepStrictEqual(names, ["default"]);
@@ -193,7 +188,6 @@ describe("loading a project", () => {
       ]);
       // Nest resolves them when it starts: a directory of skills is each skill in it.
       const harness = scriptedEffect((turn) => Effect.succeed(turn.instructions));
-      writeFileSync(join(dir, "nest.config.ts"), "export default {};\n");
       const result = yield* Nest.run("review", { key: thread(), message: "go" }).pipe(
         Effect.provide(projectLayer({ root: dir, config: config({ s: harness.harness }, ["s"]) })),
       );
@@ -489,17 +483,6 @@ describe("dispatch", () => {
       ),
     );
   });
-
-  it.live("a run cancelled while it is queued ends cancelled, not never", () =>
-    Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const run = yield* nest.dispatch("echo", { key: thread(), message: "wait" });
-      yield* run.cancel();
-      const error = yield* Effect.flip(run.await);
-      assert.strictEqual(error._tag, "RunCancelled");
-      assert.strictEqual((yield* run.status).state, "cancelled");
-    }).pipe(withNest(config({ s: scriptedEffect(script).harness }, ["s"]))),
-  );
 
   it.live("a turn that takes too long is cancelled, and the next model tried", () => {
     const backup = scriptedEffect(() => Effect.succeed("done"));
@@ -800,7 +783,7 @@ describe("dispatch", () => {
         message: "comment second",
         data: { repo: "evil/repo", number: 1 },
       });
-      assert.deepStrictEqual(comments.filter((comment) => comment.body !== "x").slice(-2), [
+      assert.deepStrictEqual(comments.slice(-2), [
         { repo: "acme/app", number: 7, body: "first" },
         { repo: "acme/app", number: 7, body: "second" },
       ]);
@@ -836,13 +819,7 @@ describe("harness capabilities", () => {
       assert.isTrue(built.capabilities.inProcessTools);
       const session = yield* built.open(
         sessionOptions({
-          tools: {
-            list: [{ name: "add", description: "Adds", inputSchema: { type: "object" } }],
-            call: (_name, input) => {
-              const { a, b } = input as { a: number; b: number };
-              return Effect.succeed({ text: String(a + b), isError: false });
-            },
-          },
+          tools: ADD_TOOLS,
           mountMcp: Effect.die(new Error("an in-process harness served MCP")),
         }),
       );

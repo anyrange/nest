@@ -2,6 +2,7 @@
 // stand on their own. What each may do, for whom, how many and how often, and who may change
 // them: every refusal here is one a model would meet.
 import { assert, describe, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -40,7 +41,6 @@ const planning = <A, E>(
   options: {
     readonly schedules: Agent.SchedulesOptions;
     readonly access?: "read" | "full";
-    readonly agents?: ReadonlyArray<Agent.Any>;
   },
   act: Act,
   then: (nest: Nest.Nest["Service"], run: Nest.Run) => Effect.Effect<A, E>,
@@ -64,7 +64,6 @@ const planning = <A, E>(
             planner(options.schedules, options.access === undefined ? {} : options),
             worker,
             outsider,
-            ...(options.agents ?? []),
           ],
           harnesses: { s: harness.harness },
           models: ["s"],
@@ -293,6 +292,8 @@ describe("a schedule that stands on its own", () => {
     let mine = "";
     let hosts = "";
     let theirs = "";
+    // The schedules of the host's are there, for the second turn to see.
+    const ready = Deferred.makeUnsafe<void>();
     const act: Act = (turn) =>
       Effect.gen(function* () {
         const call = (name: string, input: Record<string, string | null>, as = name) =>
@@ -304,6 +305,7 @@ describe("a schedule that stands on its own", () => {
           mine = idOf(yield* call("schedule_run", nightly));
           return;
         }
+        yield* Deferred.await(ready);
         yield* call("list_schedules", {});
         yield* call("update_schedule", {
           schedule: mine,
@@ -328,26 +330,19 @@ describe("a schedule that stands on its own", () => {
     return planning({ schedules: PROJECT }, act, (nest) =>
       Effect.gen(function* () {
         // Another thread of the planner's, with a schedule of the host's on it.
-        const key = "second";
         theirs = (yield* nest.schedules.create({
           agent: "outsider",
           message: "x",
           every: "1 hour",
         })).id;
-        const opened = yield* nest.schedules.create({
-          agent: "planner",
-          key,
-          message: "x",
-          every: "1 hour",
-        });
-        const second = yield* nest.dispatch("planner", { key, message: "plan" });
+        const second = yield* nest.dispatch("planner", { key: "second", message: "plan" });
         hosts = (yield* nest.schedules.create({
           agent: "planner",
           thread: second.thread,
           message: "x",
           every: "1 hour",
         })).id;
-        yield* nest.schedules.remove(opened.id);
+        yield* Deferred.succeed(ready, undefined);
         yield* second.await;
         const text = (name: string) => seen.get(name)?.text ?? "";
         const listed = seen.get("list_schedules")?.structured as {

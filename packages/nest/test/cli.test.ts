@@ -336,7 +336,7 @@ describe("cli", () => {
         }),
       );
 
-      it.effect("serve takes NEST_TOKEN, or its old name NEST_MCP_TOKEN with a warning", () =>
+      it.effect("serve takes the token's old name, NEST_MCP_TOKEN, with a warning", () =>
         Effect.gen(function* () {
           const port = yield* freePort;
           const server = yield* Effect.forkChild(

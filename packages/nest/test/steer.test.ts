@@ -6,28 +6,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
-import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
 import * as Agent from "@nest/core/Agent";
 import * as Harness from "@nest/core/Harness";
 import * as Job from "@nest/core/Job";
-import * as Nest from "@nest/core/Nest";
+import type * as Nest from "@nest/core/Nest";
 import * as Steers from "@nest/core/Steers";
 import * as Store from "@nest/core/Store";
 import { memory } from "@nest/core/storage/memory";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedTurn } from "../src/testing.ts";
-import { faulty, echo, inTime, lastLine, until } from "./helpers.ts";
+import { echo, faulty, inTime, lastLine, open, until } from "./helpers.ts";
 import type { Faulty } from "./helpers.ts";
 
 type Service = Nest.Nest["Service"];
@@ -76,17 +75,13 @@ const answering = (
 const nestOn = (harness: Harness.Definition, options: Partial<Nest.Options> = {}) =>
   layer({ agents: [echo, lead], harnesses: { s: harness }, models: ["s"], ...options });
 
-/** Builds a Nest in the test's scope, or in `scope`. */
-const open = (nest: ReturnType<typeof nestOn>) =>
-  Effect.map(Layer.build(nest), (context) => Context.get(context, Nest.Nest));
-
 /** A run by its id, as `nest` sees it. */
 const runOf = (nest: Service, id: string) => Effect.map(nest.run(id), Option.getOrThrow);
 
 /** A run of `echo` in its turn, which holds until the test lets it go. */
-const inTurn = (nest: Service, options: Partial<Nest.DispatchOptions> = {}, agent = "echo") =>
+const inTurn = (nest: Service, options: Partial<Nest.DispatchOptions> = {}) =>
   Effect.gen(function* () {
-    const run = yield* nest.dispatch(agent, { message: "hold", ...options });
+    const run = yield* nest.dispatch("echo", { message: "hold", ...options });
     yield* Stream.runHead(nest.events({ run: run.id, types: ["turn.started"] }));
     return run;
   });
@@ -230,29 +225,19 @@ describe("a steer from another process", () => {
         runs.map(({ id }) => id).toSorted(),
         [run.id, queued[0] ?? ""].toSorted(),
       );
-      const held = ({
-        models,
-        access,
-        permissions,
-        instructions,
-        toolkits,
-        cwd,
-        turnTimeout,
-        idleTimeout,
-        maxPause,
-        runData,
-      }: Store.Run) => ({
-        models,
-        access,
-        permissions,
-        instructions,
-        toolkits,
-        cwd,
-        turnTimeout,
-        idleTimeout,
-        maxPause,
-        runData,
-      });
+      const held = (of: Store.Run) =>
+        Struct.pick(of, [
+          "models",
+          "access",
+          "permissions",
+          "instructions",
+          "toolkits",
+          "cwd",
+          "turnTimeout",
+          "idleTimeout",
+          "maxPause",
+          "runData",
+        ]);
       const first = Option.getOrThrow(yield* worker.runs.read(run.id));
       const next = Option.getOrThrow(yield* worker.runs.read(queued[0] ?? ""));
       assert.deepStrictEqual(held(next), held(first));
@@ -682,12 +667,7 @@ const decodeRun = Schema.decodeUnknownSync(
 );
 
 /** The boss's turn in progress on a Nest whose `echo` holds until `release`. */
-const bossOn = (
-  options: {
-    readonly answer?: Harness.SteerAnswer;
-    readonly dispatch?: Partial<Nest.DispatchOptions>;
-  } = {},
-) =>
+const bossOn = (answer: Harness.SteerAnswer = "accepted") =>
   Effect.gen(function* () {
     const release = yield* Deferred.make<void>();
     const turns: Array<ScriptedTurn> = [];
@@ -699,10 +679,10 @@ const bossOn = (
               return Effect.as(Deferred.await(release), "led");
             })
           : holding(release)(turn),
-      () => Effect.succeed(options.answer ?? "accepted"),
+      () => Effect.succeed(answer),
     );
     const nest = yield* open(nestOn(harness.harness, { agents: [echo, boss, crew] }));
-    const lead = (thread?: string, given = options.dispatch) =>
+    const lead = (thread?: string, given: Partial<Nest.DispatchOptions> = {}) =>
       Effect.gen(function* () {
         const before = turns.length;
         const run = yield* nest.dispatch("boss", {
@@ -761,7 +741,7 @@ describe("steer_run, for an agent inside a run", () => {
 
   it.live("what no turn takes is never queued, and the same words may be tried again", () =>
     Effect.gen(function* () {
-      const { nest, harness, lead, start } = yield* bossOn({ answer: "declined" });
+      const { nest, harness, lead, start } = yield* bossOn("declined");
       const { call } = yield* lead();
       const child = yield* start(call, "echo");
       const input = { run: child.run, message: "now" };
@@ -827,7 +807,7 @@ describe("steer_run, for an agent inside a run", () => {
 describe("a steer of a child its parent is told of", () => {
   it.live("queued, its follow-up tells the parent too", () =>
     Effect.gen(function* () {
-      const { nest, release, lead, start } = yield* bossOn({ answer: "declined" });
+      const { nest, release, lead, start } = yield* bossOn("declined");
       const { run, call } = yield* lead();
       const child = yield* start(call, "echo", { notify: true });
       const steered = yield* inTime((yield* runOf(nest, child.run)).steer("later"));

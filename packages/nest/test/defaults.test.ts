@@ -10,13 +10,14 @@ import { assert, describe, it } from "vite-plus/test";
 import { z } from "zod";
 
 import { defineAgent, defineTool } from "@nest/core";
-import type { AccessChoice, Agent, CatalogEntry, DispatchOptions, Nest } from "@nest/core";
+import type { AccessChoice, Agent, CatalogEntry, Nest, NestOptions } from "@nest/core";
 import type { Settings } from "@nest/core/Access";
 import type { Discovery } from "@nest/core/Harness";
 import { createNest } from "../src/index.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { scripted } from "../src/testing.ts";
 import type { Turn } from "../src/testing.ts";
+import { off, text } from "./serving.ts";
 
 const effort = {
   id: "effort",
@@ -42,7 +43,7 @@ const listing = (models: Array<string>, defaultModel = models[0]): Discovery => 
 });
 
 /** A scripted harness that says what it ran on, and keeps each turn it was given. */
-const recording = (discovery?: Discovery, access?: (settings: Settings) => void) => {
+const recording = (discovery?: Discovery) => {
   const turns: Array<Turn> = [];
   const asked: Array<Settings> = [];
   const harness = scripted(
@@ -54,7 +55,6 @@ const recording = (discovery?: Discovery, access?: (settings: Settings) => void)
       ...(discovery === undefined ? {} : { discovery }),
       access: (settings) => {
         asked.push(settings);
-        access?.(settings);
         return { held: true, by: "tools" };
       },
     },
@@ -66,17 +66,15 @@ const missing: Discovery = { installed: false, auth: "unknown", models: [], sour
 
 /** Nest with `nest`'s built-ins in place, but each replaced: none runs a real program. */
 const withBuiltins = async (
-  harnesses: Parameters<typeof createNest>[0] extends infer O
-    ? O extends { harnesses?: infer H }
-      ? H
-      : never
-    : never,
+  harnesses: NestOptions["harnesses"],
   options: { readonly models?: Array<string>; readonly agents?: Array<Agent> } = {},
 ): Promise<Nest> =>
   createNest({
-    harnesses: { claude: false, codex: false, antigravity: false, pi: false, ...harnesses },
+    harnesses: { ...off, ...harnesses },
     ...options,
   });
+
+const pinned = defineAgent({ name: "pinned", instructions: "Pinned.", models: ["a/fast"] });
 
 const rejection = async (promise: Promise<unknown>): Promise<string> =>
   promise.then(
@@ -86,9 +84,9 @@ const rejection = async (promise: Promise<unknown>): Promise<string> =>
 
 describe("Nest with nothing said", () => {
   it("runs Nest's own agent, with no instructions, on the first available harness's model", async () => {
-    const off = recording(missing);
+    const gone = recording(missing);
     const on = recording(listing(["small", "big"], "big"));
-    const nest = await withBuiltins({ off: off.harness, on: on.harness });
+    const nest = await withBuiltins({ gone: gone.harness, on: on.harness });
     try {
       assert.include([...nest.agents], "default");
       const run = await nest.dispatch({ message: "hi" });
@@ -96,9 +94,8 @@ describe("Nest with nothing said", () => {
       const settled = await run.wait();
       assert.strictEqual(settled.status, "succeeded");
       assert.strictEqual(settled.status === "succeeded" ? settled.text : "", "big -");
-      assert.strictEqual(off.turns.length, 0);
-      const [turn] = on.turns;
-      assert.notMatch(turn?.instructions ?? "", /Be /);
+      assert.strictEqual(gone.turns.length, 0);
+      assert.strictEqual(on.turns[0]?.instructions, "");
     } finally {
       await nest.close();
     }
@@ -135,35 +132,21 @@ describe("Nest with nothing said", () => {
 });
 
 describe("the model a dispatch runs on", () => {
-  const pinned = defineAgent({ name: "pinned", instructions: "Pinned.", models: ["a/fast"] });
-
-  const make = async (models?: Array<string>) => {
-    const a = recording(listing(["fast", "slow-thinks"]));
-    const b = recording(listing(["other"]));
-    const open = recording();
-    const nest = await withBuiltins(
-      { a: a.harness, b: b.harness, open: open.harness },
+  const make = (models?: Array<string>) =>
+    withBuiltins(
+      {
+        a: recording(listing(["fast", "slow-thinks"])).harness,
+        b: recording(listing(["other"])).harness,
+        open: recording().harness,
+      },
       { ...(models === undefined ? {} : { models }), agents: [pinned] },
     );
-    return { nest, a, b, open };
-  };
-
-  const text = async (nest: Nest, options: DispatchOptions) => {
-    const settled = await (await nest.dispatch(options)).wait();
-    return settled.status === "succeeded" ? settled.text : settled.status;
-  };
 
   it("takes the dispatch's, else the agent's, else Nest's", async () => {
-    const { nest } = await make(["b/other"]);
+    const nest = await make(["b/other"]);
     try {
       assert.strictEqual(await text(nest, { message: "x" }), "other -");
-      assert.strictEqual(
-        await (async () => {
-          const settled = await (await nest.dispatch(pinned, { message: "x" })).wait();
-          return settled.status === "succeeded" ? settled.text : settled.status;
-        })(),
-        "fast -",
-      );
+      assert.strictEqual(await text(nest, { message: "x" }, pinned), "fast -");
       assert.strictEqual(await text(nest, { message: "x", model: "a/fast" }), "fast -");
       assert.strictEqual(
         await text(nest, { message: "x", models: ["b/other", "a/fast"] }),
@@ -175,7 +158,7 @@ describe("the model a dispatch runs on", () => {
   });
 
   it("takes an effort, and refuses one the model does not have", async () => {
-    const { nest } = await make();
+    const nest = await make();
     try {
       assert.strictEqual(
         await text(nest, { message: "x", model: "a/slow-thinks", options: { effort: "high" } }),
@@ -194,7 +177,7 @@ describe("the model a dispatch runs on", () => {
   });
 
   it("refuses a harness Nest lacks, or a model the catalog knows its harness lacks", async () => {
-    const { nest } = await make();
+    const nest = await make();
     try {
       const harness = await rejection(nest.dispatch({ message: "x", model: "nope/m" }));
       assert.match(harness, /nope/);
@@ -214,15 +197,10 @@ describe("the model a dispatch runs on", () => {
 });
 
 describe("the saved default model", () => {
-  const pinned = defineAgent({ name: "pinned", instructions: "Pinned.", models: ["a/fast"] });
   const harnesses = () => ({
     a: recording(listing(["fast", "slow-thinks"])).harness,
     b: recording(listing(["other"])).harness,
   });
-  const text = async (nest: Nest, options: DispatchOptions, agent = "default") => {
-    const settled = await (await nest.dispatch(agent, options)).wait();
-    return settled.status === "succeeded" ? settled.text : settled.status;
-  };
 
   it("is what a dispatch that names none runs on, until it is cleared", async () => {
     const nest = await withBuiltins(harnesses(), { agents: [pinned] });

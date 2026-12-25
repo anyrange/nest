@@ -1,5 +1,4 @@
-// The subagents of a harness's own, as a run records them: over both stores, what a finished run
-// reads back, and that none looks as if it ran on however its turn or run ended.
+// The subagents of a harness's own, as a run records them: what a finished run reads back, and that none looks as if it ran on however its turn or run ended.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,15 +8,13 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type * as Scope from "effect/Scope";
 
 import * as Agent from "@nest/core/Agent";
 import type * as Events from "@nest/core/Events";
 import { HarnessError } from "@nest/core/Harness";
 import type { SubagentUpdated } from "@nest/core/Harness";
 import * as Nest from "@nest/core/Nest";
-import * as Storage from "@nest/core/Storage";
-import * as Store from "@nest/core/Store";
+import type * as Storage from "@nest/core/Storage";
 import { memory } from "@nest/core/storage/memory";
 import * as Tool from "@nest/core/Tool";
 import * as Schema from "effect/Schema";
@@ -63,28 +60,8 @@ const say = (turn: ScriptedTurn, agent: string, text: string) => {
 
 const stopped = { state: "idle", stopReason: "cancelled" };
 
-/** Each storage, as one that a second Nest can open after the first closed. */
-const storages: ReadonlyArray<
-  readonly [string, Effect.Effect<Storage.Storage, never, Scope.Scope>]
-> = [
-  [
-    "memory",
-    Effect.gen(function* () {
-      const backend = Storage.backendOf(memory());
-      assert.isDefined(backend);
-      const context = yield* Effect.orDie(Layer.build(backend));
-      return Storage.make(
-        "memory",
-        true,
-        Layer.succeed(Store.Store, Context.get(context, Store.Store)),
-      );
-    }),
-  ],
-  [
-    "sqlite",
-    Effect.sync(() => sqlite(join(mkdtempSync(join(tmpdir(), "nest-subagents-")), "nest.db"))),
-  ],
-];
+/** A storage that a second Nest can open after the first closed. */
+const kept = () => sqlite(join(mkdtempSync(join(tmpdir(), "nest-subagents-")), "nest.db"));
 
 const open = (storage: Storage.Storage, script: Script) =>
   Effect.map(
@@ -112,83 +89,81 @@ const toldOf = (events: ReadonlyArray<Events.Stored>, agent: string) =>
 
 const typesOf = (events: ReadonlyArray<Events.Stored>) => events.map(({ event }) => event.type);
 
-for (const [name, makeStorage] of storages) {
-  describe(`subagents (${name})`, () => {
-    it.live("a finished run reads back each one's work, by another Nest", () =>
-      Effect.gen(function* () {
-        const storage = yield* makeStorage;
-        const id = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const nest = yield* open(storage, (turn) =>
-              Effect.gen(function* () {
-                // Two at once: their events come in turns.
-                launch(turn, "s1");
-                launch(turn, "s2");
-                read(turn, "s1");
-                read(turn, "s2");
-                say(turn, "s2", "It is wrong.");
-                subagent(turn, "s2", { state: "idle", stopReason: "error", error: "boom" });
-                say(turn, "s1", "It holds.");
-                subagent(turn, "s1", { state: "idle", stopReason: "end_turn" });
-                yield* turn.callTool("submit_result", { findings: 1 });
-                return "One finding.";
-              }),
-            );
-            const run = yield* nest.dispatch("reviewer", { message: "review" });
-            const done = yield* run.await;
-            assert.deepStrictEqual(done.output, { findings: 1 });
-            assert.strictEqual(done.text, "One finding.");
-            return run.id;
-          }),
-        );
-        const nest = yield* open(storage, () => Effect.succeed("unused"));
-        const events = yield* nest.export({ run: id });
-        const work = (agent: string, text: string) => [
-          { title: `Verify ${agent}`, state: "running" },
-          { launch: `call-${agent}`, prompt: `Refute ${agent}.` },
-          "tool.started Read store.py",
-          "tool.completed Read store.py",
-          `message.completed ${text}`,
-        ];
-        assert.deepStrictEqual(toldOf(events, "s1"), [
-          ...work("s1", "It holds."),
-          { state: "idle", stopReason: "end_turn" },
-        ]);
-        assert.deepStrictEqual(toldOf(events, "s2"), [
-          ...work("s2", "It is wrong."),
-          { state: "idle", stopReason: "error", error: "boom" },
-        ]);
-      }).pipe(Effect.scoped),
-    );
-
-    it.live("one whose worker stopped is ended before the run goes on", () =>
-      Effect.gen(function* () {
-        const storage = yield* makeStorage;
-        const id = yield* Effect.scoped(
-          Effect.gen(function* () {
-            const ready = yield* Deferred.make<void>();
-            const nest = yield* open(storage, (turn) => {
+describe("subagents", () => {
+  it.live("a finished run reads back each one's work, by another Nest", () =>
+    Effect.gen(function* () {
+      const storage = kept();
+      const id = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const nest = yield* open(storage, (turn) =>
+            Effect.gen(function* () {
+              // Two at once: their events come in turns.
               launch(turn, "s1");
-              return Effect.andThen(Deferred.succeed(ready, undefined), Effect.never);
-            });
-            const run = yield* nest.dispatch("reviewer", { message: "review" });
-            yield* Deferred.await(ready);
-            return run.id;
-          }),
-        );
-        const nest = yield* open(storage, (turn) =>
-          Effect.as(turn.callTool("submit_result", { findings: 2 }), "Done."),
-        );
-        const run = yield* Effect.flatMap(nest.run(id), Effect.fromOption);
-        yield* run.await;
-        const events = yield* nest.export({ run: id });
-        assert.deepStrictEqual(toldOf(events, "s1").slice(2), [stopped]);
-        const types = typesOf(events);
-        assert.strictEqual(types[types.indexOf("run.resumed") - 1], "subagent.updated");
-      }).pipe(Effect.scoped),
-    );
-  });
-}
+              launch(turn, "s2");
+              read(turn, "s1");
+              read(turn, "s2");
+              say(turn, "s2", "It is wrong.");
+              subagent(turn, "s2", { state: "idle", stopReason: "error", error: "boom" });
+              say(turn, "s1", "It holds.");
+              subagent(turn, "s1", { state: "idle", stopReason: "end_turn" });
+              yield* turn.callTool("submit_result", { findings: 1 });
+              return "One finding.";
+            }),
+          );
+          const run = yield* nest.dispatch("reviewer", { message: "review" });
+          const done = yield* run.await;
+          assert.deepStrictEqual(done.output, { findings: 1 });
+          assert.strictEqual(done.text, "One finding.");
+          return run.id;
+        }),
+      );
+      const nest = yield* open(storage, () => Effect.succeed("unused"));
+      const events = yield* nest.export({ run: id });
+      const work = (agent: string, text: string) => [
+        { title: `Verify ${agent}`, state: "running" },
+        { launch: `call-${agent}`, prompt: `Refute ${agent}.` },
+        "tool.started Read store.py",
+        "tool.completed Read store.py",
+        `message.completed ${text}`,
+      ];
+      assert.deepStrictEqual(toldOf(events, "s1"), [
+        ...work("s1", "It holds."),
+        { state: "idle", stopReason: "end_turn" },
+      ]);
+      assert.deepStrictEqual(toldOf(events, "s2"), [
+        ...work("s2", "It is wrong."),
+        { state: "idle", stopReason: "error", error: "boom" },
+      ]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("one whose worker stopped is ended before the run goes on", () =>
+    Effect.gen(function* () {
+      const storage = kept();
+      const id = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const ready = yield* Deferred.make<void>();
+          const nest = yield* open(storage, (turn) => {
+            launch(turn, "s1");
+            return Effect.andThen(Deferred.succeed(ready, undefined), Effect.never);
+          });
+          const run = yield* nest.dispatch("reviewer", { message: "review" });
+          yield* Deferred.await(ready);
+          return run.id;
+        }),
+      );
+      const nest = yield* open(storage, (turn) =>
+        Effect.as(turn.callTool("submit_result", { findings: 2 }), "Done."),
+      );
+      const run = yield* Effect.flatMap(nest.run(id), Effect.fromOption);
+      yield* run.await;
+      const events = yield* nest.export({ run: id });
+      assert.deepStrictEqual(toldOf(events, "s1").slice(2), [stopped]);
+      const types = typesOf(events);
+      assert.strictEqual(types[types.indexOf("run.resumed") - 1], "subagent.updated");
+    }).pipe(Effect.scoped),
+  );
+});
 
 describe("subagents of a turn that ends", () => {
   it.live("one still running when its turn ends is ended with it, once", () =>

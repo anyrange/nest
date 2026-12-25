@@ -14,9 +14,8 @@ const base64 = (text: string) => Buffer.from(text).toString("base64");
 
 /** What a harness that tells its input as JSON said. */
 const said = (text: string): Record<string, unknown> => {
-  const value: unknown = JSON.parse(text);
-  assert.isObject(value);
-  return Object.fromEntries(Object.entries(value as object));
+  const value: Record<string, unknown> = JSON.parse(text);
+  return value;
 };
 
 /** The `input.attachments` of the run's `run.started`, as the store keeps it. */

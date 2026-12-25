@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, beforeEach, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -13,14 +13,17 @@ import * as Scope from "effect/Scope";
 import { vi } from "vite-plus/test";
 
 import { build } from "@nest/core/Harness";
-import type { HarnessError, QuestionRequest, SteerAnswer } from "@nest/core/Harness";
+import type { QuestionRequest, SteerAnswer } from "@nest/core/Harness";
 import { pi } from "@nest/provider-pi/Pi";
 import * as ToolHost from "@nest/core/ToolHost";
 import type { CreateMcpExtension } from "../../provider-pi/src/pi-extension.js";
 import { createNestExtension } from "../../provider-pi/src/pi-extension.js";
 import {
   access,
+  ADD_TOOLS,
   FAKE_PI,
+  json,
+  kindOf,
   mcpTools,
   reply,
   sessionOptions,
@@ -37,14 +40,6 @@ const directory = mkdtempSync(join(tmpdir(), "nest-pi-"));
 
 const fake = () =>
   build(pi({ command: process.execPath, args: [FAKE_PI], env: { FAKE_PI_DIR: directory } }));
-
-const json = (text: string) => JSON.parse(text) as Record<string, any>;
-
-const kindOf = <A, R>(effect: Effect.Effect<A, HarnessError, R>) =>
-  effect.pipe(
-    Effect.as("none"),
-    Effect.catch((error) => Effect.succeed(error.kind)),
-  );
 
 describe("pi harness", () => {
   it.layer(Layer.mergeAll(NodeServices.layer, ToolHost.layer), { excludeTestServices: true })(
@@ -226,7 +221,7 @@ describe("pi harness", () => {
         }).pipe(Effect.scoped),
       );
 
-      it.effect("full access leaves Pi its own tools; its dialogs are asked through permit", () =>
+      it.effect("its dialogs are asked through permit", () =>
         Effect.gen(function* () {
           const harness = yield* fake();
           const writer = yield* harness.open(sessionOptions({ access: access("full") }));
@@ -273,13 +268,7 @@ describe("pi harness", () => {
       // Good test. Caught: launch arguments in the wrong order stopped Pi.
       it.effect("calls Nest's tools through the extension's MCP server", () =>
         Effect.gen(function* () {
-          const tools = yield* mcpTools({
-            list: [{ name: "add", description: "Adds", inputSchema: { type: "object" } }],
-            call: (_name, input) => {
-              const { a, b } = input as { a: number; b: number };
-              return Effect.succeed({ text: String(a + b), isError: false });
-            },
-          });
+          const tools = yield* mcpTools(ADD_TOOLS);
           const session = yield* (yield* fake()).open(sessionOptions(tools));
           const { reply: said, events } = yield* turnOf(session, 'tool:add:{"a":2,"b":3}');
           assert.strictEqual(said.text, "tool said: 5");
@@ -740,6 +729,9 @@ describe("pi harness, beyond a turn", () => {
 describe("pi extension", () => {
   /** Where the extension keeps what it was given, for Pi's next session in the process. */
   const GIVEN = Symbol.for("nest.pi.mcp");
+  beforeEach(() => {
+    delete (globalThis as Record<symbol, unknown>)[GIVEN];
+  });
   const isNest = (name: string) =>
     name.startsWith("NEST_MCP_") || name === "NEST_EXTRA_MCP_SERVERS";
 
@@ -798,7 +790,6 @@ describe("pi extension", () => {
   ];
 
   it("below full, starts Pi's MCP support with no mcp.json, then registers Nest's and the host's", async () => {
-    delete (globalThis as Record<symbol, unknown>)[GIVEN];
     const steps: Array<string> = [];
     const files: Array<unknown> = [];
     const { registered, left } = await load({ ...given, NEST_MCP_ISOLATED: "1" }, (options) => {
@@ -817,11 +808,9 @@ describe("pi extension", () => {
     // Pi loads it again for its next session, with the environment gone: it has them still.
     const again = await load({}, () => () => undefined);
     assert.deepStrictEqual(again.registered, [nest, ...hosts]);
-    delete (globalThis as Record<symbol, unknown>)[GIVEN];
   });
 
   it("at full, leaves Pi's own MCP support to connect them", async () => {
-    delete (globalThis as Record<symbol, unknown>)[GIVEN];
     let started = false;
     const { registered, left } = await load(given, () => () => {
       started = true;
@@ -829,14 +818,11 @@ describe("pi extension", () => {
     assert.isFalse(started);
     assert.deepStrictEqual(registered, [nest, ...hosts]);
     assert.deepStrictEqual(left, []);
-    delete (globalThis as Record<symbol, unknown>)[GIVEN];
   });
 
   it("below full, a Pi without createMcpExtension gets no server rather than the machine's", async () => {
-    delete (globalThis as Record<symbol, unknown>)[GIVEN];
     const { registered, left } = await load({ ...given, NEST_MCP_ISOLATED: "1" });
     assert.deepStrictEqual(registered, []);
     assert.deepStrictEqual(left, []);
-    delete (globalThis as Record<symbol, unknown>)[GIVEN];
   });
 });

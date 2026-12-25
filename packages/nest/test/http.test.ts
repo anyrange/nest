@@ -108,26 +108,6 @@ const withBody = (method: string, path: string, body: unknown) =>
 const get = (path: string) => new Request(`http://nest${path}`);
 const remove = (path: string) => new Request(`http://nest${path}`, { method: "DELETE" });
 
-/** Reads a server-sent event stream until `done` says it has what it needs, then stops. */
-const readUntil = (response: Response, done: (text: string) => boolean) =>
-  Effect.promise(async () => {
-    const reader = response.body?.getReader();
-    const decoder = new TextDecoder();
-    let text = "";
-    try {
-      while (reader !== undefined && !done(text)) {
-        const chunk = await reader.read();
-        if (chunk.done) {
-          break;
-        }
-        text += decoder.decode(chunk.value, { stream: true });
-      }
-    } finally {
-      await reader?.cancel();
-    }
-    return text;
-  });
-
 /**
  * A server-sent event stream read a little at a time: `until` reads on until what came so far
  * holds what is wanted, and `cancel` stops it, as a test's finalizer must.
@@ -152,6 +132,12 @@ const reading = (response: Response) => {
       await reader?.cancel().catch(() => undefined);
     },
   };
+};
+
+/** Reads a server-sent event stream until `done` says it has what it needs, then stops. */
+const readUntil = (response: Response, done: (text: string) => boolean) => {
+  const feed = reading(response);
+  return Effect.ensuring(feed.until(done), Effect.promise(feed.cancel));
 };
 
 const decodeDelta = Schema.decodeUnknownSync(
@@ -192,11 +178,11 @@ describe("HTTP", () => {
       assert.strictEqual(accepted.status, 202);
       const { run, thread } = yield* readJson(accepted);
       assert.strictEqual(thread, answered.thread);
-      const running = yield* send(new Request(`http://nest/runs/${run}`));
+      const running = yield* send(get(`/runs/${run}`));
       assert.strictEqual(running.status, 202);
       assert.deepInclude(yield* readJson(running), { run, thread });
       const done = yield* eventually(
-        send(new Request(`http://nest/runs/${run}`)),
+        send(get(`/runs/${run}`)),
         (response) => response.status !== 202,
       );
       assert.strictEqual(done.status, 200);
@@ -211,7 +197,7 @@ describe("HTTP", () => {
       const again = yield* send(post("/agents/echo/runs", { message: "k", idempotencyKey: "k1" }));
       assert.strictEqual((yield* readJson(again)).run, keyedRun);
 
-      const agents = yield* send(new Request("http://nest/agents"));
+      const agents = yield* send(get("/agents"));
       assert.deepStrictEqual(yield* readJson(agents), [
         "echo",
         "issue",
@@ -233,17 +219,17 @@ describe("HTTP", () => {
       assert.deepInclude(answered, { text: "own", model: "s" });
       const accepted = yield* send(post("/runs", { message: "own", model: "s" }));
       assert.strictEqual(accepted.status, 202);
-      // A model on a harness Nest lacks.
       // A run's own data reaches the dispatch, which this agent has no schema for.
       const own = yield* send(post("/agents/echo/runs", { message: "x", runData: { batch: 1 } }));
       assert.strictEqual(own.status, 400);
       assert.include(yield* Effect.promise(() => own.text()), "runData");
+      // A model on a harness Nest lacks.
       const unknown = yield* send(post("/dispatch", { message: "x", model: "nope/m" }));
       assert.strictEqual(unknown.status, 400);
       assert.match((yield* readJson(unknown)).error, /nope/);
 
       const catalog: Array<{ name: string; available: boolean }> = yield* readJson(
-        yield* send(new Request("http://nest/catalog?refresh=1")),
+        yield* send(get("/catalog?refresh=1")),
       );
       assert.deepStrictEqual(
         catalog.map((entry) => [entry.name, entry.available]),
@@ -254,9 +240,7 @@ describe("HTTP", () => {
       assert.strictEqual(made.status, 201);
       const schedule = yield* readJson(made);
       assert.strictEqual(schedule.agent, "default");
-      const listed: Array<{ id: string }> = yield* readJson(
-        yield* send(new Request("http://nest/schedules")),
-      );
+      const listed: Array<{ id: string }> = yield* readJson(yield* send(get("/schedules")));
       assert.include(
         listed.map((one) => one.id),
         schedule.id,
@@ -265,9 +249,7 @@ describe("HTTP", () => {
       assert.isFalse(disabled.enabled);
       const enabled = yield* readJson(yield* send(post(`/schedules/${schedule.id}/enable`, {})));
       assert.isTrue(enabled.enabled);
-      const removed = yield* send(
-        new Request(`http://nest/schedules/${schedule.id}`, { method: "DELETE" }),
-      );
+      const removed = yield* send(remove(`/schedules/${schedule.id}`));
       assert.strictEqual(removed.status, 204);
       const gone = yield* send(post(`/schedules/${schedule.id}/enable`, {}));
       assert.strictEqual(gone.status, 404);
@@ -329,12 +311,7 @@ describe("HTTP", () => {
       assert.strictEqual(made.status, 201, schedule.error);
       assert.deepInclude(schedule, { timeout: 3_600_000, retry: { max: 1, delay: 60_000 } });
       assert.strictEqual((yield* readJson(yield* to(schedule.id))).name, "Nightly");
-      const patch = (body: unknown) =>
-        to(schedule.id, "", {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        });
+      const patch = (body: unknown) => send(withBody("PATCH", `/schedules/${schedule.id}`, body));
       const changed = yield* readJson(
         yield* patch({ timeout: null, workspace: null, message: "tock", every: "2 hours" }),
       );
@@ -349,9 +326,7 @@ describe("HTTP", () => {
       }
       assert.strictEqual((yield* patch({ overlap: "sometimes" })).status, 400);
 
-      const named: Array<unknown> = yield* readJson(
-        yield* send(new Request("http://nest/schedules?name=Nightly")),
-      );
+      const named: Array<unknown> = yield* readJson(yield* send(get("/schedules?name=Nightly")));
       assert.lengthOf(named, 1);
       const paused = yield* readJson(yield* send(post(`/schedules/${schedule.id}/pause`, {})));
       assert.strictEqual(paused.stopped.reason, "paused");
@@ -367,7 +342,7 @@ describe("HTTP", () => {
         [execution.id],
       );
       assert.strictEqual((yield* to(schedule.id, "/history?limit=none")).status, 400);
-      yield* to(schedule.id, "", { method: "DELETE" });
+      yield* send(remove(`/schedules/${schedule.id}`));
       for (const path of ["", "/history"]) {
         assert.strictEqual((yield* to(schedule.id, path)).status, 404);
       }
@@ -477,11 +452,11 @@ describe("HTTP", () => {
       assert.match(queued.run, /^run_/);
 
       // With a key, in the header or the body, a retry is the same steer.
-      const keyed = new Request(`http://nest/runs/${first.run}/steer`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "idempotency-key": "again" },
-        body: JSON.stringify({ message: "three" }),
-      });
+      const keyed = post(
+        `/runs/${first.run}/steer`,
+        { message: "three" },
+        { "idempotency-key": "again" },
+      );
       const once = yield* readJson(yield* send(keyed));
       const retried = yield* readJson(
         yield* send(
@@ -489,11 +464,9 @@ describe("HTTP", () => {
         ),
       );
       assert.deepStrictEqual(retried, once);
-      const kept = yield* readJson(yield* send(new Request(`http://nest/steers/${once.steer}`)));
+      const kept = yield* readJson(yield* send(get(`/steers/${once.steer}`)));
       assert.deepStrictEqual([kept.status, kept.queuedRun], ["queued", once.run]);
-      const ofRun = yield* readJson(
-        yield* send(new Request(`http://nest/runs/${first.run}/steers`)),
-      );
+      const ofRun = yield* readJson(yield* send(get(`/runs/${first.run}/steers`)));
       assert.deepStrictEqual(
         [ofRun[0].id, ofRun[1].id, ofRun.length],
         [queued.steer, once.steer, 2],
@@ -503,7 +476,7 @@ describe("HTTP", () => {
         yield* send(post(`/runs/${first.run}/steer`, { message: "now", queue: false })),
       );
       assert.deepStrictEqual([dropped.outcome, dropped.reason], ["not_taken", "run_ended"]);
-      const none = yield* send(new Request("http://nest/steers/str_nope"));
+      const none = yield* send(get("/steers/str_nope"));
       assert.strictEqual(none.status, 404);
 
       const waiting = yield* readJson(
@@ -511,7 +484,7 @@ describe("HTTP", () => {
       );
       const cancelled = yield* send(post(`/runs/${waiting.run}/cancel`, { reason: "enough" }));
       assert.strictEqual(cancelled.status, 204);
-      const read = yield* send(new Request(`http://nest/runs/${waiting.run}`));
+      const read = yield* send(get(`/runs/${waiting.run}`));
       assert.strictEqual(read.status, 409);
       assert.strictEqual((yield* readJson(read)).tag, "RunCancelled");
 
@@ -530,26 +503,15 @@ describe("HTTP", () => {
       );
       /** The first `count` server-sent events of a response, each as its lines. */
       const read = (response: Response, count: number) =>
-        Effect.promise(async () => {
-          const reader = response.body?.getReader();
-          const decoder = new TextDecoder();
-          let text = "";
-          while (reader !== undefined && text.split("\n\n").length <= count) {
-            const chunk = await reader.read();
-            if (chunk.done) {
-              break;
-            }
-            text += decoder.decode(chunk.value, { stream: true });
-          }
-          await reader?.cancel();
-          return text
-            .split("\n\n")
-            .slice(0, count)
-            .map((block) => block.split("\n"));
-        });
-      const feed = yield* send(
-        new Request(`http://nest/events?run=${done.run}&types=run.started,run.succeeded`),
-      );
+        Effect.map(
+          readUntil(response, (text) => text.split("\n\n").length > count),
+          (text) =>
+            text
+              .split("\n\n")
+              .slice(0, count)
+              .map((block) => block.split("\n")),
+        );
+      const feed = yield* send(get(`/events?run=${done.run}&types=run.started,run.succeeded`));
       assert.strictEqual(feed.status, 200);
       assert.match(feed.headers.get("content-type") ?? "", /text\/event-stream/);
       const [started, succeeded] = yield* read(feed, 2);
@@ -818,7 +780,6 @@ describe("HTTP", () => {
       // What it says names no directory of the server's.
       const missing = yield* Effect.promise(() => checkpoint.text());
       assert.strictEqual(JSON.parse(missing).tag, "CheckpointError");
-      assert.notInclude(missing, PROJECT);
       assert.notInclude(missing, PROJECT.replace(/\/$/, ""));
 
       const diff = yield* send(
@@ -1101,14 +1062,8 @@ describe("HTTP", () => {
         assert.strictEqual(served.headers.get("content-security-policy"), "sandbox");
         assert.strictEqual(served.headers.get("x-content-type-options"), "nosniff");
       }
-      assert.strictEqual(
-        yield* Effect.promise(() =>
-          send(get(`/attachments/${logo.id}`))
-            .pipe(Effect.runPromise)
-            .then((r) => r.text()),
-        ),
-        svg,
-      );
+      const drawn = yield* send(get(`/attachments/${logo.id}`));
+      assert.strictEqual(yield* Effect.promise(() => drawn.text()), svg);
 
       // A name with a lone surrogate, or a very long one, is still a header that can be sent.
       for (const name of ["\ud800bad.svg", `${"n".repeat(5000)}.svg`]) {
@@ -1188,11 +1143,8 @@ describe("HTTP", () => {
       assert.isTrue(Number.isSafeInteger(gseq) && gseq > 0);
 
       // From the start: what is stored, then the comment.
-      const all = reading(yield* send(get(`/events?thread=${done.thread}`)));
-      const replayed = yield* Effect.ensuring(
-        all.until((text) => text.includes(": sync ")),
-        Effect.promise(() => all.cancel()),
-      );
+      const all = yield* send(get(`/events?thread=${done.thread}`));
+      const replayed = yield* readUntil(all, (text) => text.includes(": sync "));
       assert.include(replayed, "event: run.succeeded");
       const sync = /: sync (\d+)\n\n/.exec(replayed);
       assert.isAtLeast(Number(sync?.[1]), gseq);
@@ -1244,7 +1196,7 @@ describe("HTTP", () => {
       // A typed agent that gives no result.
       const noResult = yield* send(post("/agents/typed/dispatch", { message: "x" }));
       assert.strictEqual(noResult.status, 502);
-      assert.strictEqual(yield* status(new Request("http://nest/runs/run_nope")), 404);
+      assert.strictEqual(yield* status(get("/runs/run_nope")), 404);
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );
 
