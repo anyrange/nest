@@ -129,21 +129,26 @@ export const toolsFor = (access: Access.Settings, sandbox: boolean): ReadonlyArr
   }
 };
 
+/** The folders of this machine an administrator's settings for Claude Code are in. */
+const SYSTEM = {
+  settings:
+    process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code",
+  preferences: "/Library/Managed Preferences",
+};
+
 /** Where an administrator's settings for Claude Code are, on this machine or as it last fetched them. */
 const managedFiles = (
   env: Readonly<Record<string, string | undefined>>,
+  { settings, preferences }: typeof SYSTEM,
 ): { readonly read: ReadonlyArray<string>; readonly opaque: ReadonlyArray<string> } => {
-  const folder =
-    process.platform === "darwin" ? "/Library/Application Support/ClaudeCode" : "/etc/claude-code";
-  const preferences = "/Library/Managed Preferences";
   const plist = "com.anthropic.claudecode.plist";
   return {
     read: [
-      join(folder, "managed-settings.json"),
+      join(settings, "managed-settings.json"),
       join(env["CLAUDE_CONFIG_DIR"] ?? join(homedir(), ".claude"), "remote-settings.json"),
     ],
     opaque: [
-      join(folder, "managed-settings.d"),
+      join(settings, "managed-settings.d"),
       ...(process.platform === "darwin"
         ? [join(preferences, plist), join(preferences, userInfo().username, plist)]
         : []),
@@ -156,11 +161,14 @@ const managedFiles = (
  * Nest opens it with, and may turn the sandbox off, leave commands out of it, or have some asked
  * for. What cannot be read is taken to.
  */
-const isManaged = (env: Readonly<Record<string, string | undefined>>): boolean => {
+const isManaged = (
+  env: Readonly<Record<string, string | undefined>>,
+  system: typeof SYSTEM,
+): boolean => {
   if (env["CLAUDE_CODE_MANAGED_SETTINGS_PATH"] !== undefined) {
     return true;
   }
-  const { read, opaque } = managedFiles(env);
+  const { read, opaque } = managedFiles(env, system);
   return (
     opaque.some((path) => existsSync(path)) ||
     read.some((path) => {
@@ -182,15 +190,16 @@ const isManaged = (env: Readonly<Record<string, string | undefined>>): boolean =
  * about 10,000 characters ("Parser aborted"), or with a quoted `$(...)` or variable from one. It
  * asks for the analysis, not for a way out. Seen with Claude Code 2.1.357 on macOS, its API played
  * by a script: each such command, allowed, could not write outside the workspace (nor in it at
- * `read`) or reach a host, also when it asked for `dangerouslyDisableSandbox`.
+ * `read`) or reach a host, also when it asked for `dangerouslyDisableSandbox`. `system` is for
+ * tests: this machine may have an administrator's settings.
  */
 export const holdsCommand =
-  (sandbox: boolean, env: Readonly<Record<string, string | undefined>>) =>
+  (sandbox: boolean, env: Readonly<Record<string, string | undefined>>, system = SYSTEM) =>
   (access: Access.Settings, tool: string | undefined): boolean =>
     tool === "Bash" &&
     access.level !== "full" &&
     toolsFor(access, sandbox).includes("Bash") &&
-    !isManaged(env);
+    !isManaged(env, system);
 
 /**
  * What a session is told of refusals. The adapter answers every one with "User refused permission

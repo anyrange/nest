@@ -1,7 +1,11 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
-import { resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -14,7 +18,14 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as Access from "@nest/core/Access";
 import * as Agent from "@nest/core/Agent";
 import { runTurn } from "@nest/core/Harness";
-import type { Input, Session, SessionEvent, SessionOptions, ToolSet } from "@nest/core/Harness";
+import type {
+  HarnessError,
+  Input,
+  Session,
+  SessionEvent,
+  SessionOptions,
+  ToolSet,
+} from "@nest/core/Harness";
 import type * as Events from "@nest/core/Events";
 import * as Storage from "@nest/core/Storage";
 import * as Store from "@nest/core/Store";
@@ -31,6 +42,32 @@ export const FIXTURES = fileURLToPath(new URL("fixtures/", import.meta.url));
 export const PROJECT = fileURLToPath(new URL("fixtures/project/", import.meta.url));
 export const FAKE_ACP = `${FIXTURES}fake-acp-agent.ts`;
 export const FAKE_PI = `${FIXTURES}fake-pi.ts`;
+
+/** Runs git in `cwd`: what it prints. */
+export const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+  execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+
+/** Writes `files`, each a path under `root`, with the directories they are in. */
+export const write = (root: string, files: Readonly<Record<string, string>>) => {
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, name)), { recursive: true });
+    writeFileSync(join(root, name), text);
+  }
+};
+
+/** A git repository of the test's own, on `main`, with one commit of `files` if there are any. */
+export const repository = (files: Readonly<Record<string, string>> = {}) => {
+  const repo = realpathSync(mkdtempSync(join(tmpdir(), "nest-repo-")));
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "nest@example.com");
+  git(repo, "config", "user.name", "Nest");
+  if (Object.keys(files).length > 0) {
+    write(repo, files);
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "init");
+  }
+  return repo;
+};
 
 /** An access, with the network's default: `access("workspace", "ask")`. */
 export const access = (
@@ -58,6 +95,15 @@ export const sessionOptions = (overrides: Partial<SessionOptions> = {}): Session
 export const mcpTools = (tools: ToolSet) =>
   Effect.map(ToolHost.ToolHost, (host) => ({ tools, mountMcp: host.mount(tools) }));
 
+/** One tool, `add`, for a harness's test to give its session. */
+export const ADD_TOOLS: ToolSet = {
+  list: [{ name: "add", description: "Adds", inputSchema: { type: "object" } }],
+  call: (_name, input) => {
+    const { a, b } = input as { a: number; b: number };
+    return Effect.succeed({ text: String(a + b), isError: false });
+  },
+};
+
 const inputOf = (input: string | Input): Input =>
   typeof input === "string" ? { text: input, attachments: [] } : input;
 
@@ -73,6 +119,23 @@ export const turnOf = Effect.fnUntraced(function* (session: Session, input: stri
   );
   return { reply: answer, events };
 });
+
+/** What a fake agent answers: JSON, for a test to read as it expects. */
+// oxlint-disable-next-line typescript/no-explicit-any -- each test reads it as the shape it expects
+export const json = (text: string) => JSON.parse(text) as Record<string, any>;
+
+/** The kind of the error a harness fails with, or `none`. */
+export const kindOf = <A, R>(effect: Effect.Effect<A, HarnessError, R>) =>
+  effect.pipe(
+    Effect.as("none"),
+    Effect.catch((error) => Effect.succeed(error.kind)),
+  );
+
+/** The notices of a turn's events, in order. */
+export const noticesOf = (events: ReadonlyArray<SessionEvent>) =>
+  events.flatMap((event) =>
+    event.type === "session.updated" && event.notice !== undefined ? [event.notice] : [],
+  );
 
 /** Events without their random IDs, to compare in order. */
 export const shapeOf = (events: ReadonlyArray<SessionEvent>) =>
@@ -171,6 +234,10 @@ export const rpcAnswer = Schema.decodeUnknownSync(
 );
 
 export const echo = Agent.make({ name: "echo", instructions: "Echo." });
+
+/** Builds a Nest in the scope: it closes when the scope does. */
+export const open = <E>(nest: Layer.Layer<Nest.Nest, E>) =>
+  Effect.map(Layer.build(nest), (context) => Context.get(context, Nest.Nest));
 
 /** Nest on one scripted harness, `s`, with `echo` and the agents given. */
 export const withNest =
