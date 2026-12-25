@@ -227,6 +227,60 @@ describe("a job's run", () => {
   );
 });
 
+describe("a step that fails", () => {
+  it.live("gives the same reason when the code runs again", () =>
+    Effect.gen(function* () {
+      const reasonOf = <A>(step: Effect.Effect<A, JobError>) =>
+        Effect.map(Effect.flip(step), ({ reason }) => reason);
+      const seen: Array<string> = [];
+      const picky = Job.make({
+        name: "picky",
+        run: (job) =>
+          Effect.gen(function* () {
+            seen.push(
+              yield* reasonOf(
+                job.step(
+                  "odd",
+                  Effect.succeed(() => 1),
+                ),
+              ),
+            );
+            yield* job.sleep("rest", "20 millis");
+          }),
+      });
+      const nest = yield* open(nestOn([picky]));
+      yield* awaitRun(nest, (yield* nest.dispatch(picky, { message: "go" })).id);
+      assert.deepStrictEqual(seen, ["not_json", "not_json"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("says of a time that cannot be waited for that it is none", () =>
+    Effect.gen(function* () {
+      const detailOf = <A>(step: Effect.Effect<A, JobError>) =>
+        Effect.map(Effect.flip(step), ({ step: name, detail }) => `${name}: ${detail}`);
+      const late = Job.make({
+        name: "late",
+        run: (job) =>
+          Effect.all([
+            detailOf(job.ask("ask", { ...VERDICT, timeout: "Infinity" })),
+            detailOf(job.sleep("sleep", 1e300)),
+            detailOf(job.sleep("date", new Date(Number.NaN))),
+            detailOf(job.wait("wait", { signal: "x", timeout: "soon" as "1 day" })),
+          ]),
+      });
+      const nest = yield* open(nestOn([late]));
+      const run = yield* awaitRun(nest, (yield* nest.dispatch(late, { message: "go" })).id);
+      const noTimeout = "its timeout is no length of time that can be waited.";
+      assert.deepStrictEqual(run.output, [
+        `ask: ${noTimeout}`,
+        "sleep: it is no time to wait for.",
+        "date: it is no time to wait for.",
+        `wait: ${noTimeout}`,
+      ]);
+    }).pipe(Effect.scoped),
+  );
+});
+
 describe("waiting for a person", () => {
   it.live("holds no place and no lease, and goes on with the answer", () =>
     Effect.gen(function* () {

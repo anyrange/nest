@@ -233,6 +233,23 @@ export interface ModelChoice {
   readonly models?: Models.List | undefined;
 }
 
+/** What of a choice does not go together; none where it does. */
+export const choiceProblem = (
+  agent: string,
+  { model, options, models }: ModelChoice,
+): InvalidDispatch | undefined =>
+  models === undefined
+    ? undefined
+    : model !== undefined
+      ? new InvalidDispatch({ reason: "model_and_models", agent })
+      : options !== undefined
+        ? new InvalidDispatch({
+            reason: "invalid_model_options",
+            agent,
+            issues: "options go with model; in a list of models, give each entry its effort.",
+          })
+        : undefined;
+
 /** The models a run is tried on, and their settings beside the effort each has. */
 export interface Chosen {
   readonly models: ReadonlyArray<Models.ModelRef>;
@@ -254,15 +271,9 @@ export const modelsFor = Effect.fnUntraced(function* (
   nestModels: Models.List | undefined,
   saved: (name: string) => Effect.Effect<Option.Option<Lineups.Lineup>, Store.StoreError>,
 ): Effect.fn.Return<Chosen, InvalidDispatch | Store.StoreError> {
-  if (choice.model !== undefined && choice.models !== undefined) {
-    return yield* new InvalidDispatch({ reason: "model_and_models", agent: agent.name });
-  }
-  if (choice.options !== undefined && choice.models !== undefined) {
-    return yield* new InvalidDispatch({
-      reason: "invalid_model_options",
-      agent: agent.name,
-      issues: "options go with model; in a list of models, give each entry its effort.",
-    });
+  const problem = choiceProblem(agent.name, choice);
+  if (problem !== undefined) {
+    return yield* problem;
   }
   const { options } = choice;
   const effort = options?.effort;

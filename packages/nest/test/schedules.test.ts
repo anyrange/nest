@@ -53,7 +53,7 @@ describe("schedules", () => {
   );
 
   it.live(
-    "every: fires again on its thread; disable, enable and remove",
+    "every: fires again on its thread; pause, resume and remove",
     () =>
       Effect.gen(function* () {
         const nest = yield* Nest.Nest;
@@ -72,11 +72,11 @@ describe("schedules", () => {
             runs.filter((run) => run.origin.kind === "schedule" && run.state === "succeeded")
               .length >= 2,
         );
-        const disabled = yield* nest.schedules.disable(schedule.id);
-        assert.isFalse(disabled.enabled);
-        const enabled = yield* nest.schedules.enable(schedule.id);
-        assert.isTrue(enabled.enabled);
-        assert.isAbove(enabled.nextRunAt ?? 0, Date.now());
+        const paused = yield* nest.schedules.pause(schedule.id);
+        assert.isFalse(paused.enabled);
+        const resumed = yield* nest.schedules.resume(schedule.id);
+        assert.isTrue(resumed.enabled);
+        assert.isAbove(resumed.nextRunAt ?? 0, Date.now());
         yield* nest.schedules.remove(schedule.id);
         assert.deepStrictEqual(yield* nest.schedules.list(), []);
         const missing = yield* Effect.flip(nest.schedules.remove(schedule.id));

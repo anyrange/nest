@@ -1010,11 +1010,17 @@ const exportCommand = Command.make(
 
 // --- schedules ---------------------------------------------------------------------------------
 
+/** A time as its row has it: one that is no date hides no other row. */
+const timeOf = (millis: number): string => {
+  const date = new Date(millis);
+  return Number.isNaN(date.getTime()) ? `invalid date (${millis})` : date.toISOString();
+};
+
 const whenOf = (schedule: Store.Schedule): string =>
   schedule.cron !== undefined
     ? `cron ${schedule.cron} (${schedule.timezone ?? "UTC"})`
     : schedule.every === undefined
-      ? `at ${new Date(schedule.runAt ?? 0).toISOString()}`
+      ? `at ${timeOf(schedule.runAt ?? 0)}`
       : `every ${Duration.format(Duration.millis(schedule.every))}`;
 
 const stoppedOf = ({ stopped }: Store.Schedule): string =>
@@ -1033,7 +1039,7 @@ const describeSchedule = (schedule: Store.Schedule): string =>
     `${schedule.agent}${schedule.thread === undefined ? "" : ` ${schedule.thread}`}${schedule.threadKey === undefined ? "" : ` key ${schedule.threadKey}`}`,
     whenOf(schedule),
     schedule.enabled && schedule.nextRunAt !== undefined
-      ? `next ${new Date(schedule.nextRunAt).toISOString()}`
+      ? `next ${timeOf(schedule.nextRunAt)}`
       : stoppedOf(schedule),
     lastOf(schedule),
     schedule.name ?? firstLine(schedule.message),
@@ -1042,7 +1048,7 @@ const describeSchedule = (schedule: Store.Schedule): string =>
 const describeExecution = (execution: Store.ScheduleExecution): string =>
   [
     execution.id,
-    new Date(execution.scheduledFor).toISOString(),
+    timeOf(execution.scheduledFor),
     execution.trigger,
     `${execution.state}${execution.reason === undefined ? "" : ` (${execution.reason})`}`,
     execution.runs.join(" ") || "-",

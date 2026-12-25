@@ -28,7 +28,7 @@ const isDone = (reason: StopReason) => reason === "completed" || reason === "exp
 /** One stopped for now, which may still be triggered by hand. */
 const isHeld = (reason: StopReason) => reason === "paused" || reason === "failures";
 
-const iso = (millis: number) => new Date(millis).toISOString();
+export const iso = (millis: number) => new Date(millis).toISOString();
 
 /** Records a time a schedule did not run for. */
 export const skip = (
@@ -105,8 +105,8 @@ export const stop = Effect.fnUntraced(function* (
 /** How an execution ended. */
 export interface Outcome {
   readonly state: Events.SettledState;
-  readonly reason?: string | undefined;
-  readonly error?: string | undefined;
+  readonly reason?: string;
+  readonly error?: string;
 }
 
 const isFailure = (state: Events.SettledState) => state === "failed" || state === "interrupted";
@@ -127,16 +127,7 @@ export const finish = Effect.fnUntraced(function* (
     reason: _reason,
     ...kept
   } = execution;
-  const said = {
-    ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
-    ...(outcome.error === undefined ? {} : { error: outcome.error }),
-  };
-  yield* tx.schedules.putExecution({
-    ...kept,
-    ...said,
-    state: outcome.state,
-    endedAt: iso(tx.now),
-  });
+  yield* tx.schedules.putExecution({ ...kept, ...outcome, endedAt: iso(tx.now) });
   const schedule = Option.getOrUndefined(yield* tx.schedules.get(execution.schedule));
   if (schedule === undefined) {
     return;
@@ -147,7 +138,7 @@ export const finish = Effect.fnUntraced(function* (
   const counted: Store.Schedule = {
     ...schedule,
     consecutiveFailures: failures,
-    lastOutcome: { execution: execution.id, state: outcome.state, ...said, at: iso(tx.now) },
+    lastOutcome: { execution: execution.id, ...outcome, at: iso(tx.now) },
   };
   if (
     failed &&
@@ -228,9 +219,8 @@ export const onRunEnd = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Ru
     const { timedOut: _timedOut, ...rest } = execution;
     yield* tx.schedules.putExecution({
       ...rest,
+      ...outcome,
       state: "retrying",
-      ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
-      ...(outcome.error === undefined ? {} : { error: outcome.error }),
       startAt: tx.now + Math.min(MAX_RETRY_DELAY, retry.delay * 2 ** (execution.runs.length - 1)),
     });
     return;

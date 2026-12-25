@@ -474,8 +474,7 @@ worker knows of machines but one outbox row.
   steer has no sender, and an agent reads what comes in mid-turn as its user's word.
 - **A steer's caller never waits on a dead worker.** While it waits it looks each second whether
   the worker that has the steer still holds the store, or the run's lease is out, and settles the
-  steer itself when not. One no worker took up in 30 seconds (an older Nest's worker, which knows
-  no steers) it takes back and queues.
+  steer itself when not. One a busy worker has not taken up in 30 seconds it takes back and queues.
 - **Steers are on the thread's stream**, since nothing follows a run's end and a steer may settle
   after it. The store's `steers` table is their queue: there is no outbox row, which would be a
   second record of the same state. They are delivered in fibers of their own, one a run, so a

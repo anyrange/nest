@@ -271,7 +271,7 @@ describe("a steer from another process", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("that no worker takes up, as with one of an older Nest, is queued by its caller", () =>
+  it.live("that a busy worker does not take up is queued by its caller", () =>
     Effect.gen(function* () {
       const database = fresh();
       const release = yield* Deferred.make<void>();
@@ -296,6 +296,32 @@ describe("a steer from another process", () => {
       yield* Deferred.succeed(release, undefined);
     }).pipe(Effect.scoped, quick({ patience: 200 })),
   );
+});
+
+describe("a steer in the middle of a message", () => {
+  it.live("is after it in the timeline, once the message is told whole", () => {
+    const { harness } = scriptedEffect((turn) =>
+      Effect.gen(function* () {
+        turn.say("Reading");
+        yield* turn.steered;
+        turn.say(" the notes.");
+        return "Reading the notes.";
+      }),
+    );
+    return Effect.gen(function* () {
+      const nest = yield* open(nestOn(harness));
+      const run = yield* nest.dispatch("echo", { message: "read" });
+      yield* Stream.runHead(nest.events({ run: run.id, types: ["message.delta"] }));
+      yield* Effect.sleep(5);
+      assert.strictEqual((yield* run.steer("faster")).outcome, "accepted");
+      yield* run.await;
+      const { runs } = yield* nest.threads.timeline(run.thread);
+      assert.deepStrictEqual(
+        runs[0]?.items.map(({ kind }) => kind).filter((kind) => kind !== "handoff"),
+        ["message", "steer"],
+      );
+    }).pipe(Effect.scoped);
+  });
 });
 
 describe("a steer whose delivery is not known", () => {

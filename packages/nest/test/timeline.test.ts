@@ -295,9 +295,10 @@ describe("buildTimeline", () => {
       buildTimeline({ thread: thread(), runs: [], events: [] }),
     );
     assert.deepInclude(only(timeline), { state: "failed", model: "codex/gpt" });
+    // Its row has the last that started.
     const built = Timeline.buildTimeline({
       thread: thread({ status: "failed" }),
-      runs: [row("run_1", 1, { state: "failed" })],
+      runs: [row("run_1", 1, { state: "failed", model: "claude/opus" })],
       events: log.events,
     });
     assert.strictEqual(only(built).model, "codex/gpt");
@@ -421,6 +422,23 @@ describe("items", () => {
       completed: true,
       at: time(2.5),
     });
+  });
+
+  it("keeps a message where it began, before what came while it was said, live or read later", () => {
+    const { log, build } = running();
+    log.live("run_1", { type: "message.delta", item: "m1", text: "I am" });
+    const startedAt = log.events.at(-1)?.at;
+    log.run("run_1", {
+      type: "turn.steered",
+      turn: "t1",
+      input: { kind: "steer", text: "Stop" },
+    });
+    log.run("run_1", { type: "message.completed", item: "m1", text: "I am done.", startedAt });
+    log.run("run_1", { type: "message.completed", item: "m2", text: "Stopped." });
+    const watched = build();
+    assert.deepStrictEqual(kinds(only(watched).items), ["message", "steer", "message"]);
+    const stored = log.events.filter((event) => !Events.isLive(event));
+    assert.deepStrictEqual(only(build({ events: stored })).items, only(watched).items);
   });
 
   it("places each piece by its offset: one folded twice once, one that overlaps by its rest", () => {
@@ -829,6 +847,84 @@ describe("usage", () => {
     assert.strictEqual(failed.usage?.inputTokens, 17);
     assert.notProperty(failed, "usageBefore");
   });
+
+  it("leaves out what is told of a turn once the next has begun, or a compaction", () => {
+    const { log, build } = running();
+    log.run("run_1", turnStarted("t1"));
+    log.run("run_1", { type: "usage", inputTokens: 10, contextUsed: 900 });
+    const late = log.live("run_1", { type: "usage", inputTokens: 10, contextUsed: 900 });
+    log.run("run_1", turnStarted("t2"));
+    let timeline = build();
+    // The feed gives it after the read: it is the first turn's, which `usage` has already.
+    assert.deepStrictEqual(Timeline.applyEvent(timeline, late), timeline);
+    assert.strictEqual(only(timeline).usage?.inputTokens, 10);
+    log.run("run_1", { type: "compaction.completed", beforeTokens: 900, afterTokens: 100 });
+    const before = log.live("run_1", { type: "usage", inputTokens: 5, contextUsed: 950 });
+    timeline = build();
+    assert.strictEqual(timeline.contextUsed, 950);
+    const compacted = log.run("run_1", { type: "compaction.completed", afterTokens: 90 });
+    timeline = Timeline.applyEvent(timeline, compacted);
+    assert.deepStrictEqual(Timeline.applyEvent(timeline, before), timeline);
+    assert.strictEqual(timeline.contextUsed, 90);
+    // The run's own too, which a rollback of a later one goes back to.
+    assert.strictEqual(only(timeline).usage?.contextUsed, 90);
+  });
+
+  it("adds no costs of two currencies together", () => {
+    const { log, build } = running();
+    log.run("run_1", turnStarted("t1"));
+    log.run("run_1", { type: "usage", cost: { amount: 1, currency: "EUR" } });
+    log.run("run_1", turnStarted("t2"));
+    log.run("run_1", { type: "usage", cost: { amount: 2, currency: "USD" } });
+    assert.deepStrictEqual(only(build()).usage?.cost, { amount: 1, currency: "EUR" });
+  });
+
+  it("is as the thread's row has it, after a run that failed, a compaction and a rollback", () =>
+    Effect.gen(function* () {
+      const store = Context.get(yield* Layer.build(Store.layerMemory()), Store.Store);
+      const append = (stream: Events.StreamRef, ...events: Array<Events.Fields>) =>
+        store.transaction((tx) => tx.append(stream, events));
+      const own = Events.threadStream(THREAD);
+      const contexts = Effect.gen(function* () {
+        const kept = Option.getOrThrow(yield* store.threads.get(THREAD));
+        const runs = yield* store.runs.list({ thread: THREAD });
+        const events = [
+          ...(yield* store.stream(own)),
+          ...(yield* Effect.forEach(runs, ({ id }) => store.stream(Events.runStream(id)))).flat(),
+        ];
+        const timeline = Timeline.buildTimeline({ thread: kept, runs, events });
+        return [kept.contextUsed, timeline.contextUsed];
+      });
+      yield* append(
+        own,
+        Events.encode({
+          type: "thread.created",
+          thread: THREAD,
+          project: "p",
+          agent: "coder",
+          title: "t",
+          origin: { kind: "caller" },
+        }),
+      );
+      const failing = (run: string, used: number) =>
+        append(
+          Events.runStream(run),
+          started(run, run),
+          attempt(),
+          { type: "usage", contextUsed: used, contextSize: 1000 },
+          Events.encode({ type: "run.failed", error: "x" }),
+        );
+      yield* failing("run_1", 900);
+      assert.deepStrictEqual(yield* contexts, [900, 900]);
+      yield* append(own, { type: "compaction.completed", afterTokens: 100 });
+      assert.deepStrictEqual(yield* contexts, [100, 100]);
+      yield* failing("run_2", 500);
+      assert.deepStrictEqual(yield* contexts, [500, 500]);
+      yield* append(own, { type: "thread.rolled_back", run: "run_1", runs: ["run_2"] });
+      assert.deepStrictEqual(yield* contexts, [100, 100]);
+      yield* append(own, { type: "thread.rolled_back", runs: ["run_1"] });
+      assert.deepStrictEqual(yield* contexts, [undefined, undefined]);
+    }).pipe(Effect.scoped, Effect.runPromise));
 });
 
 describe("pages", () => {
@@ -867,6 +963,19 @@ describe("pages", () => {
     assert.deepStrictEqual(shown(page({ limit: 0 })), ["run_5"]);
     assert.deepStrictEqual(shown(page({ beforeRun: "run_1" })), []);
     assert.deepInclude(page({ beforeRun: "run_9" }), { runs: [], hasMore: false });
+  });
+
+  it("has every run that has not ended on the newest page, whatever its limit", () => {
+    const open = runs.map((run) =>
+      run.id < "run_3" ? run : { ...run, state: run.id === "run_3" ? "running" : "queued" },
+    ) satisfies ReadonlyArray<Store.Run>;
+    const events = log.events.filter(({ event }) => event.type === "run.started");
+    const newest = page({ runs: open, events, limit: 1 });
+    assert.deepStrictEqual(shown(newest), ["run_3", "run_4", "run_5"]);
+    assert.strictEqual(newest.nextCursor, "run_3");
+    assert.deepStrictEqual(shown(page({ runs: open, events, limit: 1, beforeRun: "run_3" })), [
+      "run_2",
+    ]);
   });
 
   it("takes new runs on the newest page only", () => {

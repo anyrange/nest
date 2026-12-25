@@ -689,10 +689,7 @@ export const make = Effect.fnUntraced(function* (
               );
           yield* tx.waits.clear(id);
           for (const key of [`wake:${id}`, `children:${id}`]) {
-            const row = yield* tx.outbox.byKey(key);
-            if (Option.isSome(row)) {
-              yield* tx.outbox.remove(row.value.id);
-            }
+            yield* Follows.dropRow(tx, key);
           }
           yield* tx.append(Events.runStream(id), [
             Events.encode({

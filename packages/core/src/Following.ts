@@ -60,7 +60,7 @@ export const signal = Effect.fn("Nest.signal")(function* (
   if (problem !== undefined) {
     return yield* new SignalError({ issues: problem });
   }
-  const size = payload === undefined ? 0 : (JSON.stringify(payload)?.length ?? 0);
+  const size = payload === undefined ? 0 : JSON.stringify(payload).length;
   if (size > MAX_PAYLOAD) {
     return yield* new SignalError({
       issues: `its payload has ${size} characters of JSON, and ${MAX_PAYLOAD} at most fit: send where the rest is.`,
@@ -239,7 +239,7 @@ const wordsOf = Effect.fnUntraced(function* (reads: Store.Reads | Store.Tx, foll
       waits.push(`signal ${name}`);
     } else {
       came.push(
-        `- signal ${name}, at ${heard.at}${heard.payload === undefined ? "" : `: ${quoted(JSON.stringify(heard.payload) ?? "")}`}`,
+        `- signal ${name}, at ${heard.at}${heard.payload === undefined ? "" : `: ${quoted(JSON.stringify(heard.payload))}`}`,
       );
     }
   }
@@ -350,9 +350,8 @@ export const tell = (rt: Runtime, item: Store.OutboxItem) =>
           });
           for (const each of met) {
             yield* tx.follows.put({ ...each, state: "told", run: run.id });
-            const row = yield* tx.outbox.byKey(`${Follows.TELL}:${each.id}`);
-            if (each.id !== follow.id && Option.isSome(row)) {
-              yield* tx.outbox.remove(row.value.id);
+            if (each.id !== follow.id) {
+              yield* Follows.dropRow(tx, `${Follows.TELL}:${each.id}`);
             }
           }
           return "done" as const;

@@ -102,18 +102,12 @@ const LIVE_TYPES = new Set([
   "usage",
 ]);
 
-const matchesLive = (event: Events.Live, filter: EventsFilter) =>
-  (filter.project === undefined || event.project === filter.project) &&
-  (filter.thread === undefined || event.thread === filter.thread) &&
-  (filter.run === undefined || event.run === filter.run) &&
-  (filter.types === undefined || filter.types.includes(event.event.type));
-
 /** The live events of this process, as a feed sees them. */
 const liveFeed = (rt: Runtime, filter: EventsFilter): Stream.Stream<Events.FeedEvent> =>
   filter.live === false ||
   (filter.types !== undefined && !filter.types.some((type) => LIVE_TYPES.has(type)))
     ? Stream.empty
-    : Stream.fromPubSub(rt.live).pipe(Stream.filter((event) => matchesLive(event, filter)));
+    : Stream.fromPubSub(rt.live).pipe(Stream.filter((event) => Store.matchesEvent(event, filter)));
 
 /**
  * A stored event, or a live one held until the feed has given the stored event it came after:
@@ -176,9 +170,6 @@ export const events = (
     ? Stream.unwrap(Effect.map(rt.store.head, (head) => eventsAfter(rt, { ...given, after: head })))
     : eventsAfter(rt, { ...given, after: given.after });
 
-const isSettle = (event: Events.FeedEvent) =>
-  !Events.isLive(event) && Events.SETTLE_TYPES.includes(event.event.type);
-
 /**
  * A run's events as they come: those stored after `after` (a `gseq`), the live deltas while this
  * process runs it, and each new one, until the one that settles it. Fails for no such run.
@@ -200,7 +191,7 @@ export const follow = (
         return Stream.fromIterable(stored.filter((event) => event.gseq > after));
       }
       return events(rt, { run: id, after, live: options.live ?? true }).pipe(
-        Stream.takeUntil(isSettle),
+        Stream.takeUntil(Events.endsRun),
       );
     }),
   );
@@ -212,14 +203,7 @@ export const countOf = (limit: number) =>
 /** Runs, newest first. */
 export const listRuns = (rt: Runtime, options: RunsListOptions = {}) =>
   rt.store.runs.list({
-    ...(options.project === undefined ? {} : { project: options.project }),
-    ...(options.agent === undefined ? {} : { agent: options.agent }),
-    ...(options.thread === undefined ? {} : { thread: options.thread }),
-    ...(options.parentRun === undefined ? {} : { parentRun: options.parentRun }),
-    ...(options.rootRun === undefined ? {} : { rootRun: options.rootRun }),
-    ...(options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
-    ...(options.states === undefined ? {} : { states: options.states }),
-    ...(options.since === undefined ? {} : { since: options.since }),
+    ...options,
     ...(options.limit === undefined ? {} : { limit: countOf(options.limit) }),
     order: "desc",
   });
@@ -264,7 +248,10 @@ const MAX_FOLDED = 400;
 
 /** Which page of a thread's timeline `threads.timeline` gives. */
 export interface TimelineOptions {
-  /** How many runs it has at most: the newest. Default: all. */
+  /**
+   * How many runs it has at most: the newest. The newest page has every run that has not ended,
+   * whatever the limit, as the thread's status is theirs. Default: all.
+   */
   readonly limit?: number;
   /** Only runs before this one: another page's `nextCursor`. */
   readonly beforeRun?: string;
@@ -348,8 +335,10 @@ export const timeline = Effect.fn("Nest.timeline")(function* (
     { ...options, thread, runs, events: [...read.events, ...unfinished] },
     (run) => folded.get(run.id),
   );
-  // An older page's runs do not say how the context is now.
-  const contextUsed = built.hasNewer ? thread.contextUsed : built.contextUsed;
+  // An older page's runs do not say how the context is now, and the newest may not have said yet.
+  const contextUsed = built.hasNewer
+    ? thread.contextUsed
+    : (built.contextUsed ?? thread.contextUsed);
   const contextSize = built.contextSize ?? thread.contextSize;
   const { contextUsed: _used, ...rest } = built;
   return {

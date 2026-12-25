@@ -271,9 +271,9 @@ export class ToolHost extends Context.Service<
   }
 >()("nest/ToolHost") {}
 
-/** The token of `Authorization: Bearer <token>`, or `undefined`. */
-const bearerOf = (request: HttpServerRequest.HttpServerRequest): string | undefined =>
-  /^Bearer\s+(\S+)\s*$/i.exec(request.headers["authorization"] ?? "")?.[1];
+/** The token of `Authorization: Bearer <token>`; empty for none. */
+export const bearerOf = (request: HttpServerRequest.HttpServerRequest): string =>
+  /^Bearer\s+(\S+)\s*$/i.exec(request.headers["authorization"] ?? "")?.[1] ?? "";
 
 /** A token is looked up by its digest, so no comparison runs on the secret itself. */
 const digestOf = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -288,7 +288,7 @@ const make = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const token = bearerOf(request);
     const tools =
-      request.url.split("?", 1)[0] !== "/mcp" || token === undefined
+      request.url.split("?", 1)[0] !== "/mcp" || token === ""
         ? undefined
         : mounts.get(digestOf(token));
     if (tools === undefined) {

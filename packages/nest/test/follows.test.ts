@@ -218,6 +218,33 @@ for (const [kind, storage] of storages) {
       }),
     );
 
+    it.live("a thread that is about to be told something is not over yet", () =>
+      Effect.gen(function* () {
+        const { gate, nest: provided } = yield* setUp(storage());
+        yield* Effect.gen(function* () {
+          const nest = yield* Nest.Nest;
+          const me = yield* nest.dispatch("boss", { message: "hello" });
+          const you = yield* nest.dispatch("boss", { message: "hello" });
+          yield* Effect.all([me.await, you.await]);
+          const work = yield* nest.dispatch("worker", { message: "slow" });
+          // The end of one run is all that both wait for: the last of them first.
+          const last = yield* nest.follows.create({
+            runs: [work.id],
+            threads: [me.thread],
+            thread: you.thread,
+          });
+          const first = yield* nest.follows.create({ runs: [work.id], thread: me.thread });
+          yield* Deferred.succeed(gate, undefined);
+          const followUp = yield* told(first.id);
+          assert.include(textOf(yield* told(last.id)), followUp.id);
+          const endless = yield* Effect.flip(
+            nest.follows.create({ signals: ["x"], thread: me.thread, timeout: 1e300 }),
+          );
+          assert.deepInclude(endless, { _tag: "FollowError", reason: "invalid" });
+        }).pipe(Effect.provide(provided));
+      }),
+    );
+
     it.live("a thread is not over while a run it started works", () =>
       Effect.gen(function* () {
         const { gate, nest: provided } = yield* setUp(storage(), {

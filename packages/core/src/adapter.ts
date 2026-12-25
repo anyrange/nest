@@ -1,8 +1,7 @@
 // The plain API over the Effect implementation: `createNest` builds Nest's layer into a
 // `ManagedRuntime`, and every method runs one Effect on it as a Promise. Nothing here decides
 // anything of its own; it maps values in (AbortSignal, async tools) and out (Promises, the settled
-// union, AsyncIterables, NestError). This module and `bin.ts` are the only places that run
-// Effects.
+// union, AsyncIterables, NestError).
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -18,7 +17,6 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Redacted from "effect/Redacted";
 
 import type * as Agent from "./Agent.ts";
-import { isAgent } from "./Agent.ts";
 import type * as Attachments from "./Attachments.ts";
 import type * as Auth from "./Auth.ts";
 import type * as Catalog from "./Catalog.ts";
@@ -58,6 +56,7 @@ import {
   plainCalls,
   REASONS,
   settle,
+  thrownBy,
   tagOf,
   toNestError,
 } from "./plain.ts";
@@ -874,9 +873,6 @@ export interface Nest {
     ): Promise<ReadonlyArray<ScheduleExecutionInfo>>;
     /** Deletes it and its history. */
     remove(id: string): Promise<void>;
-    /** `resume` and `pause`, by their first names. */
-    enable(id: string): Promise<ScheduleInfo>;
-    disable(id: string): Promise<ScheduleInfo>;
   };
   readonly threads: {
     /** The threads, most recently changed first; archived ones only with `archived: true`. */
@@ -1015,10 +1011,7 @@ export interface Nest {
   planUsage(harness: string): Promise<PlanUsage>;
   /**
    * Nest's own HTTP routes as a Web handler, behind the `http` option's token, hosts and
-   * origins, to mount in any server: `POST
-   * /agents/:agent/dispatch` (waits for the answer), `POST /agents/:agent/runs` (`202`), `GET
-   * /runs/:id`, `POST /runs/:id/steer`, `GET /steers/:id`, `POST /runs/:id/cancel`, `POST /requests/:id`, `GET
-   * /events` (server-sent events).
+   * origins, to mount in any server. The HTTP guide (`docs/integrations/http.md`) lists them.
    */
   fetch(request: Request): Promise<Response>;
   /**
@@ -1136,7 +1129,6 @@ type Provided = NestCore.Nest | NodeServices.NodeServices;
 
 interface Internals {
   readonly runtime: ManagedRuntime.ManagedRuntime<Provided, unknown>;
-  readonly service: NestCore.Nest["Service"];
   readonly context: Context.Context<Provided>;
   /** A Web handler for routes that need the Nest, disposed with it. */
   readonly handler: (
@@ -1160,11 +1152,8 @@ export const internalsOf = (nest: Nest): Internals => {
 };
 
 /** Runs an Effect on a plain Nest's runtime. */
-export const runOn = <A, E>(
-  nest: Nest,
-  effect: Effect.Effect<A, E, Provided>,
-  options: { readonly signal?: AbortSignal } = {},
-): Promise<A> => internalsOf(nest).runtime.runPromiseExit(effect, options).then(settle);
+export const runOn = <A, E>(nest: Nest, effect: Effect.Effect<A, E, Provided>): Promise<A> =>
+  internalsOf(nest).runtime.runPromiseExit(effect).then(settle);
 
 // --- jobs --------------------------------------------------------------------------------------
 
@@ -1329,11 +1318,10 @@ const settledOf = <A>(run: NestCore.Run<A>): Effect.Effect<Settled<A>> =>
     if (Exit.isSuccess(exit)) {
       return { status: "succeeded", ...exit.value } as const;
     }
-    const failure = Cause.findErrorOption(exit.cause);
-    if (Option.isNone(failure)) {
+    if (Cause.hasInterruptsOnly(exit.cause)) {
       return { status: "interrupted" } as const;
     }
-    const error = failure.value;
+    const error = thrownBy(exit.cause);
     if (isRunCancelled(error)) {
       return {
         status: "cancelled",
@@ -1456,9 +1444,7 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
     project: service.project,
     dispatch: async (first: Agent.Any | string | DispatchOptions, second?: DispatchOptions) => {
       const [agent, dispatchOptions]: readonly [Agent.Any | string | undefined, DispatchOptions] =
-        typeof first === "string" || isAgent(first)
-          ? [first, second ?? { message: "" }]
-          : [undefined, first];
+        NestCore.argumentsOf(first, second);
       const { signal, ...rest } = dispatchOptions;
       signal?.throwIfAborted();
       const started = await run(
@@ -1473,6 +1459,10 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
         const onAbort = () => void internals.runtime.runPromiseExit(started.cancel());
         signal.addEventListener("abort", onAbort, { once: true });
         void plain.wait().then(() => signal.removeEventListener("abort", onAbort));
+        // It may have ended while the dispatch was written, before anything listened.
+        if (signal.aborted) {
+          onAbort();
+        }
       }
       return plain;
     },
@@ -1520,7 +1510,7 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
     close,
     [Symbol.asyncDispose]: close,
   };
-  const internals: Internals = { runtime, service, context, handler };
+  const internals: Internals = { runtime, context, handler };
   internalsByNest.set(nest, internals);
   return nest;
 };

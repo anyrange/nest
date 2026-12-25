@@ -1,12 +1,10 @@
 // `connectNest`: the plain API over a Nest somewhere else (`Remote.ts`), as `adapter.ts` is over
-// one in this process: every method runs one Effect as a Promise. With `adapter.ts` and `bin.ts`
-// it is the only place that runs Effects. It loads nothing of Node.
+// one in this process: every method runs one Effect as a Promise. It loads nothing of Node.
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -24,11 +22,13 @@ import type * as Agent from "./Agent.ts";
 import type { Environment } from "./Environment.ts";
 import {
   attemptsOf,
+  fieldOf,
   iterate,
   NestError,
   plainCalls,
   REASONS,
   tagOf,
+  thrownBy,
   toNestError,
 } from "./plain.ts";
 import * as Machine from "./Machine.ts";
@@ -134,7 +134,7 @@ const plainError = (error: unknown): NestError =>
     ? error.tag === undefined
       ? new NestError("RemoteError", error.message, { reason: "refused", cause: error })
       : new NestError(error.tag, error.message, {
-          ...(error.problem === undefined ? {} : { reason: error.problem }),
+          reason: error.problem,
           cause: error,
         })
     : toNestError(error);
@@ -165,20 +165,13 @@ const settledOf = (run: Store.Run): Settled<never> => {
   }
   const { error } = run;
   const tag = tagOf(error) ?? "HarnessError";
-  const message =
-    Predicate.hasProperty(error, "message") && typeof error.message === "string"
-      ? error.message
-      : "The run failed.";
-  const reason =
-    Predicate.hasProperty(error, "reason") && typeof error.reason === "string"
-      ? { reason: error.reason }
-      : {};
+  const message = fieldOf(error, "message") ?? "The run failed.";
   return {
     status: "failed",
     reason: REASONS[tag] ?? "harness",
     message,
     attempts: attemptsOf(error),
-    error: new NestError(tag, message, { ...reason, cause: error }),
+    error: new NestError(tag, message, { reason: fieldOf(error, "reason"), cause: error }),
   };
 };
 
@@ -205,11 +198,7 @@ export const connectNest = async (options: ConnectOptions): Promise<RemoteNest> 
       return exit.value;
     }
     signal?.throwIfAborted();
-    throw Cause.hasInterruptsOnly(exit.cause)
-      ? closedError()
-      : plainError(
-          Option.getOrElse(Cause.findErrorOption(exit.cause), () => Cause.squash(exit.cause)),
-        );
+    throw Cause.hasInterruptsOnly(exit.cause) ? closedError() : plainError(thrownBy(exit.cause));
   };
   /** What ends a wait or a feed: the caller's signal, or `close`. */
   const endOf = (signal: AbortSignal | undefined): AbortSignal =>
@@ -290,9 +279,8 @@ export const connectNest = async (options: ConnectOptions): Promise<RemoteNest> 
     return plain;
   };
 
-  const base = new URL(url);
-  base.pathname = base.pathname.replace(/\/*$/, "/");
-  const app = options.app === undefined ? new URL("/", base) : new URL(options.app);
+  const base = Remote.directoryOf(url);
+  const app = options.app === undefined ? new URL("/", base) : Remote.directoryOf(options.app);
   const close = async () => closed.abort(closedError());
 
   const shared = plainCalls(service, run, stream);

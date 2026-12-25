@@ -8,7 +8,7 @@ import { createNest, defineAgent } from "@nest/core";
 import type { Nest } from "@nest/core";
 import { scripted } from "../src/testing.ts";
 import { untilWithin } from "./plain.ts";
-import { errorOf, pause } from "./serving.ts";
+import { errorOf, off, pause } from "./serving.ts";
 
 const until = untilWithin(6000);
 
@@ -27,6 +27,45 @@ describe("Nest's HTTP routes", () => {
       headers: { "content-type": "text/plain", origin: "https://evil.example", ...headers },
       body: JSON.stringify({ message: "hi", access: "full", instructions: "pwn" }),
     });
+
+  it("names an account to who may set the providers up alone", async () => {
+    const mine = scripted(async () => "ok", {
+      discovery: {
+        installed: true,
+        auth: "signed_in",
+        models: [],
+        source: "none",
+        account: { email: "me@example.com" },
+      },
+    });
+    const nest = await createNest({
+      harnesses: { s: mine.harness, ...off },
+      models: ["s"],
+      http: { token: "s3cret", manage: true },
+    });
+    const accountAs = async (token: string) => {
+      const response = await nest.fetch(
+        new Request("http://127.0.0.1:3000/catalog", {
+          headers: { authorization: `Bearer ${token}` },
+        }),
+      );
+      assert.strictEqual(response.status, 200);
+      return /me@example\.com/.test(await response.text());
+    };
+    try {
+      assert.isTrue(await accountAs("s3cret"));
+      for (const [access, isTold] of [
+        ["read", false],
+        ["use", false],
+        ["full", true],
+      ] as const) {
+        const { token } = await nest.tokens.create({ label: access, access });
+        assert.strictEqual(await accountAs(token), isTold, access);
+      }
+    } finally {
+      await nest.close();
+    }
+  });
 
   // Good test. Caught: any web page could start a run.
   it("a web page's simple request runs nothing: no token, no session", async () => {
@@ -521,7 +560,7 @@ describe("a run an agent's run caused", () => {
       const [after] = await nest.schedules.list({});
       assert.isFalse(after?.enabled);
       // Root succeeded (not cancelled), yet re-enabling the cancelled child's schedule is refused.
-      assert.match((await errorOf(nest.schedules.enable(schedule.id)))[2], /cancelled/);
+      assert.match((await errorOf(nest.schedules.resume(schedule.id)))[2], /cancelled/);
     } finally {
       await nest.close();
     }

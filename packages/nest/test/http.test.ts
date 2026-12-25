@@ -245,13 +245,13 @@ describe("HTTP", () => {
         listed.map((one) => one.id),
         schedule.id,
       );
-      const disabled = yield* readJson(yield* send(post(`/schedules/${schedule.id}/disable`, {})));
+      const disabled = yield* readJson(yield* send(post(`/schedules/${schedule.id}/pause`, {})));
       assert.isFalse(disabled.enabled);
-      const enabled = yield* readJson(yield* send(post(`/schedules/${schedule.id}/enable`, {})));
+      const enabled = yield* readJson(yield* send(post(`/schedules/${schedule.id}/resume`, {})));
       assert.isTrue(enabled.enabled);
       const removed = yield* send(remove(`/schedules/${schedule.id}`));
       assert.strictEqual(removed.status, 204);
-      const gone = yield* send(post(`/schedules/${schedule.id}/enable`, {}));
+      const gone = yield* send(post(`/schedules/${schedule.id}/resume`, {}));
       assert.strictEqual(gone.status, 404);
       const neither = yield* send(post("/schedules", { message: "tick" }));
       assert.strictEqual(neither.status, 400);
@@ -267,8 +267,10 @@ describe("HTTP", () => {
       );
       assert.strictEqual(made.status, 201);
       const follow = yield* readJson(made);
-      const waiting = `/follows?thread=${me.thread}&states=waiting,met`;
+      // Its states as `/runs` takes them: a space after the comma, and a typo refused.
+      const waiting = `/follows?thread=${me.thread}&states=met,%20waiting`;
       assert.strictEqual((yield* readJson(yield* send(get(waiting)))).length, 1);
+      assert.strictEqual((yield* send(get("/follows?states=wating"))).status, 400);
       const sent = yield* send(post("/signals", { name: "paid", payload: { sum: 5 }, id: "p1" }));
       assert.strictEqual(sent.status, 201);
       assert.notStrictEqual(
@@ -487,6 +489,14 @@ describe("HTTP", () => {
       const read = yield* send(get(`/runs/${waiting.run}`));
       assert.strictEqual(read.status, 409);
       assert.strictEqual((yield* readJson(read)).tag, "RunCancelled");
+
+      // `curl -X POST`: no body, as every field of it may be left out.
+      const plain = yield* readJson(
+        yield* send(post("/agents/echo/runs", { message: "wait", key: randomUUID() })),
+      );
+      const bare = new Request(`http://nest/runs/${plain.run}/cancel`, { method: "POST" });
+      assert.strictEqual((yield* send(bare)).status, 204);
+      assert.strictEqual((yield* send(get(`/runs/${plain.run}`))).status, 409);
 
       const unknown = yield* send(post("/requests/req_nope", { outcome: "allow_once" }));
       assert.strictEqual(unknown.status, 404);

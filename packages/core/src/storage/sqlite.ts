@@ -13,7 +13,6 @@ import { dirname, resolve } from "node:path";
 import type * as NodeSqlite from "node:sqlite";
 import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from "node:sqlite";
 
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
@@ -22,6 +21,7 @@ import type * as Scope from "effect/Scope";
 
 import * as Attachments from "../Attachments.ts";
 import * as Events from "../Events.ts";
+import { frozen } from "../frozen.ts";
 import * as Storage from "../Storage.ts";
 import * as Store from "../Store.ts";
 
@@ -29,9 +29,6 @@ export interface Options extends Store.Options {
   /** The database file, from the working directory when relative. Made with its directory. */
   readonly filename: string;
 }
-
-/** The schema version this Nest writes; a store at a later one is refused. */
-export const SCHEMA_VERSION = 7;
 
 const MIGRATIONS: ReadonlyArray<string> = [
   `
@@ -262,7 +259,8 @@ const MIGRATIONS: ReadonlyArray<string> = [
   `,
 ];
 
-const BUSY_MILLIS = 5000;
+/** The schema version this Nest writes; a store at a later one is refused. */
+export const SCHEMA_VERSION = MIGRATIONS.length;
 
 // --- rows --------------------------------------------------------------------------------------
 
@@ -305,11 +303,11 @@ const KEPT = 4_000_000;
  * Rows of a table that keeps each row's JSON in `doc`, decoded with the row's schema: once for
  * each text, as most rows read are ones read before and decoding costs far more than reading. The
  * text is the key, so a row that changed, here or in another process, is decoded anew. What is
- * given is shared: nobody changes a row in place. The cache is in two halves, the older of which
+ * given is shared, and so frozen. The cache is in two halves, the older of which
  * goes when the newer is full; a row found in the older moves to the newer.
  */
-const docReader = <A>(schema: Schema.Codec<{ readonly doc: A }, unknown>, what: string) => {
-  const decode = Store.rowDecoder(schema, what);
+const docReader = <A>(schema: Schema.Codec<A, unknown>, what: string) => {
+  const decode = Store.rowDecoder(Schema.Struct({ doc: Schema.fromJsonString(schema) }), what);
   let recent = new Map<string, A>();
   let older = new Map<string, A>();
   let size = 0;
@@ -320,7 +318,7 @@ const docReader = <A>(schema: Schema.Codec<{ readonly doc: A }, unknown>, what: 
       recent = new Map();
       size = text.length;
     }
-    recent.set(text, value);
+    recent.set(text, frozen(value));
   };
   const read = (row: Row): A => {
     const { doc } = row;
@@ -347,31 +345,16 @@ const docReader = <A>(schema: Schema.Codec<{ readonly doc: A }, unknown>, what: 
   };
 };
 
-const threadDocs = docReader(Schema.Struct({ doc: Schema.fromJsonString(Store.Thread) }), "thread");
-const runDocs = docReader(Schema.Struct({ doc: Schema.fromJsonString(Store.Run) }), "run");
-const requestDocs = docReader(
-  Schema.Struct({ doc: Schema.fromJsonString(Store.Request) }),
-  "request",
-);
-const steerDocs = docReader(Schema.Struct({ doc: Schema.fromJsonString(Store.Steer) }), "steer");
-const waitDocs = docReader(Schema.Struct({ doc: Schema.fromJsonString(Store.RunWait) }), "wait");
-const outboxDocs = docReader(
-  Schema.Struct({ doc: Schema.fromJsonString(Store.OutboxItem) }),
-  "outbox row",
-);
-const scheduleDocs = docReader(
-  Schema.Struct({ doc: Schema.fromJsonString(Store.Schedule) }),
-  "schedule",
-);
-const executionDocs = docReader(
-  Schema.Struct({ doc: Schema.fromJsonString(Store.ScheduleExecution) }),
-  "schedule execution",
-);
-const followDocs = docReader(Schema.Struct({ doc: Schema.fromJsonString(Store.Follow) }), "follow");
-const workspaceDocs = docReader(
-  Schema.Struct({ doc: Schema.fromJsonString(Store.WorkspaceRecord) }),
-  "workspace",
-);
+const threadDocs = docReader(Store.Thread, "thread");
+const runDocs = docReader(Store.Run, "run");
+const requestDocs = docReader(Store.Request, "request");
+const steerDocs = docReader(Store.Steer, "steer");
+const waitDocs = docReader(Store.RunWait, "wait");
+const outboxDocs = docReader(Store.OutboxItem, "outbox row");
+const scheduleDocs = docReader(Store.Schedule, "schedule");
+const executionDocs = docReader(Store.ScheduleExecution, "schedule execution");
+const followDocs = docReader(Store.Follow, "follow");
+const workspaceDocs = docReader(Store.WorkspaceRecord, "workspace");
 
 const SettingRow = Schema.Struct({
   key: Schema.String,
@@ -456,9 +439,6 @@ const connect = (sqlite: typeof NodeSqlite, filename: string, busyMillis: number
   };
 };
 
-/** `IN (?, ?, ...)` for a list. */
-const placeholders = (values: ReadonlyArray<unknown>) => values.map(() => "?").join(", ");
-
 /** A `WHERE` from the clauses that apply, and their values. */
 const where = (
   clauses: ReadonlyArray<readonly [string, ReadonlyArray<SQLInputValue>] | undefined>,
@@ -472,6 +452,12 @@ const where = (
 
 const eq = (column: string, value: string | number | undefined) =>
   value === undefined ? undefined : ([`${column} = ?`, [value]] as const);
+
+/** One of a list, where there is one: none of an empty list. */
+const oneOf = (column: string, values: ReadonlyArray<string> | undefined) =>
+  values === undefined
+    ? undefined
+    : ([`${column} IN (${values.map(() => "?").join(", ")})`, values] as const);
 
 const runWhere = (filter: Store.RunFilter) =>
   where([
@@ -491,12 +477,25 @@ const runWhere = (filter: Store.RunFilter) =>
           "gseq >= (SELECT MIN(+gseq) FROM runs WHERE created_at >= ?) AND created_at >= ?",
           [filter.since, filter.since],
         ],
-    filter.states === undefined
-      ? undefined
-      : [`state IN (${placeholders(filter.states)})`, filter.states],
+    oneOf("state", filter.states),
   ]);
 
 const SETTLED = "('succeeded', 'failed', 'cancelled', 'interrupted')";
+
+/** Adds a row, or sets the columns of the one there is with its key: its first column. */
+const upsert = (
+  c: Connection,
+  table: string,
+  row: Readonly<Record<string, SQLInputValue | undefined>>,
+): void => {
+  const [key, ...rest] = Object.keys(row);
+  const values = Object.values(row).map((value) => value ?? null);
+  c.run(
+    `INSERT INTO ${table} (${[key, ...rest].join(", ")}) VALUES (${values.map(() => "?").join(", ")})
+     ON CONFLICT (${key}) DO UPDATE SET ${rest.map((name) => `${name} = excluded.${name}`).join(", ")}`,
+    ...values,
+  );
+};
 
 const opsOf = (c: Connection): Store.Ops => ({
   lastSeq: (stream) =>
@@ -527,9 +526,7 @@ const opsOf = (c: Connection): Store.Ops => ({
       eq("project", query.project),
       eq("thread_id", query.thread),
       eq("run_id", query.run),
-      query.types === undefined
-        ? undefined
-        : [`type IN (${placeholders(query.types)})`, query.types],
+      oneOf("type", query.types),
     ]);
     return c
       .all(
@@ -577,24 +574,18 @@ const opsOf = (c: Connection): Store.Ops => ({
     );
   },
   putThread: (thread) => {
-    c.run(
-      `INSERT INTO threads (id, project, agent, key, archived, deleted_at, status, created_at, updated_at, doc)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET project = excluded.project, agent = excluded.agent,
-         key = excluded.key, archived = excluded.archived, deleted_at = excluded.deleted_at,
-         status = excluded.status, created_at = excluded.created_at,
-         updated_at = excluded.updated_at, doc = excluded.doc`,
-      thread.id,
-      thread.project,
-      thread.agent,
-      thread.key ?? null,
-      thread.archived ? 1 : 0,
-      thread.deletedAt ?? null,
-      thread.status,
-      thread.createdAt,
-      thread.updatedAt,
-      threadDocs.write(thread),
-    );
+    upsert(c, "threads", {
+      id: thread.id,
+      project: thread.project,
+      agent: thread.agent,
+      key: thread.key,
+      archived: thread.archived ? 1 : 0,
+      deleted_at: thread.deletedAt,
+      status: thread.status,
+      created_at: thread.createdAt,
+      updated_at: thread.updatedAt,
+      doc: threadDocs.write(thread),
+    });
   },
   run: (id) => runDocs.one(c.get("SELECT doc FROM runs WHERE id = ?", id)),
   runs: (filter) => {
@@ -622,32 +613,23 @@ const opsOf = (c: Connection): Store.Ops => ({
       ),
     ),
   putRun: (run) => {
-    c.run(
-      `INSERT INTO runs (id, thread_id, project, agent, state, parent_run, root_run, depth,
-         idempotency_key, supersede_key, gseq, created_at, updated_at, ended_at, doc)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET thread_id = excluded.thread_id, project = excluded.project,
-         agent = excluded.agent, state = excluded.state, parent_run = excluded.parent_run,
-         root_run = excluded.root_run, depth = excluded.depth,
-         idempotency_key = excluded.idempotency_key, supersede_key = excluded.supersede_key,
-         gseq = excluded.gseq, created_at = excluded.created_at, updated_at = excluded.updated_at,
-         ended_at = excluded.ended_at, doc = excluded.doc`,
-      run.id,
-      run.thread,
-      run.project,
-      run.agent,
-      run.state,
-      run.parentRun ?? null,
-      run.rootRun,
-      run.depth,
-      run.idempotencyKey ?? null,
-      run.supersede ?? null,
-      run.gseq,
-      run.createdAt,
-      run.updatedAt,
-      run.endedAt ?? null,
-      runDocs.write(run),
-    );
+    upsert(c, "runs", {
+      id: run.id,
+      thread_id: run.thread,
+      project: run.project,
+      agent: run.agent,
+      state: run.state,
+      parent_run: run.parentRun,
+      root_run: run.rootRun,
+      depth: run.depth,
+      idempotency_key: run.idempotencyKey,
+      supersede_key: run.supersede,
+      gseq: run.gseq,
+      created_at: run.createdAt,
+      updated_at: run.updatedAt,
+      ended_at: run.endedAt,
+      doc: runDocs.write(run),
+    });
   },
   request: (id) => requestDocs.one(c.get("SELECT doc FROM requests WHERE id = ?", id)),
   requests: (filter) => {
@@ -665,21 +647,16 @@ const opsOf = (c: Connection): Store.Ops => ({
     );
   },
   putRequest: (request) => {
-    c.run(
-      `INSERT INTO requests (id, run_id, thread_id, project, kind, status, created_at, doc)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET run_id = excluded.run_id, thread_id = excluded.thread_id,
-         project = excluded.project, kind = excluded.kind, status = excluded.status,
-         created_at = excluded.created_at, doc = excluded.doc`,
-      request.id,
-      request.run,
-      request.thread,
-      request.project,
-      request.kind,
-      request.status,
-      request.createdAt,
-      requestDocs.write(request),
-    );
+    upsert(c, "requests", {
+      id: request.id,
+      run_id: request.run,
+      thread_id: request.thread,
+      project: request.project,
+      kind: request.kind,
+      status: request.status,
+      created_at: request.createdAt,
+      doc: requestDocs.write(request),
+    });
   },
   steer: (id) => steerDocs.one(c.get("SELECT doc FROM steers WHERE id = ?", id)),
   steerByKey: (run, key) =>
@@ -691,30 +668,23 @@ const opsOf = (c: Connection): Store.Ops => ({
       eq("project", filter.project),
       eq("thread_id", filter.thread),
       eq("run_id", filter.run),
-      filter.statuses === undefined
-        ? undefined
-        : [`status IN (${placeholders(filter.statuses)})`, filter.statuses],
+      oneOf("status", filter.statuses),
     ]);
     return steerDocs.all(
       c.all(`SELECT doc FROM steers ${clauses.sql} ORDER BY gseq`, ...clauses.values),
     );
   },
   putSteer: (steer) => {
-    c.run(
-      `INSERT INTO steers (id, run_id, thread_id, project, status, idempotency_key, gseq, doc)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET run_id = excluded.run_id, thread_id = excluded.thread_id,
-         project = excluded.project, status = excluded.status,
-         idempotency_key = excluded.idempotency_key, gseq = excluded.gseq, doc = excluded.doc`,
-      steer.id,
-      steer.run,
-      steer.thread,
-      steer.project,
-      steer.status,
-      steer.idempotencyKey ?? null,
-      steer.gseq,
-      steerDocs.write(steer),
-    );
+    upsert(c, "steers", {
+      id: steer.id,
+      run_id: steer.run,
+      thread_id: steer.thread,
+      project: steer.project,
+      status: steer.status,
+      idempotency_key: steer.idempotencyKey,
+      gseq: steer.gseq,
+      doc: steerDocs.write(steer),
+    });
   },
   clearProjections: () => {
     c.db.exec("DELETE FROM steers; DELETE FROM requests; DELETE FROM runs; DELETE FROM threads;");
@@ -725,22 +695,17 @@ const opsOf = (c: Connection): Store.Ops => ({
     return row === undefined ? undefined : leaseOf(row);
   },
   runLeases: (filter) => {
-    const clauses = where([
-      eq("owner", filter.owner),
-      filter.expiredBy === undefined ? undefined : ["expires_at <= ?", [filter.expiredBy]],
-    ]);
+    const clauses = where([eq("owner", filter.owner)]);
     return c
       .all(`SELECT * FROM run_leases ${clauses.sql} ORDER BY run_id`, ...clauses.values)
       .map(leaseOf);
   },
   putRunLease: (lease) => {
-    c.run(
-      `INSERT INTO run_leases (run_id, owner, expires_at) VALUES (?, ?, ?)
-       ON CONFLICT (run_id) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at`,
-      lease.run,
-      lease.owner,
-      lease.expiresAt,
-    );
+    upsert(c, "run_leases", {
+      run_id: lease.run,
+      owner: lease.owner,
+      expires_at: lease.expiresAt,
+    });
   },
   deleteRunLease: (run) => {
     c.run("DELETE FROM run_leases WHERE run_id = ?", run);
@@ -756,18 +721,14 @@ const opsOf = (c: Connection): Store.Ops => ({
       ),
     ),
   putWait: (wait) => {
-    c.run(
-      `INSERT INTO run_waits (run_id, wait_id, mode, fail_fast, timeout_at, doc)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (run_id) DO UPDATE SET wait_id = excluded.wait_id, mode = excluded.mode,
-         fail_fast = excluded.fail_fast, timeout_at = excluded.timeout_at, doc = excluded.doc`,
-      wait.run,
-      wait.wait,
-      wait.mode,
-      wait.failFast ? 1 : 0,
-      wait.timeoutAt ?? null,
-      json(wait),
-    );
+    upsert(c, "run_waits", {
+      run_id: wait.run,
+      wait_id: wait.wait,
+      mode: wait.mode,
+      fail_fast: wait.failFast ? 1 : 0,
+      timeout_at: wait.timeoutAt,
+      doc: json(wait),
+    });
     c.run("DELETE FROM run_wait_targets WHERE waiter_run = ?", wait.run);
     for (const target of new Set(wait.targets)) {
       c.run(
@@ -793,7 +754,7 @@ const opsOf = (c: Connection): Store.Ops => ({
     const clauses = where([
       ["run_at <= ?", [now]],
       ["(lease_expires_at IS NULL OR lease_expires_at <= ?)", [now]],
-      kinds === undefined ? undefined : [`kind IN (${placeholders(kinds)})`, kinds],
+      oneOf("kind", kinds),
     ]);
     return outboxDocs.all(
       c.all(
@@ -803,28 +764,18 @@ const opsOf = (c: Connection): Store.Ops => ({
       ),
     );
   },
-  nextOutbox: () =>
-    readNumber(
-      c.get("SELECT MIN(MAX(run_at, COALESCE(lease_expires_at, run_at))) AS value FROM outbox"),
-    ).value ?? undefined,
   putOutbox: (item) => {
-    c.run(
-      `INSERT INTO outbox (id, kind, dedupe_key, run_at, lease_owner, lease_expires_at, attempts, last_error, doc)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, dedupe_key = excluded.dedupe_key,
-         run_at = excluded.run_at, lease_owner = excluded.lease_owner,
-         lease_expires_at = excluded.lease_expires_at, attempts = excluded.attempts,
-         last_error = excluded.last_error, doc = excluded.doc`,
-      item.id,
-      item.kind,
-      item.dedupeKey ?? null,
-      item.runAt,
-      item.lease?.owner ?? null,
-      item.lease?.expiresAt ?? null,
-      item.attempts,
-      item.lastError ?? null,
-      json(item),
-    );
+    upsert(c, "outbox", {
+      id: item.id,
+      kind: item.kind,
+      dedupe_key: item.dedupeKey,
+      run_at: item.runAt,
+      lease_owner: item.lease?.owner,
+      lease_expires_at: item.lease?.expiresAt,
+      attempts: item.attempts,
+      last_error: item.lastError,
+      doc: json(item),
+    });
   },
   deleteOutbox: (id) => {
     c.run("DELETE FROM outbox WHERE id = ?", id);
@@ -855,23 +806,17 @@ const opsOf = (c: Connection): Store.Ops => ({
       ),
     ),
   putSchedule: (schedule) => {
-    c.run(
-      `INSERT INTO schedules (id, project, agent, thread_id, enabled, next_run_at, owner_run, created_at, doc)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET project = excluded.project, agent = excluded.agent,
-         thread_id = excluded.thread_id, enabled = excluded.enabled,
-         next_run_at = excluded.next_run_at, owner_run = excluded.owner_run,
-         created_at = excluded.created_at, doc = excluded.doc`,
-      schedule.id,
-      schedule.project,
-      schedule.agent,
-      schedule.thread ?? null,
-      schedule.enabled ? 1 : 0,
-      schedule.nextRunAt ?? null,
-      schedule.ownerRun ?? null,
-      schedule.createdAt,
-      json(schedule),
-    );
+    upsert(c, "schedules", {
+      id: schedule.id,
+      project: schedule.project,
+      agent: schedule.agent,
+      thread_id: schedule.thread,
+      enabled: schedule.enabled ? 1 : 0,
+      next_run_at: schedule.nextRunAt,
+      owner_run: schedule.ownerRun,
+      created_at: schedule.createdAt,
+      doc: json(schedule),
+    });
   },
   deleteSchedule: (id) => {
     c.run("DELETE FROM schedules WHERE id = ?", id);
@@ -880,12 +825,7 @@ const opsOf = (c: Connection): Store.Ops => ({
   execution: (id) =>
     executionDocs.one(c.get("SELECT doc FROM schedule_executions WHERE id = ?", id)),
   executions: (filter) => {
-    const clauses = where([
-      eq("schedule_id", filter.schedule),
-      filter.states === undefined
-        ? undefined
-        : [`state IN (${placeholders(filter.states)})`, filter.states],
-    ]);
+    const clauses = where([eq("schedule_id", filter.schedule), oneOf("state", filter.states)]);
     return executionDocs.all(
       c.all(
         `SELECT doc FROM schedule_executions ${clauses.sql}
@@ -896,14 +836,12 @@ const opsOf = (c: Connection): Store.Ops => ({
     );
   },
   putExecution: (execution) => {
-    c.run(
-      `INSERT INTO schedule_executions (id, schedule_id, state, doc) VALUES (?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET state = excluded.state, doc = excluded.doc`,
-      execution.id,
-      execution.schedule,
-      execution.state,
-      json(execution),
-    );
+    upsert(c, "schedule_executions", {
+      id: execution.id,
+      schedule_id: execution.schedule,
+      state: execution.state,
+      doc: json(execution),
+    });
   },
 
   follow: (id) => followDocs.one(c.get("SELECT doc FROM follows WHERE id = ?", id)),
@@ -911,26 +849,21 @@ const opsOf = (c: Connection): Store.Ops => ({
     const clauses = where([
       eq("project", filter.project),
       eq("thread_id", filter.thread),
-      filter.states === undefined
-        ? undefined
-        : [`state IN (${placeholders(filter.states)})`, filter.states],
+      oneOf("state", filter.states),
     ]);
     return followDocs.all(
       c.all(`SELECT doc FROM follows ${clauses.sql} ORDER BY rowid`, ...clauses.values),
     );
   },
   putFollow: (follow) => {
-    c.run(
-      `INSERT INTO follows (id, project, thread_id, state, ended_at, doc) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET state = excluded.state, ended_at = excluded.ended_at,
-         doc = excluded.doc`,
-      follow.id,
-      follow.project,
-      follow.thread,
-      follow.state,
-      follow.endedAt ?? null,
-      json(follow),
-    );
+    upsert(c, "follows", {
+      id: follow.id,
+      project: follow.project,
+      thread_id: follow.thread,
+      state: follow.state,
+      ended_at: follow.endedAt,
+      doc: json(follow),
+    });
   },
   pruneFollows: (before) => {
     c.run("DELETE FROM follows WHERE ended_at IS NOT NULL AND ended_at < ?", before);
@@ -952,13 +885,7 @@ const opsOf = (c: Connection): Store.Ops => ({
       )
       .flatMap((row) => signalOf(row) ?? []);
   },
-  lastSignal: () =>
-    readNumber(
-      c.get("SELECT max(seq) AS value FROM sqlite_sequence WHERE name = 'signals'") ?? {
-        value: null,
-      },
-    ).value ?? 0,
-  insertSignal: (signal) => {
+  insertSignal: (signal) =>
     c.run(
       "INSERT INTO signals (id, project, name, payload, at) VALUES (?, ?, ?, ?, ?)",
       signal.id,
@@ -966,9 +893,7 @@ const opsOf = (c: Connection): Store.Ops => ({
       signal.name,
       signal.payload === undefined ? null : json(signal.payload),
       signal.at,
-    );
-    return readNumber(c.get("SELECT last_insert_rowid() AS value") ?? { value: null }).value ?? 0;
-  },
+    ),
   pruneSignals: (before) => {
     c.run("DELETE FROM signals WHERE at < ?", before);
   },
@@ -981,15 +906,12 @@ const opsOf = (c: Connection): Store.Ops => ({
     );
   },
   putWorkspace: (record) => {
-    c.run(
-      `INSERT INTO workspaces (id, thread_id, project, doc) VALUES (?, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET thread_id = excluded.thread_id,
-         project = excluded.project, doc = excluded.doc`,
-      record.id,
-      record.thread,
-      record.project,
-      json(record),
-    );
+    upsert(c, "workspaces", {
+      id: record.id,
+      thread_id: record.thread,
+      project: record.project,
+      doc: json(record),
+    });
   },
   deleteWorkspace: (id) => {
     c.run("DELETE FROM workspaces WHERE id = ?", id);
@@ -1006,15 +928,12 @@ const opsOf = (c: Connection): Store.Ops => ({
       };
     }),
   putCooldown: (cooldown) => {
-    c.run(
-      `INSERT INTO model_cooldowns (model, until, reason, window) VALUES (?, ?, ?, ?)
-       ON CONFLICT (model) DO UPDATE SET until = excluded.until, reason = excluded.reason,
-         window = excluded.window`,
-      cooldown.model,
-      cooldown.until,
-      cooldown.reason ?? null,
-      cooldown.window ?? null,
-    );
+    upsert(c, "model_cooldowns", {
+      model: cooldown.model,
+      until: cooldown.until,
+      reason: cooldown.reason,
+      window: cooldown.window,
+    });
   },
   deleteCooldown: (model) => {
     c.run("DELETE FROM model_cooldowns WHERE model = ?", model);
@@ -1033,12 +952,10 @@ const opsOf = (c: Connection): Store.Ops => ({
       )
       .map(settingOf),
   putSetting: ({ key, value }) => {
-    c.run(
-      `INSERT INTO settings (key, doc) VALUES (?, ?)
-       ON CONFLICT (key) DO UPDATE SET doc = excluded.doc`,
+    upsert(c, "settings", {
       key,
-      json(value),
-    );
+      doc: json(value),
+    });
   },
   deleteSetting: (key) => {
     c.run("DELETE FROM settings WHERE key = ?", key);
@@ -1053,14 +970,12 @@ const opsOf = (c: Connection): Store.Ops => ({
     return { owner, expiresAt: expires_at, since };
   },
   putWorker: (lease) => {
-    c.run(
-      `INSERT INTO workers (id, owner, expires_at, since) VALUES (1, ?, ?, ?)
-       ON CONFLICT (id) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at,
-         since = excluded.since`,
-      lease.owner,
-      lease.expiresAt,
-      lease.since,
-    );
+    upsert(c, "workers", {
+      id: 1,
+      owner: lease.owner,
+      expires_at: lease.expiresAt,
+      since: lease.since,
+    });
   },
   deleteWorker: () => {
     c.run("DELETE FROM workers WHERE id = 1");
@@ -1125,10 +1040,10 @@ const leaseOf = (row: unknown): Store.RunLease => {
   return { run: lease.run_id, owner: lease.owner, expiresAt: lease.expires_at };
 };
 
-const failed =
-  (operation: string, reason: Store.StoreError["reason"] = "failed") =>
-  (cause: unknown) =>
-    new Store.StoreError({ operation, reason, cause });
+const openFailed = (cause: unknown) =>
+  new Store.StoreError({ operation: "open", reason: "failed", cause });
+
+const isStoreError = Schema.is(Store.StoreError);
 
 /** Brings the file to this Nest's schema, in one transaction; refuses a later one. */
 const migrate = Effect.fnUntraced(function* (c: Connection, filename: string, busyMillis: number) {
@@ -1148,7 +1063,7 @@ const migrate = Effect.fnUntraced(function* (c: Connection, filename: string, bu
           c.db.exec(`PRAGMA busy_timeout = ${busyMillis}`);
         }
       },
-      catch: failed("open"),
+      catch: openFailed,
     });
     if (taken) {
       break;
@@ -1163,16 +1078,18 @@ const migrate = Effect.fnUntraced(function* (c: Connection, filename: string, bu
       try {
         const version =
           readNumber(c.get("SELECT user_version AS value FROM pragma_user_version")).value ?? 0;
-        if (version > MIGRATIONS.length) {
-          c.db.exec("ROLLBACK");
-          return version;
+        if (version > SCHEMA_VERSION) {
+          throw new Store.StoreError({
+            operation: "open",
+            reason: "version",
+            detail: `${filename} is at schema version ${version}; this Nest reads up to ${SCHEMA_VERSION}`,
+          });
         }
         for (const migration of MIGRATIONS.slice(version)) {
           c.db.exec(migration);
         }
-        c.db.exec(`PRAGMA user_version = ${MIGRATIONS.length}`);
+        c.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
         c.db.exec("COMMIT");
-        return version;
       } catch (error) {
         if (c.db.isTransaction) {
           c.db.exec("ROLLBACK");
@@ -1180,20 +1097,8 @@ const migrate = Effect.fnUntraced(function* (c: Connection, filename: string, bu
         throw error;
       }
     },
-    catch: failed("open"),
-  }).pipe(
-    Effect.flatMap((version) =>
-      version > MIGRATIONS.length
-        ? Effect.fail(
-            new Store.StoreError({
-              operation: "open",
-              reason: "version",
-              detail: `${filename} is at schema version ${version}; this Nest reads up to ${MIGRATIONS.length}`,
-            }),
-          )
-        : Effect.void,
-    ),
-  );
+    catch: (cause) => (isStoreError(cause) ? cause : openFailed(cause)),
+  });
 });
 
 /** Opens the file's two connections, migrated, and the driver over them. */
@@ -1216,14 +1121,12 @@ const open = (
             throw error;
           }
         },
-        catch: failed("open"),
+        catch: openFailed,
       }),
       ({ writer, reader }) =>
         Effect.sync(() => {
           for (const { db } of [reader, writer]) {
-            if (db.isOpen) {
-              db.close();
-            }
+            db.close();
           }
         }),
     );
@@ -1258,7 +1161,6 @@ const open = (
       // Moves when any other connection commits, this process's writer included.
       changes: () =>
         readNumber(reader.get("SELECT data_version AS value FROM pragma_data_version")).value ?? 0,
-      close: () => undefined,
       ownedPaths: ownedPathsOf(filename),
     } satisfies Store.Driver;
   });
@@ -1284,14 +1186,8 @@ export const layer = (options: Options): Layer.Layer<Store.Store, Store.StoreErr
     ? Layer.effect(Store.Store, Effect.fail(inMemoryRefused()))
     : Layer.effect(
         Store.Store,
-        Effect.flatMap(
-          open(
-            options.filename,
-            options.busyTimeout === undefined
-              ? BUSY_MILLIS
-              : Duration.toMillis(Duration.fromInputUnsafe(options.busyTimeout)),
-          ),
-          (driver) => Store.make(driver, options),
+        Effect.flatMap(open(options.filename, Store.busyMillisOf(options)), (driver) =>
+          Store.make(driver, options),
         ),
       );
 

@@ -15,6 +15,8 @@ import * as Stream from "effect/Stream";
 import * as Agent from "@nest/core/Agent";
 import type * as Events from "@nest/core/Events";
 import * as Nest from "@nest/core/Nest";
+import * as Storage from "@nest/core/Storage";
+import * as Store from "@nest/core/Store";
 import * as Timeline from "@nest/core/Timeline";
 import { sqlite } from "@nest/core/storage/sqlite";
 import * as Workspace from "@nest/core/Workspace";
@@ -435,9 +437,18 @@ describe("threads.rollback, beside other work", () => {
     60_000,
   );
 
-  it.live(
-    "a checkpoint says where it was taken, and never holds Nest's own files",
-    () => {
+  it.live.each([
+    ["SQLite", sqlite],
+    [
+      "a storage of the host's",
+      (file: string) => {
+        writeFileSync(file, "its own");
+        return Storage.make("own", false, Store.layerMemory(), undefined, [file]);
+      },
+    ],
+  ] as const)(
+    "a checkpoint says where it was taken, and never holds Nest's own files (%s)",
+    ([, storage]) => {
       const repo = withApp();
       mkdirSync(join(repo, ".nest"));
       const database = join(repo, ".nest", "nest.db");
@@ -461,7 +472,7 @@ describe("threads.rollback, beside other work", () => {
         // The store is as it was: it still reads, and has the rollback.
         assert.deepStrictEqual((yield* threadOf(nest, first.thread)).rolledBackRuns?.length, 1);
         assert.isTrue(existsSync(database));
-      }).pipe(withNest(harness, { storage: sqlite(database) }, [keeperOf(repo)]));
+      }).pipe(withNest(harness, { storage: storage(database) }, [keeperOf(repo)]));
     },
     60_000,
   );
@@ -648,6 +659,10 @@ describe("threads.timeline and threads.rename", () => {
       );
       const kinds = whole.runs[0]?.items.map((item) => item.kind) ?? [];
       assert.includeMembers(kinds, ["plan", "message"]);
+
+      // A limit is taken as a whole number, and one below 1 gives none.
+      assert.lengthOf(yield* nest.threads.list({ limit: 1.5 }), 1);
+      assert.lengthOf(yield* nest.threads.list({ limit: -1 }), 0);
 
       // The newest first, a page at a time.
       const page = yield* nest.threads.timeline(first.thread, { limit: 1 });

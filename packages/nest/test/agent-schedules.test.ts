@@ -91,6 +91,30 @@ const scheduleOf = (outcome: Outcome | undefined): Store.Schedule => {
 const idOf = (outcome: Outcome | undefined) => scheduleOf(outcome).id;
 
 describe("a schedule that belongs to the run that made it", () => {
+  it.live("is no obstacle to removing its thread by force, with a run of it queued behind", () => {
+    const harness = scriptedEffect((turn) =>
+      Effect.andThen(
+        turn.callTool("schedule_run", { message: "again", at: new Date().toISOString() }),
+        Effect.never,
+      ),
+    );
+    return Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const { thread } = yield* nest.dispatch("planner", { message: "plan" });
+      yield* eventually(nest.runs.list({ thread }), (runs) => runs.length === 2);
+      yield* nest.threads.remove(thread, { force: true });
+      const runs = yield* nest.runs.list({ thread });
+      assert.deepStrictEqual(
+        runs.map(({ state }) => state),
+        ["cancelled", "cancelled"],
+      );
+    }).pipe(
+      Effect.provide(
+        layer({ agents: [planner({})], harnesses: { s: harness.harness }, models: ["s"] }),
+      ),
+    );
+  });
+
   it.live("is all an agent makes by default: its own thread, as it is", () => {
     const seen: Array<Outcome> = [];
     return planning(

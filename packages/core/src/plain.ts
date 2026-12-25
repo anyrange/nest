@@ -35,14 +35,19 @@ export class NestError extends Error {
   override readonly name = "NestError";
   readonly tag: string;
   readonly reason: string | undefined;
-  constructor(tag: string, message: string, options: { reason?: string; cause?: unknown } = {}) {
+  constructor(
+    tag: string,
+    message: string,
+    options: { reason?: string | undefined; cause?: unknown } = {},
+  ) {
     super(message, { cause: options.cause });
     this.tag = tag;
     this.reason = options.reason;
   }
 }
 
-const fieldOf = (value: unknown, field: string): string | undefined =>
+/** A field of a value that may have it, as text. */
+export const fieldOf = (value: unknown, field: string): string | undefined =>
   Predicate.hasProperty(value, field) ? String(value[field]) : undefined;
 
 /** An error of the implementation as a `NestError`. */
@@ -52,17 +57,21 @@ export const toNestError = (error: unknown): NestError => {
   }
   const tag = fieldOf(error, "_tag") ?? (error instanceof Error ? error.name : "Error");
   const message = error instanceof Error ? error.message : String(error);
-  const reason = fieldOf(error, "reason");
-  return new NestError(tag, message, { ...(reason === undefined ? {} : { reason }), cause: error });
+  return new NestError(tag, message, { reason: fieldOf(error, "reason"), cause: error });
 };
 
 /** The tag of an error of the implementation. */
 export const tagOf = (error: unknown): string | undefined => fieldOf(error, "_tag");
 
+/** What a cause has to say: the error it failed with, or else what was thrown. */
+// oxlint-disable-next-line quality/no-unknown-returns -- what was thrown may be anything: its callers make it a NestError.
+export const thrownBy = (cause: Cause.Cause<unknown>): unknown =>
+  Option.getOrElse(Cause.findErrorOption(cause), () => Cause.squash(cause));
+
 export const errorOf = <E>(cause: Cause.Cause<E>): NestError =>
   Cause.hasInterruptsOnly(cause)
     ? new NestError("Interrupted", "Nest was closed while this ran.")
-    : toNestError(Option.getOrElse(Cause.findErrorOption(cause), () => Cause.squash(cause)));
+    : toNestError(thrownBy(cause));
 
 /** What an Effect came to, or its error thrown. */
 export const settle = <A, E>(exit: Exit.Exit<A, E>): A => {
@@ -196,14 +205,13 @@ type SharedKey =
   | "changes"
   | "signal"
   | "follows"
-  | "auth"
-  | "machines";
+  | "auth";
 
 type Service = NestCore.Nest["Service"];
 
 /** The Effects those calls run: a Nest's own, or a remote's. */
 export type Calls<E = unknown> = Failing<
-  Pick<Service, Exclude<SharedKey, "follows" | "schedules" | "machines">>,
+  Pick<Service, Exclude<SharedKey, "follows" | "schedules">>,
   E
 > & {
   /** All but `kinds`, which a Nest in this process has at hand. */
@@ -231,7 +239,7 @@ export const plainCalls = (
     events: Stream.Stream<A, unknown>,
     signal: AbortSignal | undefined,
   ) => AsyncGenerator<A>,
-): Pick<Nest, Exclude<SharedKey, "machines">> & {
+): Pick<Nest, SharedKey> & {
   readonly providers: Omit<Nest["providers"], "kinds">;
   readonly machines: Omit<Nest["machines"], "kinds" | "connect">;
 } => ({
@@ -258,8 +266,6 @@ export const plainCalls = (
     trigger: (id, triggerOptions = {}) => run(service.schedules.trigger(id, triggerOptions)),
     history: (id, historyOptions = {}) => run(service.schedules.history(id, historyOptions)),
     remove: (id) => run(service.schedules.remove(id)),
-    enable: (id) => run(service.schedules.enable(id)),
-    disable: (id) => run(service.schedules.disable(id)),
   },
   threads: {
     list: (listOptions = {}) => run(service.threads.list(listOptions)),

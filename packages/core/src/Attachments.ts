@@ -17,6 +17,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as Events from "./Events.ts";
 
@@ -268,21 +269,6 @@ const sha256Of = (bytes: Uint8Array<ArrayBuffer>): Effect.Effect<string> =>
     ),
   );
 
-/** `text` cut to at most `max` UTF-16 code units, never inside a character. */
-const cutTo = (text: string, max: number): string => {
-  if (text.length <= max) {
-    return text;
-  }
-  let cut = "";
-  for (const char of text) {
-    if (cut.length + char.length > max) {
-      break;
-    }
-    cut += char;
-  }
-  return cut;
-};
-
 /**
  * The last part of a path, well-formed (a lone surrogate is U+FFFD), without control characters
  * and at most `MAX_NAME_LENGTH` long; none when that names no file. It goes into a header's
@@ -298,7 +284,11 @@ const fileNameOf = (name: string): string | undefined => {
   if (last === undefined || last === "" || last === "." || last === "..") {
     return undefined;
   }
-  return cutTo(last, MAX_NAME_LENGTH).trim();
+  // The cut may fall inside a character: its first half goes too.
+  return last
+    .slice(0, MAX_NAME_LENGTH)
+    .replace(/[\uD800-\uDBFF]$/, "")
+    .trim();
 };
 
 /** The bytes of `input`, in memory of their own: the caller may go on writing to what it gave. */
@@ -588,38 +578,14 @@ export const directory = (dir: string, options: DirectoryOptions = {}): Attachme
     return inOrder(found.flatMap((meta) => Option.toArray(meta)));
   });
 
-  // Serialize concurrent removals of the same id in this process (APFS can return 0 to two
-  // simultaneous unlink calls on the same entry).
-  const removing = new Map<string, Promise<void>>();
-
-  const serialize = <A, E, R>(id: string, effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    Effect.acquireUseRelease(
-      Effect.promise(async () => {
-        const previous = removing.get(id);
-        let release!: () => void;
-        const current = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        const next = (previous ?? Promise.resolve()).then(() => current);
-        removing.set(id, next);
-        if (previous !== undefined) {
-          await previous;
-        }
-        return () => {
-          release();
-          if (removing.get(id) === next) {
-            removing.delete(id);
-          }
-        };
-      }),
-      () => effect,
-      (release) => Effect.sync(release),
-    );
+  // One removal at a time in this process (APFS can return 0 to two simultaneous unlink calls on
+  // the same entry).
+  const removing = Semaphore.makeUnsafe(1);
 
   const remove = Effect.fn("AttachmentStore.remove")(function* (id: string) {
     yield* checkId(id);
-    return yield* serialize(
-      id,
+    return yield* Semaphore.withPermit(
+      removing,
       Effect.gen(function* () {
         const exists = yield* readMeta(id).pipe(
           Effect.map((meta) => Option.isSome(meta)),

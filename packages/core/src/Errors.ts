@@ -15,9 +15,12 @@ import * as Workspace from "./Workspace.ts";
  * What is wrong with what Nest was given: an agent without a name (`no_name`) or instructions
  * (`no_instructions`), a name that is not one (`bad_agent_name`), two agents of one name
  * (`duplicate_agent`), tools that break a rule (`bad_tools`), a workspace that is not one
- * (`bad_workspace`), a limit or a length of time that is not one (`bad_limit`), MCP servers
+ * (`bad_workspace`), a skill that cannot be read (`bad_skill`), toolkits that are not valid
+ * (`bad_toolkit`), a project's or a harness's name that is not one (`bad_project`,
+ * `bad_harness_name`), a limit or a length of time that is not one (`bad_limit`), MCP servers
  * that are not ones (`bad_mcp_servers`), a question about usage or a price that is not one
- * (`bad_usage`), or something that is not a harness or storage value.
+ * (`bad_usage`), or something that is not an agent, a harness or a storage value
+ * (`not_an_agent`, `not_a_harness`, `not_a_storage`).
  */
 export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("InvalidOptions", {
   reason: Schema.Literals([
@@ -277,6 +280,7 @@ export class WorkerUnavailable extends Schema.TaggedError<WorkerUnavailable>()(
  * - `wrong_agent`, `wrong_project`: the thread named is another agent's, or in another project.
  * - `no_models`, `invalid_model`, `unknown_harness`: the models (`model`, `harness`); a harness
  *   Nest was not given, or that was removed.
+ * - `invalid_models_name`: `models` is a list's name that cannot be one.
  * - `no_harness`: no model was named, and no harness is available to take its default from
  *   (`issues` says why each is not).
  * - `unknown_model`: the catalog lists the harness's models, and none is the one named
@@ -305,6 +309,9 @@ export class WorkerUnavailable extends Schema.TaggedError<WorkerUnavailable>()(
  * - `access_not_held`: under `enforce: "strict"`, no harness of the models can hold the agent's
  *   access (`issues` says why for each).
  * - `invalid_notify`: the thread to tell when the run ends is not there, or is the run's own.
+ * - `invalid_budget`: a budget that is not `{ cost?, tokens? }`, each more than 0.
+ * - `invalid_time`: `turnTimeout`, `idleTimeout` or `maxPause` is no length of time, or one without
+ *   end (`issues` names it).
  * - `invalid_toolkits`: a toolkit the dispatch names that Nest does not have, or its options.
  * - `not_an_agent`: something only an agent takes (a model, tools, a steer), for a job (`issues`).
  */
@@ -330,6 +337,7 @@ const DispatchProblem = Schema.Literals([
   "invalid_toolkits",
   "invalid_notify",
   "invalid_budget",
+  "invalid_time",
   "no_harness",
   "unknown_model",
   "invalid_model_options",
@@ -408,6 +416,8 @@ export class InvalidDispatch extends Schema.TaggedError<InvalidDispatch>()("Inva
         return `${agent}: \`notify\` is not valid: ${this.issues ?? ""}`;
       case "invalid_budget":
         return `${agent}: \`budget\` is not valid: ${this.issues ?? ""}`;
+      case "invalid_time":
+        return `${agent}: ${this.issues ?? "a time limit is not valid."}`;
       case "invalid_mcp_servers":
         return `The MCP servers are not valid: ${this.issues ?? "each needs a name of its own, and a command or a url."}`;
       case "not_an_agent":
@@ -610,7 +620,6 @@ const withoutCauses = (value: unknown): unknown => {
 // oxlint-disable-next-line quality/no-unknown-returns -- the encoded error, JSON, with one key more.
 const withMessage = (error: unknown, encoded: unknown): unknown =>
   Predicate.isObject(encoded) &&
-  !Array.isArray(encoded) &&
   Predicate.hasProperty(error, "message") &&
   Predicate.isString(error.message) &&
   error.message !== ""

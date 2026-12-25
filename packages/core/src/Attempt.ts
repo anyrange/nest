@@ -391,11 +391,14 @@ const shapeOf = ({ list }: Harness.ToolSet) =>
 
 /**
  * A run's usage: its turns' last `usage` events, summed, but for the context window, which is as
- * its last turn left it.
+ * its last turn, or a compaction since, left it.
  */
 export const usageOf = (events: ReadonlyArray<Events.Stored>): Events.UsageTotals | undefined => {
   let totals: Events.UsageTotals | undefined;
   for (const { event } of events) {
+    if (event.type === "compaction.completed" && typeof event["afterTokens"] === "number") {
+      totals = Events.addUsage(totals, { contextUsed: event["afterTokens"] });
+    }
     if (event.type !== "usage") {
       continue;
     }
@@ -613,6 +616,20 @@ const recorder = (rt: Omit<Runtime, "local">, run: Store.Run, fence: Fence) => {
           known.printed += String(event["text"]);
         }
         return publish(event);
+      }
+      case "message.completed":
+      case "reasoning.completed": {
+        // Its first piece is not stored, so the whole says when it was: a steer, or a request, that
+        // came while it was said is after it.
+        const first = rt.unfinished
+          .get(run.id)
+          ?.find(
+            (live) =>
+              COMPLETES[live.event.type] === event.type &&
+              live.event["item"] === event["item"] &&
+              live.event["agent"] === event["agent"],
+          );
+        return write([first === undefined ? event : { ...event, startedAt: first.at }]);
       }
       case "usage": {
         const decoded = Schema.decodeUnknownOption(Harness.Usage)(event);

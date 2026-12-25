@@ -96,10 +96,8 @@ export const TimelineCheckpoint = Schema.Struct({
   checkpoint: Schema.String,
   phase: Schema.optional(Schema.Literals(["before", "after"])),
   turn: Schema.optional(Schema.Int),
-  /** The commit that holds the files, the ref that names it, and the commit then checked out. */
+  /** The commit that holds the files. */
   commit: Schema.optional(Schema.String),
-  ref: Schema.optional(Schema.String),
-  head: Schema.optional(Schema.String),
   at: Schema.String,
 });
 export type TimelineCheckpoint = typeof TimelineCheckpoint.Type;
@@ -256,6 +254,11 @@ export const TimelineRun = Schema.Struct({
   usage: Schema.optional(Events.UsageTotals),
   /** While it runs: what the turns before the one in progress used, which `usage` counts in. */
   usageBefore: Schema.optional(Events.UsageTotals),
+  /**
+   * While it runs: the `gseq` its turn in progress began at, or was last compacted at. What was
+   * told live before it says nothing new.
+   */
+  usageAfter: Schema.optional(Schema.Int),
   worktree: Schema.optional(Events.WorktreeReport),
   createdAt: Schema.String,
   completedAt: Schema.optional(Schema.String),
@@ -289,11 +292,7 @@ export type ThreadTimeline = typeof ThreadTimeline.Type;
 const TimelineEvent = Schema.Union([
   Events.ThreadTitled,
   Events.ThreadRolledBack,
-  Schema.Struct({
-    ...Events.CheckpointCaptured.fields,
-    ref: Schema.optional(Schema.String),
-    head: Schema.optional(Schema.String),
-  }),
+  Events.CheckpointCaptured,
   Events.RunStarted,
   Events.AttemptStarted,
   Events.AttemptFailed,
@@ -410,6 +409,55 @@ const changeOwn = (items: Items, agent: string | undefined, change: (own: Items)
         { kind: "subagent", subagent: { id: agent, state: "running", items: change([]) } },
       ]);
 
+/** When an item began; none for one that does not say, or says when it last changed. */
+const beganAt = (item: TimelineItem): string | undefined => {
+  switch (item.kind) {
+    case "message":
+      return item.message.at;
+    case "reasoning":
+      return item.reasoning.at;
+    case "tool":
+      return item.tool.startedAt;
+    case "workflow":
+      return item.workflow.startedAt;
+    case "request":
+      return item.request.openedAt;
+    case "compaction":
+      return item.compaction.at;
+    case "checkpoint":
+      return item.checkpoint.at;
+    case "steer":
+      return item.steer.at;
+    case "handoff":
+      return item.handoff.at;
+    case "problem":
+      return item.problem.at;
+    case "step":
+      return item.step.startedAt;
+    case "subagent":
+    case "plan":
+      return undefined;
+  }
+};
+
+/** Adds an item told once it was over: before those that began after it did, where it says when. */
+const addBegun = (
+  items: Items,
+  agent: string | undefined,
+  item: TimelineItem,
+  startedAt: string | undefined,
+): Items =>
+  changeOwn(items, agent, (own) => {
+    if (startedAt === undefined) {
+      return [...own, item];
+    }
+    const before = own.findLastIndex((each) => (beganAt(each) ?? startedAt) < startedAt);
+    const later = own.findIndex(
+      (each, index) => index > before && (beganAt(each) ?? startedAt) > startedAt,
+    );
+    return later === -1 ? [...own, item] : own.toSpliced(later, 0, item);
+  });
+
 const addItem = (items: Items, agent: string | undefined, item: TimelineItem): Items =>
   changeOwn(items, agent, (own) => [...own, item]);
 
@@ -450,6 +498,7 @@ const writeText = (
     readonly text: string;
     readonly completed: boolean;
     readonly offset?: number | undefined;
+    readonly startedAt?: string | undefined;
   },
   at: string,
 ): Items =>
@@ -465,7 +514,7 @@ const writeText = (
     const text = known.completed ? undefined : joinPiece(known.text, piece.text, piece.offset);
     return text === undefined ? item : textItem(kind, { ...known, text });
   }) ??
-  addItem(
+  addBegun(
     items,
     ref.agent,
     textItem(kind, {
@@ -473,8 +522,9 @@ const writeText = (
       ...ofAgent(ref.agent),
       text: piece.text,
       completed: piece.completed,
-      at,
+      at: piece.startedAt ?? at,
     }),
+    piece.startedAt,
   );
 
 /** Changes a tool call; one nothing was told of yet began now. */
@@ -636,8 +686,6 @@ const writePlan = (items: Items, event: Of<"plan.updated">, at: string): Items =
   });
 };
 
-// --- requests ----------------------------------------------------------------------------------
-
 /** A job's step begins, for the first time or again after its process stopped in it. */
 const beginStep = (items: Items, event: Of<"step.started">, at: string): Items => {
   const step: TimelineStep = {
@@ -673,6 +721,8 @@ const endStep = (
     ...end,
     completedAt: at,
   })) ?? items;
+
+// --- requests ----------------------------------------------------------------------------------
 
 /** The harness's own id of what it asked, which its `permission.*` and `question.*` events name. */
 const askedId = (payload: unknown): string | undefined =>
@@ -780,20 +830,11 @@ const endItem = (item: TimelineItem, ended: "turn" | "run", at: string): Timelin
 
 /** A run as it ended, for the first time it is told. */
 const settle = (run: TimelineRun, state: Events.SettledState, at: string): TimelineRun => {
-  const { usageBefore: _before, ...rest } = run;
+  const { usageBefore: _before, usageAfter: _after, ...rest } = run;
   return { ...rest, state, items: endItems(run.items, "run", at), completedAt: at };
 };
 
 // --- a run -------------------------------------------------------------------------------------
-
-const TOKENS = [
-  "inputTokens",
-  "outputTokens",
-  "cachedReadTokens",
-  "cachedWriteTokens",
-  "reasoningTokens",
-  "totalTokens",
-] as const;
 
 /** The context window as a usage tells it. */
 const windowOf = (usage: Events.UsageTotals) => ({
@@ -815,17 +856,14 @@ const writeUsage = (run: TimelineRun, event: Of<"usage">): TimelineRun => {
     ...run.usage,
     ...windowOf(event),
   };
-  for (const key of TOKENS) {
+  for (const key of Events.TOKEN_KEYS) {
     const value = event[key];
     if (value !== undefined) {
       usage[key] = (before?.[key] ?? 0) + value;
     }
   }
   if (event.cost !== undefined) {
-    usage.cost = {
-      amount: (before?.cost?.amount ?? 0) + event.cost.amount,
-      currency: before?.cost?.currency ?? event.cost.currency,
-    };
+    usage.cost = Events.addUsage(before, { cost: event.cost }).cost;
   }
   return Object.keys(usage).length === 0 ? run : { ...run, usage };
 };
@@ -848,22 +886,14 @@ const newRun = (
 };
 
 const writeSession = (run: TimelineRun, event: Of<"session.updated">): TimelineRun => {
-  const { effort, ...rest } = run;
-  // One with a model is the whole setting: without an effort, the model has none.
-  const next = event.model === undefined ? (event.effort ?? effort) : event.effort;
+  const { effort: before, ...rest } = run;
+  const effort = Events.settingsAfter({ effort: before }, event)?.effort;
   return {
     ...rest,
-    ...(next === undefined ? {} : { effort: next }),
+    ...(effort === undefined ? {} : { effort }),
     ...(event.mode === undefined ? {} : { mode: event.mode }),
   };
 };
-
-const SETTLES = {
-  "run.succeeded": "succeeded",
-  "run.failed": "failed",
-  "run.cancelled": "cancelled",
-  "run.interrupted": "interrupted",
-} as const satisfies Record<string, Events.SettledState>;
 
 const settleWith = (
   run: TimelineRun,
@@ -871,7 +901,7 @@ const settleWith = (
   at: string,
 ): TimelineRun => {
   const settled = {
-    ...settle(run, SETTLES[event.type], at),
+    ...settle(run, Events.SETTLED_BY[event.type], at),
     ...(event.type === "run.interrupted" || event.worktree === undefined
       ? {}
       : { worktree: event.worktree }),
@@ -904,11 +934,11 @@ const writeItems = (items: Items, event: TimelineEvent, at: string): Items => {
       return writeText(items, kind, event, { text, completed: false, offset }, at);
     }
     case "message.completed":
-      return writeText(items, "message", event, { text: event.text, completed: true }, at);
+      return writeText(items, "message", event, { ...event, completed: true }, at);
     case "reasoning.started":
       return writeText(items, "reasoning", event, { text: "", completed: false }, at);
     case "reasoning.completed":
-      return writeText(items, "reasoning", event, { text: event.text, completed: true }, at);
+      return writeText(items, "reasoning", event, { ...event, completed: true }, at);
     case "tool.started":
     case "tool.updated":
       return writeTool(items, event, at, (known) =>
@@ -1014,7 +1044,12 @@ const writeItems = (items: Items, event: TimelineEvent, at: string): Items => {
   }
 };
 
-const applyToRun = (before: TimelineRun, event: TimelineEvent, at: string): TimelineRun => {
+/** A run with one of its events more: `gseq` is where it is stored, none for a live one. */
+const applyToRun = (
+  before: TimelineRun,
+  event: TimelineEvent,
+  { at, gseq }: { readonly at: string; readonly gseq?: number | undefined },
+): TimelineRun => {
   const items = writeItems(before.items, event, at);
   const run = items === before.items ? before : { ...before, items };
   switch (event.type) {
@@ -1042,7 +1077,19 @@ const applyToRun = (before: TimelineRun, event: TimelineEvent, at: string): Time
     case "attempt.failed":
       return run.model === event.model ? run : { ...run, model: event.model };
     case "turn.started":
-      return run.usage === undefined ? run : { ...run, usageBefore: run.usage };
+      return {
+        ...run,
+        ...(run.usage === undefined ? {} : { usageBefore: run.usage }),
+        ...(gseq === undefined ? {} : { usageAfter: gseq }),
+      };
+    case "compaction.completed":
+      return {
+        ...run,
+        ...(event.afterTokens === undefined
+          ? {}
+          : { usage: { ...run.usage, contextUsed: event.afterTokens } }),
+        ...(gseq === undefined ? {} : { usageAfter: gseq }),
+      };
     case "session.updated":
       return writeSession(run, event);
     case "usage":
@@ -1202,7 +1249,9 @@ const compactedRun = (timeline: ThreadTimeline, at: string): number =>
 /**
  * A thread's timeline with one event more, as the feed gives it: stored or live. Each run and item
  * the event does not touch is the same object as before. A stored event already folded in (by its
- * `gseq`) changes nothing, nor does another thread's.
+ * `gseq`) changes nothing, nor does another thread's. After a rollback
+ * (`thread.rolled_back`) a page with a limit is to be read again: what it goes by then may be a run
+ * it does not have.
  */
 export const applyEvent = (
   timeline: ThreadTimeline,
@@ -1220,7 +1269,6 @@ export const applyEvent = (
   const seen: ThreadTimeline = {
     ...timeline,
     ...(live ? {} : { after: event.gseq }),
-    ...(read === undefined ? {} : contextOf(read)),
   };
   if (read === undefined) {
     return seen;
@@ -1242,15 +1290,21 @@ export const applyEvent = (
     ? compactedRun(seen, event.at)
     : seen.runs.findLastIndex(({ run }) => run === id);
   const run = seen.runs[index];
-  if (run === undefined) {
-    return read.type === "run.started" && !seen.hasNewer ? addRun(seen, read, event.at) : seen;
-  }
-  // A live event still on its way when the run ended says nothing the run's end does not.
-  if (live && Events.isSettled(run.state) && !onThread) {
+  // A live event still on its way when the run ended says nothing the run's end does not, nor does
+  // a turn's usage once the next has begun, or its context was compacted.
+  if (
+    live &&
+    run !== undefined &&
+    (Events.isSettled(run.state) || (read.type === "usage" && event.after < (run.usageAfter ?? 0)))
+  ) {
     return seen;
   }
-  const changed = applyToRun(run, read, event.at);
-  return changed === run ? seen : withRuns(seen, seen.runs.with(index, changed));
+  const told: ThreadTimeline = { ...seen, ...contextOf(read) };
+  if (run === undefined) {
+    return read.type === "run.started" && !told.hasNewer ? addRun(told, read, event.at) : told;
+  }
+  const changed = applyToRun(run, read, event);
+  return changed === run ? told : withRuns(told, told.runs.with(index, changed));
 };
 
 // --- a page of the thread ----------------------------------------------------------------------
@@ -1264,7 +1318,10 @@ export interface BuildInput {
    * runs may be left out; with them, any page has the thread's latest context window.
    */
   readonly events: ReadonlyArray<Events.FeedEvent>;
-  /** How many runs a page has at most: the newest. Default: all. */
+  /**
+   * How many runs a page has at most: the newest. The newest page has every run that has not ended,
+   * whatever the limit. Default: all.
+   */
   readonly limit?: number | undefined;
   /** Only runs before this one: another page's `nextCursor`. One the thread has not gives none. */
   readonly beforeRun?: string | undefined;
@@ -1294,7 +1351,8 @@ const rolledBack = (events: ReadonlyArray<Events.FeedEvent>): ReadonlySet<string
  */
 const withRow = (run: TimelineRun, row: Store.Run, told: boolean): TimelineRun => {
   const session = {
-    ...(row.model === undefined ? {} : { model: row.model }),
+    // Its row has the last model that started: its events, one that could not start too.
+    ...(run.model === undefined && row.model !== undefined ? { model: row.model } : {}),
     ...(row.settings?.effort === undefined ? {} : { effort: row.settings.effort }),
   };
   if (!Events.isSettled(row.state)) {
@@ -1422,8 +1480,11 @@ export const pageOf = (
       ? Number.POSITIVE_INFINITY
       : (input.runs.find(({ id }) => id === beforeRun)?.gseq ?? Number.NEGATIVE_INFINITY);
   const older = rows.filter(({ gseq }) => gseq < before);
-  const start =
+  const counted =
     limit === undefined ? 0 : Math.max(0, older.length - Math.max(1, Math.floor(limit)));
+  // The newest page has every run that has not ended: the thread's status is that of the first.
+  const open = rows.findIndex((run) => !Events.isSettled(run.state));
+  const start = older.length < rows.length || open === -1 ? counted : Math.min(counted, open);
   return {
     rows,
     page: older.slice(start),

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -20,7 +21,7 @@ import * as Nest from "@nest/core/Nest";
 import type * as Project from "../src/project/index.ts";
 import { scriptedEffect } from "../src/testing.ts";
 import type { Script } from "../src/testing.ts";
-import { PROJECT, projectLayer, killedWorker, lastLine } from "./helpers.ts";
+import { PROJECT, projectLayer, killedWorker, lastLine, withNest } from "./helpers.ts";
 
 const script: Script = (turn) =>
   Effect.gen(function* () {
@@ -419,6 +420,24 @@ describe("a worker that dies", () => {
 });
 
 describe("thread identity", () => {
+  it.live("a time limit that is none is refused, by its name", () =>
+    Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      for (const [name, given] of [
+        ["maxPause", "Infinity"],
+        ["idleTimeout", "soon"],
+        ["turnTimeout", -1],
+      ] as const) {
+        const refused = yield* Effect.flip(
+          nest.dispatch("echo", { message: "x", [name]: given as Duration.Input }),
+        );
+        assert.deepInclude(refused, { _tag: "InvalidDispatch", reason: "invalid_time" });
+        assert.include(refused.message, name);
+      }
+      assert.deepStrictEqual(yield* nest.runs.list(), []);
+    }).pipe(withNest(scriptedEffect(() => Effect.succeed("done")))),
+  );
+
   it.live("a key is the agent's own in its project; a thread id names its agent", () =>
     Effect.gen(function* () {
       const nest = yield* Nest.Nest;

@@ -14,6 +14,7 @@ import * as Agents from "./Agents.ts";
 import * as Catalog from "./Catalog.ts";
 import * as Commands from "./Commands.ts";
 import * as Delegation from "./Delegation.ts";
+import { definedOf } from "./definedOf.ts";
 import { storedErrorMessage } from "./Errors.ts";
 import * as Elsewhere from "./Elsewhere.ts";
 import * as Events from "./Events.ts";
@@ -25,6 +26,7 @@ import type { Runtime } from "./Runtime.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
 import * as Follows from "./Follows.ts";
+import * as Steers from "./Steers.ts";
 import * as Store from "./Store.ts";
 import * as Toolkit from "./Toolkit.ts";
 
@@ -219,15 +221,6 @@ const checkRaise = (
 /** Whether a caller may have an agent do more than its own access: every client not told it may not. */
 const mayRaise = (scope: Toolkit.CallerScope) =>
   scope.kind === "client" && scope.raiseAccess !== false;
-
-/** An object without its `undefined` fields, as an optional field must be left out. */
-const definedOf = <T extends Record<string, unknown>>(
-  fields: T,
-): { [K in keyof T]?: Exclude<T[K], undefined> } =>
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the entries left are those whose value is not undefined.
-  Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)) as {
-    [K in keyof T]?: Exclude<T[K], undefined>;
-  };
 
 const agentOf = (call: Toolkit.Call): Toolkit.AgentCaller | undefined =>
   call.scope.kind === "agent" ? call.scope : undefined;
@@ -1312,7 +1305,7 @@ const checkAgentSchedule =
       if (before !== undefined) {
         yield* checkManaged(reach, before);
       }
-      if (Recurrence.shortestGap(Schedules.timingOf(schedule)) < reach.floor) {
+      if (Recurrence.shortestGap(schedule) < reach.floor) {
         return yield* Effect.fail(
           `Refused: a schedule of yours fires every ${reach.floor} seconds at most often; give everySeconds of at least ${reach.floor} seconds, or a cron expression whose times are as far apart.`,
         );
@@ -1392,7 +1385,7 @@ const worktreeFor = (rt: Rt, agent: string, asked: "worktree" | null | undefined
   return asked === "worktree" &&
     own !== undefined &&
     typeof own !== "function" &&
-    Commands.isWorktree(own)
+    Steers.isWorktree(own)
     ? undefined
     : asked;
 };

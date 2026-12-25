@@ -271,7 +271,8 @@ export const UsageTotals = Schema.Struct({
 });
 export type UsageTotals = typeof UsageTotals.Type;
 
-const TOKEN_KEYS = [
+/** The fields of a usage that count tokens used. */
+export const TOKEN_KEYS = [
   "inputTokens",
   "outputTokens",
   "cachedReadTokens",
@@ -532,7 +533,6 @@ export const Budget = Schema.Struct({
 });
 export type Budget = typeof Budget.Type;
 
-/** The dispatch was accepted: always its run's first event. The run is `queued`. */
 /**
  * The access a dispatch asked for instead of its agent's, as far as it said: its level, the
  * network, the shell, and what a harness that cannot hold it does.
@@ -580,6 +580,7 @@ export const Tree = Schema.Struct({
 });
 export type Tree = typeof Tree.Type;
 
+/** The dispatch was accepted: always its run's first event. The run is `queued`. */
 export const RunStarted = Schema.Struct({
   type: Schema.Literal("run.started"),
   run: Schema.String,
@@ -848,7 +849,7 @@ export const StepFailed = Schema.Struct({
   step: Schema.String,
   error: Schema.Struct({
     /** `interrupted`: its process stopped in the middle of it, so it may have been done. */
-    reason: Schema.Literals(["failed", "interrupted"]),
+    reason: Schema.Literals(["failed", "interrupted", "not_json"]),
     message: Schema.String,
   }),
 });
@@ -1066,13 +1067,20 @@ export type FeedEvent = Stored | Live;
 
 export const isLive = (event: FeedEvent): event is Live => "live" in event;
 
+/** The events that end a run, with the state each leaves it in. */
+export const SETTLED_BY = {
+  "run.succeeded": "succeeded",
+  "run.failed": "failed",
+  "run.cancelled": "cancelled",
+  "run.interrupted": "interrupted",
+} as const satisfies Record<string, SettledState>;
+
 /** The types that end a run. */
-export const SETTLE_TYPES: ReadonlyArray<string> = [
-  "run.succeeded",
-  "run.failed",
-  "run.cancelled",
-  "run.interrupted",
-];
+export const SETTLE_TYPES: ReadonlyArray<string> = Object.keys(SETTLED_BY);
+
+/** Whether an event of a feed ends its run. */
+export const endsRun = (event: FeedEvent): boolean =>
+  !isLive(event) && SETTLE_TYPES.includes(event.event.type);
 
 /** The events the store's projections fold. Any other type is kept and folds into nothing. */
 export const Event = Schema.Union([

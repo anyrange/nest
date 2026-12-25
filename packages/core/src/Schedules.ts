@@ -7,7 +7,6 @@
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Predicate from "effect/Predicate";
 
 import type * as Access from "./Access.ts";
 import * as Agents from "./Agents.ts";
@@ -208,12 +207,10 @@ const invalid = (issues: string, schedule?: string) =>
 const millisOf = (input: Duration.Input): number | undefined =>
   Option.getOrUndefined(Option.map(Duration.fromInput(input), Duration.toMillis));
 
-const timeOf = (at: Time): number =>
-  Predicate.isDate(at) ? at.getTime() : typeof at === "number" ? at : Date.parse(at);
+/** `NaN` for what is no time, or is out of the range a `Date` has. */
+const timeOf = (at: Time): number => new Date(at).getTime();
 
 const isCount = (value: number) => Number.isSafeInteger(value) && value >= 1;
-
-export const timingOf = (schedule: Store.Schedule): Recurrence.Timing => schedule;
 
 /** A thread a schedule may run on: one of its agent's, neither archived nor deleted. */
 const usable = (thread: Store.Thread | undefined, agent: string): string | undefined =>
@@ -325,9 +322,7 @@ const fieldsOf = Effect.fnUntraced(function* (
     if (given(changes.timezone)) {
       return yield* invalid("`timezone` goes with `cron`.", id);
     }
-    if (before?.timezone !== undefined) {
-      fields.timezone = undefined;
-    }
+    fields.timezone = undefined;
   } else {
     const timezone =
       changes.timezone === null
@@ -438,10 +433,8 @@ const fieldsOf = Effect.fnUntraced(function* (
         typeof entry === "string" ? entry : present({ model: entry.model, effort: entry.effort }),
       );
     }
-    if (before !== undefined) {
-      fields.model = given(changes.model) ? changes.model : undefined;
-      fields.options = undefined;
-    }
+    fields.model = given(changes.model) ? changes.model : undefined;
+    fields.options = undefined;
   }
   if (given(changes.options)) {
     fields.options = present({ ...changes.options });
@@ -456,12 +449,9 @@ const fieldsOf = Effect.fnUntraced(function* (
     fields.workspace = Workspace.recorded(changes.workspace);
   }
   if (given(changes.ref)) {
-    if (changes.ref === "" || changes.ref.startsWith("-")) {
-      return yield* new InvalidDispatch({
-        reason: "invalid_ref",
-        agent,
-        issues: `"${changes.ref}" is not a ref: a ref names a commit, branch or tag, and does not start with "-".`,
-      });
+    const problem = Commands.refProblem(agent, changes.ref, undefined);
+    if (problem !== undefined) {
+      return yield* problem;
     }
     fields.ref = changes.ref;
   }
@@ -470,26 +460,11 @@ const fieldsOf = Effect.fnUntraced(function* (
 
 /** A schedule's settings that do not go together, as they are in all. */
 const checkWhole = (schedule: Store.Schedule) => {
-  if (schedule.model !== undefined && schedule.models !== undefined) {
-    return new InvalidDispatch({ reason: "model_and_models", agent: schedule.agent });
-  }
-  if (schedule.options !== undefined && schedule.models !== undefined) {
-    return new InvalidDispatch({
-      reason: "invalid_model_options",
-      agent: schedule.agent,
-      issues: "options go with model; in a list of models, give each entry its effort.",
-    });
-  }
-  if (
-    schedule.ref !== undefined &&
-    schedule.workspace !== undefined &&
-    !Commands.isWorktree(schedule.workspace)
-  ) {
-    return new InvalidDispatch({
-      reason: "invalid_ref",
-      agent: schedule.agent,
-      issues: "a ref was given for a run that works in no worktree.",
-    });
+  const problem =
+    Agents.choiceProblem(schedule.agent, schedule) ??
+    Commands.refProblem(schedule.agent, schedule.ref, schedule.workspace);
+  if (problem !== undefined) {
+    return problem;
   }
   if (schedule.misfire === "catch-up" && schedule.overlap === "skip") {
     return invalid(
@@ -500,29 +475,10 @@ const checkWhole = (schedule: Store.Schedule) => {
   return undefined;
 };
 
-/**
- * Why a schedule's runs would do more than its agent says they may, or work where a caller who
- * may not raise it cannot send them; `undefined` when neither.
- */
-const raisedBy = (agent: Agents.Named, schedule: Store.Schedule): string | undefined => {
-  const raised = Agents.raisedBy(agent, schedule);
-  if (raised !== undefined) {
-    return raised;
-  }
-  const workspace = schedule.workspace;
-  if (
-    workspace === undefined ||
-    workspace === "worktree" ||
-    (typeof workspace === "object" && "kind" in workspace && workspace.repository === undefined) ||
-    (workspace === "current" && (agent.workspace ?? "current") === "current")
-  ) {
-    return undefined;
-  }
-  return `workspace ${JSON.stringify(workspace)} is another than ${agent.name}'s own; a worktree of Nest's repository is all that may be asked for.`;
-};
-
+/** Refuses a schedule whose runs would do more than its agent says, or work where it does not. */
 const checkRaise = (agent: Agents.Named, schedule: Store.Schedule) => {
-  const raised = raisedBy(agent, schedule);
+  const { access, permissions, workspace } = schedule;
+  const raised = Agents.raisedOver(agent.name, agent, { access, permissions, workspace });
   return raised === undefined
     ? Effect.void
     : Effect.fail(
@@ -600,8 +556,8 @@ const nextFrom = (schedule: Store.Schedule, now: number) => {
       ),
     );
   }
-  const next = Recurrence.first(timingOf(schedule), now);
-  if (next === undefined) {
+  const next = Recurrence.first(schedule, now);
+  if (next === undefined || Number.isNaN(timeOf(next))) {
     return Effect.fail(invalid("its time never comes.", schedule.id));
   }
   if (schedule.until !== undefined && next > schedule.until) {
@@ -778,7 +734,7 @@ export const causeCancelled = (tx: Store.Tx, schedule: Store.Schedule) =>
       if (found.state === "cancelled") {
         return found.id;
       }
-      current = Commands.causeOf(found);
+      current = Events.causeOf(found.origin);
     }
     if (schedule.tree !== undefined && !seen.has(schedule.tree.rootRun)) {
       const root = Option.getOrUndefined(yield* tx.runs.get(schedule.tree.rootRun));
