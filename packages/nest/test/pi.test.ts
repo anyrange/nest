@@ -115,6 +115,11 @@ describe("pi harness", () => {
           });
           const missing = yield* build(pi({ command: "nest-no-such-pi" }));
           assert.strictEqual((yield* missing.discover!).unavailable?.reason, "not_installed");
+          // One that is there, and fails to say its version.
+          const broken = yield* build(pi({ command: process.execPath, args: ["-e", "gone()"] }));
+          const said = yield* broken.discover!;
+          assert.isTrue(said.installed);
+          assert.strictEqual(said.unavailable?.reason, "failed");
         }).pipe(Effect.scoped),
       );
 

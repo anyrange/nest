@@ -945,7 +945,8 @@ export const bounded = (value: unknown): unknown => {
 /** How many pieces of a tool call's answer, and how many of its changes, an event keeps. */
 const MAX_PIECES = 50;
 
-const boundedText = (text: string): string => {
+/** A text cut as `bounded` cuts one. */
+export const boundedText = (text: string): string => {
   const cut = bounded(text);
   return typeof cut === "string" ? cut : text;
 };

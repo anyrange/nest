@@ -88,8 +88,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const programOf = ({ kind }: Provider) => (kind === undefined ? undefined : kinds[kind]?.program);
 
   const resolve = Effect.fnUntraced(function* (id: string, agent: string) {
+    const inUse = (yield* providers.list).flatMap(({ from, command }) =>
+      from?.agent === agent && command !== undefined ? [command] : [],
+    );
     const found =
-      registry === undefined ? undefined : yield* ask(id, () => registry.resolve(agent));
+      registry === undefined ? undefined : yield* ask(id, () => registry.resolve(agent, inUse));
     if (found === undefined) {
       return yield* fail("not_found", id, `The registry has no agent ${agent}.`);
     }

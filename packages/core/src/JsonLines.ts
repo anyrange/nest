@@ -166,11 +166,15 @@ export const spawn = Effect.fnUntraced(function* (
     Effect.andThen(
       Effect.gen(function* () {
         const status = yield* handle.exitCode.pipe(
-          Effect.map((code) => `code ${code}`),
+          Effect.map(Number),
           Effect.orElseSucceed(() => "a signal"),
-          Effect.timeoutOption(Duration.millis(500)),
+          Effect.timeoutOrElse({
+            duration: Duration.millis(500),
+            orElse: () => Effect.succeed("its output closed"),
+          }),
         );
-        const how = status._tag === "Some" ? status.value : "its output closed";
+        const exitCode = typeof status === "number" ? status : undefined;
+        const how = exitCode === undefined ? status : `code ${exitCode}`;
         const lines = yield* tail;
         // What it wrote to stderr says why; it stays in the cause, out of the message.
         yield* Deferred.fail(
@@ -179,6 +183,7 @@ export const spawn = Effect.fnUntraced(function* (
             kind: "provider",
             harness: options.label,
             reason: "exited",
+            ...(exitCode === undefined ? {} : { exitCode }),
             cause: new Error(
               `${options.command} exited (${how})${lines === "" ? "" : `:\n${lines}`}`,
             ),

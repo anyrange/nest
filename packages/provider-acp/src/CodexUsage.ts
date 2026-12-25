@@ -5,7 +5,6 @@
 // sign-in, in its own process: Nest never reads a credential, and keeps nothing Codex says
 // besides the usage (not its account's id, nor its stderr).
 import * as Clock from "effect/Clock";
-import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -28,7 +27,6 @@ const Window = Schema.Struct({
 });
 
 const Snapshot = Schema.Struct({
-  limitId: Schema.optional(Schema.NullOr(Schema.String)),
   planType: Schema.optional(Schema.NullOr(Schema.String)),
   primary: Schema.optional(Schema.NullOr(Window)),
   secondary: Schema.optional(Schema.NullOr(Window)),
@@ -63,10 +61,7 @@ const isoOfSeconds = (seconds: number | null | undefined) =>
 const windowIdOf = (mins: number) =>
   mins >= MONTH_MINS ? "monthly" : mins >= WEEK_MINS ? "seven_day" : "five_hour";
 
-const windowOf = (window: typeof Window.Type, fallbackMins: number): UsageWindow | undefined => {
-  if (!Number.isFinite(window.usedPercent)) {
-    return undefined;
-  }
+const windowOf = (window: typeof Window.Type, fallbackMins: number): UsageWindow => {
   const at = isoOfSeconds(window.resetsAt);
   return {
     id: windowIdOf(window.windowDurationMins ?? fallbackMins),
@@ -82,19 +77,14 @@ const windowOf = (window: typeof Window.Type, fallbackMins: number): UsageWindow
 const windowsOf = (snapshot: Snapshot): ReadonlyArray<UsageWindow> => {
   const monthly = snapshot.planType === "free" || snapshot.planType === "go";
   const windows: Array<UsageWindow> = [];
-  const primary = Predicate.isNullish(snapshot.primary)
-    ? undefined
-    : windowOf(snapshot.primary, monthly ? MONTH_MINS : 5 * HOUR_MINS);
-  const secondary = Predicate.isNullish(snapshot.secondary)
-    ? undefined
-    : windowOf(snapshot.secondary, WEEK_MINS);
-  for (const window of [primary, secondary]) {
-    if (window !== undefined) {
-      windows.push(window);
-    }
+  if (Predicate.isNotNullish(snapshot.primary)) {
+    windows.push(windowOf(snapshot.primary, monthly ? MONTH_MINS : 5 * HOUR_MINS));
+  }
+  if (Predicate.isNotNullish(snapshot.secondary)) {
+    windows.push(windowOf(snapshot.secondary, WEEK_MINS));
   }
   const individual = snapshot.individualLimit;
-  if (!Predicate.isNullish(individual) && Number.isFinite(individual.remainingPercent)) {
+  if (Predicate.isNotNullish(individual)) {
     const at = isoOfSeconds(individual.resetsAt);
     windows.push({
       id: "monthly_credits",
@@ -139,32 +129,21 @@ export const planUsageOf = (answer: unknown, checkedAt: string): PlanUsage => {
 
 // --- asking Codex ------------------------------------------------------------------------------
 
-/** How Codex is started for it: its app-server, which speaks JSON-RPC over stdio. */
-export const PROBE_ARGS = ["app-server"] as const;
-
-export interface ProbeOptions {
-  /** The `codex` to run. Undefined: there is none, and so no usage to tell. */
-  readonly command: string | undefined;
-  /** Put before Nest's arguments. */
-  readonly args?: ReadonlyArray<string> | undefined;
-  /** Put after `app-server`. */
-  readonly serverArgs?: ReadonlyArray<string> | undefined;
-  /** Added to Nest's own environment. */
-  readonly env?: Readonly<Record<string, string>> | undefined;
-  /** How long Codex has to start and answer. Default 30 seconds. */
-  readonly timeout?: Duration.Input | undefined;
-}
-
 const failed = (message: string) => noPlanUsage("failed", message);
 
 /**
  * Starts Codex's app-server, asks it `account/rateLimits/read`, and stops it. Never fails: what
- * goes wrong is an answer with `available: false`.
+ * goes wrong is an answer with `available: false`. With no `command` there is no `codex`, and so
+ * no usage to tell.
  */
-export const probe = (
-  options: ProbeOptions,
-): Effect.Effect<PlanUsage, never, ChildProcessSpawner.ChildProcessSpawner> => {
-  const command = options.command;
+export const probe = ({
+  command,
+  ...program
+}: Omit<Codex.Program, "command"> & { readonly command: string | undefined }): Effect.Effect<
+  PlanUsage,
+  never,
+  ChildProcessSpawner.ChildProcessSpawner
+> => {
   if (command === undefined) {
     return noPlanUsage(
       "unsupported",
@@ -172,12 +151,7 @@ export const probe = (
     );
   }
   return Effect.gen(function* () {
-    const peer = yield* Codex.appServer({
-      command,
-      args: options.args,
-      serverArgs: options.serverArgs,
-      env: options.env,
-    });
+    const peer = yield* Codex.appServer({ command, ...program });
     const answer = yield* peer.request("account/rateLimits/read", null);
     const now = yield* Clock.currentTimeMillis;
     return planUsageOf(answer, new Date(now).toISOString());
@@ -193,7 +167,7 @@ export const probe = (
     ),
     Effect.scoped,
     Effect.timeoutOrElse({
-      duration: options.timeout ?? "30 seconds",
+      duration: "30 seconds",
       orElse: () => failed("Codex did not tell its plan's usage in time."),
     }),
   );

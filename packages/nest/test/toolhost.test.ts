@@ -34,6 +34,12 @@ const echo = Tool.make("echo", {
   run: ({ text }) => Effect.succeed(text),
 });
 
+const slow = Tool.make("slow", {
+  description: "Takes its time",
+  input: Schema.Struct({}),
+  run: () => Effect.as(Effect.sleep("500 millis"), "done"),
+});
+
 /** One pixel of PNG, in base64. */
 const pixel = "iVBORw0KGodAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
@@ -66,7 +72,7 @@ const both = Tool.make("both", {
 
 // The tools here use none of a tool's services.
 const adder = ToolHost.toolSet(
-  [add, failing, echo],
+  [add, failing, echo, slow],
   <A, E>(effect: Effect.Effect<A, E, unknown>) => effect as Effect.Effect<A, E>,
 );
 
@@ -128,7 +134,7 @@ describe("tools", () => {
           const tools = yield* client.tools;
           assert.deepStrictEqual(
             tools.map(({ name }) => name),
-            ["add", "fail", "echo"],
+            ["add", "fail", "echo", "slow"],
           );
           assert.deepStrictEqual(tools[0]?.inputSchema["required"], ["a", "b"]);
           assert.deepStrictEqual(yield* client.callTool("add", { a: 2, b: 3 }), {
@@ -221,7 +227,7 @@ describe("tools", () => {
         }),
       );
 
-      it.effect("the stdio bridge carries MCP to the HTTP endpoint", () =>
+      it.effect("the stdio bridge carries MCP to the HTTP endpoint, its calls side by side", () =>
         Effect.gen(function* () {
           const host = yield* ToolHost.ToolHost;
           const endpoint = yield* host.mount(adder);
@@ -258,13 +264,16 @@ describe("tools", () => {
               method: "initialize",
               params: { protocolVersion: "2025-06-18" },
             });
+            const first = rpcAnswer((await lines.next()).value);
             send({ jsonrpc: "2.0", method: "notifications/initialized" });
+            send({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "slow" } });
             send({
               jsonrpc: "2.0",
               id: 2,
               method: "tools/call",
               params: { name: "add", arguments: { a: 1, b: 1 } },
             });
+            const second = rpcAnswer((await lines.next()).value);
             // U+2028 is valid inside a JSON string; the bridge must not split the line on it.
             send({
               jsonrpc: "2.0",
@@ -272,15 +281,16 @@ describe("tools", () => {
               method: "tools/call",
               params: { name: "echo", arguments: { text: "a\u2028b" } },
             });
-            const first = rpcAnswer((await lines.next()).value);
-            const second = rpcAnswer((await lines.next()).value);
             const third = rpcAnswer((await lines.next()).value);
+            const last = rpcAnswer((await lines.next()).value);
             bridge.kill();
-            return [first, second, third] as const;
+            return [first, second, third, last] as const;
           });
           assert.strictEqual(answers[0].result.protocolVersion, "2025-06-18");
           assert.deepStrictEqual(answers[1].result.content, [{ type: "text", text: "2" }]);
           assert.deepStrictEqual(answers[2].result.content, [{ type: "text", text: "a\u2028b" }]);
+          // Asked first, and answered last: it held up neither.
+          assert.deepStrictEqual(answers[3].result.content, [{ type: "text", text: "done" }]);
         }).pipe(Effect.scoped),
       );
     },

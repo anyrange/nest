@@ -12,11 +12,11 @@ import * as Schema from "effect/Schema";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Access from "@nest/core/Access";
-import type { Discovery, ModelInfo, ModelSetting } from "@nest/core/Harness";
+import type { Discovery, ModelInfo } from "@nest/core/Harness";
 import * as JsonLines from "@nest/core/JsonLines";
 
 import * as JsonRpc from "./JsonRpc.ts";
-import { effortLabel } from "./Paths.ts";
+import { effortLabel, FAST_MODE, notUsable } from "./Paths.ts";
 
 // --- access ------------------------------------------------------------------------------------
 
@@ -112,7 +112,7 @@ export const table: Access.Table = (access) => {
  * the sandbox (`writable_roots`, `network_access`), start MCP servers or run a `notify` command.
  * The first one found, or none.
  */
-export const projectConfig = (cwd: string): string | undefined => {
+const projectConfig = (cwd: string): string | undefined => {
   const home = resolve(homedir());
   for (let directory = resolve(cwd); ; directory = dirname(directory)) {
     if (directory === home) {
@@ -195,18 +195,6 @@ const decodeConfig = Schema.decodeUnknownOption(ConfigAnswer);
 const decodeAccount = Schema.decodeUnknownOption(AccountAnswer);
 
 /**
- * Codex's fast service tier, as a setting: what the adapter's `fast-mode` option sets. The adapter
- * reaches no other tier, so no other is offered.
- */
-const FAST_MODE: ModelSetting = {
-  id: "fastMode",
-  label: "Fast mode",
-  kind: "boolean",
-  role: "speed",
-  values: [],
-};
-
-/**
  * A listed model, its efforts, with its default (the config's effort where the model has it), and
  * fast mode where it has the tier.
  */
@@ -241,19 +229,11 @@ const modelOf =
                 ...(effortDefault === undefined ? {} : { default: effortDefault }),
               },
             ]),
+        // The adapter reaches no other tier than the fast one, so no other is offered.
         ...(model.additionalSpeedTiers?.includes("fast") === true ? [FAST_MODE] : []),
       ],
     };
   };
-
-const failed = (message: string, version?: string): Discovery => ({
-  installed: true,
-  ...(version === undefined ? {} : { version }),
-  auth: "unknown",
-  unavailable: { reason: "failed", message },
-  models: [],
-  source: "none",
-});
 
 /** The `codex` to ask. */
 export interface Program {
@@ -306,7 +286,7 @@ const PLANS: Readonly<Record<string, string>> = {
 };
 
 /** A plan as a person knows it: `plus` is `ChatGPT Plus`. `undefined` for what is not one. */
-export const planName = (plan: string): string | undefined => {
+const planName = (plan: string): string | undefined => {
   const word = plan.trim();
   return word === "" || word === "unknown"
     ? undefined
@@ -339,7 +319,7 @@ export const discover = (
       }),
     );
     if (version === undefined) {
-      return failed(`${label} did not start to say its version.`);
+      return notUsable(`${label} did not start to say its version.`);
     }
     const answers = yield* Effect.gen(function* () {
       const peer = yield* appServer(options);
@@ -359,11 +339,9 @@ export const discover = (
       return { listed, config, signedIn: yield* account(peer) };
     }).pipe(Effect.scoped, Effect.option);
     if (Option.isNone(answers)) {
-      const given = options.serverArgs ?? [];
-      return failed(
-        `${label}'s app-server did not answer with its models${given.length === 0 ? "" : `, started with ${given.join(" ")}`}.`,
-        version,
-      );
+      // Without the arguments themselves, which may hold a secret.
+      const given = (options.serverArgs ?? []).length === 0 ? "" : ", with its launch arguments";
+      return notUsable(`${label}'s app-server did not answer with its models${given}.`, version);
     }
     const { listed, config, signedIn } = answers.value;
     const pinned = Option.getOrUndefined(config)?.config;

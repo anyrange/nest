@@ -12,29 +12,23 @@ import * as Schema from "effect/Schema";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Access from "@nest/core/Access";
-import type {
-  Account,
-  Discovery,
-  ModelInfo,
-  ModelSetting,
-  SessionOptions,
-} from "@nest/core/Harness";
+import type { Account, Discovery, ModelInfo, SessionOptions } from "@nest/core/Harness";
 import * as JsonLines from "@nest/core/JsonLines";
 
 import * as ClaudeUsage from "./ClaudeUsage.ts";
-import { effortLabel, onPath } from "./Paths.ts";
+import { effortLabel, FAST_MODE, notUsable, onPath } from "./Paths.ts";
 import { MESSAGES } from "./Workflows.ts";
 
 // --- access ------------------------------------------------------------------------------------
 
 /** Claude Code's tools that read and search, by the names its `tools` option takes. */
-export const READ_TOOLS = ["Read", "Grep", "Glob", "TodoWrite"] as const;
+const READ_TOOLS = ["Read", "Grep", "Glob", "TodoWrite"] as const;
 /** Its shell and the tool that stops a background shell: in the sandbox. */
 export const SHELL_TOOLS = ["Bash", "TaskStop"] as const;
 /** Its tools that change files. */
-export const WRITE_TOOLS = ["Edit", "Write", "NotebookEdit"] as const;
+const WRITE_TOOLS = ["Edit", "Write", "NotebookEdit"] as const;
 /** Its tools that reach the network themselves, outside the sandbox. */
-export const WEB_TOOLS = ["WebFetch", "WebSearch"] as const;
+const WEB_TOOLS = ["WebFetch", "WebSearch"] as const;
 
 /**
  * Whether Claude Code's sandbox can start here: Seatbelt (`sandbox-exec`) on macOS, bubblewrap
@@ -110,7 +104,7 @@ export const table =
   };
 
 /** The tools a session at `access` has, by Claude Code's names. */
-export const toolsFor = (access: Access.Settings, sandbox: boolean): ReadonlyArray<string> => {
+const toolsFor = (access: Access.Settings, sandbox: boolean): ReadonlyArray<string> => {
   const web = access.network ? WEB_TOOLS : [];
   switch (access.level) {
     case "none":
@@ -345,8 +339,6 @@ export const sessionMeta =
     const { access } = session;
     const subagents = hasSubagents(session);
     if (access.level === "full") {
-      // As the machine's user has it. With no shell, nothing that runs a command either: no
-      // settings file (its hooks run commands), no MCP server but Nest's (a stdio one is one).
       const disallowedTools = [
         ...(access.shell ? [] : SHELL_TOOLS),
         ...(session.subagents === false ? SUBAGENT_TOOLS : []),
@@ -497,15 +489,6 @@ type Listed = NonNullable<Initialized["models"]>[number];
 /** The row that points at the model Claude Code runs by itself. */
 const DEFAULT = "default";
 
-/** Faster answers from the same model, as a setting: what the adapter's `fast` option sets. */
-const FAST_MODE: ModelSetting = {
-  id: "fastMode",
-  label: "Fast mode",
-  kind: "boolean",
-  role: "speed",
-  values: [],
-};
-
 /**
  * A row of `initialize` as the model `id`, with its efforts, and fast mode where it has it. No
  * effort is said to be its default.
@@ -576,15 +559,6 @@ export const modelsOf = (
   };
 };
 
-const failed = (message: string, installed: boolean, version?: string): Discovery => ({
-  installed,
-  ...(version === undefined ? {} : { version }),
-  auth: "unknown",
-  unavailable: { reason: "failed", message },
-  models: [],
-  source: "none",
-});
-
 /** The `claude` to ask. */
 export interface Program {
   readonly command: string;
@@ -618,7 +592,7 @@ export const signedIn = (
  */
 export const discover = (
   options: Program,
-  /** What its sessions are started with besides: one it does not know, it says so of here. */
+  /** What its sessions are started with besides: with one it does not know, it fails here. */
   args: ReadonlyArray<string> = [],
 ): Effect.Effect<Discovery, never, ChildProcessSpawner.ChildProcessSpawner> =>
   Effect.gen(function* () {
@@ -628,12 +602,13 @@ export const discover = (
       (ask) => ask({ subtype: "initialize" }),
     ).pipe(Effect.option);
     if (Option.isNone(answer) || !answer.value.ok) {
-      const given = args.length === 0 ? "" : `, started with ${args.join(" ")}`;
-      return failed(`${label} did not start to say what it has${given}.`, true);
+      // Without the arguments themselves, which may hold a secret.
+      const given = args.length === 0 ? "" : ", with its launch arguments";
+      return notUsable(`${label} did not start to say what it has${given}.`);
     }
     const initialized = decodeInitialized(answer.value.value);
     if (Option.isNone(initialized)) {
-      return failed(`${label} answered with something Nest cannot read.`, true);
+      return notUsable(`${label} answered with something Nest cannot read.`);
     }
     const { claude_code_version: version, models = [], account } = initialized.value;
     const auth = signedInBy(account)

@@ -667,7 +667,10 @@ acp
 
     if (command === "crash") {
       // Why, on stderr, with a credential in it, as a program's own error may have.
-      writeSync(2, "\u001b[31mfatal:\u001b[0m the agent broke (api_key=sk-fake0123456789abcdef)\n");
+      writeSync(
+        2,
+        "\u001b[31mfatal:\u001b[0m the agent broke (api_key=sk-fake0123456789abcdef) \u001b[1msk-fake98765\u001b[0m\n",
+      );
       process.exit(3);
     }
 

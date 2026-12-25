@@ -161,6 +161,31 @@ describe.skipIf(process.platform === "win32")("codex({ launchArgs, accountHomeDi
     });
   });
 
+  it("are not repeated in what the catalog says of a codex that fails", async () => {
+    const failing = program('case "$*" in *--version*) echo codex-cli 1.0.0;; *) exit 1;; esac');
+    const harness = codex({
+      launchArgs: ["-c", "key=s3cret"],
+      env: { CODEX_PATH: failing },
+      homeDir: folder(),
+    });
+    await using({ codex: harness }, async (nest) => {
+      const [entry] = await nest.catalog();
+      assert.match(entry?.unavailable?.message ?? "", /with its launch arguments/);
+      assert.notInclude(JSON.stringify(entry), "s3cret");
+    });
+  });
+
+  it("are refused where only the adapter's own codex is there, with why", async () => {
+    vi.stubEnv("PATH", "/nowhere");
+    vi.stubEnv("HOME", folder());
+    vi.stubEnv("CODEX_PATH", undefined);
+    const command = adapter(join(folder(), "said"));
+    await using({ codex: codex({ launchArgs: ["-c", "a=b"], command }) }, async (nest) => {
+      const run = await nest.dispatch({ message: "Hi", model: "codex" });
+      assert.match(JSON.stringify(await run.wait()), /only where `codex` is on PATH/);
+    });
+  });
+
   it("shares all of a home but the account's sign-in", async () => {
     const root = folder();
     const [homeDir, accountHomeDir] = [join(root, "shared"), join(root, "mine")];
@@ -194,6 +219,9 @@ describe.skipIf(process.platform === "win32")("codex({ launchArgs, accountHomeDi
       const [entry] = await nest.catalog();
       assert.strictEqual(entry?.unavailable?.reason, "failed");
       assert.match(entry?.unavailable?.message ?? "", /is the home it shares/);
+      // Signing out says so too, not that Codex could not.
+      const signedOut = await nest.auth.signOut("codex").then(() => "signed out", String);
+      assert.match(signedOut, /is the home it shares/);
       const usage = (await nest.usage.limits())[0]?.usage;
       assert.include(usage, { available: false, reason: "failed" });
     });
