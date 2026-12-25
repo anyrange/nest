@@ -215,7 +215,7 @@ const ControlResponse = Schema.Struct({
 });
 const decodeControlResponse = Schema.decodeUnknownOption(ControlResponse);
 
-type Answer =
+export type Answer =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly error: string };
 
@@ -248,10 +248,14 @@ export interface ProbeOptions {
 
 const failed = (message: string) => noPlanUsage("failed", message);
 
-/** A control request Nest sends: `initialize`, or `get_usage` without its transcript scan. */
+/**
+ * A control request Nest sends: `initialize`, `get_usage` without its transcript scan, or the two
+ * that tell what a model runs at (`apply_flag_settings`, `get_settings`).
+ */
 export interface ControlRequest {
   readonly subtype: string;
   readonly skip_behaviors?: boolean;
+  readonly settings?: { readonly model: string };
 }
 
 /**

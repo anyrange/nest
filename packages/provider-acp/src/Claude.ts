@@ -12,7 +12,13 @@ import * as Schema from "effect/Schema";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as Access from "@nest/core/Access";
-import type { Account, Discovery, ModelInfo, SessionOptions } from "@nest/core/Harness";
+import type {
+  Account,
+  Discovery,
+  HarnessError,
+  ModelInfo,
+  SessionOptions,
+} from "@nest/core/Harness";
 import * as JsonLines from "@nest/core/JsonLines";
 
 import * as ClaudeUsage from "./ClaudeUsage.ts";
@@ -498,11 +504,16 @@ type Listed = NonNullable<Initialized["models"]>[number];
 /** The row that points at the model Claude Code runs by itself. */
 const DEFAULT = "default";
 
-/**
- * A row of `initialize` as the model `id`, with its efforts, and fast mode where it has it. No
- * effort is said to be its default.
- */
-const modelOf = (model: Listed, id: string, aliases: ReadonlyArray<string>): ModelInfo => ({
+/** The effort each model runs at when none is asked for, by its row's `value`. */
+type DefaultEfforts = ReadonlyMap<string, string>;
+
+/** A row of `initialize` as the model `id`, with its efforts, and fast mode where it has it. */
+const modelOf = (
+  model: Listed,
+  id: string,
+  aliases: ReadonlyArray<string>,
+  defaults: DefaultEfforts,
+): ModelInfo => ({
   id,
   label: model.value === DEFAULT && id !== DEFAULT ? id : (model.displayName ?? model.value),
   ...(aliases.length === 0 ? {} : { aliases }),
@@ -517,6 +528,7 @@ const modelOf = (model: Listed, id: string, aliases: ReadonlyArray<string>): Mod
               id: level,
               label: effortLabel(level),
             })),
+            ...(defaults.has(model.value) ? { default: defaults.get(model.value) } : {}),
           },
         ]
       : []),
@@ -531,6 +543,7 @@ const modelOf = (model: Listed, id: string, aliases: ReadonlyArray<string>): Mod
  */
 export const modelsOf = (
   rows: ReadonlyArray<Listed>,
+  defaults: DefaultEfforts = new Map(),
 ): Pick<Discovery, "models" | "defaultModel"> => {
   const pointer = rows.find((row) => row.value === DEFAULT);
   const others = rows.filter((row) => row !== pointer);
@@ -550,10 +563,15 @@ export const modelsOf = (
       : (named.find(({ id }) => id === runs) ??
         named.find(({ row }) => row.resolvedModel === runs));
   const models = named.map((entry) =>
-    modelOf(entry.row, entry.id, [
-      ...(entry.id === entry.row.value ? [] : [entry.row.value]),
-      ...(entry === target ? [DEFAULT] : []),
-    ]),
+    modelOf(
+      entry.row,
+      entry.id,
+      [
+        ...(entry.id === entry.row.value ? [] : [entry.row.value]),
+        ...(entry === target ? [DEFAULT] : []),
+      ],
+      defaults,
+    ),
   );
   if (pointer === undefined) {
     return { models };
@@ -563,10 +581,53 @@ export const modelsOf = (
   }
   const id = runs ?? DEFAULT;
   return {
-    models: [modelOf(pointer, id, id === DEFAULT ? [] : [DEFAULT]), ...models],
+    models: [modelOf(pointer, id, id === DEFAULT ? [] : [DEFAULT], defaults), ...models],
     defaultModel: id,
   };
 };
+
+/** What Nest reads of `get_settings`: what the session's next message would run on. */
+const Settings = Schema.Struct({
+  applied: Schema.Struct({
+    model: Schema.String,
+    effort: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+});
+const decodeSettings = Schema.decodeUnknownOption(Settings);
+
+/**
+ * The effort each of `rows` runs at when none is asked for. `initialize` does not say, but a session
+ * put on a model does. It is put there by a setting and not by `set_model`, which takes about a
+ * second for a model's full id. What Claude Code does not tell is left out: one that does not know
+ * the requests, or ends or stalls on them, still has its models listed.
+ */
+const defaultEfforts = Effect.fnUntraced(function* (
+  ask: (request: ClaudeUsage.ControlRequest) => Effect.Effect<ClaudeUsage.Answer, HarnessError>,
+  rows: ReadonlyArray<Listed>,
+) {
+  const found = new Map<string, string>();
+  yield* Effect.gen(function* () {
+    for (const row of rows) {
+      const levels = row.supportsEffort === true ? (row.supportedEffortLevels ?? []) : [];
+      if (levels.length === 0) {
+        continue;
+      }
+      const put = yield* ask({ subtype: "apply_flag_settings", settings: { model: row.value } });
+      const told = put.ok ? yield* ask({ subtype: "get_settings" }) : put;
+      if (!told.ok) {
+        return;
+      }
+      const applied = Option.getOrUndefined(decodeSettings(told.value))?.applied;
+      const effort = applied?.effort ?? undefined;
+      // Of this model, and not of one it was left on.
+      const same = applied?.model === (row.resolvedModel ?? row.value);
+      if (same && effort !== undefined && levels.includes(effort)) {
+        found.set(row.value, effort);
+      }
+    }
+  }).pipe(Effect.timeoutOption("2 seconds"), Effect.ignore);
+  return found;
+});
 
 /** The `claude` to ask. */
 export interface Program {
@@ -596,7 +657,7 @@ export const signedIn = (
 /**
  * Asks the machine's `claude` what it is, without a model turn: it starts with nothing it would
  * load or keep (`ClaudeUsage.PROBE_ARGS`), answers `initialize` with its version, its models
- * (`modelsOf`) and its account, and stops. Where the account shows no credential,
+ * (`modelsOf`) and its account, says the effort each runs at (`defaultEfforts`), and stops. Where the account shows no credential,
  * `claude auth status --json` says whether it is signed in (`signedIn`).
  */
 export const discover = (
@@ -608,14 +669,19 @@ export const discover = (
     const label = options.label ?? "Claude Code";
     const answer = yield* ClaudeUsage.control(
       { ...options, args: [...(options.args ?? []), ...args] },
-      (ask) => ask({ subtype: "initialize" }),
+      Effect.fnUntraced(function* (ask) {
+        const told = yield* ask({ subtype: "initialize" });
+        const initialized = told.ok ? decodeInitialized(told.value) : Option.none();
+        const rows = Option.getOrUndefined(initialized)?.models ?? [];
+        return { ok: told.ok, initialized, defaults: yield* defaultEfforts(ask, rows) };
+      }),
     ).pipe(Effect.option);
     if (Option.isNone(answer) || !answer.value.ok) {
       // Without the arguments themselves, which may hold a secret.
       const given = args.length === 0 ? "" : ", with its launch arguments";
       return notUsable(`${label} did not start to say what it has${given}.`);
     }
-    const initialized = decodeInitialized(answer.value.value);
+    const { initialized, defaults } = answer.value;
     if (Option.isNone(initialized)) {
       return notUsable(`${label} answered with something Nest cannot read.`);
     }
@@ -645,7 +711,7 @@ export const discover = (
             },
           }
         : {}),
-      ...modelsOf(models),
+      ...modelsOf(models, defaults),
       source: "listing",
     } satisfies Discovery;
   });

@@ -205,7 +205,7 @@ describe("the catalog", () => {
       ),
     );
 
-    it.effect("reads Claude Code's models, efforts and sign-in from its initialize", () =>
+    it.effect("reads Claude Code's models, their efforts and defaults, and sign-in", () =>
       Effect.gen(function* () {
         const signedIn = yield* Claude.discover({ command: process.execPath, args: [FAKE_CLAUDE] });
         assert.deepStrictEqual(signedIn, {
@@ -228,6 +228,7 @@ describe("the catalog", () => {
                     { id: "high", label: "High" },
                     { id: "xhigh", label: "Extra high" },
                   ],
+                  default: "medium",
                 },
               ],
             },
@@ -237,6 +238,22 @@ describe("the catalog", () => {
               aliases: ["haiku"],
               description: "Fastest",
               options: [],
+            },
+            {
+              id: "claude-sonnet-5-5",
+              label: "Sonnet 5.5",
+              aliases: ["sonnet"],
+              options: [
+                {
+                  id: "effort",
+                  label: "Effort",
+                  values: [
+                    { id: "low", label: "Low" },
+                    { id: "high", label: "High" },
+                  ],
+                  default: "high",
+                },
+              ],
             },
             { id: "claude-opus-5", label: "Opus 5", options: [] },
           ],
@@ -281,6 +298,29 @@ describe("the catalog", () => {
           env: { FAKE_CLAUDE_ACCOUNT: "none", FAKE_CLAUDE_LOGGED_IN: "true" },
         });
         assert.strictEqual(loggedIn.auth, "signed_in");
+      }),
+    );
+
+    it.effect("lists Claude Code's models where it cannot tell their default effort", () =>
+      Effect.gen(function* () {
+        // An older Claude Code, which knows no such request, and one that ends on it.
+        for (const FAKE_CLAUDE_SETTINGS of ["unsupported", "exit"]) {
+          const found = yield* Claude.discover({
+            command: process.execPath,
+            args: [FAKE_CLAUDE],
+            env: { FAKE_CLAUDE_SETTINGS },
+          });
+          assert.strictEqual(found.auth, "signed_in");
+          assert.deepStrictEqual(
+            found.models.map((model) => [model.id, model.options.map((option) => option.default)]),
+            [
+              ["claude-opus-5-5", [undefined]],
+              ["claude-haiku-5-5", []],
+              ["claude-sonnet-5-5", [undefined]],
+              ["claude-opus-5", []],
+            ],
+          );
+        }
       }),
     );
 
