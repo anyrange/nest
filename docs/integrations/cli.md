@@ -28,7 +28,7 @@ import { defineConfig } from "@anyrange/nest/project";
 
 export default defineConfig({
   providers: { opencode: acp({ command: "opencode", args: ["acp"] }), codex: false },
-  model: { provider: "claude", model: "claude-sonnet-5-5" },
+  model: { provider: "claude", model: "claude-sonnet-5-6" },
 });
 ```
 
@@ -101,7 +101,7 @@ message; otherwise all of it is the message. `--preset <name>` says it outright.
 | `--json`               | Print the whole run as JSON                                                        |
 
 - `--model` is for a person to type: the model's id, its label, an alias, or words that pick out one
-  (`claude/opus-5.5`). In code a model is always [a selection](../guide/models.md).
+  (`claude/opus-5.6`). In code a model is always [a selection](../guide/models.md).
 - What the run does goes to stderr, with the thread's and the run's ids first; the answer goes to
   stdout (JSON for a typed result, its text otherwise), so it pipes:
   ```sh
@@ -121,8 +121,8 @@ nest catalog [--refresh] [--json]
 
 ```text
 claude (Claude Code 2.1.0)  available
-  auth signed_in; default model claude/claude-opus-5-5
-  claude/claude-opus-5-5  Opus 5.5  [default; effort low|medium|high|xhigh]
+  auth signed_in; default model claude/claude-opus-5-6
+  claude/claude-opus-5-6  Opus 5.6  [default; effort low|medium|high|xhigh|max (medium)]
   claude/claude-haiku-5-5  Haiku 5.5
   holds: none yes, read (no shell) yes, read yes, workspace yes, full yes
 codex (Codex)  unavailable: Codex is not installed: there is no `codex` on PATH (or set CODEX_PATH).
@@ -332,7 +332,7 @@ nest schedule ls [--project <p>] [--thread <id>] [--json]   # with when each is 
 nest schedule add [preset] <message...> --every "1 day" [--thread <id> | --key <key>] [--project <p>]
 nest schedule add [preset] <message...> --at 2026-12-24T09:00:00Z
 nest schedule add upstream-sync "Follow the sync skill" --name "Nightly sync" \
-  --cron "0 3 * * *" --timezone Asia/Almaty --workspace worktree --model claude/claude-opus-5-5@high \
+  --cron "0 3 * * *" --timezone Asia/Almaty --workspace worktree --model claude/claude-opus-5-6@high \
   --overlap skip --timeout "1 hour" --retries 2 --suspend-after 3 --notify <thread> --notify-on failure
 nest schedule update <id> --cron "0 4 * * *" [--message <m>] [--clear timeout]
 nest schedule pause|resume|trigger <id>

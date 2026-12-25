@@ -18,29 +18,36 @@ import { z } from "zod";
 const nest = await createNest();
 
 const result = await nest.run({
-  message: "Which parts of this repository have no tests?",
-  model: { provider: "claude", model: "claude-opus-5-5", options: { effort: "medium" } },
-  result: z.object({ files: z.array(z.string()) }),
+  message: "Build a small browser game. Ask Neon for the copy and Astra to review the code.",
+  model: { provider: "claude", model: "claude-opus-5-6" },
+  access: "workspace",
+  toolkits: {
+    delegation: {
+      models: [
+        { provider: "antigravity", model: "gemini-4-neon" },
+        { provider: "codex", model: "gpt-6.3-astra" },
+      ],
+    },
+  },
+  result: z.object({ files: z.array(z.string()), summary: z.string() }),
 });
 
 if (result.status === "succeeded") {
-  console.log(result.output.files);
+  console.log(result.output.files, result.output.summary);
 }
 
 await nest.close();
 ```
 
-A **model** belongs to a **provider** (Claude Code, Codex, Antigravity, Pi, or any ACP agent). Each message starts a **run** on a **thread**; threads span multiple turns and can switch models between runs. Nothing needs to be configured up front: [presets](docs/guide/presets.md) save reusable run options under a name, and agents can [delegate work](docs/guide/delegation.md) to child runs on any allowed model.
+Claude Code leads the run, [delegates](docs/guide/delegation.md) child runs to Antigravity and Codex, and waits for both before returning the typed result.
+
+A **model** belongs to a **provider** (Claude Code, Codex, Antigravity, Pi, or any ACP agent). Each message starts a **run** on a **thread**; threads span multiple turns and can switch models between runs. Nothing needs to be configured up front, and [presets](docs/guide/presets.md) save reusable run options under a name.
 
 Embed Nest in your product for anything from in-app AI workflows to a full agentic development environment (ADE). [Project mode](#project-mode) adds a folder convention for presets, jobs, and skills. A [CLI](#cli) is included for dispatching runs, inspecting providers, and serving HTTP or MCP.
 
 ## nestcn
 
 [nestcn](https://nestcn.anyranges.workers.dev) is a shadcn registry of agent UI components: transcripts, tool calls, approvals, composers, model pickers, usage, and traces. It works with or without Nest.
-
-```sh
-npx shadcn@latest add anyrange/nest/tool-call
-```
 
 ## Install
 
@@ -54,7 +61,7 @@ Nest requires Node.js 22.18+ and at least one provider CLI installed and signed 
 
 ## Usage
 
-List available providers and models:
+List available providers, their models, and the reasoning effort each defaults to:
 
 ```ts
 import { createNest } from "@anyrange/nest";
@@ -65,17 +72,18 @@ for (const provider of await nest.catalog()) {
   console.log(provider.name, provider.available);
 
   for (const model of provider.models) {
-    console.log(`  ${model.id}`);
+    const effort = model.options.find((option) => option.id === "effort");
+    console.log(`  ${model.id}`, effort?.default);
   }
 }
 // claude true
-//   claude-opus-5-5
-//   claude-fable-5-2
-//   claude-sonnet-5-5
-//   claude-haiku-5-5
+//   claude-opus-5-6 medium
+//   claude-fable-5-2 medium
+//   claude-sonnet-5-6 medium
+//   claude-haiku-5-5 medium
 //   ...
 // codex true
-//   gpt-6.3-astra
+//   gpt-6.3-astra low
 //   ...
 ```
 
@@ -83,7 +91,7 @@ Start a run and stream its output:
 
 ```ts
 const run = await nest.dispatch({
-  model: { provider: "claude", model: "claude-opus-5-5", options: { effort: "medium" } },
+  model: { provider: "claude", model: "claude-opus-5-6", options: { effort: "medium" } },
   message: "Summarize README.md in three lines.",
 });
 
@@ -133,7 +141,7 @@ Gets, sets, or clears the stored default model, used when no model is specified 
 ```ts
 await nest.defaultModel.set({
   provider: "claude",
-  model: "claude-opus-5-5",
+  model: "claude-opus-5-6",
   options: { effort: "medium" },
 });
 await nest.defaultModel.get(); // the same selection
@@ -289,7 +297,7 @@ Runs in any directory, with or without a project layout:
 
 ```sh
 pnpm nest catalog
-pnpm nest model set claude/claude-opus-5-5 --effort medium
+pnpm nest model set claude/claude-opus-5-6 --effort medium
 pnpm nest run "What does this repository do?"
 pnpm nest run triage --key issue-42 --model claude/claude-haiku-5-5 "CLI crashes on missing --root"
 pnpm nest serve --port 4317
