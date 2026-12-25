@@ -57,31 +57,30 @@ export const problemOf = (cron: string, timezone: string): string | undefined =>
     : undefined;
 };
 
-/** The first time of the expression after `now`; none where it names a date that never comes. */
-const cronAfter = (cron: string, timezone: string | undefined, now: number) => {
+/** A time of the expression as `step` finds it; none where it names a date that never comes. */
+const cronTime = (
+  cron: string,
+  timezone: string | undefined,
+  step: (parsed: Cron.Cron) => Date,
+): number | undefined => {
   const parsed = parse(cron, timezone);
   if (parsed === undefined) {
     return undefined;
   }
   try {
-    return Cron.next(parsed, now).getTime();
+    return step(parsed).getTime();
   } catch {
     return undefined;
   }
 };
 
+/** The first time of the expression after `now`. */
+const cronAfter = (cron: string, timezone: string | undefined, now: number) =>
+  cronTime(cron, timezone, (parsed) => Cron.next(parsed, now));
+
 /** The last time of the expression at or before `now`. */
-const cronBefore = (cron: string, timezone: string | undefined, now: number) => {
-  const parsed = parse(cron, timezone);
-  if (parsed === undefined) {
-    return undefined;
-  }
-  try {
-    return Cron.prev(parsed, now + 1).getTime();
-  } catch {
-    return undefined;
-  }
-};
+const cronBefore = (cron: string, timezone: string | undefined, now: number) =>
+  cronTime(cron, timezone, (parsed) => Cron.prev(parsed, now + 1));
 
 /** The time after `now` an `every` schedule due at `due` fires next: once, however many it missed. */
 export const nextAfter = (due: number, every: number, now: number): number =>

@@ -534,7 +534,6 @@ export const Budget = Schema.Struct({
 });
 export type Budget = typeof Budget.Type;
 
-/** The dispatch was accepted: always its run's first event. The run is `queued`. */
 /**
  * The access a dispatch asked for instead of its agent's, as far as it said: its level, the
  * network, the shell, and what a harness that cannot hold it does.
@@ -582,6 +581,7 @@ export const Tree = Schema.Struct({
 });
 export type Tree = typeof Tree.Type;
 
+/** The dispatch was accepted: always its run's first event. The run is `queued`. */
 export const RunStarted = Schema.Struct({
   type: Schema.Literal("run.started"),
   run: Schema.String,
@@ -850,7 +850,7 @@ export const StepFailed = Schema.Struct({
   step: Schema.String,
   error: Schema.Struct({
     /** `interrupted`: its process stopped in the middle of it, so it may have been done. */
-    reason: Schema.Literals(["failed", "interrupted"]),
+    reason: Schema.Literals(["failed", "interrupted", "not_json"]),
     message: Schema.String,
   }),
 });

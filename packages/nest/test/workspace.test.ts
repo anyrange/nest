@@ -169,12 +169,16 @@ describe("workspaces", () => {
         const thread = Option.getOrThrow(yield* nest.threads.read(first.thread));
         assert.strictEqual(thread.thread.workspace?.id, record?.id);
 
-        // Another thread continues in it by its id.
+        // Another thread continues in it by its id, and has it from when it is sent there.
+        const busy = yield* Nest.dispatch("reader", { key: randomUUID(), message: "sleep 1" });
         const other = yield* Nest.dispatch("reader", {
-          key: randomUUID(),
+          thread: busy.thread,
           message: "cat app.txt",
           workspace: { worktree: record?.id ?? "" },
         });
+        const used = yield* Effect.flip(nest.workspaces.remove(record?.id ?? ""));
+        assert.deepInclude(used, { _tag: "WorkspaceError", reason: "in_use" });
+        yield* nest.threads.remove(first.thread);
         assert.deepStrictEqual(said((yield* other.await).text), { cwd, output: "changed" });
         // A worktree Nest never made is refused at dispatch.
         const unknown = yield* Effect.flip(
@@ -182,8 +186,7 @@ describe("workspaces", () => {
         );
         assert.match(unknown.message, /no worktree wt_nope/);
 
-        // Removing one of its threads leaves it to the other.
-        yield* nest.threads.remove(first.thread);
+        // Removing the thread it was made for left it to the other.
         assert.isTrue(existsSync(cwd));
         // Uncommitted work keeps it, and its thread, unless forced.
         const refused = yield* Effect.flip(nest.threads.remove(other.thread));

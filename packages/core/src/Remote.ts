@@ -1031,8 +1031,6 @@ export const connect: (
           ask(Store.Schedule, "PATCH", schedule(id), { body: { ...changes, ...by } }),
         pause: (id) => ask(Store.Schedule, "POST", schedule(id, "/pause")),
         resume: (id) => ask(Store.Schedule, "POST", schedule(id, "/resume")),
-        enable: (id) => ask(Store.Schedule, "POST", schedule(id, "/resume")),
-        disable: (id) => ask(Store.Schedule, "POST", schedule(id, "/pause")),
         trigger: (id, by = {}) =>
           ask(Store.ScheduleExecution, "POST", schedule(id, "/trigger"), { body: by }),
         history: (id, page = {}) =>

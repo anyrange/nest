@@ -25,6 +25,7 @@ import type { Runtime } from "./Runtime.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
 import * as Follows from "./Follows.ts";
+import * as Steers from "./Steers.ts";
 import * as Store from "./Store.ts";
 import * as Toolkit from "./Toolkit.ts";
 
@@ -1355,7 +1356,7 @@ const checkAgentSchedule =
       if (before !== undefined) {
         yield* checkManaged(reach, before);
       }
-      if (Recurrence.shortestGap(Schedules.timingOf(schedule)) < reach.floor) {
+      if (Recurrence.shortestGap(schedule) < reach.floor) {
         return yield* Effect.fail(
           `Refused: a schedule of yours fires every ${reach.floor} seconds at most often; give everySeconds of at least ${reach.floor} seconds, or a cron expression whose times are as far apart.`,
         );
@@ -1443,7 +1444,7 @@ const worktreeFor = (rt: Rt, agent: string, asked: "worktree" | null | undefined
   return asked === "worktree" &&
     own !== undefined &&
     typeof own !== "function" &&
-    Commands.isWorktree(own)
+    Steers.isWorktree(own)
     ? undefined
     : asked;
 };

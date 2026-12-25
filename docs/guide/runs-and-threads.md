@@ -647,8 +647,7 @@ how its last run ended. The schedule itself has `nextRunAt`, `lastRunAt`, `lastR
 - `pause` also ends what waited: a time in the queue is `skipped`, a retry stays `failed`. A run
   under way goes on. A paused schedule may still be triggered.
 - `resume` starts one that stopped, whatever stopped it, with no failures counted; its next time is
-  counted from now. One past `until` or `maxExecutions` needs a later limit first. `enable` and `disable`
-  are the same two, by their first names.
+  counted from now. One past `until` or `maxExecutions` needs a later limit first.
 - `update` changes what is given, and `null` takes a setting away. One of `at`, `every` and `cron`
   replaces when it fires, and one of `context`, `thread` and `key` the thread. The agent stays. A run
   under way is not changed; what waits runs with the new settings.

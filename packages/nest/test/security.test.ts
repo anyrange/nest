@@ -575,7 +575,7 @@ describe("a run an agent's run caused", () => {
       // Root succeeded (not cancelled), yet re-enabling the cancelled child's schedule is refused.
       let refused = false;
       try {
-        await nest.schedules.enable(schedule.id);
+        await nest.schedules.resume(schedule.id);
       } catch (error) {
         refused = String(error).includes("cancelled");
       }

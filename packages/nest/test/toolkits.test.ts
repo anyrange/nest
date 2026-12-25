@@ -219,7 +219,7 @@ describe("schedules and children, plainly", () => {
         every: "1 hour",
       });
       assert.strictEqual(every.every, 3_600_000);
-      assert.strictEqual((await nest.schedules.disable(every.id)).enabled, false);
+      assert.strictEqual((await nest.schedules.pause(every.id)).enabled, false);
       await nest.schedules.remove(every.id);
       assert.deepStrictEqual(
         (await nest.schedules.list()).map((each) => each.id),

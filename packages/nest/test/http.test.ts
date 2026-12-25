@@ -261,15 +261,15 @@ describe("HTTP", () => {
         listed.map((one) => one.id),
         schedule.id,
       );
-      const disabled = yield* readJson(yield* send(post(`/schedules/${schedule.id}/disable`, {})));
+      const disabled = yield* readJson(yield* send(post(`/schedules/${schedule.id}/pause`, {})));
       assert.isFalse(disabled.enabled);
-      const enabled = yield* readJson(yield* send(post(`/schedules/${schedule.id}/enable`, {})));
+      const enabled = yield* readJson(yield* send(post(`/schedules/${schedule.id}/resume`, {})));
       assert.isTrue(enabled.enabled);
       const removed = yield* send(
         new Request(`http://nest/schedules/${schedule.id}`, { method: "DELETE" }),
       );
       assert.strictEqual(removed.status, 204);
-      const gone = yield* send(post(`/schedules/${schedule.id}/enable`, {}));
+      const gone = yield* send(post(`/schedules/${schedule.id}/resume`, {}));
       assert.strictEqual(gone.status, 404);
       const neither = yield* send(post("/schedules", { message: "tick" }));
       assert.strictEqual(neither.status, 400);

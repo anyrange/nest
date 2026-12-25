@@ -45,9 +45,6 @@ const SETTLE = Duration.millis(5);
 /** How often a job that waits for a signal, and works on something else, looks whether it came. */
 const SIGNAL_POLL = Duration.seconds(1);
 
-/** The longest one timer sleeps: a longer wait is the store's, once the run is suspended. */
-const MAX_TIMER = 2 ** 31 - 1;
-
 // --- the journal ---------------------------------------------------------------------------------
 
 type StepError = (typeof Events.StepFailed.Type)["error"];
@@ -144,7 +141,10 @@ const endOf = (step: string, end: End, cause?: unknown): Effect.Effect<unknown, 
         }),
       );
 
-const failed = (message: string): End => ({ ok: false, error: { reason: "failed", message } });
+const failed = (message: string, reason: StepError["reason"] = "failed"): End => ({
+  ok: false,
+  error: { reason, message },
+});
 
 // --- waits ---------------------------------------------------------------------------------------
 
@@ -304,10 +304,18 @@ const suspend = Effect.fnUntraced(function* (
 
 const isoOf = (millis: number) => new Date(millis).toISOString();
 
-const untilOf = (now: number, until: Duration.Input | Date): number =>
-  Predicate.isDate(until)
+/** When a wait begun at `now` is over; none for what is no time, or is past the last date. */
+const untilOf = (now: number, until: Duration.Input | Date): number | undefined => {
+  const at = Predicate.isDate(until)
     ? until.getTime()
-    : now + Duration.toMillis(Duration.fromInputUnsafe(until));
+    : Option.match(Duration.fromInput(until), {
+        onNone: () => Number.NaN,
+        onSome: (wait) => now + Duration.toMillis(wait),
+      });
+  return Number.isNaN(new Date(at).getTime()) ? undefined : at;
+};
+
+const NO_TIMEOUT = "its timeout is no length of time that can be waited.";
 
 const decodeRequest = Schema.decodeUnknownEffect(Harness.QuestionRequest);
 
@@ -549,7 +557,7 @@ export const make = (
         if (until !== undefined) {
           // For while something else of the job is at work, which keeps it from being suspended.
           const left = until - (yield* Clock.currentTimeMillis);
-          yield* lookIn(Duration.millis(Math.min(MAX_TIMER, Math.max(0, left))));
+          yield* lookIn(Duration.millis(Math.max(0, left)));
         }
         if (signal !== undefined) {
           // A signal is no event of the feed: while something else of the job is at work, which
@@ -635,8 +643,9 @@ export const make = (
           }
           const problem = Job.jsonProblem(exit.value);
           if (problem !== undefined) {
-            yield* write([endEvent(name, failed(problem))]);
-            return Effect.fail(new JobError({ reason: "not_json", step: name, detail: problem }));
+            const end = failed(problem, "not_json");
+            yield* write([endEvent(name, end)]);
+            return endOf(name, end);
           }
           const end: End = { ok: true, value: toJson(exit.value) };
           yield* write([endEvent(name, end)]);
@@ -744,15 +753,19 @@ export const make = (
           if (entry !== undefined) {
             return yield* waitFor(name, entry);
           }
-          const payload = yield* Effect.result(requestOf(name, asked));
+          const now = yield* Clock.currentTimeMillis;
+          const until = asked.timeout === undefined ? undefined : untilOf(now, asked.timeout);
+          const payload = yield* Effect.result(
+            asked.timeout !== undefined && until === undefined
+              ? Effect.fail(NO_TIMEOUT)
+              : requestOf(name, asked),
+          );
           if (payload._tag === "Failure") {
             return yield* failStep(name, { reason: "failed", message: payload.failure }, [
               Events.encode({ type: "step.started", step: name, kind: "ask" }),
             ]);
           }
           const request = Events.makeId("req");
-          const now = yield* Clock.currentTimeMillis;
-          const until = asked.timeout === undefined ? undefined : untilOf(now, asked.timeout);
           yield* write([
             Events.encode({
               type: "step.started",
@@ -784,7 +797,7 @@ export const make = (
             }
             const at = untilOf(yield* Clock.currentTimeMillis, until);
             const started = { type: "step.started", step: name, kind: "sleep" } as const;
-            if (!Number.isFinite(at)) {
+            if (at === undefined) {
               const message = "it is no time to wait for.";
               return yield* failStep(name, { reason: "failed", message }, [Events.encode(started)]);
             }
@@ -818,9 +831,8 @@ export const make = (
             const now = yield* Clock.currentTimeMillis;
             const until = asked.timeout === undefined ? undefined : untilOf(now, asked.timeout);
             const started = { type: "step.started", step: name, kind: "wait" } as const;
-            if (signal === "" || (until !== undefined && !Number.isFinite(until))) {
-              const message =
-                signal === "" ? "a signal has a name." : "its timeout is no length of time.";
+            if (signal === "" || (asked.timeout !== undefined && until === undefined)) {
+              const message = signal === "" ? "a signal has a name." : NO_TIMEOUT;
               return yield* failStep(name, { reason: "failed", message }, [Events.encode(started)]);
             }
             // One that came before the job got here counts, from when its run was dispatched.

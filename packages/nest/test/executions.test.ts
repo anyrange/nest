@@ -13,6 +13,8 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as Agent from "@nest/core/Agent";
+import { ThreadError } from "@nest/core/Errors";
+import * as Firing from "@nest/core/Firing";
 import { HarnessError } from "@nest/core/Harness";
 import * as Nest from "@nest/core/Nest";
 import type * as Schedules from "@nest/core/Schedules";
@@ -216,6 +218,8 @@ describe("what it is dispatched with", () => {
           [{ timeout: 0 }, /`timeout`/],
           [{ until: Date.now() + 1000 }, /would not fire before its end/],
           [{ until: "soon" }, /`until`/],
+          [{ every: undefined, at: Date.now() * 1e6 }, /`at`/],
+          [{ every: 9e15 }, /never comes/],
           [{ model: "s", models: ["s"] }, /not both/],
           [{ workspace: "current", ref: "main" }, /no worktree/],
           [{ name: " " }, /its name/],
@@ -456,6 +460,8 @@ describe("executions that fail", () => {
         const after = yield* readOf(nest, id);
         assert.strictEqual(after.stopped?.reason, "error");
         assert.match(after.stopped?.detail ?? "", /echo/);
+        // A thread whose files are being put back takes it later.
+        assert.isFalse(Firing.isPermanent(new ThreadError({ thread: "thr_1", reason: "busy" })));
       }).pipe(
         Effect.provide(on(harness, { storage: sqlite(database), role: "worker", agents: [other] })),
       );

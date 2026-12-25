@@ -2307,12 +2307,6 @@ export const routes = (options: Options = {}) => {
       yield* nest.schedules.remove(yield* param("id"));
       return noContent();
     }),
-    route("POST", "/schedules/:id/enable", function* (nest) {
-      return json(yield* nest.schedules.enable(yield* param("id")));
-    }),
-    route("POST", "/schedules/:id/disable", function* (nest) {
-      return json(yield* nest.schedules.disable(yield* param("id")));
-    }),
     HttpRouter.add("GET", "/runs/:id", respond(Effect.flatMap(runFromRequest, runState))),
     route("POST", "/runs/:id/steer", function* (nest) {
       const run = yield* runFromRequest;

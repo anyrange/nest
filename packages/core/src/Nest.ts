@@ -667,13 +667,6 @@ export class Nest extends Context.Service<
       ) => Effect.Effect<ReadonlyArray<Store.ScheduleExecution>, Store.StoreError | ScheduleError>;
       /** Deletes it and its history. */
       readonly remove: (id: string) => Effect.Effect<void, Store.StoreError | ScheduleError>;
-      /** `resume` and `pause`, by their first names. */
-      readonly enable: (
-        id: string,
-      ) => Effect.Effect<Store.Schedule, Store.StoreError | ScheduleError>;
-      readonly disable: (
-        id: string,
-      ) => Effect.Effect<Store.Schedule, Store.StoreError | ScheduleError>;
     };
     /**
      * Nest's tools for a caller outside any run (an MCP client, a host's code): every toolkit's
@@ -1098,7 +1091,7 @@ const make = Effect.fnUntraced(function* (
       idleTimeoutMillis: millis(options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT),
       openTimeoutMillis: millis(options.openTimeout ?? DEFAULT_OPEN_TIMEOUT),
       ownedPaths: [
-        ...(store.ownedPaths ?? []),
+        ...new Set([...(store.ownedPaths ?? []), ...(options.storage?.ownedPaths ?? [])]),
         ...(typeof options.attachments === "string"
           ? [path.resolve(root, options.attachments)]
           : []),
@@ -1417,8 +1410,6 @@ const make = Effect.fnUntraced(function* (
       trigger: (id, triggerOptions) => Schedules.trigger(rt, id, triggerOptions),
       history: (id, historyOptions) => Schedules.history(rt, id, historyOptions),
       remove: (id) => Schedules.remove(rt, id),
-      enable: (id) => Schedules.resume(rt, id),
-      disable: (id) => Schedules.pause(rt, id),
     },
     tools: (caller) =>
       Toolkits.forClient(rt, {

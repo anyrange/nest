@@ -19,8 +19,10 @@ import * as Commands from "./Commands.ts";
 import { readCompactError, ThreadError, UnknownRun } from "./Errors.ts";
 import type { CompactError } from "./Errors.ts";
 import * as Events from "./Events.ts";
+import * as Follows from "./Follows.ts";
 import * as Harness from "./Harness.ts";
 import type { Cancel, Runtime } from "./Runtime.ts";
+import * as Steers from "./Steers.ts";
 import * as Store from "./Store.ts";
 import * as Workspace from "./Workspace.ts";
 
@@ -31,16 +33,6 @@ const activeRuns = (reads: Pick<Store.Reads, "runs">, thread: Store.Thread) =>
   Effect.map(reads.runs.list({ thread: thread.id }), (runs) =>
     runs.filter((run) => !Store.isRolledBack(thread, run.id)),
   );
-
-const read = Effect.fnUntraced(function* (rt: Runtime, id: string) {
-  return yield* Option.match(yield* rt.store.threads.get(id), {
-    onNone: () => Effect.fail(new ThreadError({ thread: id, reason: "not_found" })),
-    onSome: (thread) =>
-      thread.deletedAt === undefined
-        ? Effect.succeed(thread)
-        : Effect.fail(new ThreadError({ thread: id, reason: "deleted" })),
-  });
-});
 
 // --- checkpoints -------------------------------------------------------------------------------
 
@@ -61,21 +53,15 @@ const capturedOf = (rt: Runtime, thread: string) =>
 
 /**
  * The directory a checkpoint was taken in, where it is still there as it was: the worktree it
- * names still Nest's, at the same place. None where it is gone: nothing is put back, or read,
- * elsewhere. One that recorded no place (an older Nest's) is the thread's.
+ * names still Nest's, at the same place. None where it is gone, or was not recorded: nothing is
+ * put back, or read, elsewhere.
  */
 const checkpointDirectory = Effect.fnUntraced(function* (
   rt: Runtime,
-  thread: Store.Thread,
   captured: Captured | undefined,
 ) {
   if (captured?.path === undefined) {
-    const run = captured?.run === undefined ? undefined : yield* rt.store.runs.get(captured.run);
-    return yield* directoryOf(
-      rt,
-      thread,
-      run === undefined ? undefined : Option.getOrUndefined(run),
-    );
+    return undefined;
   }
   if (captured.workspace !== undefined) {
     const record = yield* rt.store.workspaces.get(captured.workspace);
@@ -105,7 +91,7 @@ const diffDirectory = Effect.fnUntraced(function* (
   if (first === undefined) {
     return yield* directoryOf(rt, thread, run);
   }
-  return yield* checkpointDirectory(rt, thread, first);
+  return yield* checkpointDirectory(rt, first);
 });
 
 // --- fork --------------------------------------------------------------------------------------
@@ -132,7 +118,7 @@ export const fork = Effect.fn("Nest.fork")(function* (
   id: string,
   options: ForkOptions = {},
 ) {
-  const source = yield* read(rt, id);
+  const source = yield* Commands.threadIn(rt.store, id);
   const runs = yield* activeRuns(rt.store, source);
   // A copy is of a conversation as it was: never past a run that has not ended, to one after it.
   const open = runs.findIndex((run) => !Events.isSettled(run.state));
@@ -270,6 +256,24 @@ const planOf = (
 /** How long a rollback holds its thread and workspace at most, should its process stop. */
 const HOLD_MILLIS = 30 * 60_000;
 
+/** Has a rollback hold its thread, and the working tree at `path`, in place of what it held. */
+const hold = Effect.fnUntraced(function* (tx: Store.Tx, thread: string, path: string | undefined) {
+  const key = Steers.rollbackKey(thread);
+  // One of a process that stopped before letting go has expired.
+  yield* Follows.dropRow(tx, key);
+  yield* tx.outbox.add({
+    kind: Steers.ROLLBACK,
+    payload: {
+      thread,
+      ...(path === undefined ? {} : { path }),
+      expiresAt: tx.now + HOLD_MILLIS,
+    } satisfies Steers.RollbackHold,
+    // Never due: no worker claims it.
+    runAt: Store.PARKED_AT,
+    dedupeKey: key,
+  });
+});
+
 /** The thread's open runs, and those of other threads that work in the working tree of `dir`. */
 const openIn = Effect.fnUntraced(function* (rt: Runtime, id: string, dir: string | undefined) {
   const open = yield* rt.store.runs.list({ states: Commands.OPEN_STATES });
@@ -324,7 +328,7 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
 ) {
   const force = options.force === true;
   const by = options.actor ?? rt.config.actor;
-  const before = yield* read(rt, id);
+  const before = yield* Commands.threadIn(rt.store, id);
   const missing = (dir: string) =>
     new Checkpoints.CheckpointError({
       dir,
@@ -345,7 +349,7 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
   const held =
     first.checkpoint === undefined
       ? undefined
-      : yield* checkpointDirectory(rt, before, (yield* capturedOf(rt, id)).get(first.checkpoint));
+      : yield* checkpointDirectory(rt, (yield* capturedOf(rt, id)).get(first.checkpoint));
   // Its files are put back where they were kept, or nowhere: nothing is cancelled for that.
   if (first.checkpoint !== undefined && held === undefined) {
     return yield* missing(before.workspace?.path ?? rt.config.root);
@@ -361,8 +365,7 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
     rt.store.transaction((tx) =>
       Effect.gen(function* () {
         yield* Commands.threadIn(tx, id);
-        const key = Commands.rollbackKey(id);
-        const activeHolds = yield* Commands.rollbackHolds(tx, tx.now);
+        const activeHolds = yield* Steers.rollbackHolds(tx, tx.now);
         if (
           activeHolds.some(
             (hold) => hold.thread === id || (holdPath !== undefined && hold.path === holdPath),
@@ -370,26 +373,11 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
         ) {
           return yield* busy;
         }
-        const holding = yield* tx.outbox.byKey(key);
-        if (Option.isSome(holding)) {
-          // Expired hold from a process that stopped before letting go.
-          yield* tx.outbox.remove(holding.value.id);
-        }
         const open = yield* tx.runs.list({ thread: id, states: Commands.OPEN_STATES });
         if (open.length > 0 && !force) {
           return yield* busy;
         }
-        yield* tx.outbox.add({
-          kind: Commands.ROLLBACK,
-          payload: {
-            thread: id,
-            ...(holdPath === undefined ? {} : { path: holdPath }),
-            expiresAt: tx.now + HOLD_MILLIS,
-          } satisfies Commands.RollbackHold,
-          // Never due: no worker claims it.
-          runAt: Store.PARKED_AT,
-          dedupeKey: key,
-        });
+        yield* hold(tx, id, holdPath);
         const unsettled: Array<string> = [];
         for (const run of open) {
           if (!(yield* Commands.cancelIn(tx, run, cancel))) {
@@ -401,11 +389,7 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
     ),
   );
   const release = Store.retryTransient(
-    rt.store.transaction((tx) =>
-      Effect.flatMap(tx.outbox.byKey(Commands.rollbackKey(id)), (row) =>
-        Option.isSome(row) ? tx.outbox.remove(row.value.id) : Effect.void,
-      ),
-    ),
+    rt.store.transaction((tx) => Follows.dropRow(tx, Steers.rollbackKey(id))),
   ).pipe(Effect.ignore);
 
   return yield* Effect.gen(function* () {
@@ -430,19 +414,14 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
     yield* rt.local.closeThreads([id]);
 
     // Read again: a run cancelled just now may have left a checkpoint.
-    const now = yield* read(rt, id);
+    const now = yield* Commands.threadIn(rt.store, id);
     const plan = planOf(now, yield* activeRuns(rt.store, now), options);
     if ("unknown" in plan) {
       return yield* failed(plan.unknown);
     }
     if (plan.checkpoint !== undefined) {
-      const kept = now.checkpoints?.find(({ checkpoint }) => checkpoint === plan.checkpoint);
       const where = (yield* capturedOf(rt, id)).get(plan.checkpoint);
-      const run = kept?.run === undefined ? undefined : yield* rt.store.runs.get(kept.run);
-      const dir =
-        where?.path === undefined
-          ? yield* directoryOf(rt, now, run === undefined ? undefined : Option.getOrUndefined(run))
-          : yield* checkpointDirectory(rt, now, where);
+      const dir = yield* checkpointDirectory(rt, where);
       if (dir === undefined) {
         return yield* missing(rt.config.root);
       }
@@ -455,25 +434,11 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
         yield* Store.keyNotTaken(
           rt.store.transaction((tx) =>
             Effect.gen(function* () {
-              const activeHolds = yield* Commands.rollbackHolds(tx, tx.now);
+              const activeHolds = yield* Steers.rollbackHolds(tx, tx.now);
               if (activeHolds.some((hold) => hold.thread !== id && hold.path === targetRoot)) {
                 return yield* busy;
               }
-              const key = Commands.rollbackKey(id);
-              const existingHold = yield* tx.outbox.byKey(key);
-              if (Option.isSome(existingHold)) {
-                yield* tx.outbox.remove(existingHold.value.id);
-              }
-              yield* tx.outbox.add({
-                kind: Commands.ROLLBACK,
-                payload: {
-                  thread: id,
-                  path: targetRoot,
-                  expiresAt: tx.now + HOLD_MILLIS,
-                } satisfies Commands.RollbackHold,
-                runAt: Store.PARKED_AT,
-                dedupeKey: key,
-              });
+              yield* hold(tx, id, targetRoot);
             }),
           ),
         );
@@ -483,7 +448,7 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
           }
         }
       }
-      const commit = where?.commit ?? kept?.commit;
+      const commit = where?.commit;
       yield* Checkpoints.restore(dir, Checkpoints.refOf(plan.checkpoint), {
         force,
         ...(commit === undefined ? {} : { expectedCommit: commit }),
@@ -512,10 +477,7 @@ export const rollback = Effect.fn("Nest.rollback")(function* (
               }),
             ]);
           }
-          const holding = yield* tx.outbox.byKey(Commands.rollbackKey(id));
-          if (Option.isSome(holding)) {
-            yield* tx.outbox.remove(holding.value.id);
-          }
+          yield* Follows.dropRow(tx, Steers.rollbackKey(id));
           return {
             thread: yield* Commands.threadIn(tx, id),
             runs: taken,
@@ -552,7 +514,7 @@ export const compact = Effect.fn("Nest.compactThread")(function* (
   options: CompactOptions = {},
 ): Effect.fn.Return<Harness.CompactionResult, CompactError> {
   const { instructions } = options;
-  yield* read(rt, id);
+  yield* Commands.threadIn(rt.store, id);
   if ((yield* rt.store.runs.list({ thread: id, states: Commands.OPEN_STATES })).length > 0) {
     return yield* new ThreadError({ thread: id, reason: "busy" });
   }
@@ -623,13 +585,11 @@ const refNamed = (ref: string) => (ref.startsWith("cp_") ? Checkpoints.refOf(ref
 const diffIn = (
   rt: Runtime,
   dir: string,
-  from: string | undefined,
-  to: string | undefined,
+  fromRef: string | undefined,
+  toRef: string | undefined,
   options: Workspace.DiffOptions,
 ) =>
   Effect.gen(function* () {
-    const fromRef = options.fromRef ?? from;
-    const toRef = options.toRef ?? to;
     if (fromRef === undefined && toRef === undefined) {
       return yield* Workspace.diff(dir, options);
     }
@@ -682,7 +642,7 @@ export const diffThread = Effect.fn("Nest.diffThread")(function* (
   id: string,
   options: Workspace.DiffOptions = {},
 ) {
-  const thread = yield* read(rt, id);
+  const thread = yield* Commands.threadIn(rt.store, id);
   const runs = yield* activeRuns(rt.store, thread);
   const from =
     options.fromRef ?? checkpointOf(thread, runs[0], "before") ?? (yield* headOf(rt, runs[0]));
@@ -690,7 +650,7 @@ export const diffThread = Effect.fn("Nest.diffThread")(function* (
   if (dir === undefined) {
     return yield* noDirectory(thread);
   }
-  return yield* diffIn(rt, dir, from, undefined, options);
+  return yield* diffIn(rt, dir, from, options.toRef, options);
 });
 
 /**
@@ -706,7 +666,7 @@ export const diffRun = Effect.fn("Nest.diffRun")(function* (
     onNone: () => Effect.fail(new UnknownRun({ run: id })),
     onSome: Effect.succeed,
   });
-  const thread = yield* read(rt, run.thread);
+  const thread = yield* Commands.threadIn(rt.store, run.thread);
   const next = (yield* rt.store.runs.list({ thread: thread.id })).find(
     (each) => each.gseq > run.gseq,
   );
@@ -733,7 +693,7 @@ export const diffWorkspace = Effect.fn("Nest.diffWorkspace")(function* (
   if (Option.isNone(record)) {
     return yield* new Workspace.WorkspaceError({ workspace: id, reason: "not_found" });
   }
-  return yield* diffIn(rt, record.value.path, undefined, undefined, options);
+  return yield* diffIn(rt, record.value.path, options.fromRef, options.toRef, options);
 });
 
 // --- removal -----------------------------------------------------------------------------------
@@ -747,49 +707,28 @@ export const remove = Effect.fn("Nest.remove")(function* (
   id: string,
   options?: Parameters<typeof Commands.removeThread>[2],
 ) {
-  const { store } = rt;
-  const thread = Option.getOrUndefined(yield* store.threads.get(id));
-  const kept = (thread?.checkpoints ?? []).length > 0;
-  const record =
-    thread?.workspace === undefined
-      ? undefined
-      : Option.getOrUndefined(yield* store.workspaces.get(thread.workspace.id));
+  const thread = Option.getOrUndefined(yield* rt.store.threads.get(id));
   yield* Commands.removeThread(rt, id, options);
-  if (thread === undefined || !kept) {
+  if ((thread?.checkpoints ?? []).length === 0) {
     return;
   }
-  // Each in the repository it was taken in, as it recorded; one that did not record it (an older
-  // Nest's) in the repository its thread's worktree was made from, as its worktree may be gone.
-  const fallback =
-    record?.details["repo"] ??
-    (yield* directoryOf(rt, thread, undefined).pipe(Effect.orElseSucceed(() => undefined))) ??
-    rt.config.root;
-  const byRepository = new Map<string, Array<Captured>>();
-  for (const captured of (yield* capturedOf(rt, id)).values()) {
-    const repository = captured.repository ?? fallback;
-    byRepository.set(repository, [...(byRepository.get(repository) ?? []), captured]);
-  }
+  // Each in the repository it was taken in, as it recorded.
   yield* Effect.forEach(
-    byRepository,
-    ([repository, checkpoints]) =>
-      Effect.forEach(
-        checkpoints,
-        ({ checkpoint, path }) => {
-          const ref = Checkpoints.refOf(checkpoint);
-          return Checkpoints.remove(repository, ref).pipe(
-            // The repository may have moved: the directory it was taken in has the same refs.
-            Effect.catch((error) =>
-              path === undefined || path === repository
-                ? Effect.fail(error)
-                : Checkpoints.remove(path, ref),
-            ),
-            Effect.catch((error) =>
-              Effect.logDebug(`Nest: a checkpoint of ${id} was not removed: ${error.message}`),
-            ),
-          );
-        },
-        { discard: true },
-      ),
+    (yield* capturedOf(rt, id)).values(),
+    ({ checkpoint, path, repository = path ?? rt.config.root }) => {
+      const ref = Checkpoints.refOf(checkpoint);
+      return Checkpoints.remove(repository, ref).pipe(
+        // The repository may have moved: the directory it was taken in has the same refs.
+        Effect.catch((error) =>
+          path === undefined || path === repository
+            ? Effect.fail(error)
+            : Checkpoints.remove(path, ref),
+        ),
+        Effect.catch((error) =>
+          Effect.logDebug(`Nest: a checkpoint of ${id} was not removed: ${error.message}`),
+        ),
+      );
+    },
     { discard: true },
   ).pipe(Effect.provideContext(rt.services));
 });

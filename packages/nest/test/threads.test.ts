@@ -23,6 +23,8 @@ import * as Stream from "effect/Stream";
 import * as Agent from "@nest/core/Agent";
 import type * as Events from "@nest/core/Events";
 import * as Nest from "@nest/core/Nest";
+import * as Storage from "@nest/core/Storage";
+import * as Store from "@nest/core/Store";
 import * as Timeline from "@nest/core/Timeline";
 import { sqlite } from "@nest/core/storage/sqlite";
 import * as Workspace from "@nest/core/Workspace";
@@ -455,9 +457,18 @@ describe("threads.rollback, beside other work", () => {
     60_000,
   );
 
-  it.live(
-    "a checkpoint says where it was taken, and never holds Nest's own files",
-    () => {
+  it.live.each([
+    ["SQLite", sqlite],
+    [
+      "a storage of the host's",
+      (file: string) => {
+        writeFileSync(file, "its own");
+        return Storage.make("own", false, Store.layerMemory(), undefined, [file]);
+      },
+    ],
+  ] as const)(
+    "a checkpoint says where it was taken, and never holds Nest's own files (%s)",
+    ([, storage]) => {
       const repo = repository();
       mkdirSync(join(repo, ".nest"));
       const database = join(repo, ".nest", "nest.db");
@@ -493,7 +504,7 @@ describe("threads.rollback, beside other work", () => {
         // The store is as it was: it still reads, and has the rollback.
         assert.deepStrictEqual((yield* threadOf(nest, first.thread)).rolledBackRuns?.length, 1);
         assert.isTrue(existsSync(database));
-      }).pipe(withNest(harness, { storage: sqlite(database) }, [keeper]));
+      }).pipe(withNest(harness, { storage: storage(database) }, [keeper]));
     },
     60_000,
   );

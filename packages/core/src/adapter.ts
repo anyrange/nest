@@ -875,8 +875,6 @@ export interface Nest {
     /** Deletes it and its history. */
     remove(id: string): Promise<void>;
     /** `resume` and `pause`, by their first names. */
-    enable(id: string): Promise<ScheduleInfo>;
-    disable(id: string): Promise<ScheduleInfo>;
   };
   readonly threads: {
     /** The threads, most recently changed first; archived ones only with `archived: true`. */

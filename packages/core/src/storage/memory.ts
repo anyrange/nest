@@ -6,8 +6,7 @@ import * as Store from "../Store.ts";
 export type { Storage } from "../Storage.ts";
 
 /** The store in memory: `createNest({ storage: memory() })`, which is also the default. */
-export const memory = (): Storage.Storage =>
-  Storage.make("memory", false, Store.layerMemory(), undefined, []);
+export const memory = (): Storage.Storage => Storage.make("memory", false, Store.layerMemory());
 
 /** The `Store` service in memory, for an Effect program that builds its own layers. */
 export const layer = Store.layerMemory;

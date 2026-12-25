@@ -258,8 +258,6 @@ export const plainCalls = (
     trigger: (id, triggerOptions = {}) => run(service.schedules.trigger(id, triggerOptions)),
     history: (id, historyOptions = {}) => run(service.schedules.history(id, historyOptions)),
     remove: (id) => run(service.schedules.remove(id)),
-    enable: (id) => run(service.schedules.enable(id)),
-    disable: (id) => run(service.schedules.disable(id)),
   },
   threads: {
     list: (listOptions = {}) => run(service.threads.list(listOptions)),

@@ -229,7 +229,6 @@ A body that is not what its route takes is refused in words that quote none of i
 | `POST /schedules/:id/pause`, `/resume`   |                                                                                                                                                        | The schedule                                             |
 | `POST /schedules/:id/trigger`            | `{ actor? }`, or none                                                                                                                                  | The execution, which the worker starts                   |
 | `DELETE /schedules/:id`                  |                                                                                                                                                        | `204`                                                    |
-| `POST /schedules/:id/enable`, `/disable` |                                                                                                                                                        | The schedule: `resume` and `pause`, by their first names |
 
 A flag in a query is `true` or `1`, `false` or `0`; a count is a whole number, 1 or more.
 

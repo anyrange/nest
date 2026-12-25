@@ -22,6 +22,7 @@ const messageOf = (value: unknown): string => {
  */
 export const withCauses = (error: unknown, depth = 4): string => {
   const lines = [messageOf(error)];
+  const said = new Set(lines);
   if (typeof error === "object" && error !== null && "attempts" in error) {
     const attempts = Array.isArray(error.attempts) ? (error.attempts as Array<unknown>) : [];
     for (const attempt of attempts) {
@@ -42,7 +43,8 @@ export const withCauses = (error: unknown, depth = 4): string => {
       break;
     }
     const text = messageOf(current);
-    if (text !== "" && !lines.includes(text)) {
+    if (text !== "" && !said.has(text)) {
+      said.add(text);
       lines.push(`  caused by: ${text}`);
     }
   }
