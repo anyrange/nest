@@ -18,7 +18,7 @@ import { attachedOf, Attachments } from "./Attachments.tsx";
 import { api } from "./lib/api.ts";
 import type { ThreadInfo } from "./lib/api.ts";
 import { openTarget } from "./lib/attachments.ts";
-import { modelLabel, rowStatus, statusWords } from "./lib/model.ts";
+import { isLive, modelLabel, rowStatus, statusWords } from "./lib/model.ts";
 import { fail, go, useStore } from "./lib/store.ts";
 import type { Outgoing } from "./lib/store.ts";
 import { useConfirm } from "./ui.tsx";
@@ -26,13 +26,6 @@ import { Run } from "./Run.tsx";
 import type { RunHandlers } from "./Run.tsx";
 
 type Run = typeof TimelineRun.Type;
-
-export const runIsLive = (run: Run) =>
-  run.state === "running" ||
-  run.state === "queued" ||
-  run.state === "waiting_children" ||
-  run.state === "waiting" ||
-  run.state === "paused";
 
 const BEHIND = "Queued after the current turn";
 
@@ -106,12 +99,8 @@ const RunView = memo(function RunView({
   readonly behind: boolean;
 }) {
   const { confirm, element } = useConfirm();
-  const attached = useMemo(
-    () =>
-      (run.attachments ?? []).map((each, index) =>
-        attachedOf(String(index), openTarget(each, api.attachmentUrl)),
-      ),
-    [run.attachments],
+  const attached = (run.attachments ?? []).map((each, index) =>
+    attachedOf(String(index), openTarget(each, api.attachmentUrl)),
   );
   const files = <Attachments attached={attached} className="justify-end" />;
   const message: ReactNode =
@@ -222,10 +211,8 @@ export const Transcript = ({
 }) => {
   const runs = useStore((state) => state.timelines[thread]?.runs ?? NO_RUNS);
   const catalog = useStore((state) => state.catalog);
-  const sent = useStore((state) => state.outgoing[thread] ?? NO_OUTGOING);
+  const pending = useStore((state) => state.outgoing[thread] ?? NO_OUTGOING);
   const modelName = useMemo(() => (id: string) => modelLabel(catalog, id), [catalog]);
-  const known = new Set(runs.map((run) => run.run));
-  const pending = sent.filter((each) => each.run === undefined || !known.has(each.run));
   // The first run drawn, by its id: older ones come before it, newer ones after it.
   const [top, setTop] = useState(() => runs[Math.max(0, runs.length - FIRST)]?.run);
   const undrawn = Math.max(
@@ -238,7 +225,7 @@ export const Transcript = ({
       startTransition(() => setTop(above));
     }
   }, [undrawn, above]);
-  const liveIndex = runs.findIndex((run) => runIsLive(run) && run.state !== "queued");
+  const liveIndex = runs.findIndex((run) => isLive(run) && run.state !== "queued");
   return (
     <>
       {runs.map((run, index) =>

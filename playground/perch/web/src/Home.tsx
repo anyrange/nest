@@ -34,7 +34,7 @@ export const Home = ({ projectId }: { readonly projectId: string | undefined }) 
   const shownProject = project?.id;
   useEffect(() => {
     if (shownProject !== undefined) {
-      void refreshGit(shownProject);
+      void refreshGit(shownProject).catch(() => {});
     }
   }, [shownProject]);
   const canWorktree = project?.git === true && info?.head !== undefined;
@@ -109,42 +109,39 @@ export const Home = ({ projectId }: { readonly projectId: string | undefined }) 
                 )
               }
               under={
-                <>
-                  <MenuButton
-                    className="picker under"
-                    title="Where it works"
-                    width={280}
-                    label={
-                      <>
-                        {mode === "worktree" ? <GitBranch size={14} /> : <Laptop size={14} />}
-                        <span className="label">
-                          {mode === "worktree" ? "New worktree" : "Local checkout"}
-                        </span>
-
-                        <ChevronDown size={12} className="dim" />
-                      </>
-                    }
-                    entries={() => [
-                      {
-                        key: "local",
-                        label: "Local checkout",
-                        detail: "Works in the project's folder, beside you",
-                        checked: mode === "local",
-                        onSelect: () => setWorkspace("local"),
-                      },
-                      {
-                        key: "worktree",
-                        label: "New worktree",
-                        detail: canWorktree
-                          ? "A git worktree of its own, so threads do not collide"
-                          : "Needs a git repository with a commit",
-                        checked: mode === "worktree",
-                        disabled: !canWorktree,
-                        onSelect: () => setWorkspace("worktree"),
-                      },
-                    ]}
-                  />
-                </>
+                <MenuButton
+                  className="picker under"
+                  title="Where it works"
+                  width={280}
+                  label={
+                    <>
+                      {mode === "worktree" ? <GitBranch size={14} /> : <Laptop size={14} />}
+                      <span className="label">
+                        {mode === "worktree" ? "New worktree" : "Local checkout"}
+                      </span>
+                      <ChevronDown size={12} className="dim" />
+                    </>
+                  }
+                  entries={() => [
+                    {
+                      key: "local",
+                      label: "Local checkout",
+                      detail: "Works in the project's folder, beside you",
+                      checked: mode === "local",
+                      onSelect: () => setWorkspace("local"),
+                    },
+                    {
+                      key: "worktree",
+                      label: "New worktree",
+                      detail: canWorktree
+                        ? "A git worktree of its own, so threads do not collide"
+                        : "Needs a git repository with a commit",
+                      checked: mode === "worktree",
+                      disabled: !canWorktree,
+                      onSelect: () => setWorkspace("worktree"),
+                    },
+                  ]}
+                />
               }
               onSend={async (message, attachments, sendSettings) => {
                 try {

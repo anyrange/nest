@@ -1,21 +1,17 @@
-// Reading Nest's records for the window: model names from the catalog, the thread
-// that started another, a thread's status as a row shows it, times in words.
-import type { Catalog, CatalogEntry, ThreadInfo } from "./api.ts";
+// Reading Nest's records for the window: model names from the catalog, a thread's status as a row
+// shows it, what a new machine is called.
+import type { Catalog, ThreadInfo, Timeline } from "./api.ts";
 
 export interface ModelChoice {
   readonly id: string;
   readonly harness: string;
   readonly harnessLabel: string;
   readonly label: string;
-  readonly description: string | undefined;
   readonly efforts: ReadonlyArray<{ readonly id: string; readonly label: string }>;
   readonly defaultEffort: string | undefined;
-  readonly available: boolean;
   /** Switched off in Settings: a picker leaves it out. */
   readonly hidden: boolean;
 }
-
-export const harnessLabel = (entry: CatalogEntry) => entry.label;
 
 /** Every model of the catalog, harness by harness. */
 export const modelsOf = (catalog: Catalog | undefined): ReadonlyArray<ModelChoice> =>
@@ -27,13 +23,11 @@ export const modelsOf = (catalog: Catalog | undefined): ReadonlyArray<ModelChoic
       return {
         id: `${entry.name}/${model.id}`,
         harness: entry.name,
-        harnessLabel: harnessLabel(entry),
+        harnessLabel: entry.label,
         label: model.label ?? model.id,
-        description: model.description,
         efforts:
           effort?.values.map((value) => ({ id: value.id, label: value.label ?? value.id })) ?? [],
         defaultEffort: typeof effort?.default === "string" ? effort.default : undefined,
-        available: entry.available,
         hidden: model.hidden === true,
       };
     }),
@@ -76,9 +70,12 @@ export const startingModel = (
 
 // --- threads -----------------------------------------------------------------------------------
 
-/** The parent thread of one a run started. */
-export const parentOf = (thread: ThreadInfo): string | undefined =>
-  thread.origin.kind === "agent" ? thread.origin.parentThread : undefined;
+export const isLive = ({ state }: Timeline["runs"][number]) =>
+  state === "running" ||
+  state === "queued" ||
+  state === "waiting_children" ||
+  state === "waiting" ||
+  state === "paused";
 
 export type RowStatus = "running" | "waiting" | "failed" | "unread" | "idle";
 
@@ -138,70 +135,21 @@ export const statusWords: Record<ThreadInfo["status"], string> = {
   interrupted: "Interrupted",
 };
 
-// --- words -------------------------------------------------------------------------------------
+// --- machines ----------------------------------------------------------------------------------
 
-export const ago = (iso: string | undefined, now = Date.now()): string => {
-  if (iso === undefined) {
-    return "";
+/** What a machine is called unless the person says: `box` for `me@box.example.com`, an IP whole. */
+export const machineName = (host: string): string => {
+  const at =
+    host
+      .trim()
+      .replace(/^ssh:\/\//, "")
+      .split("@")
+      .at(-1) ?? "";
+  const ipv6 = /^\[([^\]]+)\]/.exec(at)?.[1] ?? (at.split(":").length > 2 ? at : undefined);
+  if (ipv6 !== undefined) {
+    // A name starts with a letter or a digit, and has no colon.
+    return ipv6.replaceAll(/[^\w.]+/g, "-").replace(/^-/, "");
   }
-  const seconds = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
-  if (seconds < 45) {
-    return "now";
-  }
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) {
-    return `${minutes}m`;
-  }
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) {
-    return `${hours}h`;
-  }
-  const days = Math.round(hours / 24);
-  if (days < 7) {
-    return `${days}d`;
-  }
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
-};
-
-export const duration = (from: string | undefined, to: string | undefined): string => {
-  if (from === undefined) {
-    return "";
-  }
-  const ms = (to === undefined ? Date.now() : Date.parse(to)) - Date.parse(from);
-  if (ms < 1000) {
-    return `${ms}ms`;
-  }
-  const seconds = ms / 1000;
-  if (seconds < 60) {
-    return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`;
-  }
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}m ${Math.round(seconds % 60)}s`;
-};
-
-export const tokens = (count: number | undefined): string => {
-  if (count === undefined) {
-    return "–";
-  }
-  if (count < 1000) {
-    return String(count);
-  }
-  if (count < 1_000_000) {
-    return `${(count / 1000).toFixed(count < 10_000 ? 1 : 0)}k`;
-  }
-  return `${(count / 1_000_000).toFixed(1)}M`;
-};
-
-/** A path relative to a root, for display. */
-export const relative = (path: string, root: string | undefined): string => {
-  if (root !== undefined && path.startsWith(`${root}/`)) {
-    return path.slice(root.length + 1);
-  }
-  return path;
-};
-
-export const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-export const dirname = (path: string) => {
-  const at = path.lastIndexOf("/");
-  return at <= 0 ? "" : path.slice(0, at);
+  const name = at.split(/[:/]/)[0] ?? "";
+  return /^[\d.]+$/.test(name) ? name : (name.split(".")[0] ?? "");
 };

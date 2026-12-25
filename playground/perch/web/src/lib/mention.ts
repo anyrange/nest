@@ -1,5 +1,6 @@
 // A thread mentioned in another: its transcript, as a Markdown file that goes with the message.
-// Nest lets a run read only the threads it started, so the window hands the model what it needs.
+// Perch's agent reads the threads of its own project, and a read-only run none: the transcript is
+// for those, and for the threads of other projects.
 import { api } from "./api.ts";
 
 const MAX_RUNS = 30;

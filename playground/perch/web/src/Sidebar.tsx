@@ -1,5 +1,5 @@
-// The rail: projects, each with its threads, children under the thread that started them, the
-// status of each as Nest's thread row has it, and the settled threads below.
+// The rail: projects, each with its threads, the status of each as Nest's thread row has it, and
+// the settled threads below.
 import {
   Archive,
   ArchiveRestore,
@@ -18,11 +18,10 @@ import {
   SquarePen,
 } from "lucide-react";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
 
 import { ThreadDetails, ThreadFact, ThreadPreview } from "@/components/nestcn/thread-preview";
 import { useNow } from "@/hooks/use-now";
-import { plural } from "@/lib/agent-format";
+import { basename, formatAgo, plural } from "@/lib/agent-format";
 
 import type { Project } from "../../shared/api.ts";
 import {
@@ -35,7 +34,7 @@ import {
   removeProject,
 } from "./actions.ts";
 import type { ThreadInfo } from "./lib/api.ts";
-import { ago, basename, rowBadge, rowStatus, statusWords } from "./lib/model.ts";
+import { rowBadge, rowStatus, statusWords } from "./lib/model.ts";
 import { THREAD_DRAG } from "./lib/mention.ts";
 import { go, openSettings, refreshThreads, setState, useStore } from "./lib/store.ts";
 import { machine } from "./lib/persist.ts";
@@ -43,7 +42,7 @@ import { Login } from "./Login.tsx";
 import { MachinePicker } from "./Machines.tsx";
 import { ProjectIcon } from "./Picker.tsx";
 import { workspaceOf } from "./ThreadView.tsx";
-import { Menu, mod, useConfirm } from "./ui.tsx";
+import { Dialog, Menu, mod, useConfirm } from "./ui.tsx";
 import type { MenuEntry } from "./ui.tsx";
 
 /** Settled threads shown before "Show more". */
@@ -51,19 +50,18 @@ const SETTLED = 8;
 const NONE: ReadonlyArray<ThreadInfo> = [];
 
 /** A red dot for a failure the person has not seen. */
-const Status = ({ thread, unread }: { readonly thread: ThreadInfo; readonly unread: boolean }) => {
-  const status = rowStatus(thread, unread);
-  if (status !== "failed") {
-    return null;
-  }
-  return (
-    <span className={`status ${status}`} title={statusWords[thread.status]}>
+const Status = ({ thread, unread }: { readonly thread: ThreadInfo; readonly unread: boolean }) =>
+  rowStatus(thread, unread) === "failed" ? (
+    <span className="status failed" title={statusWords[thread.status]}>
       <span className="dot" />
     </span>
-  );
-};
+  ) : null;
 
-const Ago = ({ at }: { readonly at: string }) => ago(at, useNow(true, 30_000));
+const Ago = ({ at }: { readonly at: string }) => formatAgo(Date.parse(at), useNow(true, 30_000));
+
+/** Whether a key pressed in a row is Enter on the row itself, and not on a button in it. */
+const isEnter = (event: React.KeyboardEvent) =>
+  event.key === "Enter" && event.target === event.currentTarget;
 
 /**
  * The right of a row, where its buttons come on hover: "Working" while it runs, "Waiting" while
@@ -147,7 +145,7 @@ const ThreadRow = memo(function ThreadRow({
       <div
         role="button"
         tabIndex={0}
-        className={`row thread-row depth-0${thread.archived ? " archived" : ""}`}
+        className={`row thread-row${thread.archived ? " archived" : ""}`}
         aria-current={current}
         draggable
         onDragStart={(event) => {
@@ -158,7 +156,7 @@ const ThreadRow = memo(function ThreadRow({
         }}
         onClick={() => go({ kind: "thread", thread: thread.id })}
         onKeyDown={(event) => {
-          if (event.key === "Enter") {
+          if (isEnter(event)) {
             go({ kind: "thread", thread: thread.id });
           }
         }}
@@ -229,7 +227,7 @@ const ProjectGroup = ({
         aria-expanded={!collapsed}
         onClick={toggle}
         onKeyDown={(event) => {
-          if (event.key === "Enter") {
+          if (isEnter(event)) {
             toggle();
           }
         }}
@@ -293,12 +291,51 @@ const ProjectGroup = ({
   );
 };
 
-export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
+const RenameProject = ({
+  project,
+  onClose,
+}: {
+  readonly project: Project;
+  readonly onClose: () => void;
+}) => {
+  const [name, setName] = useState(project.name);
+  return (
+    <Dialog onClose={onClose} label="Rename the project">
+      <form
+        className="machine-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          onClose();
+          void renameProject(project.id, name);
+        }}
+      >
+        <label>
+          <span>Project name</span>
+          <input
+            autoFocus
+            value={name}
+            onFocus={(event) => event.target.select()}
+            onChange={(event) => setName(event.target.value)}
+          />
+        </label>
+        <div className="actions">
+          <button type="button" className="button ghost" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="button primary" disabled={name.trim() === ""}>
+            Rename
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  );
+};
+
+export const Sidebar = () => {
   const projects = useStore((state) => state.projects);
   const threads = useStore((state) => state.threads);
   const archived = useStore((state) => state.archived);
   const showArchived = useStore((state) => state.showArchived);
-  const route = useStore((state) => state.route);
   const feed = useStore((state) => state.feed);
   const loaded = useStore((state) => state.threadsLoaded);
   const [menu, setMenu] = useState<
@@ -307,14 +344,13 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
   const { confirm, element: confirmElement } = useConfirm();
   const resizing = useRef(false);
 
-  const shown = threads;
   const [settledAll, setSettledAll] = useState(false);
   const [login, setLogin] = useState(false);
+  const [renaming, setRenaming] = useState<Project>();
   const settled = archived ?? NONE;
-  // Who is at this Mac: the home folder's name, as T3 shows the signed-in login.
   const byProject = useMemo(() => {
     const groups = new Map<string, Array<ThreadInfo>>();
-    for (const thread of shown) {
+    for (const thread of threads) {
       const group = groups.get(thread.project);
       if (group === undefined) {
         groups.set(thread.project, [thread]);
@@ -323,10 +359,10 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
       }
     }
     return groups;
-  }, [shown]);
+  }, [threads]);
   const orphans = useMemo(
-    () => shown.filter((thread) => !projects.some((project) => project.id === thread.project)),
-    [shown, projects],
+    () => threads.filter((thread) => !projects.some((project) => project.id === thread.project)),
+    [threads, projects],
   );
 
   const threadMenu = useCallback(
@@ -380,12 +416,7 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
         {
           key: "rename",
           label: "Rename…",
-          onSelect: () => {
-            const name = window.prompt("Project name", project.name);
-            if (name !== null) {
-              void renameProject(project.id, name);
-            }
-          },
+          onSelect: () => setRenaming(project),
         },
         { separator: true },
         {
@@ -403,7 +434,7 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
     });
 
   return (
-    <aside className="sidebar" style={style}>
+    <aside className="sidebar">
       <div className="sidebar-top drag">
         <button
           type="button"
@@ -427,7 +458,7 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
             type="button"
             className="icon-button"
             title={`New thread (${mod}N)`}
-            onClick={() => newThreadIn(route.kind === "home" ? route.project : undefined)}
+            onClick={() => newThreadIn()}
           >
             <SquarePen size={15} />
           </button>
@@ -543,6 +574,9 @@ export const Sidebar = ({ style }: { readonly style?: CSSProperties }) => {
         <Menu anchor={menu.anchor} entries={menu.entries} onClose={() => setMenu(undefined)} />
       )}
       {confirmElement}
+      {renaming === undefined ? null : (
+        <RenameProject project={renaming} onClose={() => setRenaming(undefined)} />
+      )}
     </aside>
   );
 };

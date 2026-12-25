@@ -1855,6 +1855,9 @@ kbd {
   gap: 14px;
   padding: 14px 0 16px;
 }
+.dialog .machine-form {
+  padding: 0;
+}
 .machine-form label {
   display: flex;
   flex-direction: column;
