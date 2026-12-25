@@ -1136,9 +1136,10 @@ export const headCommit = (root: string) =>
 
 /** `excludePaths`, from the root: without `./` before one or `/` after it, and none that is empty. */
 export const excludedPaths = (excludePaths: ReadonlyArray<string>): ReadonlyArray<string> =>
-  excludePaths
-    .map((given) => given.replace(/^(?:\.\/)+/, "").replace(/\/+$/, ""))
-    .filter((excluded) => excluded !== "");
+  excludePaths.flatMap((given) => {
+    const excluded = given.replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+    return excluded === "" ? [] : [excluded];
+  });
 
 /** The pathspecs, from the root, of everything but `excludePaths`. */
 export const everythingBut = (excludePaths: ReadonlyArray<string> = []): ReadonlyArray<string> => [

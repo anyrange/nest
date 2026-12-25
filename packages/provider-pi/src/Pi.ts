@@ -182,7 +182,6 @@ const BARE = accessArgs(Access.settings({ level: "none", permissions: "auto" }),
  * for the user.
  */
 const requestTimeout = Config.Duration("NEST_PI_REQUEST_TIMEOUT").pipe(
-  Config.withDefault(Duration.seconds(30)),
   Effect.orElseSucceed(() => Duration.seconds(30)),
 );
 /**

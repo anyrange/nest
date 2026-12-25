@@ -61,12 +61,11 @@ const isCut = (input: unknown): boolean =>
 /** The most links a path is followed through, as the system has a limit too: a loop never ends. */
 const MAX_LINKS = 40;
 
-const codeOf = (error: unknown): unknown =>
-  Predicate.hasProperty(error, "code") ? error.code : undefined;
+const codeOf = (error: unknown): string =>
+  Predicate.hasProperty(error, "code") ? String(error.code) : "";
 
 /** Whether an error says that nothing is there. */
-const isMissing = (error: unknown): boolean =>
-  ["ENOENT", "ENOTDIR"].includes(String(codeOf(error)));
+const isMissing = (error: unknown): boolean => ["ENOENT", "ENOTDIR"].includes(codeOf(error));
 
 /**
  * Where an absolute path leads, as far as it exists: part by part, as the system opens it, each

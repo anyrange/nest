@@ -19,7 +19,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import * as Access from "./Access.ts";
+import type * as Access from "./Access.ts";
 import * as Agent from "./Agent.ts";
 import * as Agents from "./Agents.ts";
 import type * as Attachments from "./Attachments.ts";
@@ -720,8 +720,7 @@ export interface ExecuteOptions {
 /** What runs a run in the worker: sessions per thread, and the requests that wait for answers. */
 export interface Executor {
   /**
-   * Runs a run to its answer, or to a pause. `retained` gets a worktree's id when it is kept for
-   * the run only. The run's harnesses are held for the caller's scope.
+   * Runs a run to its answer, or to a pause. Its harnesses are held for the caller's scope.
    */
   readonly execute: (
     run: Store.Run,

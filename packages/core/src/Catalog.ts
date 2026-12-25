@@ -61,7 +61,7 @@ export const Entry = Schema.Struct({
 export type Entry = typeof Entry.Type;
 
 export interface ListOptions {
-  /** Ask every harness again, rather than answer from what was asked within `maxAge`. */
+  /** Ask every harness again, rather than answer from what was asked in the last 5 minutes. */
   readonly refresh?: boolean | undefined;
 }
 
@@ -76,15 +76,14 @@ export class Catalog extends Context.Service<
 >()("nest/Catalog") {}
 
 export interface Options {
-  /** How long an answer is kept before a harness is asked again. Default 5 minutes. */
-  readonly maxAge?: Duration.Input | undefined;
   /** How long a harness has to answer. Default 30 seconds. */
   readonly timeout?: Duration.Input | undefined;
   /** Runs each time a harness was asked. */
   readonly onRead?: (() => void) | undefined;
 }
 
-const DEFAULT_MAX_AGE = Duration.minutes(5);
+/** How long an answer is kept before a harness is asked again. */
+const MAX_AGE = Duration.minutes(5);
 const DEFAULT_TIMEOUT = Duration.seconds(30);
 
 /** What a harness without `discover` is taken as: there, signed in as far as is known. */
@@ -152,7 +151,6 @@ const discover = (harness: Harness.Harness, timeout: Duration.Input) =>
 
 /** The catalog of Nest's harnesses, each built and asked when the catalog is first asked of it. */
 export const make = (harnesses: Harnesses.Harnesses, options: Options = {}) => {
-  const maxAge = options.maxAge ?? DEFAULT_MAX_AGE;
   const timeout = options.timeout ?? DEFAULT_TIMEOUT;
   // What each said, by its slot and not its name: one that was replaced is asked again, and what
   // a removed one said goes with it.
@@ -175,7 +173,7 @@ export const make = (harnesses: Harnesses.Harnesses, options: Options = {}) => {
     if (known !== undefined) {
       return known;
     }
-    const [get, invalidate] = yield* Effect.cachedInvalidateWithTTL(probe, maxAge);
+    const [get, invalidate] = yield* Effect.cachedInvalidateWithTTL(probe, MAX_AGE);
     // Another caller may have made it meanwhile.
     const made = cached.get(slot) ?? { get, invalidate };
     cached.set(slot, made);

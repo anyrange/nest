@@ -30,8 +30,8 @@ export const Model = Schema.Struct({
 export type Model = typeof Model.Type;
 
 /**
- * How a provider is: `ready`, `signed_out`, `not_installed`, `off` (a person switched it off), or
- * `failed`, which has its reason in `message`.
+ * How a provider is: `ready`, `signed_out`, `not_installed`, `off` (a person switched it off),
+ * `checking` (it has not answered yet what it is), or `failed`, which has its reason in `message`.
  */
 export const Status = Schema.Literals([
   "ready",

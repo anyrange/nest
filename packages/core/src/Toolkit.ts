@@ -5,10 +5,8 @@
 // check decides both what a caller is shown and what it may call, against a `CallerScope`: an
 // agent inside a run (read again from the live run and turn on every call, since a session and
 // its token outlive a run) or a client outside (an MCP client, a host's own code).
-import * as Cause from "effect/Cause";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import type * as Layer from "effect/Layer";
 
 import type * as Access from "./Access.ts";

@@ -79,10 +79,9 @@ export interface Harnesses {
   readonly arrange: (order: ReadonlyArray<string> | undefined) => void;
 }
 
-// The definitions the host did not give: `nest`'s built-in ones, which come after its own.
 const fallbacks = new WeakSet<Harness.Definition>();
 
-/** Marks a definition as one the host did not give: it comes after those it did. */
+/** Marks a definition as one the host did not give (`nest`'s built-in ones): it comes after those it did. */
 export const fallback = (definition: Harness.Definition): Harness.Definition => {
   fallbacks.add(definition);
   return definition;
@@ -214,9 +213,6 @@ export const make = Effect.fnUntraced(function* (
       definition: Harness.Definition,
       { goesOn = false }: { readonly goesOn?: boolean } = {},
     ) {
-      if (!Harness.isDefinition(definition)) {
-        return yield* new InvalidOptions({ reason: "not_a_harness", name });
-      }
       yield* check({ [name]: definition });
       const replaced = current(name);
       const entry = yield* slotOf(name, definition, goesOn ? replaced : undefined);

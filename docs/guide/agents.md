@@ -94,7 +94,7 @@ an agent: `nest.dispatch({ message })`, `POST /dispatch` and `POST /runs`, the M
 - Valibot via `toStandardJsonSchema` from `@valibot/to-json-schema`
 - Effect Schema (directly in `@anyrange/nest/effect`, or via `Schema.toStandardSchemaV1(schema)` in `@anyrange/nest`)
 
-Schemas without Standard JSON Schema support are rejected when the agent or tool is created.
+Schemas without Standard JSON Schema support are rejected when the agent or tool is created. So are a `result` and a tool's `input` that are no object: an agent gives both as a tool's named arguments. Put a string or a list in a field (`{ items: [...] }`). A union of objects is shown to the agent as one object, with what is in every one of them required, and the answer is checked against the union itself.
 
 - **Effect Schema**: decoded from JSON (e.g. `Schema.Date` becomes `Date`) and encoded back to JSON for logs.
 - **Other Standard Schemas**: validated in place; raw JSON from the agent is stored in logs.
