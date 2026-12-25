@@ -142,10 +142,10 @@ const logsBody = (logs: ReadonlyArray<LogSketch>) => ({
 });
 
 const MODELS = [
-  { provider: "claude", model: "claude-opus-5-5", input: 5, output: 25, pace: 9 },
+  { provider: "claude", model: "claude-opus-5-6", input: 5, output: 25, pace: 9 },
   { provider: "codex", model: "gpt-6.3-astra", input: 2.5, output: 15, pace: 7 },
   { provider: "claude", model: "claude-haiku-5-5", input: 1, output: 5, pace: 2.6 },
-  { provider: "antigravity", model: "gemini-4-carbon-preview", input: 1.5, output: 10, pace: 5 },
+  { provider: "antigravity", model: "gemini-4-neon", input: 1.5, output: 10, pace: 5 },
 ] as const;
 const PROJECTS = [
   { project: "storefront", model: 0, person: "user_maya" },
@@ -435,7 +435,7 @@ const special = (now: number) => {
       name: "nest.run",
       from: start + 50,
       to: start + 41.9 * SECOND,
-      attributes: { ...of, ...invoke("claude-opus-5-5"), "user.id": "user_maya" },
+      attributes: { ...of, ...invoke("claude-opus-5-6"), "user.id": "user_maya" },
     },
     {
       id: "at1",
@@ -443,7 +443,7 @@ const special = (now: number) => {
       name: "nest.attempt",
       from: start + 60,
       to: start + 9.4 * SECOND,
-      attributes: { ...of, ...invoke("claude-opus-5-5") },
+      attributes: { ...of, ...invoke("claude-opus-5-6") },
       error: over,
     },
     {
@@ -456,7 +456,7 @@ const special = (now: number) => {
         ...of,
         "gen_ai.operation.name": "chat",
         "gen_ai.provider.name": "claude",
-        "gen_ai.request.model": "claude-opus-5-5",
+        "gen_ai.request.model": "claude-opus-5-6",
         "gen_ai.request.max_tokens": 32_000,
         "http.response.status_code": 429,
         "gen_ai.input.messages": JSON.stringify([
@@ -501,7 +501,7 @@ const special = (now: number) => {
       log(9.38, 17, "c2", `RateLimitError: ${REFUSED.message}`, {
         "http.response.status_code": 429,
       }),
-      log(9.41, 13, "run", "Failing over from claude/claude-opus-5-5 to codex/gpt-6.3-astra", {
+      log(9.41, 13, "run", "Failing over from claude/claude-opus-5-6 to codex/gpt-6.3-astra", {
         "nest.attempt": 2,
       }),
       log(33.6, 9, "kid", "Child run run_01JG4TB7 started on mac-mini", {}, "nest@mac-mini"),

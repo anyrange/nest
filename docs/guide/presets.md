@@ -6,7 +6,7 @@ is defined first.
 ```ts
 const result = await nest.run({
   message: "Review the change on this branch.",
-  model: { provider: "claude", model: "claude-opus-5-5", options: { effort: "high" } },
+  model: { provider: "claude", model: "claude-opus-5-6", options: { effort: "high" } },
   instructions: "Report only what you can quote.",
   access: "read",
   result: z.object({ approve: z.boolean(), notes: z.array(z.string()) }),
@@ -64,7 +64,7 @@ const review = definePreset({
   description: "Reviews a change",
   instructions: "Review the change. Report only what you can quote.",
   model: [
-    { provider: "claude", model: "claude-opus-5-5", options: { effort: "high" } },
+    { provider: "claude", model: "claude-opus-5-6", options: { effort: "high" } },
     { provider: "codex", model: "default" },
   ],
   access: { level: "read", shell: false },

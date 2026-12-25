@@ -12,7 +12,7 @@ pnpm example "nest run prints a stack trace when --root does not exist"
 ```
 
 ```
-[nest] model claude/claude-sonnet-5-5
+[nest] model claude/claude-sonnet-5-6
 [tool] nest: search_issues
 [tool] nest: submit_result
 ...

@@ -13,7 +13,7 @@ export default defineConfig({
   },
   // Tried in order: Codex takes over when Claude is out of quota, signed out or down, then Pi.
   model: [
-    { provider: "claude", model: "claude-sonnet-5-5" },
+    { provider: "claude", model: "claude-sonnet-5-6" },
     { provider: "codex", model: "default" },
     { provider: "pi", model: "default" },
   ],

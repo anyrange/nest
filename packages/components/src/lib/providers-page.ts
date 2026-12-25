@@ -97,7 +97,7 @@ export type EnvValue = { readonly value: string } | { readonly secret: string };
 export type EnvInput = string | { readonly secretValue: string } | { readonly secret: string };
 
 export interface ProviderModel {
-  /** Its provider's own name for it: `claude-opus-5-5`. */
+  /** Its provider's own name for it: `claude-opus-5-6`. */
   readonly id: string;
   readonly name: string;
   readonly description?: string | undefined;

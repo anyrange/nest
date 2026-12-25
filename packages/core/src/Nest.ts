@@ -122,7 +122,7 @@ export interface Options {
   readonly jobs?: ReadonlyArray<Preset.Any>;
   /**
    * The providers models run on, each by the name a model selection has as its `provider`:
-   * `{ provider: "claude", model: "claude-sonnet-5-5" }` runs on `claude`. Each is built when first
+   * `{ provider: "claude", model: "claude-sonnet-5-6" }` runs on `claude`. Each is built when first
    * needed. `false` leaves out one a caller of this layer gave by default (`nest` gives Claude Code,
    * Codex, Antigravity and Pi). Their order is the order a dispatch that names no model looks for an
    * available one in. `Nest.harnesses` changes them while Nest runs.

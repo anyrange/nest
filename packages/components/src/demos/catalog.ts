@@ -14,9 +14,9 @@ export const catalog: ReadonlyArray<ModelProvider> = [
     id: "claude",
     name: "Claude Code",
     models: [
-      { id: "claude/claude-opus-5-5", name: "Opus 5.5", efforts, defaultEffort: "high" },
+      { id: "claude/claude-opus-5-6", name: "Opus 5.6", efforts, defaultEffort: "high" },
       { id: "claude/claude-fable-5-2", name: "Fable 5.2", efforts, defaultEffort: "high" },
-      { id: "claude/claude-sonnet-5-5", name: "Sonnet 5.5", efforts, defaultEffort: "medium" },
+      { id: "claude/claude-sonnet-5-6", name: "Sonnet 5.6", efforts, defaultEffort: "medium" },
       { id: "claude/claude-haiku-5-5", name: "Haiku 5.5", note: "Fast" },
     ],
   },
@@ -37,8 +37,8 @@ export const catalog: ReadonlyArray<ModelProvider> = [
     name: "Antigravity",
     models: [
       {
-        id: "antigravity/gemini-4-carbon",
-        name: "Gemini 4 Carbon",
+        id: "antigravity/gemini-4-neon",
+        name: "Gemini 4 Neon",
         efforts: efforts.slice(0, 3),
         defaultEffort: "medium",
       },

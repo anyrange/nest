@@ -11,7 +11,7 @@ import { useReorder } from "@/hooks/use-reorder";
 import { cn } from "@/lib/utils";
 
 export interface LineupModel {
-  /** Its own in the list, such as `claude/claude-opus-5-5`. Its icon is found by it. */
+  /** Its own in the list, such as `claude/claude-opus-5-6`. Its icon is found by it. */
   readonly id: string;
   /** Whose model it is: "Claude Code". */
   readonly name: string;

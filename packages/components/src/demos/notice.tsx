@@ -19,7 +19,7 @@ const Problem = () => (
 
 const Note = () => (
   <Notice title="Answered by GPT-6.3 Astra">
-    Opus 5.5 was tried first and was at its weekly limit.
+    Opus 5.6 was tried first and was at its weekly limit.
   </Notice>
 );
 

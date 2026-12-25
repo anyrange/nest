@@ -44,7 +44,7 @@ const plans: ReadonlyArray<ComponentProps<typeof UsageLimits>> = [
 const models = [
   {
     id: "opus",
-    name: "Opus 5.5",
+    name: "Opus 5.6",
     provider: "claude",
     input: 4_820_000,
     output: 212_000,
@@ -61,8 +61,8 @@ const models = [
     cost: 6.07,
   },
   {
-    id: "carbon",
-    name: "Gemini 4 Carbon",
+    id: "neon",
+    name: "Gemini 4 Neon",
     provider: "antigravity",
     input: 1_380_000,
     output: 58_000,

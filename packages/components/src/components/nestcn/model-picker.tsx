@@ -12,7 +12,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { cn } from "@/lib/utils";
 
 export interface ModelChoice {
-  /** Yours to choose, such as `claude/claude-opus-5-5`. Its icon is found by it. */
+  /** Yours to choose, such as `claude/claude-opus-5-6`. Its icon is found by it. */
   readonly id: string;
   readonly name: string;
   /** Its levels, from the least to the most. */

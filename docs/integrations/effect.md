@@ -20,7 +20,7 @@ const searchIssues = Tool.make("search_issues", {
 const program = Effect.gen(function* () {
   const { output } = yield* run({
     message: "Issue 42: it crashes on start. Label it, and find duplicates.",
-    model: { provider: "claude", model: "claude-opus-5-5" },
+    model: { provider: "claude", model: "claude-opus-5-6" },
     tools: [searchIssues],
     result: Schema.Struct({ labels: Schema.Array(Schema.String) }),
   });

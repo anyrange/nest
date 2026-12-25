@@ -36,24 +36,24 @@ const fast: ModelSetting = {
 
 const models: ReadonlyArray<ConfigurableModel> = [
   {
-    id: "claude/claude-opus-5-5",
-    name: "Opus 5.5",
+    id: "claude/claude-opus-5-6",
+    name: "Opus 5.6",
     settings: [effort, context, fast],
   },
-  { id: "claude/claude-sonnet-5-5", name: "Sonnet 5.5", settings: [effort, context] },
+  { id: "claude/claude-sonnet-5-6", name: "Sonnet 5.6", settings: [effort, context] },
   { id: "claude/claude-haiku-5-5", name: "Haiku 5.5" },
   { id: "codex/gpt-6.3-astra", name: "GPT-6.3 Astra", settings: [effort, fast] },
-  { id: "antigravity/gemini-4-carbon", name: "Gemini 4 Carbon", settings: [effort] },
+  { id: "antigravity/gemini-4-neon", name: "Gemini 4 Neon", settings: [effort] },
 ];
 
 function Options() {
-  const [value, setValue] = useState("claude/claude-opus-5-5");
+  const [value, setValue] = useState("claude/claude-opus-5-6");
   const [auto, setAuto] = useState(false);
   const [settings, setSettings] = useState<Readonly<Record<string, ModelSettings>>>({
-    "claude/claude-opus-5-5": { effort: "high", context: "1m" },
-    "claude/claude-sonnet-5-5": { effort: "medium", context: "200k" },
+    "claude/claude-opus-5-6": { effort: "high", context: "1m" },
+    "claude/claude-sonnet-5-6": { effort: "medium", context: "200k" },
     "codex/gpt-6.3-astra": { effort: "medium", fast: true },
-    "antigravity/gemini-4-carbon": { effort: "medium" },
+    "antigravity/gemini-4-neon": { effort: "medium" },
   });
   return (
     <ModelOptions

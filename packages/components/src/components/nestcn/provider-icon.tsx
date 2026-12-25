@@ -137,7 +137,7 @@ const ICONS = [
 
 /**
  * The icon of an agent's or a model's provider. It takes a harness (`claude`, `antigravity`), a
- * model's id, or both (`claude/claude-opus-5-5`); a robot for any other.
+ * model's id, or both (`claude/claude-opus-5-6`); a robot for any other.
  */
 export function ProviderIcon({
   of,

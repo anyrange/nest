@@ -8,7 +8,7 @@
 // const box = await connectNest({ url: "http://box:3000", token });
 // const settled = await box.run({
 //   message: "Review the change.",
-//   model: { provider: "claude", model: "claude-sonnet-5-5" },
+//   model: { provider: "claude", model: "claude-sonnet-5-6" },
 // });
 // ```
 export {

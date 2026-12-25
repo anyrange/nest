@@ -41,8 +41,8 @@ const providers: ReadonlyArray<ModelProvider> = [
     id: "claude",
     name: "Claude Code",
     models: [
-      { id: "claude/claude-opus-5-5", name: "Opus 5.5", efforts, defaultEffort: "high" },
-      { id: "claude/claude-sonnet-5-5", name: "Sonnet 5.5", efforts, defaultEffort: "medium" },
+      { id: "claude/claude-opus-5-6", name: "Opus 5.6", efforts, defaultEffort: "high" },
+      { id: "claude/claude-sonnet-5-6", name: "Sonnet 5.6", efforts, defaultEffort: "medium" },
     ],
   },
   {
@@ -57,8 +57,8 @@ const providers: ReadonlyArray<ModelProvider> = [
     name: "Antigravity",
     models: [
       {
-        id: "antigravity/gemini-4-carbon",
-        name: "Gemini 4 Carbon",
+        id: "antigravity/gemini-4-neon",
+        name: "Gemini 4 Neon",
         efforts,
         defaultEffort: "medium",
       },
@@ -123,7 +123,7 @@ function FirstTurn() {
       </div>
       {decision === undefined ? null : (
         <RunFooter
-          model={{ id: "claude/claude-opus-5-5", name: "Opus 5.5" }}
+          model={{ id: "claude/claude-opus-5-6", name: "Opus 5.6" }}
           effort="High"
           durationMs={48_000}
           tokens={31_400}
@@ -166,7 +166,7 @@ export function AgentChat({
   const [text, setText] = useState("");
   const [access, setAccess] = useState<Access>("workspace");
   const [model, setModel] = useState<ModelPick>({
-    model: "claude/claude-opus-5-5",
+    model: "claude/claude-opus-5-6",
     effort: "high",
   });
   const [attachments, setAttachments] = useState<ReadonlyArray<Attachment>>([]);

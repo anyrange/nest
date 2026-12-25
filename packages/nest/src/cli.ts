@@ -73,7 +73,7 @@ const actorName = (actor: Events.Actor | undefined) =>
 
 const isSelection = Schema.is(Models.ModelSelection);
 
-/** A model as a person reads and types it: `claude/claude-opus-5-5@high`. */
+/** A model as a person reads and types it: `claude/claude-opus-5-6@high`. */
 const modelText = (model: Models.ModelSelection): string => {
   const effort = Models.effortOf(model.options);
   return `${Models.keyOf(model)}${effort === undefined ? "" : `@${effort}`}`;

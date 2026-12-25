@@ -6,6 +6,8 @@
 // `no_plan` as under an API key, `unsupported` as a Claude Code without it, `exit` by exiting,
 // `hang` by never answering. FAKE_CLAUDE_LOG, when set, gets its arguments, its environment's
 // Nest variables and every message it is sent, as JSON lines.
+// FAKE_CLAUDE_SETTINGS says how it answers `apply_flag_settings`, which puts it on a model for
+// `get_settings` to tell the effort of: `ok` (the default), `unsupported`, `exit` by exiting.
 // `auth login` signs in: it opens its page with BROWSER and prints it, takes the code `good#code` on
 // stdin, and complains of any other; with FAKE_CLAUDE_LOGIN `callback` it finishes by itself soon
 // after the page opened, with `refuse` it exits with 1 on the code, with `mute` it exits at once.
@@ -15,6 +17,8 @@ import { setTimeout as setTimeoutPromise } from "node:timers/promises";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const mode = process.env["FAKE_CLAUDE_USAGE"] ?? "ok";
+const settings = process.env["FAKE_CLAUDE_SETTINGS"] ?? "ok";
+let model = "default";
 const args = process.argv.slice(2);
 const log = process.env["FAKE_CLAUDE_LOG"];
 const note = (value: unknown) => {
@@ -126,7 +130,7 @@ process.stdin.on("data", (chunk: string) => {
     const message = JSON.parse(line) as {
       type: string;
       request_id: string;
-      request: { subtype: string };
+      request: { subtype: string; settings?: { model: string } };
     };
     note({ message });
     if (message.type !== "control_request") {
@@ -161,8 +165,38 @@ process.stdin.on("data", (chunk: string) => {
             description: "Fastest",
             supportsEffort: false,
           },
+          {
+            value: "sonnet",
+            resolvedModel: "claude-sonnet-5-5",
+            displayName: "Sonnet 5.5",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "high"],
+          },
           { value: "claude-opus-5", resolvedModel: "claude-opus-5", displayName: "Opus 5" },
         ],
+      });
+    } else if (message.request.subtype === "apply_flag_settings") {
+      if (settings === "exit") {
+        process.exit(1);
+      } else if (settings === "unsupported") {
+        write({
+          type: "control_response",
+          response: {
+            subtype: "error",
+            request_id: message.request_id,
+            error: "Unsupported control request subtype: apply_flag_settings",
+          },
+        });
+      } else {
+        model = message.request.settings?.model ?? model;
+        success(message.request_id, {});
+      }
+    } else if (message.request.subtype === "get_settings") {
+      success(message.request_id, {
+        applied:
+          model === "sonnet"
+            ? { model: "claude-sonnet-5-5", effort: "high" }
+            : { model: "claude-opus-5-5", effort: "medium" },
       });
     } else if (message.request.subtype === "get_usage") {
       switch (mode) {

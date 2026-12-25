@@ -3,14 +3,14 @@
 A model is a selection: the provider that runs it, the model as that provider names it, and its settings.
 
 ```ts
-{ provider: "claude", model: "claude-opus-5-5", options: { effort: "high" } }
+{ provider: "claude", model: "claude-opus-5-6", options: { effort: "high" } }
 ```
 
 - `provider` is a name of one of Nest's [providers](providers.md): the built-in `claude`, `codex`, `antigravity` and `pi`, and those you or a person added (`claude-work`).
 - `model` is an id the catalog lists, or one of its aliases (Claude Code's own `opus`, for the Opus it runs now). `"default"` is the provider's own default, whichever that is when the run starts.
 - `options` are the model's settings, by the ids the catalog gives them ([below](#model-settings)).
 
-It has this shape everywhere: in a dispatch, a preset, a saved list, the run's record, its events and the catalog. No string stands for one, but in the CLI, where a person types `claude/claude-opus-5-5@high`. `nest catalog` lists what there is.
+It has this shape everywhere: in a dispatch, a preset, a saved list, the run's record, its events and the catalog. No string stands for one, but in the CLI, where a person types `claude/claude-opus-5-6@high`. `nest catalog` lists what there is.
 
 ## The model a dispatch runs on
 
@@ -22,7 +22,7 @@ await nest.dispatch({ message, model: { provider: "codex", model: "default" } })
 await nest.dispatch({
   message,
   model: [
-    { provider: "claude", model: "claude-opus-5-5", options: { effort: "high" } },
+    { provider: "claude", model: "claude-opus-5-6", options: { effort: "high" } },
     { provider: "codex", model: "default" }, // when Claude is at its limit
   ],
 });
@@ -58,7 +58,7 @@ A choice of model that outlives the process, for a settings screen or a person a
 ```ts
 await nest.defaultModel.set({
   provider: "claude",
-  model: "claude-opus-5-5",
+  model: "claude-opus-5-6",
   options: { effort: "medium" },
 });
 await nest.defaultModel.get(); // that selection, or undefined
@@ -66,7 +66,7 @@ await nest.defaultModel.clear();
 ```
 
 ```sh
-nest model set claude/claude-opus-5-5@medium
+nest model set claude/claude-opus-5-6@medium
 nest model get
 nest model clear
 ```
@@ -102,7 +102,7 @@ nest models clear router
 - A name no one has saved says nothing: the next level is asked (the preset's, Nest's, `default`, the first available provider). So a preset may name a list before anyone has chosen its models.
 - `set` checks every model as a dispatch's is. One whose provider or model goes later is passed over while another of the list is left; with none left, the dispatch fails as it would have for the first.
 - `default` is the list of a dispatch that names no model. `nest.defaultModel` is its first model, and `defaultModel.set` makes the list of that model alone.
-- `nest.models.setFavorites([{ provider: "claude", model: "claude-opus-5-5" }])` and `favorites()` keep the models a person marked, without settings, for a picker to put first. Nest itself does nothing with them.
+- `nest.models.setFavorites([{ provider: "claude", model: "claude-opus-5-6" }])` and `favorites()` keep the models a person marked, without settings, for a picker to put first. Nest itself does nothing with them.
 
 ## Failover
 
@@ -138,7 +138,7 @@ const isNearlyUsed = (name: string) =>
   );
 
 const models: ReadonlyArray<ModelSelection> = [
-  { provider: "claude", model: "claude-opus-5-5" },
+  { provider: "claude", model: "claude-opus-5-6" },
   { provider: "codex", model: "gpt-6.1-sol" },
 ];
 await nest.dispatch({
@@ -262,7 +262,7 @@ type ModelSetting = {
 - An ACP agent's session config options become these, by the names every agent shares: its effort option (`thought_level`, `effort` or `reasoning_effort`) is `effort`, its mode option `mode`, a service tier `serviceTier`, a switch for speed `fastMode`, and `thinking`; any other keeps its own id. Pi's `effort` is its `--thinking` level (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
 - An agent with fast mode and no service tier (Codex's adapter) takes `serviceTier` as fast mode: `fast` or `priority` turns it on, `default` or `standard` off.
 
-What a run actually ran on is in `run.status().settings` (`{ model?, modelName?, effort?, effortName? }`, from its last attempt's `session.updated`): the values the agent names the model and effort by, and the names it shows for them, such as `Opus 5.5` and `Medium`. The ACP providers fill all four; Pi says only the effort it was given.
+What a run actually ran on is in `run.status().settings` (`{ model?, modelName?, effort?, effortName? }`, from its last attempt's `session.updated`): the values the agent names the model and effort by, and the names it shows for them, such as `Opus 5.6` and `Medium`. The ACP providers fill all four; Pi says only the effort it was given.
 
 ## Usage tracking
 
@@ -275,7 +275,7 @@ Providers emit `usage` events during a turn with tokens, context size, cost, and
 ```ts
 const week = await nest.usage.totals({ by: "model", since: "7 days" });
 week.total; // { runs, inputTokens, outputTokens, ..., totalTokens, cost?, partialCost }
-week.rows; // the same for each key, the most tokens first: [{ provider: "claude", model: "claude-opus-5-5", ... }]
+week.rows; // the same for each key, the most tokens first: [{ provider: "claude", model: "claude-opus-5-6", ... }]
 ```
 
 - `by` is `model` (the default), `provider`, `preset`, `project`, `thread` or `day` (on the clock of `timeZone`, by default this machine's).
