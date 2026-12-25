@@ -119,6 +119,7 @@
     "@effect/vitest": "catalog:",
     "@nest/channel-github": "workspace:*",
     "@nest/core": "workspace:*",
+    "@nest/observability": "workspace:*",
     "@nest/provider-acp": "workspace:*",
     "@nest/provider-pi": "workspace:*",
     "@nest/remote": "workspace:*",
