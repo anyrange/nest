@@ -275,11 +275,8 @@ const Unwritten = () => {
       </p>
       <p className="leading-6 text-muted-foreground">
         Another program can send its own with any OpenTelemetry exporter, over HTTP, to{" "}
-        <code className={cn(code, "wrap-anywhere")}>
-          {new URL("../otlp", document.baseURI).href}
-        </code>
-        , with a token that may send and nothing else:{" "}
-        <code className={code}>nest token add my-app --access ingest</code>
+        <code className={code}>/otlp</code> of the Nest, with a token that may send and nothing
+        else: <code className={code}>nest token add my-app --access ingest</code>
       </p>
     </Alone>
   );

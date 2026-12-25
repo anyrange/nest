@@ -31,15 +31,8 @@ A Vite+ workspace (pnpm). Run commands from the root.
 - A private package exports its modules by path, with no barrel beyond `index.ts`:
   `import * as Harness from "@nest/core/Harness"`. It lists the packages it imports in its
   `package.json`; pnpm links nothing else, so a harness cannot reach the CLI.
-- `apps/` holds the apps that run, `packages/` the libraries, `examples/` the three examples.
-  `apps/telemetry` is a stack of others' tools (OpenTelemetry's collector, Tempo, Prometheus, Loki,
-  Grafana, in Docker) that Nest sends its telemetry to, with scenarios to fill it (`main.ts`) and a
-  check of what arrived (`check.ts`). Run both after a change to a span, a metric or `nest/otlp`:
-  what a trace reads like is seen there and in no test.
-  `apps/viewer` is a page that reads the telemetry a Nest keeps, hosted beside it as a service of its
-  own (`server.ts`, a `Dockerfile`). It is a client like any other: it asks the `/telemetry` routes
-  alone, and nothing in `packages/` serves it, ships it or knows of it. Nest has no page of its own, and
-  is not to have one.
+- `packages/` holds the libraries, `examples/` the three examples, `playground/` the apps Nest is tried
+  on.
 - Three examples, each a workspace package that depends on `nest`, with tests on a scripted
   harness: `examples/minimal` is one `nest.run` from one file, with nothing named;
   `examples/kitchen-sink` is the plain API end to end (presets, a tool and a typed result, threads by
@@ -51,6 +44,14 @@ A Vite+ workspace (pnpm). Run commands from the root.
   transcript, approvals and questions, child threads, worktrees, every harness behind one
   composer. It is the stress test of Nest as a product's engine; its `FINDINGS.md` records
   where Nest was awkward. `pnpm --filter perch dev` opens it.
+- `playground/telemetry` is a stack of others' tools (OpenTelemetry's collector, Tempo, Prometheus, Loki,
+  Grafana, in Docker) that Nest sends its telemetry to, with scenarios to fill it (`main.ts`) and a
+  check of what arrived (`check.ts`). Run both after a change to a span, a metric or `nest/otlp`:
+  what a trace reads like is seen there and in no test.
+- `playground/viewer` is a page that reads the telemetry a Nest keeps, hosted beside it as a service of
+  its own (`server.ts`, a `Dockerfile`). It is a client like any other: it asks the `/telemetry` routes
+  alone, and nothing in `packages/` serves it, ships it or knows of it. Nest has no page of its own, and
+  is not to have one.
 - `packages/components` is nestcn, a generic shadcn registry of agent UI components, with its site
   (`pnpm --filter @nest/components dev`). `registry.json` at the root includes its own, so
   `npx shadcn add anyrange/nest/<name>` installs from `main`: a merge is a release. It
