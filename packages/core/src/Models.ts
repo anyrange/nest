@@ -220,7 +220,6 @@ export class Failover extends Context.Service<
     readonly run: <M extends ModelRef, A, E, R>(
       models: ReadonlyArray<M>,
       attempt: (model: M) => Effect.Effect<A, E | HarnessError, R>,
-      onFailover?: (from: string, to: string, reason: string) => void,
     ) => Effect.Effect<A, E | HarnessError | ModelsExhausted, R>;
     /**
      * When every model of the list is cooling after a usage limit: the time (epoch

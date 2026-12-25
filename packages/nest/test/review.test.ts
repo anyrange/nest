@@ -33,10 +33,7 @@ import * as Workspace from "@nest/core/Workspace";
 import { memory } from "@nest/core/storage/memory";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script } from "../src/testing.ts";
-import { access, withEnv, withoutTimeLimit, lastLine } from "./helpers.ts";
-
-const git = (cwd: string, ...args: Array<string>) =>
-  execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+import { access, git, lastLine, repository, withEnv, withoutTimeLimit } from "./helpers.ts";
 
 const scratch = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 
@@ -372,13 +369,7 @@ describe("skills", () => {
 describe("a worktree at a ref", () => {
   /** A bare repository as the remote, with `main` and a `feature` branch one commit ahead. */
   const remote = () => {
-    const work = scratch("nest-work-");
-    git(work, "init", "-q", "-b", "main");
-    git(work, "config", "user.email", "nest@example.com");
-    git(work, "config", "user.name", "Nest");
-    writeFileSync(join(work, "app.ts"), "export const answer = 41;\n");
-    git(work, "add", ".");
-    git(work, "commit", "-q", "-m", "init");
+    const work = repository({ "app.ts": "export const answer = 41;\n" });
     git(work, "checkout", "-q", "-b", "feature");
     writeFileSync(join(work, "app.ts"), "export const answer = 42;\n");
     git(work, "commit", "-q", "-am", "feature");
@@ -573,13 +564,7 @@ describe("a worktree at a ref", () => {
 describe("a worktree of a private repository, by its URL", () => {
   /** A bare repository, as the remote, with `main` and a pull request's head in `refs/pull/7/head`. */
   const remote = () => {
-    const work = scratch("nest-work-");
-    git(work, "init", "-q", "-b", "main");
-    git(work, "config", "user.email", "nest@example.com");
-    git(work, "config", "user.name", "Nest");
-    writeFileSync(join(work, "app.ts"), "export const answer = 41;\n");
-    git(work, "add", ".");
-    git(work, "commit", "-q", "-m", "init");
+    const work = repository({ "app.ts": "export const answer = 41;\n" });
     const bare = join(scratch("nest-remote-"), "app.git");
     execFileSync("git", ["clone", "-q", "--bare", work, bare]);
     git(work, "checkout", "-q", "-b", "fork");
@@ -815,13 +800,7 @@ describe("a worktree of a private repository, by its URL", () => {
 
 describe("tools in the run's workspace", () => {
   it.live("a trusted tool reads the worktree at its commit for a read-only agent", () => {
-    const work = scratch("nest-work-");
-    git(work, "init", "-q", "-b", "main");
-    git(work, "config", "user.email", "nest@example.com");
-    git(work, "config", "user.name", "Nest");
-    writeFileSync(join(work, "app.ts"), "export const answer = 41;\n");
-    git(work, "add", ".");
-    git(work, "commit", "-q", "-m", "init");
+    const work = repository({ "app.ts": "export const answer = 41;\n" });
     const base = git(work, "rev-parse", "HEAD");
     writeFileSync(join(work, "app.ts"), "export const answer = 42;\n");
     git(work, "commit", "-q", "-am", "change");
@@ -967,11 +946,11 @@ describe("read access reads only where the agent works", () => {
 });
 
 describe("a pause until a usage limit resets", () => {
-  /** Out of quota until `resetsAt` (Unix seconds) the first `times` turns, then answers. */
-  const limited = (resetsAt: () => number, times = 1) => {
+  /** Out of quota until `resetsAt` (Unix seconds) the first turn, then answers. */
+  const limited = (resetsAt: () => number) => {
     let failures = 0;
     const script: Script = () =>
-      failures++ < times
+      failures++ === 0
         ? Effect.fail(
             new HarnessError({
               kind: "usage_limit",

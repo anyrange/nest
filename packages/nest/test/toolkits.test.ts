@@ -1,6 +1,6 @@
 // A host's own toolkit, defined with the plain API (no Effect import here): its tools served to an
 // agent that switches it on, each call checked against the live run; its client tools served
-// over `nest/mcp`; its cleanup when the run ends. And the plain API's schedules and children.
+// over `nest/mcp`; its cleanup when the run ends. And the plain API's schedules.
 import { assert, describe, it } from "vite-plus/test";
 import { z } from "zod";
 
@@ -194,8 +194,8 @@ describe("a host's toolkit, plainly", () => {
   });
 });
 
-describe("schedules and children, plainly", () => {
-  it("creates, lists and removes schedules; lists a run's children", async () => {
+describe("schedules, plainly", () => {
+  it("creates, lists and removes schedules", async () => {
     const harness = scripted(async (turn) => turn.prompt.split("\n").at(-1) ?? "");
     const nest = await createNest({
       agents: [defineAgent({ name: "echo", instructions: "Echo." })],
@@ -229,7 +229,6 @@ describe("schedules and children, plainly", () => {
         nest.schedules.create({ agent: "echo", message: "x", every: "often" }),
         /at least a second/,
       );
-      assert.deepStrictEqual(await nest.runs.children(runs[0]?.id ?? ""), []);
     } finally {
       await nest.close();
     }

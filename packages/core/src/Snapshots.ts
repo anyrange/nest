@@ -42,10 +42,3 @@ export const CheckpointSnapshot = Schema.Struct({
   cleanHead: Schema.Boolean,
 });
 export type CheckpointSnapshot = typeof CheckpointSnapshot.Type;
-
-export const CheckpointEntry = Schema.Struct({
-  id: Schema.String,
-  ref: Schema.String,
-  commit: Schema.String,
-});
-export type CheckpointEntry = typeof CheckpointEntry.Type;

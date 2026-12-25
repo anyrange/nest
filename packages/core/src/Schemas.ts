@@ -29,7 +29,7 @@ export {
 export { AttachmentMeta } from "./Attachments.ts";
 export { Entry as CatalogEntry } from "./Catalog.ts";
 export { AttemptFailed, AttemptSkipped, ContextHandoff, TurnSteered, WaitArmed } from "./Events.ts";
-export { CheckpointEntry, CheckpointSnapshot, DiffFile, DiffResult } from "./Snapshots.ts";
+export { CheckpointSnapshot, DiffFile, DiffResult } from "./Snapshots.ts";
 export {
   ThreadTimeline,
   TimelineCheckpoint,

@@ -8,6 +8,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
@@ -673,10 +674,7 @@ describe("the catalog and the plan usage after a change", () => {
       yield* Deferred.await(asked);
       yield* nest.harnesses.set("h", counted("new", { discovery: listing("new-model") }).harness);
       yield* Deferred.succeed(gate, undefined);
-      const [entry] = yield* until(
-        Effect.sync(() => listed.pollUnsafe()),
-        (exit) => exit !== undefined,
-      ).pipe(Effect.flatMap((exit) => exit ?? Effect.die(new Error("no answer"))));
+      const [entry] = yield* Fiber.join(listed);
       assert.strictEqual(entry?.defaultModel, "new-model");
     }).pipe(Effect.scoped),
   );

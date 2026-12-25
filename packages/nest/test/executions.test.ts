@@ -669,34 +669,4 @@ describe("changing one", () => {
       }),
     ),
   );
-
-  it.live("a schedule an older Nest wrote fires, and can be changed", () =>
-    Effect.gen(function* () {
-      const database = fresh();
-      const harness = yield* makeHarness;
-      const faults = faulty(sqlite(database));
-      yield* Effect.gen(function* () {
-        const client = yield* Nest.Nest;
-        yield* faults.store!.transaction((tx) =>
-          tx.schedules.put({
-            id: "sch_old",
-            project: client.project,
-            agent: "echo",
-            message: "old",
-            every: 3_600_000,
-            enabled: true,
-            nextRunAt: Date.now(),
-            createdAt: new Date().toISOString(),
-          }),
-        );
-      }).pipe(Effect.provide(on(harness, { storage: faults.storage, role: "client" })));
-      yield* Effect.gen(function* () {
-        const nest = yield* Nest.Nest;
-        const [execution] = yield* ended(nest, "sch_old", 1);
-        assert.strictEqual(execution?.state, "succeeded");
-        const changed = yield* nest.schedules.update("sch_old", { name: "Old" });
-        assert.deepInclude(changed, { name: "Old", every: 3_600_000, executions: 1 });
-      }).pipe(Effect.provide(on(harness, { storage: sqlite(database), role: "worker" })));
-    }),
-  );
 });

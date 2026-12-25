@@ -64,25 +64,6 @@ const found: Discovery = {
   source: "listing",
 };
 
-/** A harness whose `discover` counts how often it is asked. */
-const counted = (discovery: Discovery) => {
-  let asked = 0;
-  return {
-    asked: () => asked,
-    harness: define(
-      Effect.succeed({
-        label: "Counted",
-        capabilities: { structuredOutput: false, nativeSkills: false, inProcessTools: true },
-        open: () => Effect.die("not opened"),
-        discover: Effect.sync(() => {
-          asked++;
-          return discovery;
-        }),
-      }),
-    ),
-  };
-};
-
 describe("the catalog", () => {
   it.layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     it.effect("lists each harness with what it says, its capabilities and its access", () =>
@@ -127,15 +108,21 @@ describe("the catalog", () => {
     );
 
     it.effect("keeps an answer until it is refreshed", () => {
-      const harness = counted(found);
+      let asked = 0;
+      const { harness } = scriptedEffect(() => Effect.succeed("ok"), {
+        discovery: () => {
+          asked++;
+          return found;
+        },
+      });
       return Effect.gen(function* () {
         const catalog = yield* Catalog.Catalog;
         yield* catalog.list();
         yield* catalog.get("counted");
-        assert.strictEqual(harness.asked(), 1);
+        assert.strictEqual(asked, 1);
         yield* catalog.list({ refresh: true });
-        assert.strictEqual(harness.asked(), 2);
-      }).pipe(Effect.provide(catalogLayer({ counted: harness.harness })));
+        assert.strictEqual(asked, 2);
+      }).pipe(Effect.provide(catalogLayer({ counted: harness })));
     });
 
     it.effect("says why a harness cannot run", () =>
@@ -327,9 +314,7 @@ describe("the catalog", () => {
         assert.strictEqual(out.unavailable?.reason, "signed_out");
       }),
     );
-  });
 
-  it.layer(NodeServices.layer, { excludeTestServices: true })((it) => {
     it.effect(
       "lists each built-in's capabilities, as docs/guide/harnesses.md's grid has them",
       () =>

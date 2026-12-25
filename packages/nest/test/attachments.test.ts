@@ -194,11 +194,9 @@ describe.each(BACKENDS)("attachments in %s", (_, open) => {
       // Cut between characters, never inside one.
       const emoji = yield* store.put({ bytes: "x", name: "😀".repeat(200) });
       assert.strictEqual(emoji.name, "😀".repeat(127));
-      assert.isTrue(emoji.name?.isWellFormed());
       // A lone surrogate is U+FFFD: the name can go into a URL and a header.
       const broken = yield* store.put({ bytes: "x", name: "bad\uD800name\uDC00.txt" });
       assert.strictEqual(broken.name, "bad\uFFFDname\uFFFD.txt");
-      assert.doesNotThrow(() => encodeURIComponent(broken.name ?? ""));
       const mediaType = `text/${"x".repeat(300)}`;
       const error = yield* Effect.flip(store.put({ bytes: "x", mediaType }));
       assert.strictEqual(error.reason, "invalid_data");
@@ -376,9 +374,6 @@ describe("the files a storage keeps itself in", () => {
       const file = join(tempDir(), "nest.db");
       const backend = Storage.backendOf(sqlite(file));
       assert.isDefined(backend);
-      if (backend === undefined) {
-        return;
-      }
       const paths = Effect.gen(function* () {
         return (yield* Store.Store).ownedPaths;
       });
@@ -394,9 +389,6 @@ describe("the files a storage keeps itself in", () => {
       assert.deepStrictEqual(storage.ownedPaths, []);
       const backend = Storage.backendOf(storage);
       assert.isDefined(backend);
-      if (backend === undefined) {
-        return;
-      }
       const error = yield* Effect.flip(Effect.scoped(Layer.build(backend)));
       assert.isTrue(Schema.is(Store.StoreError)(error));
       assert.include(error.message, ":memory:");

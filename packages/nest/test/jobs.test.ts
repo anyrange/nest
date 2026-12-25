@@ -6,11 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
-import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -20,11 +18,11 @@ import { JobError } from "@nest/core/Errors";
 import { HarnessError } from "@nest/core/Harness";
 import * as Job from "@nest/core/Job";
 import { MAX_ATTEMPTS } from "@nest/core/Jobs";
-import * as Nest from "@nest/core/Nest";
+import type * as Nest from "@nest/core/Nest";
 import type * as Store from "@nest/core/Store";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
-import { awaitRunWithin, lastLine, untilWithin } from "./helpers.ts";
+import { awaitRunWithin, lastLine, open, untilWithin } from "./helpers.ts";
 
 const Script = Schema.Struct({ lines: Schema.Array(Schema.String) });
 const writer = Agent.make({ name: "writer", instructions: "ROLE:writer", result: Script });
@@ -58,10 +56,6 @@ const nestOn = (jobs: ReadonlyArray<Agent.Any>, options: Partial<Nest.Options> =
     lease: 1000,
     ...options,
   });
-
-/** Builds a Nest in the test's scope, or in `scope`, whose close is its process's end. */
-const open = (nest: ReturnType<typeof nestOn>) =>
-  Effect.map(Layer.build(nest), (context) => Context.get(context, Nest.Nest));
 
 /** A Nest whose process the test ends: `stop` closes it. */
 const process_ = (nest: ReturnType<typeof nestOn>) =>
@@ -356,7 +350,7 @@ describe("a process that stops", () => {
       run: (job) =>
         Effect.gen(function* () {
           yield* job.step("first", did.count("first"));
-          const second = yield* job
+          return yield* job
             .step(
               "second",
               ({ attempt }) =>
@@ -376,7 +370,6 @@ describe("a process that stops", () => {
                 () => Effect.succeed("caught"),
               ),
             );
-          return second;
         }),
     });
 

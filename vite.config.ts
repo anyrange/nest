@@ -1,4 +1,5 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -97,6 +98,9 @@ export default defineConfig({
     testTimeout: 30_000,
     env: {
       PATH: testPath.join(delimiter),
+      // Where Nest keeps worktrees, mirrors and agents unless told: never the developer's own
+      // `~/.nest`. The real path, as git tells it: macOS's temporary directory is behind a link.
+      NEST_HOME: join(realpathSync(tmpdir()), `nest-home-${process.pid}`),
       // Tests start Node on the TypeScript source over and over: the CLI, workers, fake agents.
       NODE_COMPILE_CACHE: fileURLToPath(new URL("node_modules/.cache/nest-tests", import.meta.url)),
     },

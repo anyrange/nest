@@ -82,19 +82,19 @@ const tally = (prompt: string) => {
   return `${ok} succeeded, ${failed} failed`;
 };
 
-interface Gates {
-  /** Opens the workers' turns, which wait for it. */
-  readonly open: Deferred.Deferred<void>;
-}
-
-/** The workers wait for the gate, then answer; `fail` fails, a cut-off turn answers at once. */
-const workerScript = (turn: ScriptedTurn, gates: Gates) =>
+/**
+ * The workers wait for `open`, if it is given, then answer; `fail` fails, a cut-off turn answers at
+ * once.
+ */
+const workerScript = (turn: ScriptedTurn, open: Deferred.Deferred<void> | undefined) =>
   Effect.gen(function* () {
     const message = lastLine(turn.prompt);
     if (turn.prompt.includes("was cut off")) {
       return `recovered ${message}`;
     }
-    yield* Deferred.await(gates.open);
+    if (open !== undefined) {
+      yield* Deferred.await(open);
+    }
     if (message === "fail") {
       return yield* new HarnessError({ kind: "provider", harness: "s", reason: "failed" });
     }
@@ -103,13 +103,12 @@ const workerScript = (turn: ScriptedTurn, gates: Gates) =>
 
 const harnessOf = (
   lead: (turn: ScriptedTurn) => Effect.Effect<string, HarnessError>,
-  gates: Gates,
-  options: { readonly resume?: boolean } = {},
+  { open, ...options }: { readonly open?: Deferred.Deferred<void>; readonly resume?: boolean } = {},
 ) => {
   const script: Script = (turn) => {
     switch (roleOf(turn)) {
       case "worker":
-        return workerScript(turn, gates);
+        return workerScript(turn, open);
       case "mid":
         return isChildren(turn.prompt)
           ? Effect.succeed(`mid: ${tally(turn.prompt)}`)
@@ -228,8 +227,6 @@ describe("wait_children: a run suspends until its children end", () => {
 
   it.live("a harness that cannot resume: the parent goes on in a new session, told its turns", () =>
     Effect.gen(function* () {
-      const open = yield* Deferred.make<void>();
-      yield* Deferred.succeed(open, undefined);
       const seen: Array<{ resumed: boolean; prompt: string }> = [];
       const harness = harnessOf(
         (turn) => {
@@ -239,7 +236,6 @@ describe("wait_children: a run suspends until its children end", () => {
           seen.push({ resumed: turn.resumed, prompt: turn.prompt });
           return Effect.succeed(tally(turn.prompt));
         },
-        { open },
         { resume: false },
       );
       return yield* Effect.gen(function* () {
@@ -276,13 +272,7 @@ describe("wait_children: a run suspends until its children end", () => {
             yield* Effect.promise(() => killedWorker("orchestrator.ts", database, "1000", phase)),
           );
           const open = yield* Deferred.make<void>();
-          const harness = harnessOf(
-            (turn) =>
-              isChildren(turn.prompt)
-                ? Effect.succeed(tally(turn.prompt))
-                : fanOut(turn, "worker", ["slow"]),
-            { open },
-          );
+          const harness = harnessOf((turn) => Effect.succeed(tally(turn.prompt)), { open });
           yield* Effect.gen(function* () {
             const nest = yield* Nest.Nest;
             // The dead worker's lease holds a while: this process takes over once it runs out.
@@ -537,24 +527,19 @@ describe("wait_children: a run suspends until its children end", () => {
           ]);
         }).pipe(Effect.provide(nestLayer(harness, { maxPause: 60_000 })));
       }),
-    20_000,
   );
 
   it.live("wait_children answers inline when the children end within inlineSeconds", () =>
     Effect.gen(function* () {
-      const open = yield* Deferred.make<void>();
-      yield* Deferred.succeed(open, undefined);
-      const harness = harnessOf(
-        (turn) =>
-          Effect.gen(function* () {
-            const { run } = yield* call(turn, "start_thread", {
-              agent: "worker",
-              message: "quick",
-            });
-            const waited = yield* call(turn, "wait_children", { runs: [run], inlineSeconds: 10 });
-            return `${waited.status}: ${waited.settled[0]?.text}`;
-          }),
-        { open },
+      const harness = harnessOf((turn) =>
+        Effect.gen(function* () {
+          const { run } = yield* call(turn, "start_thread", {
+            agent: "worker",
+            message: "quick",
+          });
+          const waited = yield* call(turn, "wait_children", { runs: [run], inlineSeconds: 10 });
+          return `${waited.status}: ${waited.settled[0]?.text}`;
+        }),
       );
       return yield* Effect.gen(function* () {
         const nest = yield* Nest.Nest;
@@ -717,31 +702,26 @@ describe("wait_children: a run suspends until its children end", () => {
     }),
   );
 
-  it.live(
-    "a wait with timeoutSeconds resumes with what ended and what still runs",
-    () =>
-      Effect.gen(function* () {
-        const open = yield* Deferred.make<void>();
-        const harness = harnessOf(
-          (turn) =>
-            isChildren(turn.prompt)
-              ? Effect.succeed(
-                  turn.prompt.includes("Still running: run_") ? "timed out" : "all done",
-                )
-              : fanOut(turn, "worker", ["never"], { timeoutSeconds: 1 }),
-          { open },
-        );
-        return yield* Effect.gen(function* () {
-          const nest = yield* Nest.Nest;
-          const run = yield* nest.dispatch("lead", { message: "go" });
-          assert.strictEqual((yield* run.await).text, "timed out");
-          assert.include(yield* logOf(run.id), "run.resumed timeout");
-          // The child still runs: a parent that ends does not cancel it.
-          const [child] = yield* nest.runs.children(run.id);
-          assert.strictEqual(child?.state, "running");
-        }).pipe(Effect.provide(nestLayer(harness)));
-      }),
-    20_000,
+  it.live("a wait with timeoutSeconds resumes with what ended and what still runs", () =>
+    Effect.gen(function* () {
+      const open = yield* Deferred.make<void>();
+      const harness = harnessOf(
+        (turn) =>
+          isChildren(turn.prompt)
+            ? Effect.succeed(turn.prompt.includes("Still running: run_") ? "timed out" : "all done")
+            : fanOut(turn, "worker", ["never"], { timeoutSeconds: 1 }),
+        { open },
+      );
+      return yield* Effect.gen(function* () {
+        const nest = yield* Nest.Nest;
+        const run = yield* nest.dispatch("lead", { message: "go" });
+        assert.strictEqual((yield* run.await).text, "timed out");
+        assert.include(yield* logOf(run.id), "run.resumed timeout");
+        // The child still runs: a parent that ends does not cancel it.
+        const [child] = yield* nest.runs.children(run.id);
+        assert.strictEqual(child?.state, "running");
+      }).pipe(Effect.provide(nestLayer(harness)));
+    }),
   );
 });
 
@@ -751,29 +731,25 @@ describe("notify: a child's end starts a run on its parent's thread", () => {
   it.live("children that end while the thread is busy are delivered in one run", () =>
     Effect.gen(function* () {
       const ended = yield* Deferred.make<void>();
-      const open = yield* Deferred.make<void>();
-      yield* Deferred.succeed(open, undefined);
-      const harness = harnessOf(
-        (turn) =>
-          Effect.gen(function* () {
-            if (turn.prompt.includes("Runs you started with notify have ended")) {
-              return `noted ${tally(turn.prompt)}`;
-            }
-            const runs: Array<string> = [];
-            for (const message of ["n1", "n2"]) {
-              runs.push(
-                (yield* call(turn, "start_thread", { agent: "worker", message, notify: true })).run,
-              );
-            }
-            // A notify child is not waited for.
-            const refused = yield* turn.callTool("wait_children", { runs });
-            assert.isTrue(refused.isError);
-            assert.match(refused.text, /was started with notify/);
-            // The thread stays busy until both have ended.
-            yield* Deferred.await(ended);
-            return "started";
-          }),
-        { open },
+      const harness = harnessOf((turn) =>
+        Effect.gen(function* () {
+          if (turn.prompt.includes("Runs you started with notify have ended")) {
+            return `noted ${tally(turn.prompt)}`;
+          }
+          const runs: Array<string> = [];
+          for (const message of ["n1", "n2"]) {
+            runs.push(
+              (yield* call(turn, "start_thread", { agent: "worker", message, notify: true })).run,
+            );
+          }
+          // A notify child is not waited for.
+          const refused = yield* turn.callTool("wait_children", { runs });
+          assert.isTrue(refused.isError);
+          assert.match(refused.text, /was started with notify/);
+          // The thread stays busy until both have ended.
+          yield* Deferred.await(ended);
+          return "started";
+        }),
       );
       return yield* Effect.gen(function* () {
         const nest = yield* Nest.Nest;
@@ -798,21 +774,18 @@ describe("notify: a child's end starts a run on its parent's thread", () => {
 
   it.live("is refused to an agent with a typed result", () =>
     Effect.gen(function* () {
-      const open = yield* Deferred.make<void>();
       const texts: Array<string> = [];
-      const harness = harnessOf(
-        (turn) =>
-          Effect.gen(function* () {
-            const outcome = yield* turn.callTool("start_thread", {
-              agent: "worker",
-              message: "n",
-              notify: true,
-            });
-            texts.push(outcome.text);
-            yield* call(turn, "submit_result", { ok: 0, failed: 0 });
-            return "done";
-          }),
-        { open },
+      const harness = harnessOf((turn) =>
+        Effect.gen(function* () {
+          const outcome = yield* turn.callTool("start_thread", {
+            agent: "worker",
+            message: "n",
+            notify: true,
+          });
+          texts.push(outcome.text);
+          yield* call(turn, "submit_result", { ok: 0, failed: 0 });
+          return "done";
+        }),
       );
       return yield* Effect.gen(function* () {
         const nest = yield* Nest.Nest;
@@ -833,18 +806,14 @@ describe("notify: a child's end starts a run on its parent's thread", () => {
 describe("what an agent inside a run reaches", () => {
   it.live("the threads its thread started, and theirs, down the tree", () =>
     Effect.gen(function* () {
-      const open = yield* Deferred.make<void>();
-      yield* Deferred.succeed(open, undefined);
       let listed: Array<{ agent: string }> = [];
-      const harness = harnessOf(
-        (turn) =>
-          isChildren(turn.prompt)
-            ? Effect.gen(function* () {
-                listed = (yield* call(turn, "list_threads", {})).threads;
-                return "listed";
-              })
-            : fanOut(turn, "mid", ["m"]),
-        { open },
+      const harness = harnessOf((turn) =>
+        isChildren(turn.prompt)
+          ? Effect.gen(function* () {
+              listed = (yield* call(turn, "list_threads", {})).threads;
+              return "listed";
+            })
+          : fanOut(turn, "mid", ["m"]),
       );
       return yield* Effect.gen(function* () {
         const nest = yield* Nest.Nest;
@@ -864,8 +833,6 @@ describe("what an agent inside a run reaches", () => {
     'with read: "project", reads every thread of its project, and still reaches no more',
     () =>
       Effect.gen(function* () {
-        const open = yield* Deferred.make<void>();
-        yield* Deferred.succeed(open, undefined);
         const reader = Agent.make({
           name: "reader",
           instructions: "ROLE:reader",
@@ -873,20 +840,18 @@ describe("what an agent inside a run reaches", () => {
         });
         const seen: Record<string, Outcome> = {};
         const targets = { near: "", far: "" };
-        const harness = harnessOf(
-          (turn) =>
-            Effect.gen(function* () {
-              assert.include(turn.instructions, "read any thread of your project");
-              seen.near = yield* turn.callTool("read_thread", { thread: targets.near });
-              seen.far = yield* turn.callTool("read_thread", { thread: targets.far });
-              seen.list = yield* turn.callTool("list_threads", {});
-              seen.send = yield* turn.callTool("send_message", {
-                thread: targets.near,
-                message: "more",
-              });
-              return "read";
-            }),
-          { open },
+        const harness = harnessOf((turn) =>
+          Effect.gen(function* () {
+            assert.include(turn.instructions, "read any thread of your project");
+            seen.near = yield* turn.callTool("read_thread", { thread: targets.near });
+            seen.far = yield* turn.callTool("read_thread", { thread: targets.far });
+            seen.list = yield* turn.callTool("list_threads", {});
+            seen.send = yield* turn.callTool("send_message", {
+              thread: targets.near,
+              message: "more",
+            });
+            return "read";
+          }),
         );
         return yield* Effect.gen(function* () {
           const nest = yield* Nest.Nest;
@@ -917,28 +882,24 @@ describe("what an agent inside a run reaches", () => {
 
   it.live("only its own subtree, never the client tools, and nothing once its run ended", () =>
     Effect.gen(function* () {
-      const open = yield* Deferred.make<void>();
-      yield* Deferred.succeed(open, undefined);
       const seen: Record<string, Outcome> = {};
       let names: ReadonlyArray<string> = [];
       let later: ScriptedTurn["callTool"] | undefined;
       let sibling = "";
-      const harness = harnessOf(
-        (turn) =>
-          Effect.gen(function* () {
-            names = (yield* turn.tools).map((tool) => tool.name);
-            seen.outside = yield* turn.callTool("read_thread", { thread: sibling });
-            const own = /thread (thr_\S+)/.exec(turn.prompt)?.[1] ?? "";
-            seen.own = yield* turn.callTool("send_message", { thread: own, message: "loop" });
-            seen.answer = yield* turn.callTool("answer_request", {
-              request: "req_x",
-              outcome: "allow_once",
-            });
-            seen.list = yield* turn.callTool("list_threads", {});
-            later = turn.callTool;
-            return "looked";
-          }),
-        { open },
+      const harness = harnessOf((turn) =>
+        Effect.gen(function* () {
+          names = (yield* turn.tools).map((tool) => tool.name);
+          seen.outside = yield* turn.callTool("read_thread", { thread: sibling });
+          const own = /thread (thr_\S+)/.exec(turn.prompt)?.[1] ?? "";
+          seen.own = yield* turn.callTool("send_message", { thread: own, message: "loop" });
+          seen.answer = yield* turn.callTool("answer_request", {
+            request: "req_x",
+            outcome: "allow_once",
+          });
+          seen.list = yield* turn.callTool("list_threads", {});
+          later = turn.callTool;
+          return "looked";
+        }),
       );
       return yield* Effect.gen(function* () {
         const nest = yield* Nest.Nest;
@@ -971,7 +932,7 @@ describe("what an agent inside a run reaches", () => {
           [],
         );
         // The session outlives the run; its tools do not.
-        const after = yield* (later ?? turnlessCall)("list_threads", {});
+        const after = yield* later!("list_threads", {});
         assert.isTrue(after.isError);
         assert.strictEqual(
           after.text,
@@ -1023,8 +984,6 @@ describe("what an agent inside a run reaches", () => {
 
   it.live("a child's data comes from the host's function, never from the model", () =>
     Effect.gen(function* () {
-      const open = yield* Deferred.make<void>();
-      yield* Deferred.succeed(open, undefined);
       const scribe = Agent.make({
         name: "scribe",
         instructions: "ROLE:worker",
@@ -1040,18 +999,16 @@ describe("what an agent inside a run reaches", () => {
           },
         },
       });
-      const harness = harnessOf(
-        (turn) =>
-          Effect.gen(function* () {
-            const started = yield* call(turn, "start_thread", {
-              agent: "scribe",
-              message: "write",
-              data: { by: "the model" },
-              project: "elsewhere",
-            });
-            return started.thread as string;
-          }),
-        { open },
+      const harness = harnessOf((turn) =>
+        Effect.gen(function* () {
+          const started = yield* call(turn, "start_thread", {
+            agent: "scribe",
+            message: "write",
+            data: { by: "the model" },
+            project: "elsewhere",
+          });
+          return started.thread as string;
+        }),
       );
       return yield* Effect.gen(function* () {
         const nest = yield* Nest.Nest;
@@ -1060,16 +1017,7 @@ describe("what an agent inside a run reaches", () => {
         const read = Option.getOrThrow(yield* nest.threads.read(child));
         assert.deepStrictEqual(read.thread.data, { by: "host for core" });
         assert.strictEqual(read.thread.project, run.project);
-      }).pipe(
-        Effect.provide(
-          layer({
-            agents: [scribe, boss],
-            harnesses: { s: harness.harness },
-            models: ["s"],
-            maxPause: 0,
-          }),
-        ),
-      );
+      }).pipe(Effect.provide(nestLayer(harness, { agents: [scribe, boss] })));
     }),
   );
 
@@ -1077,21 +1025,13 @@ describe("what an agent inside a run reaches", () => {
     "a child of an agent with no models runs on its parent's, and with no more than its access",
     () =>
       Effect.gen(function* () {
-        const open = yield* Deferred.make<void>();
-        yield* Deferred.succeed(open, undefined);
-        const script: Script = (turn) => {
-          switch (roleOf(turn)) {
-            case "worker":
-              return workerScript(turn, { open });
-            default:
-              return isChildren(turn.prompt)
-                ? Effect.succeed(tally(turn.prompt))
-                : fanOut(turn, "worker", ["a"]);
-          }
-        };
+        const leading = (turn: ScriptedTurn) =>
+          isChildren(turn.prompt)
+            ? Effect.succeed(tally(turn.prompt))
+            : fanOut(turn, "worker", ["a"]);
         // Nest's own models are `s`; the parent is dispatched on `t`.
-        const s = scriptedEffect(script);
-        const t = scriptedEffect(script);
+        const s = harnessOf(leading);
+        const t = harnessOf(leading);
         return yield* Effect.gen(function* () {
           const nest = yield* Nest.Nest;
           // The worker's own access (read) is above the parent's: it is held to it.
@@ -1112,16 +1052,7 @@ describe("what an agent inside a run reaches", () => {
           // Only `t` ran a turn: none fell back to Nest's own model.
           assert.isAbove(t.prompts.length, 1);
           assert.strictEqual(s.prompts.length, 0);
-        }).pipe(
-          Effect.provide(
-            layer({
-              agents,
-              harnesses: { s: s.harness, t: t.harness },
-              models: ["s"],
-              maxPause: 0,
-            }),
-          ),
-        );
+        }).pipe(Effect.provide(nestLayer(s, { harnesses: { s: s.harness, t: t.harness } })));
       }),
   );
 
@@ -1166,8 +1097,6 @@ describe("what an agent inside a run reaches", () => {
 
   it.live("the limits: maxChildren, maxRuns, and maxDepth (the start tools are not mounted)", () =>
     Effect.gen(function* () {
-      const open = yield* Deferred.make<void>();
-      yield* Deferred.succeed(open, undefined);
       const texts: Array<string> = [];
       const toolsAt: Record<string, Array<string>> = {};
       const capped = (
@@ -1229,7 +1158,7 @@ describe("what an agent inside a run reaches", () => {
         assert.include(toolsAt.shallow ?? [], "read_run");
       }).pipe(
         Effect.provide(
-          layer({
+          nestLayer(harness, {
             agents: [
               worker,
               capped("children", { maxChildren: 2 }),
@@ -1241,19 +1170,12 @@ describe("what an agent inside a run reaches", () => {
                 toolkits: { orchestration: { agents: ["worker"] } },
               }),
             ],
-            harnesses: { s: harness.harness },
-            models: ["s"],
-            maxPause: 0,
           }),
         ),
       );
     }),
   );
 });
-
-/** A stand-in that is never called: `later` is set by the script before it is used. */
-const turnlessCall: ScriptedTurn["callTool"] = () =>
-  Effect.succeed({ text: "never called", isError: true });
 
 describe("a client limited to a project", () => {
   const asker = Agent.make({ name: "asker", instructions: "Ask.", permissions: "ask" });
@@ -1262,6 +1184,7 @@ describe("a client limited to a project", () => {
       decision === undefined ? "released" : decision.outcome,
     ),
   );
+  const asking = layer({ agents: [asker], harnesses: { s: harness.harness }, models: ["s"] });
 
   it.live("answers only its own project's requests", () =>
     Effect.gen(function* () {
@@ -1277,9 +1200,7 @@ describe("a client limited to a project", () => {
       const own = nest.tools({ actor: { kind: "user", id: "me" }, project: "mine" });
       assert.isFalse((yield* own.call("answer_request", answer)).isError);
       assert.strictEqual((yield* run.await).output, "allow_once");
-    }).pipe(
-      Effect.provide(layer({ agents: [asker], harnesses: { s: harness.harness }, models: ["s"] })),
-    ),
+    }).pipe(Effect.provide(asking)),
   );
 
   it.live("reaches no thread, run or schedule of another project, by any tool", () =>
@@ -1349,9 +1270,7 @@ describe("a client limited to a project", () => {
       assert.deepStrictEqual(history.structured, { executions: [] });
       assert.isFalse((yield* own.call("cancel_schedule", { schedule: id })).isError);
       yield* run.cancel();
-    }).pipe(
-      Effect.provide(layer({ agents: [asker], harnesses: { s: harness.harness }, models: ["s"] })),
-    ),
+    }).pipe(Effect.provide(asking)),
   );
 
   it.live("may not raise an agent's access when its server does not allow it", () =>
@@ -1385,9 +1304,7 @@ describe("a client limited to a project", () => {
         access: { level: "none", network: false },
       });
       assert.isFalse(lower.isError, lower.text);
-    }).pipe(
-      Effect.provide(layer({ agents: [asker], harnesses: { s: harness.harness }, models: ["s"] })),
-    ),
+    }).pipe(Effect.provide(asking)),
   );
 
   it.live("may not steer a run that was given more than its agent's own", () =>
@@ -1402,8 +1319,6 @@ describe("a client limited to a project", () => {
       assert.deepStrictEqual(yield* nest.steers.list({ run: raised.id }), []);
       assert.isFalse((yield* nest.tools({ actor: by }).call("steer_run", input)).isError);
       yield* raised.cancel();
-    }).pipe(
-      Effect.provide(layer({ agents: [asker], harnesses: { s: harness.harness }, models: ["s"] })),
-    ),
+    }).pipe(Effect.provide(asking)),
   );
 });

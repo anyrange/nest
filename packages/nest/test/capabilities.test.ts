@@ -16,7 +16,7 @@ import * as Stream from "effect/Stream";
 import * as Agent from "@nest/core/Agent";
 import type * as Events from "@nest/core/Events";
 import { define, failureDetail, HarnessError, MAX_DETAIL } from "@nest/core/Harness";
-import type { McpServerConfig, SessionEvent } from "@nest/core/Harness";
+import type { McpServerConfig, RequestAnswer, SessionEvent } from "@nest/core/Harness";
 import * as Nest from "@nest/core/Nest";
 import { sqlite } from "@nest/core/storage/sqlite";
 import * as Tool from "@nest/core/Tool";
@@ -67,7 +67,7 @@ describe("questions", () => {
       assert.deepInclude(request, { kind: "question", status: "open", run: run.id });
       assert.deepInclude(request!.payload, { title: "Paint" });
       const id = request!.id;
-      const refused = (answer: unknown) => Effect.flip(nest.requests.answer(id, answer as any));
+      const refused = (answer: RequestAnswer) => Effect.flip(nest.requests.answer(id, answer));
       // A decision is an approval's answer.
       const decision = yield* refused({ outcome: "allow_once" });
       assert.strictEqual(decision._tag, "InvalidAnswer");
@@ -284,8 +284,11 @@ describe("a session's settings", () => {
         context: "File: a.ts",
       });
       const told = JSON.parse(first.text).prompt as string;
-      assert.match(told, /<context>[\s\S]*Repo: nest\./);
-      assert.match(told, /File: a\.ts/);
+      // Nest's, the agent's and the message's, in that order.
+      assert.match(
+        told,
+        /<context>\n[^<]*\n\nNest-wide\.\s+Repo: nest\.\s+File: a\.ts\n<\/context>/,
+      );
       const second = yield* answered(nest, "informed", {
         thread: first.thread,
         message: "two",
@@ -491,15 +494,10 @@ describe("live sessions", () => {
   });
 
   it.live("a session a run works in is not closed to make room", () => {
-    let release: (() => void) | undefined;
+    const release = Deferred.makeUnsafe<void>();
     const holding = scriptedEffect((turn) =>
       lastLine(turn.prompt) === "hold"
-        ? Effect.as(
-            Effect.callback<void>((resume) => {
-              release = () => resume(Effect.void);
-            }),
-            `${turn.session} held`,
-          )
+        ? Effect.as(Deferred.await(release), `${turn.session} held`)
         : Effect.succeed(`${turn.session} quick`),
     );
     return Effect.gen(function* () {
@@ -515,7 +513,7 @@ describe("live sessions", () => {
         (closed) => closed > 0,
       );
       assert.deepStrictEqual(holding.closed, [quickOne.text.split(" ")[0]]);
-      release?.();
+      yield* Deferred.succeed(release, undefined);
       const done = yield* held.await;
       assert.match(done.text, /held$/);
       assert.match(quickOne.text, /quick$/);
@@ -600,12 +598,10 @@ describe("run.interrupt()", () => {
 
 describe("what a harness tells as it works", () => {
   /** Released once the test watches the run. */
-  let watching: Deferred.Deferred<void> | undefined;
+  const watching = Deferred.makeUnsafe<void>();
   const telling = scriptedEffect((turn) =>
     Effect.gen(function* () {
-      if (watching !== undefined) {
-        yield* Deferred.await(watching);
-      }
+      yield* Deferred.await(watching);
       const emit = (event: SessionEvent) => turn.emit(event);
       emit({ type: "commands.updated", commands: [{ name: "compact", hint: "<instructions>" }] });
       emit({
@@ -641,8 +637,6 @@ describe("what a harness tells as it works", () => {
     const database = join(mkdtempSync(join(tmpdir(), "nest-told-")), "nest.db");
     return Effect.gen(function* () {
       const nest = yield* Nest.Nest;
-      const go = yield* Deferred.make<void>();
-      watching = go;
       const run = yield* nest.dispatch("echo", { message: "go" });
       // What this process watches, until the run ends: from before the tool prints.
       const watched = yield* run.events().pipe(Stream.runCollect, Effect.forkChild);
@@ -650,7 +644,7 @@ describe("what a harness tells as it works", () => {
         types.includes("turn.started"),
       );
       yield* Effect.sleep("50 millis");
-      yield* Deferred.succeed(go, undefined);
+      yield* Deferred.succeed(watching, undefined);
       yield* run.await;
       const stored = (yield* nest.export({ run: run.id })).map(({ event }) => event);
       const types = stored.map((event) => event.type);

@@ -7,7 +7,6 @@ import { join } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
-import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -39,13 +38,12 @@ const until = (
   nest: NestService["Service"],
   harness: string,
   done: (state: Auth.State) => boolean,
-  within: Duration.Input = "20 seconds",
 ) =>
   nest.auth
     .state(harness)
     .pipe(
       Effect.repeat({ until: done, schedule: Schedule.spaced("10 millis") }),
-      Effect.timeout(within),
+      Effect.timeout("20 seconds"),
     );
 const waiting = (state: Auth.State) => state.interaction !== undefined;
 const ended = (state: Auth.State) => ["succeeded", "failed", "cancelled"].includes(state.phase);

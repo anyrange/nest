@@ -1,9 +1,8 @@
-import { execFileSync, execSync } from "node:child_process";
+import { execFile, execFileSync, execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   cpSync,
   existsSync,
-  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -13,6 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -25,59 +25,64 @@ import * as Nest from "@nest/core/Nest";
 import * as Workspace from "@nest/core/Workspace";
 import type * as Project from "../src/project/index.ts";
 import { scriptedEffect } from "../src/testing.ts";
-import type { Script } from "../src/testing.ts";
-import { projectLayer, withEnv } from "./helpers.ts";
+import { git, projectLayer, repository, withEnv } from "./helpers.ts";
 
 const SRC = new URL("../src/effect.ts", import.meta.url).pathname;
 
-const git = (cwd: string, ...args: Array<string>) =>
-  execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+const scratch = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 
 /**
  * A git repository with a Nest project in `project/`: a builder that works in a worktree of its
  * thread's own, and a reader that works where it is sent. `home` is for `NEST_HOME`.
  */
-const repository = () => {
-  const repo = realpathSync(mkdtempSync(join(tmpdir(), "nest-repo-")));
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "nest@example.com");
-  git(repo, "config", "user.name", "Nest");
-  const project = join(repo, "project");
-  for (const [name, options] of [
-    ["builder", `{ access: "workspace", workspace: "worktree" }`],
-    ["reader", `{ access: "read" }`],
-  ] as const) {
-    mkdirSync(join(project, "agents", name), { recursive: true });
-    writeFileSync(join(project, "agents", name, "instructions.md"), `You are the ${name}.`);
-    writeFileSync(
-      join(project, "agents", name, "agent.ts"),
-      `import { Agent } from ${JSON.stringify(SRC)};\nexport default Agent.make(${options});\n`,
-    );
-  }
-  mkdirSync(join(project, "sub"));
-  writeFileSync(join(project, "app.txt"), "base\n");
-  writeFileSync(join(project, "sub", "note.txt"), "sub\n");
-  writeFileSync(join(repo, ".gitignore"), ".nest\n");
-  git(repo, "add", ".");
-  git(repo, "commit", "-q", "-m", "init");
-  return { repo, project, home: realpathSync(mkdtempSync(join(tmpdir(), "nest-home-"))) };
+const projectRepository = () => {
+  const agent = (name: string, options: string) => ({
+    [`project/agents/${name}/instructions.md`]: `You are the ${name}.`,
+    [`project/agents/${name}/agent.ts`]: `import { Agent } from ${JSON.stringify(SRC)};\nexport default Agent.make(${options});\n`,
+  });
+  const repo = repository({
+    ...agent("builder", `{ access: "workspace", workspace: "worktree" }`),
+    ...agent("reader", `{ access: "read" }`),
+    "project/app.txt": "base\n",
+    "project/sub/note.txt": "sub\n",
+    ".gitignore": ".nest\n",
+  });
+  return { repo, project: join(repo, "project"), home: scratch("nest-home-") };
 };
+
+/**
+ * A remote with one commit on `branch`, the repository it was pushed from, and `acquire`, which
+ * makes a worktree from a mirror of the remote. All of it is under temporary directories.
+ */
+const mirrored = (branch: string) =>
+  Effect.map(Workspace.makeWorktrees, (worktrees) => {
+    const seed = repository({ "a.txt": "one\n" });
+    git(seed, "branch", "-m", branch);
+    const origin = join(scratch("nest-origin-"), "origin.git");
+    git(seed, "clone", "-q", "--bare", seed, origin);
+    const home = scratch("nest-mirror-home-");
+    const options = {
+      repository: `file://${origin}`,
+      mirrors: join(home, "repos"),
+      directory: join(home, "worktrees"),
+    };
+    const acquire = (id: string, ref?: string) =>
+      worktrees.acquire({ id, root: seed, details: undefined, ref, options });
+    return { seed, origin, options, acquire };
+  });
 
 /**
  * Runs the prompt's last line as a shell command in the session's directory, as a harness's own
  * shell tool would, and answers with where it ran and what it printed.
  */
-const shell = (): { harness: ReturnType<typeof scriptedEffect>; script: Script } => {
-  const harness: { current?: ReturnType<typeof scriptedEffect> } = {};
-  const script: Script = (turn) =>
+const shell = () =>
+  scriptedEffect((turn) =>
     Effect.sync(() => {
-      const cwd = harness.current?.opened.at(-1)?.cwd ?? "";
+      const { cwd } = turn;
       const command = turn.prompt.split("\n").at(-1) ?? "";
       return JSON.stringify({ cwd, output: execSync(command, { cwd, encoding: "utf8" }).trim() });
-    });
-  harness.current = scriptedEffect(script);
-  return { harness: harness.current, script };
-};
+    }),
+  );
 
 const said = (text: string) => JSON.parse(text) as { cwd: string; output: string };
 
@@ -88,8 +93,8 @@ const configOf = (harness: ReturnType<typeof scriptedEffect>): Project.Config =>
 
 describe("workspaces", () => {
   it.live("a worktree run reports its commits, its branch and what it left uncommitted", () => {
-    const { project, home } = repository();
-    const { harness } = shell();
+    const { project, home } = projectRepository();
+    const harness = shell();
     const key = randomUUID();
     const commit = (message: string) =>
       `echo ${message} >> app.txt && git -c user.email=n@e -c user.name=N commit -qam '${message}'`;
@@ -131,8 +136,8 @@ describe("workspaces", () => {
   });
 
   it.live("a worktree per thread: the agent works in it, the base is untouched", () => {
-    const { repo, project, home } = repository();
-    const { harness } = shell();
+    const { repo, project, home } = projectRepository();
+    const harness = shell();
     const layer = () =>
       projectLayer({ root: project, config: configOf(harness), database: ".nest/nest.db" });
     const key = randomUUID();
@@ -202,8 +207,8 @@ describe("workspaces", () => {
   });
 
   it.live("a worktree kept for a run is removed when it settles; a ref detaches it", () => {
-    const { repo, project, home } = repository();
-    const { harness } = shell();
+    const { repo, project, home } = projectRepository();
+    const harness = shell();
     const head = git(repo, "rev-parse", "HEAD");
     return Effect.gen(function* () {
       yield* withEnv("NEST_HOME", home);
@@ -228,8 +233,8 @@ describe("workspaces", () => {
   });
 
   it.live("a name a branch and a tag share is the branch's, as a base and as a ref", () => {
-    const { repo, project, home } = repository();
-    const { harness } = shell();
+    const { repo, project, home } = projectRepository();
+    const harness = shell();
     // The tag `release` stays at the first commit; the branch `release` moves on.
     git(repo, "tag", "release");
     git(repo, "switch", "-q", "-c", "release");
@@ -261,8 +266,8 @@ describe("workspaces", () => {
   });
 
   it.live("current and a path: Nest's own directory, or another", () => {
-    const { project } = repository();
-    const { harness } = shell();
+    const { project } = projectRepository();
+    const harness = shell();
     return Effect.gen(function* () {
       const nest = yield* Nest.Nest;
       const here = said((yield* Nest.run("reader", { message: "cat app.txt" })).text);
@@ -295,8 +300,8 @@ describe("workspaces", () => {
   );
 
   it.live("git runs without prompts for a password or passphrase", () => {
-    const { project, home } = repository();
-    const { harness } = shell();
+    const { project, home } = projectRepository();
+    const harness = shell();
     // A `git` first on the PATH that writes down its environment, then runs the real one.
     const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
     const bin = mkdtempSync(join(tmpdir(), "nest-git-"));
@@ -335,32 +340,10 @@ describe("workspaces", () => {
     "a mirror tracks default branch renames, resolves refs/heads/*, and migrates safely across processes",
     () =>
       Effect.gen(function* () {
-        const origin = realpathSync(mkdtempSync(join(tmpdir(), "nest-origin-")));
-        git(origin, "init", "--bare", "-q", "-b", "main");
-        const seed = realpathSync(mkdtempSync(join(tmpdir(), "nest-seed-")));
-        git(seed, "init", "-q", "-b", "main");
-        git(seed, "config", "user.email", "nest@example.com");
-        git(seed, "config", "user.name", "Nest");
-        writeFileSync(join(seed, "a.txt"), "one\n");
-        git(seed, "add", ".");
-        git(seed, "commit", "-q", "-m", "init");
-        git(seed, "remote", "add", "origin", origin);
-        git(seed, "push", "-q", "origin", "main");
-
-        const url = `file://${origin}`;
-        const home = realpathSync(mkdtempSync(join(tmpdir(), "nest-mirror-home-")));
-        const mirrors = join(home, "repos");
-        const worktreesDir = join(home, "worktrees");
-        const worktrees = yield* Workspace.makeWorktrees;
+        const { seed, origin, options, acquire } = yield* mirrored("main");
 
         // Initial acquire builds the mirror at layout 2.
-        const first = yield* worktrees.acquire({
-          id: "t1",
-          root: seed,
-          details: undefined,
-          ref: undefined,
-          options: { repository: url, mirrors, directory: worktreesDir },
-        });
+        const first = yield* acquire("t1");
         assert.isTrue(existsSync(first.path));
 
         // Rename the remote default branch main -> trunk and delete main.
@@ -368,21 +351,9 @@ describe("workspaces", () => {
         git(origin, "symbolic-ref", "HEAD", "refs/heads/trunk");
 
         // Default base: "HEAD" and ref: "refs/heads/trunk" must both resolve on the mirror.
-        const second = yield* worktrees.acquire({
-          id: "t2",
-          root: seed,
-          details: undefined,
-          ref: undefined,
-          options: { repository: url, mirrors, directory: worktreesDir },
-        });
+        const second = yield* acquire("t2");
         assert.isTrue(existsSync(second.path));
-        const third = yield* worktrees.acquire({
-          id: "t3",
-          root: seed,
-          details: undefined,
-          ref: "refs/heads/trunk",
-          options: { repository: url, mirrors, directory: worktreesDir },
-        });
+        const third = yield* acquire("t3", "refs/heads/trunk");
         assert.isTrue(existsSync(third.path));
 
         // Downgrade the mirror to pre-v2 layout and run 3 concurrent processes migrating it at once.
@@ -402,49 +373,24 @@ describe("workspaces", () => {
                 root: ${JSON.stringify(seed)},
                 details: undefined,
                 ref: undefined,
-                options: {
-                  repository: ${JSON.stringify(url)},
-                  mirrors: ${JSON.stringify(mirrors)},
-                  directory: ${JSON.stringify(worktreesDir)},
-                },
+                options: ${JSON.stringify(options)},
               }),
             ),
             Effect.provide(NodeServices.layer),
           ),
         );
       `;
-        const { spawn } = yield* Effect.promise(() => import("node:child_process"));
-        const runChild = (id: string) =>
-          Effect.promise(
-            () =>
-              new Promise<number>((resolve, reject) => {
-                const child = spawn(process.execPath, ["--input-type=module", "-e", script, id], {
-                  cwd: new URL("..", import.meta.url).pathname,
-                  stdio: "pipe",
-                });
-                let stderr = "";
-                child.stderr.on("data", (chunk: Buffer) => {
-                  stderr += chunk.toString();
-                });
-                child.on("error", reject);
-                child.on("close", (code) => {
-                  if (code !== 0) {
-                    reject(new Error(`child ${id} exited ${String(code)}: ${stderr}`));
-                  } else {
-                    resolve(0);
-                  }
-                });
-              }),
-          );
-        yield* Effect.all([runChild("p1"), runChild("p2"), runChild("p3")], {
-          concurrency: "unbounded",
-        });
+        const cwd = new URL("..", import.meta.url).pathname;
+        // Each fails with what it wrote to stderr, if it exits with an error.
+        const migrate = (id: string) =>
+          promisify(execFile)(process.execPath, ["--input-type=module", "-e", script, id], { cwd });
+        yield* Effect.promise(() => Promise.all(["p1", "p2", "p3"].map(migrate)));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("a mirror is fetched while another process is making a worktree of it", () =>
     Effect.gen(function* () {
-      const { repo, home } = repository();
+      const { repo, home } = projectRepository();
       const worktrees = yield* Workspace.makeWorktrees;
       const acquire = (id: string) =>
         worktrees.acquire({
@@ -474,17 +420,7 @@ describe("workspaces", () => {
 
   it.live("a mirror handles repositories with more than 32 KB of branch refs", () =>
     Effect.gen(function* () {
-      const origin = realpathSync(mkdtempSync(join(tmpdir(), "nest-many-origin-")));
-      git(origin, "init", "--bare", "-q", "-b", "trunk");
-      const seed = realpathSync(mkdtempSync(join(tmpdir(), "nest-many-seed-")));
-      git(seed, "init", "-q", "-b", "trunk");
-      git(seed, "config", "user.email", "nest@example.com");
-      git(seed, "config", "user.name", "Nest");
-      writeFileSync(join(seed, "a.txt"), "one\n");
-      git(seed, "add", ".");
-      git(seed, "commit", "-q", "-m", "init");
-      git(seed, "remote", "add", "origin", origin);
-      git(seed, "push", "-q", "origin", "trunk");
+      const { seed, origin, acquire } = yield* mirrored("trunk");
       const headSha = git(seed, "rev-parse", "HEAD");
 
       // Create >40 KB of branch ref names in the origin (exceeding Workspace's 32 KB MAX_OUTPUT).
@@ -498,20 +434,8 @@ describe("workspaces", () => {
         encoding: "utf8",
       });
 
-      const url = `file://${origin}`;
-      const home = realpathSync(mkdtempSync(join(tmpdir(), "nest-many-home-")));
-      const mirrors = join(home, "repos");
-      const worktreesDir = join(home, "worktrees");
-      const worktrees = yield* Workspace.makeWorktrees;
-
       // Fresh mirror initializes cleanly without materializing remote branches under refs/heads/.
-      const first = yield* worktrees.acquire({
-        id: "many-1",
-        root: seed,
-        details: undefined,
-        ref: headSha,
-        options: { repository: url, mirrors, directory: worktreesDir },
-      });
+      const first = yield* acquire("many-1", headSha);
       assert.isTrue(existsSync(first.path));
       const mirrorPath = first.details["repo"]!;
       assert.strictEqual(git(mirrorPath, "for-each-ref", "--format=%(refname)", "refs/heads/"), "");
@@ -522,13 +446,7 @@ describe("workspaces", () => {
         encoding: "utf8",
       });
       git(mirrorPath, "config", "--unset", "nest.layout");
-      const second = yield* worktrees.acquire({
-        id: "many-2",
-        root: seed,
-        details: undefined,
-        ref: undefined,
-        options: { repository: url, mirrors, directory: worktreesDir },
-      });
+      const second = yield* acquire("many-2");
       assert.isTrue(existsSync(second.path));
       assert.strictEqual(
         git(mirrorPath, "for-each-ref", "--format=%(refname)", "refs/heads/"),

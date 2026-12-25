@@ -5,8 +5,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
-import { HarnessError } from "@nest/core/Harness";
-import { classifyFailure } from "@nest/core/Harness";
+import { classifyFailure, HarnessError } from "@nest/core/Harness";
 import * as Failover from "@nest/core/Failover";
 import * as Models from "@nest/core/Models";
 import * as Store from "@nest/core/Store";
@@ -60,18 +59,12 @@ describe("models", () => {
       const failover = yield* Models.Failover;
       const models = yield* refs("a/1", "b/2", "c/3");
       const tried: Array<string> = [];
-      const switched: Array<string> = [];
-      const answer = yield* failover.run(
-        models,
-        (model) => {
-          tried.push(model.ref);
-          return model.harness === "c" ? Effect.succeed(model.ref) : Effect.fail(failing("auth"));
-        },
-        (from, to) => switched.push(`${from}->${to}`),
-      );
+      const answer = yield* failover.run(models, (model) => {
+        tried.push(model.ref);
+        return model.harness === "c" ? Effect.succeed(model.ref) : Effect.fail(failing("auth"));
+      });
       assert.strictEqual(answer, "c/3");
       assert.deepStrictEqual(tried, ["a/1", "b/2", "c/3"]);
-      assert.deepStrictEqual(switched, ["a/1->b/2", "b/2->c/3"]);
 
       const exhausted = yield* Effect.flip(
         failover.run(models, () => Effect.fail(failing("provider", "down"))),
@@ -129,14 +122,15 @@ describe("models", () => {
       assert.strictEqual(yield* failover.run(models, attempt), "b/2");
       assert.deepStrictEqual(tried, ["a/1", "b/2", "b/2"]);
 
+      const allLimited = Effect.map(
+        Effect.flip(failover.run(models, () => Effect.fail(failing("usage_limit")))),
+        (error) =>
+          (error as Models.ModelsExhausted).attempts.map(({ model, kind }) => `${model}:${kind}`),
+      );
+      // The one that cools is skipped; the other is tried, and hits its limit too.
+      assert.deepStrictEqual(yield* allLimited, ["a/1:cooling", "b/2:usage_limit"]);
       // With every model cooling, they are all tried again rather than none.
-      const both = yield* Effect.flip(
-        failover.run(models, () => Effect.fail(failing("usage_limit"))),
-      );
-      assert.deepStrictEqual(
-        (both as Models.ModelsExhausted).attempts.map(({ model, kind }) => `${model}:${kind}`),
-        ["a/1:cooling", "b/2:usage_limit"],
-      );
+      assert.deepStrictEqual(yield* allLimited, ["a/1:usage_limit", "b/2:usage_limit"]);
 
       limited = false;
       tried.length = 0;
@@ -176,16 +170,13 @@ describe("models", () => {
       const limited = (window: string) =>
         new HarnessError({ kind: "usage_limit", harness: "test", reason: "failed", window });
       const tried: Array<string> = [];
-      const switched: Array<string> = [];
       const attempt = (window: string) => (model: Models.ModelRef) => {
         tried.push(model.ref);
         return model.harness === "a" ? Effect.fail(limited(window)) : Effect.succeed(model.ref);
       };
-      const note = (from: string, to: string) => switched.push(`${from}->${to}`);
       // Its second model shares the window that ran out: it is not asked in vain.
-      assert.strictEqual(yield* failover.run(models, attempt("five_hour"), note), "b/3");
+      assert.strictEqual(yield* failover.run(models, attempt("five_hour")), "b/3");
       assert.deepStrictEqual(tried, ["a/1", "b/3"]);
-      assert.deepStrictEqual(switched, ["a/1->b/3"]);
       assert.deepStrictEqual(
         (yield* store.cooldowns.list).map(({ model, window }) => [model, window]),
         [["a/*", "five_hour"]],

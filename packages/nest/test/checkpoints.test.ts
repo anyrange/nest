@@ -1,6 +1,5 @@
 // Diffs of a working tree, and checkpoints of it: captured, compared and restored without a change
 // to the branch, `HEAD` or the index. Each test has a repository of its own.
-import { execFileSync } from "node:child_process";
 import {
   existsSync,
   lstatSync,
@@ -12,7 +11,6 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -23,41 +21,25 @@ import * as Effect from "effect/Effect";
 
 import * as Checkpoints from "@nest/core/Checkpoints";
 import * as Workspace from "@nest/core/Workspace";
-
-const git = (cwd: string, ...args: Array<string>) =>
-  execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+import { git, repository as emptyRepository, write } from "./helpers.ts";
 
 const temporary = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 
-const write = (root: string, files: Readonly<Record<string, string>>) => {
-  for (const [name, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, name)), { recursive: true });
-    writeFileSync(join(root, name), text);
-  }
-};
-
 const read = (root: string, name: string) => readFileSync(join(root, name), "utf8");
 
-const empty = () => {
-  const repo = temporary("nest-checkpoint-");
-  git(repo, "init", "-q", "-b", "main");
-  git(repo, "config", "user.email", "nest@example.com");
-  git(repo, "config", "user.name", "Nest");
-  return repo;
-};
-
-const repository = () => {
-  const repo = empty();
-  write(repo, {
+const repository = () =>
+  emptyRepository({
     ".gitignore": "node_modules\n*.log\n.env\n",
     "app.txt": "one\ntwo\nthree\n",
     "gone.txt": "a file that will be deleted\n",
     "src/deep/code.ts": "export const a = 1;\n",
   });
-  git(repo, "add", ".");
-  git(repo, "commit", "-q", "-m", "init");
-  return repo;
-};
+
+/** The checkpoints a repository has, as `<commit> <ref>`. */
+const refs = (repo: string) =>
+  git(repo, "for-each-ref", "--format=%(objectname) %(refname)", Checkpoints.refOf(""))
+    .split("\n")
+    .filter((line) => line !== "");
 
 /** Every file but git's own, with its text (a link's target). */
 const tree = (root: string, at = ""): Record<string, string> =>
@@ -221,7 +203,7 @@ describe("Workspace.diff", () => {
   });
 
   it.live("works without commits, and during a merge conflict", () => {
-    const bare = empty();
+    const bare = emptyRepository();
     const repo = repository();
     git(repo, "checkout", "-q", "-b", "other");
     write(repo, { "app.txt": "theirs\n" });
@@ -493,7 +475,7 @@ describe("checkpoints", () => {
   });
 
   it.live("works without commits, in a linked worktree and in a sparse checkout", () => {
-    const unborn = empty();
+    const unborn = emptyRepository();
     write(unborn, { "a.txt": "a\n" });
     const repo = repository();
     const linked = join(temporary("nest-linked-"), "tree");
@@ -554,22 +536,18 @@ describe("checkpoints", () => {
     }).pipe(run);
   });
 
-  it.live("lists and removes checkpoints, and no other ref", () => {
+  it.live("removes checkpoints, and no other ref", () => {
     const repo = repository();
     return Effect.gen(function* () {
-      assert.deepStrictEqual(yield* Checkpoints.list(repo), []);
       const one = yield* Checkpoints.capture(repo, { id: "a/1" });
       write(repo, { "app.txt": "changed\n" });
       const two = yield* Checkpoints.capture(repo, { id: "a/2" });
       assert.deepStrictEqual(
-        yield* Checkpoints.list(repo),
-        [one, two].map(({ id, ref, commit }) => ({ id, ref, commit })),
+        refs(repo),
+        [one, two].map(({ ref, commit }) => `${commit} ${ref}`),
       );
       yield* Checkpoints.remove(repo, one.ref);
-      assert.deepStrictEqual(
-        (yield* Checkpoints.list(repo)).map(({ id }) => id),
-        ["a/2"],
-      );
+      assert.deepStrictEqual(refs(repo), [`${two.commit} ${two.ref}`]);
       for (const ref of [one.ref, "refs/heads/main", "main"]) {
         const error = yield* Effect.flip(Checkpoints.remove(repo, ref));
         assert.deepStrictEqual([error.reason, error.ref], ["missing_checkpoint", ref]);
@@ -585,7 +563,6 @@ describe("checkpoints", () => {
       for (const attempt of [
         Checkpoints.capture(plain, { id: "1" }),
         Checkpoints.restore(plain, "HEAD"),
-        Checkpoints.list(plain),
       ]) {
         const error = yield* Effect.flip(attempt);
         assert.deepStrictEqual([error.reason, error.dir], ["not_a_repo", plain]);
@@ -603,6 +580,7 @@ describe("checkpoints", () => {
       assert.strictEqual(named.reason, "git_failed");
     }).pipe(run);
   });
+
   it.live("never follows a symbolic ref to a branch: capture, restore and remove", () => {
     const repo = repository();
     return Effect.gen(function* () {
@@ -626,10 +604,10 @@ describe("checkpoints", () => {
       git(repo, "symbolic-ref", ref, "refs/heads/main");
       yield* Checkpoints.remove(repo, ref);
       assert.strictEqual(git(repo, "rev-parse", "refs/heads/main"), main);
-      assert.deepStrictEqual(yield* Checkpoints.list(repo), []);
+      assert.deepStrictEqual(refs(repo), []);
 
       // Nor is any ref outside the checkpoints' restored.
-      for (const other of ["refs/heads/main", "HEAD", main, `${Checkpoints.refOf("")}`]) {
+      for (const other of ["refs/heads/main", "HEAD", main, Checkpoints.refOf("")]) {
         const error = yield* Effect.flip(Checkpoints.restore(repo, other));
         assert.strictEqual(error.reason, "missing_checkpoint", other);
       }
@@ -657,21 +635,19 @@ describe("checkpoints", () => {
     }).pipe(run);
   });
 
-  it.live("lists and removes checkpoints in a bare repository, a mirror", () => {
+  it.live("removes checkpoints in a bare repository, a mirror", () => {
     const repo = repository();
     const mirror = join(temporary("nest-mirror-"), "repo.git");
     return Effect.gen(function* () {
       const one = yield* Checkpoints.capture(repo, { id: "a/1" });
       git(dirname(mirror), "clone", "-q", "--mirror", repo, mirror);
-      assert.deepStrictEqual(yield* Checkpoints.list(mirror), [
-        { id: one.id, ref: one.ref, commit: one.commit },
-      ]);
+      assert.deepStrictEqual(refs(mirror), [`${one.commit} ${one.ref}`]);
       yield* Checkpoints.remove(mirror, one.ref);
-      assert.deepStrictEqual(yield* Checkpoints.list(mirror), []);
+      assert.deepStrictEqual(refs(mirror), []);
       const error = yield* Effect.flip(Checkpoints.remove(mirror, one.ref));
       assert.strictEqual(error.reason, "missing_checkpoint");
       // The working tree's own is still there.
-      assert.lengthOf(yield* Checkpoints.list(repo), 1);
+      assert.lengthOf(refs(repo), 1);
     }).pipe(run);
   });
 

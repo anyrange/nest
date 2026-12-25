@@ -141,18 +141,7 @@ describe("GitHub channel", () => {
       assert.strictEqual(yield* status(request(body, { secret: "wrong" })), 401);
       // A signature over other bytes.
       assert.strictEqual(
-        yield* status(
-          new Request("http://nest/channels/github", {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              "x-github-event": "issues",
-              "x-github-delivery": "d",
-              "x-hub-signature-256": signature(body),
-            },
-            body: `${body} `,
-          }),
-        ),
+        yield* status(request(`${body} `, { headers: { "x-hub-signature-256": signature(body) } })),
         401,
       );
       // Not JSON: 415, before the signature is looked at.
@@ -163,9 +152,14 @@ describe("GitHub channel", () => {
       // Past the body limit, by its header or by its bytes.
       const large = JSON.stringify({ padding: "x".repeat(5000) });
       assert.strictEqual(yield* status(request(large)), 413);
+      assert.strictEqual(
+        yield* status(request(body, { headers: { "content-length": "5000" } })),
+        413,
+      );
       // Signed, but not a JSON object, or without a delivery ID.
       assert.strictEqual(yield* status(request("[1]")), 400);
-      assert.strictEqual(yield* status(request("{", {})), 400);
+      assert.strictEqual(yield* status(request("{")), 400);
+      assert.strictEqual(yield* status(request(body, { delivery: "" })), 400);
       assert.strictEqual(harness.prompts.length, 0);
     }).pipe(Effect.scoped, Effect.provide(nestWith(harness)));
   });

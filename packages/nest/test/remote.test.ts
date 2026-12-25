@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { createNest, defineAgent, NestError } from "@nest/core";
+import { createNest, defineAgent } from "@nest/core";
 import type { FeedEvent, Nest } from "@nest/core";
 import { errorOf, pause, serve } from "./serving.ts";
 import { connectNest } from "../src/remote.ts";
@@ -263,9 +263,7 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
       }
     })();
     // The feed starts at the head there is when it is open.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 200);
-    });
+    await pause(200);
     await (await the().dispatch({ message: "hello", project: mine })).wait();
     await until(() => types.length === 2);
     stop.abort(new Error("seen enough"));
@@ -376,16 +374,12 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
       "not_found",
     ]);
     assert.strictEqual((await errorOf(the().planUsage("nothing")))[0], "UnknownHarness");
-    let missing: unknown;
-    try {
+    const follow = async () => {
       for await (const _ of the().runs.follow("run_none")) {
         // There is nothing to follow.
       }
-    } catch (error) {
-      missing = error;
-    }
-    assert.instanceOf(missing, NestError);
-    assert.propertyVal(missing, "tag", "UnknownRun");
+    };
+    assert.strictEqual((await errorOf(follow()))[0], "UnknownRun");
   });
 
   it("save models, tell usage and prices, and end cooldowns", async () => {
@@ -476,9 +470,7 @@ describe("a connection", () => {
     await server.stop();
     release();
     await until(async () => (await nest.runs.read(run.id))?.state === "succeeded");
-    await new Promise((resolve) => {
-      setTimeout(resolve, 600);
-    });
+    await pause(600);
     await server.start();
     await reading;
     assert.include(await settled, { status: "succeeded", output: "held on" });
@@ -494,7 +486,7 @@ describe("a connection", () => {
     const after = await box.eventsHead();
     const reading = (async () => {
       for await (const feed of box.events({ after, signal: stop.signal })) {
-        seen.push("event" in feed ? feed.event.type : "");
+        seen.push(feed.event.type);
       }
     })().catch(() => undefined);
     await (await box.dispatch({ message: "one" })).wait();
@@ -502,9 +494,7 @@ describe("a connection", () => {
     seen.length = 0;
     await server.stop();
     // By now the feed waits four seconds between its tries, and has only begun to.
-    await new Promise((resolve) => {
-      setTimeout(resolve, 4500);
-    });
+    await pause(4500);
     await server.start();
     const back = Date.now();
     await box.dispatch({ message: "two" });
@@ -748,7 +738,7 @@ describe("a network in between", () => {
     const types: Array<string> = [];
     const reading = (async () => {
       for await (const feed of run.events()) {
-        types.push("event" in feed ? feed.event.type : "");
+        types.push(feed.event.type);
       }
     })();
     await pause(100);

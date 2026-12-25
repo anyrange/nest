@@ -21,8 +21,6 @@ import type { Runtime } from "./Runtime.ts";
 import * as Store from "./Store.ts";
 import * as Workspace from "./Workspace.ts";
 
-export { nextAfter } from "./Recurrence.ts";
-
 type Time = Date | string | number;
 
 /** The options both shapes take alike: no Effect type here. */
