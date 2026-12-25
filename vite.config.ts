@@ -1,3 +1,6 @@
+import { existsSync } from "node:fs";
+import { delimiter, dirname, join } from "node:path";
+
 import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import { defineConfig } from "vite-plus";
 
@@ -13,6 +16,13 @@ const ignored = [
   // Written by TanStack Router's plugin.
   "**/routeTree.gen.ts",
 ];
+
+// On macOS each directory of `PATH` without the program costs a spawn in a test worker 2 to 3 ms,
+// and the suite starts git thousands of times: its directory goes first, after this Node's own, so
+// that a Node beside git is not taken instead.
+const path = (process.env["PATH"] ?? "").split(delimiter);
+const git = path.find((directory) => existsSync(join(directory, "git")));
+const testPath = [dirname(process.execPath), ...(git === undefined ? [] : [git]), ...path];
 
 export default defineConfig({
   fmt: {
@@ -92,5 +102,10 @@ export default defineConfig({
     // the runner's module graph, it gets a second copy of the runner that has no suite.
     server: { deps: { inline: ["@effect/vitest"] } },
     testTimeout: 30_000,
+    env: {
+      PATH: testPath.join(delimiter),
+      // Tests start Node on the TypeScript source over and over: the CLI, workers, fake agents.
+      NODE_COMPILE_CACHE: new URL("node_modules/.cache/nest-tests", import.meta.url).pathname,
+    },
   },
 });
