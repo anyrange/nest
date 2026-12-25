@@ -1,5 +1,5 @@
 // What Nest's telemetry is over the wire: the answers of `/telemetry` and what they are asked with.
-// Schemas alone, with nothing of Node's: a console in a browser decodes them (`Remote.ts`).
+// Schemas alone, with nothing of Node's: a client in a browser decodes them (`Remote.ts`).
 // A time is a decimal string of nanoseconds since the epoch, which a number cannot hold; a duration
 // is a number of nanoseconds.
 import * as Schema from "effect/Schema";

@@ -12,7 +12,7 @@ which Nest it is. The same checks guard `/mcp` ([mcp.md](mcp.md#over-http)), wit
 | Check         | Refused with | What passes                                                                                                                                                                          |
 | ------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `Host`        | `403`        | A loopback name (`localhost`, `127.0.0.1`, `[::1]`), or one of `allowedHosts` (`example.com` for any port, `example.com:8443` for one); `"all"` checks none                          |
-| `Origin`      | `403`        | No `Origin` (a client that is not a browser), or one of `allowedOrigins`, exactly; with `ui`, this server's own too. A web page cannot drive Nest unless the host names its origin   |
+| `Origin`      | `403`        | No `Origin` (a client that is not a browser), or one of `allowedOrigins`, exactly. A web page cannot drive Nest unless the host names its origin                                     |
 | Token         | `401`        | `Authorization: Bearer <token>`: the host's own (`http.token`), compared in constant time, or one of [`nest.tokens`](remote.md#a-token-for-each-client). `token: false` turns it off |
 | A body's type | `415`        | `application/json` for a request with a body: a form or `text/plain` (what a page may send without asking) is refused. `POST /attachments` takes any type                            |
 | Raised access | `400`        | A dispatch's `access`, `permissions` and reach at most its preset's own (`read` and Nest's own directory, without one), and a steer only to a run within them, unless `raiseAccess`  |
@@ -64,7 +64,6 @@ const nest = await createNest({
     allowedHosts: ["nest.internal"], // the names it is reached by, beside loopback ones
     allowedOrigins: ["https://console.example"], // a web app that calls it, if any
     raiseAccess: false,
-    ui: true, // a page at /console/ that reads the telemetry it keeps
     sseHeartbeatMillis: 15_000, // `GET /events`'s keepalive; 0 sends none
   },
 });
@@ -252,7 +251,6 @@ first takes any token but one that only reads; to read, `read` is enough.
 | `GET /telemetry/ai`                                        | A filter                                                                                                             | Calls, errors, tokens, cost and percentiles by model, and calls by tool |
 | `GET /telemetry/scores`, `POST /telemetry/scores`          | A filter; or `{ traceId \| run, spanId?, name, value, comment?, source? }`                                           | `{ items, next? }`; or `201` the score                                  |
 | `GET /telemetry/stream`                                    | A filter, and `types`: `span`, `log`, `issue`                                                                        | What is written from now on, as server-sent events                      |
-| `GET /console/`                                            | With `ui`, and no token                                                                                              | [The page](../guide/observability.md#see-it) that reads all of this     |
 | `GET /telemetry/status`                                    |                                                                                                                      | How much there is, waits and was let go of                              |
 
 A filter is of `from` and `to` (an ISO date, or how long ago: `15m`, `1h`, `7d`), `service`, `name`,

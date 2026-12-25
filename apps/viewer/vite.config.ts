@@ -11,7 +11,7 @@ const nestcn = fileURLToPath(new URL("../../packages/components/src", import.met
 const nest = process.env["NEST_URL"] ?? "http://127.0.0.1:3000";
 
 export default defineConfig({
-  // Where the page is served is not known as it is built: a Nest may be behind a path.
+  // Where the page is served is not known as it is built: it may be behind a path.
   base: "./",
   plugins: [tailwindcss()],
   resolve: { alias: { "@": nestcn }, dedupe: ["react", "react-dom"] },

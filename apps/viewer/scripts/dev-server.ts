@@ -1,11 +1,9 @@
-// A Nest's telemetry to look at while the console is built: a store in memory with two weeks of
-// made-up runs, sent as an exporter would, and one more now and then. It serves the API, and the
-// built page as `nest serve` does, under the same policy.
+// A Nest's telemetry to look at while the page is built: a store in memory with two weeks of
+// made-up runs, sent as an exporter would, and one more now and then.
 //
 //   node scripts/dev-server.ts [--port 3000] [--empty] [--quiet]
 //
 // Its tokens are `read`, `use` and `ingest`, by what they may.
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
@@ -20,7 +18,6 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import * as HttpStaticServer from "effect/http/HttpStaticServer";
 
 import { serve } from "@nest/core/Http";
 import { open } from "@nest/observability";
@@ -38,9 +35,6 @@ const { values: flags } = parseArgs({
   },
 });
 const port = Number(flags.port);
-
-/** What the built page is served under: it asks no other host for anything. */
-const POLICY = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:";
 
 const TOKENS = ["read", "use", "ingest"] as const;
 
@@ -63,21 +57,6 @@ const guarded = (
           );
     }),
   ).layer;
-
-const page = Layer.mergeAll(
-  HttpStaticServer.layer({
-    root: fileURLToPath(new URL("../dist", import.meta.url)),
-    prefix: "/console",
-  }),
-  // The page's own files are beside it: without the slash they would be looked for above.
-  HttpRouter.add("GET", "/", HttpServerResponse.redirect("/console/")),
-).pipe(
-  Layer.provide(
-    HttpRouter.middleware((handler) =>
-      Effect.map(handler, HttpServerResponse.setHeader("content-security-policy", POLICY)),
-    ).layer,
-  ),
-);
 
 const send = ({ signal, body }: Body) =>
   Effect.flatMap(HttpClient.HttpClient, (http) =>
@@ -117,10 +96,10 @@ const main = Layer.unwrap(
     const otlp = telemetry.ingestRoutes.pipe(Layer.provide(guarded(() => ["ingest", "use"])));
     return Layer.provideMerge(
       Layer.effectDiscard(Effect.forkScoped(sending)),
-      serve(Layer.mergeAll(api, otlp, page), { port }),
+      serve(Layer.mergeAll(api, otlp), { port }),
     );
   }),
 );
 
-console.log(`http://127.0.0.1:${port}/console/#token=read`);
+console.log(`Telemetry to read at http://127.0.0.1:${port}, with the token "read".`);
 NodeRuntime.runMain(Layer.launch(main).pipe(Effect.provide(NodeServices.layer)));

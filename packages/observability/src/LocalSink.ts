@@ -30,8 +30,8 @@ const METRICS = Duration.seconds(30);
 const MAX_DEPTH = 8;
 const MAX_ERRORS = 4;
 
-/** The routes of telemetry and of the page that reads it, wherever they are mounted. */
-const OWN = /\/(?:otlp\/v1\/(?:traces|logs|metrics)|(?:telemetry|console)(?:\/[^?#]*)?)(?:[?#]|$)/;
+/** The routes of telemetry, wherever they are mounted. */
+const OWN = /\/(?:otlp\/v1\/(?:traces|logs|metrics)|telemetry(?:\/[^?#]*)?)(?:[?#]|$)/;
 
 type JsonAttributes = { readonly [key: string]: Schema.Json };
 

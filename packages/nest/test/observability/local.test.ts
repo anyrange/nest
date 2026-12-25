@@ -153,14 +153,13 @@ describe("local", () => {
     }),
   );
 
-  it.live("tells nothing of the requests to telemetry's own routes, nor to its page", () =>
+  it.live("tells nothing of the requests to telemetry's own routes", () =>
     Effect.gen(function* () {
       const opened = yield* Observability.open({});
       const scope = yield* Effect.scope;
       const routes = Layer.mergeAll(
         opened.ingestRoutes,
         opened.routes,
-        opened.page,
         HttpRouter.add(
           "GET",
           "/hello",
@@ -175,8 +174,6 @@ describe("local", () => {
         Effect.promise(() => web.handler(new Request(`http://nest${path}`, init)));
       assert.strictEqual((yield* ask("/telemetry/spans?limit=1")).status, 200);
       assert.strictEqual((yield* ask("/telemetry/traces/none")).status, 404);
-      yield* ask("/console/?view=issues");
-      yield* ask("/console/assets/nope.js");
       yield* ask("/otlp/v1/traces", {
         method: "POST",
         body: "{",

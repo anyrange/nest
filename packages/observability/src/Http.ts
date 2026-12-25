@@ -1,5 +1,5 @@
 // Telemetry over HTTP: OTLP's own routes, where any OpenTelemetry exporter sends, and `/telemetry`,
-// what a console asks. Neither guards itself: the host does, each by a token of its own scope.
+// what a client asks. Neither guards itself: the host does, each by a token of its own scope.
 // Nothing here is traced or logged as a request, or telemetry would tell of itself without end.
 import { gunzip } from "node:zlib";
 

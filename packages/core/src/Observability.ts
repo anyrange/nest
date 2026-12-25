@@ -24,8 +24,6 @@ export interface Kept {
   readonly ingestRoutes: Layer.Layer<never, never, HttpRouter.HttpRouter>;
   /** `/telemetry/*`, which it is read by. */
   readonly routes: Layer.Layer<never, never, HttpRouter.HttpRouter>;
-  /** `/console/*`, the page a person reads it on. It is told nothing: it asks `/telemetry`. */
-  readonly page: Layer.Layer<never, never, HttpRouter.HttpRouter>;
   /** What an agent reads it with. */
   readonly toolkit: Toolkit.Handle;
   /** The files it is in, as absolute paths. */
