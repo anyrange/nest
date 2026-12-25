@@ -136,6 +136,15 @@ function FirstTurn() {
   );
 }
 
+/** Gives back the memory of pictures no longer shown. */
+const release = (gone: ReadonlyArray<Attachment>) => {
+  for (const { url } of gone) {
+    if (url !== undefined) {
+      URL.revokeObjectURL(url);
+    }
+  }
+};
+
 interface Turn {
   readonly id: number;
   readonly text: string;
@@ -161,6 +170,11 @@ export function AgentChat({
     effort: "high",
   });
   const [attachments, setAttachments] = useState<ReadonlyArray<Attachment>>([]);
+  const attached = useRef(attachments);
+  useEffect(() => {
+    attached.current = attachments;
+  }, [attachments]);
+  useEffect(() => () => release(attached.current), []);
   const files = useRef<HTMLInputElement>(null);
   const working = turns.find(({ state }) => state === "working");
 
@@ -249,6 +263,7 @@ export function AgentChat({
           onSend={() => {
             send(text);
             setText("");
+            release(attachments);
             setAttachments([]);
           }}
           onQueue={(message) => {
@@ -262,7 +277,10 @@ export function AgentChat({
             attachments.length === 0 ? null : (
               <Attachments
                 attachments={attachments}
-                onRemove={({ id }) => setAttachments((was) => was.filter((each) => each.id !== id))}
+                onRemove={(removed) => {
+                  release([removed]);
+                  setAttachments((was) => was.filter((each) => each.id !== removed.id));
+                }}
               />
             )
           }
