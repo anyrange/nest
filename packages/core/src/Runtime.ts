@@ -81,7 +81,10 @@ export interface Local {
   readonly owner: string;
   /** Has the worker look at the store again now: a schedule was made or changed here. */
   readonly wake: () => void;
-  /** Stops a run this process runs, settling it cancelled; false when it runs none such. */
+  /**
+   * Stops a run this process runs, settling it cancelled; false when it runs none such, or had
+   * just paused it or left it waiting, which is then still to be cancelled in the store.
+   */
   readonly stop: (run: string, cancel: Cancel) => Effect.Effect<boolean>;
   /**
    * Ends the turn in progress of a run this process runs, where it is: the run then ends with

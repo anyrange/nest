@@ -94,12 +94,6 @@ const logged = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     Effect.catch((error) => Effect.logWarning(`Nest: ${withCauses(error)}`)),
   );
 
-const cancelFields = (cancel: Cancel) => ({
-  ...(cancel.by === undefined ? {} : { by: cancel.by }),
-  ...(cancel.reason === undefined ? {} : { reason: cancel.reason }),
-  ...(cancel.supersededBy === undefined ? {} : { supersededBy: cancel.supersededBy }),
-});
-
 /** The outbox rows the worker does. */
 const KINDS: ReadonlyArray<string> = [
   "run.cancel",
@@ -386,30 +380,16 @@ export const make = Effect.fnUntraced(function* (
    */
   const dropRetained = (run: string, thread: string, id: string) =>
     Effect.gen(function* () {
-      const checked = yield* Store.retryTransient(
-        store.transaction((tx) =>
-          Effect.gen(function* () {
-            const lease = yield* tx.runs.lease(run);
-            if (
-              Option.isNone(lease) ||
-              lease.value.owner !== owner ||
-              lease.value.expiresAt <= tx.now
-            ) {
-              return { held: false as const, record: Option.none<Store.WorkspaceRecord>() };
-            }
-            return { held: true as const, record: yield* tx.workspaces.get(id) };
-          }),
-        ),
-      );
-      if (!checked.held) {
+      if (!(yield* stillHolds(run))) {
         return false;
       }
-      if (Option.isNone(checked.record)) {
+      const record = yield* Store.retryTransient(store.workspaces.get(id));
+      if (Option.isNone(record)) {
         return true;
       }
       yield* executor.closeThreads([thread]);
-      yield* rt.worktrees.remove(id, checked.record.value.details, true);
-      const removed = yield* Store.retryTransient(
+      yield* rt.worktrees.remove(id, record.value.details, true);
+      return yield* Store.retryTransient(
         store.transaction((tx) =>
           Effect.gen(function* () {
             yield* Store.holdsRun(tx, run, owner);
@@ -420,7 +400,6 @@ export const make = Effect.fnUntraced(function* (
         Effect.as(true),
         Effect.catchTag("LeaseLost", () => Effect.succeed(false)),
       );
-      return removed;
     }).pipe(
       Effect.catch((error) =>
         Effect.logWarning(`Nest: ${withCauses(error)}`).pipe(Effect.as(true)),
@@ -484,7 +463,11 @@ export const make = Effect.fnUntraced(function* (
       }
       if (entry.stopped !== undefined) {
         return yield* settle(run.id, [
-          Events.encode({ type: "run.cancelled", ...cancelFields(entry.stopped), ...reported }),
+          Events.encode({
+            type: "run.cancelled",
+            ...Commands.cancelFields(entry.stopped),
+            ...reported,
+          }),
         ]);
       }
       if (cut) {
@@ -543,10 +526,7 @@ export const make = Effect.fnUntraced(function* (
   const launch = (run: Store.Run, cutOff: boolean) =>
     Effect.gen(function* () {
       const done = yield* Deferred.make<void>();
-      const entry: { stopped: Cancel | undefined; lost: boolean } = {
-        stopped: undefined,
-        lost: false,
-      };
+      const entry = { stopped: undefined as Cancel | undefined, lost: false };
       const retained: { id: string | undefined } = { id: undefined };
       const job = Jobs.asJob(rt.agents.get(run.agent));
       const lost = lostRun(run.id);
@@ -569,23 +549,7 @@ export const make = Effect.fnUntraced(function* (
         Effect.withSpan("Nest.run", { attributes: { agent: run.agent, run: run.id } }),
       );
       const fiber = yield* Effect.forkIn(body, runs, { startImmediately: false });
-      const state: Running = {
-        fiber,
-        done,
-        get stopped() {
-          return entry.stopped;
-        },
-        set stopped(value) {
-          entry.stopped = value;
-        },
-        get lost() {
-          return entry.lost;
-        },
-        set lost(value) {
-          entry.lost = value;
-        },
-      };
-      running.set(run.id, state);
+      running.set(run.id, Object.assign(entry, { fiber, done }));
     });
 
   /** Takes a queued run, or a paused one at its reset (`resume`). */
@@ -641,10 +605,8 @@ export const make = Effect.fnUntraced(function* (
           }
           const { cutOff, armed } = interruptedTurn(yield* tx.stream(Events.runStream(run.id)));
           const reported = !rt.agents.has(run.agent) || (policy === "report" && cutOff);
-          if (!reported && !hasPlace()) {
-            return Option.none<{ run: Store.Run; cutOff: boolean }>();
-          }
-          if (!reported && (yield* Commands.heldBack(rt, tx, current.value))) {
+          // One to resume waits for a place, and for a rollback that puts its files back.
+          if (!reported && (!hasPlace() || (yield* Commands.heldBack(rt, tx, current.value)))) {
             return Option.none<{ run: Store.Run; cutOff: boolean }>();
           }
           if (!(yield* tx.runs.acquireLease({ run: run.id, owner, ttl }))) {
@@ -751,6 +713,10 @@ export const make = Effect.fnUntraced(function* (
       return "done" as const;
     });
 
+  /**
+   * Stops a run this worker runs, and answers whether it has ended: one cancelled just as it
+   * paused, or began to wait, is not running any more and still has to be cancelled.
+   */
   const stop = (run: string, cancel: Cancel): Effect.Effect<boolean> =>
     Effect.suspend(() => {
       const entry = running.get(run);
@@ -760,7 +726,9 @@ export const make = Effect.fnUntraced(function* (
       entry.stopped ??= cancel;
       return Fiber.interrupt(entry.fiber).pipe(
         Effect.andThen(Deferred.await(entry.done)),
-        Effect.as(true),
+        Effect.andThen(Store.retryTransient(store.runs.get(run))),
+        Effect.map((ended) => Option.isNone(ended) || Events.isSettled(ended.value.state)),
+        Effect.orElseSucceed(() => false),
       );
     });
 
@@ -780,7 +748,7 @@ export const make = Effect.fnUntraced(function* (
           return "retry" as const;
         }
         yield* tx.append(Events.runStream(run), [
-          Events.encode({ type: "run.cancelled", ...cancelFields(cancel) }),
+          Events.encode({ type: "run.cancelled", ...Commands.cancelFields(cancel) }),
         ]);
         yield* Commands.afterSettle(tx, run);
         return "done" as const;
@@ -1132,9 +1100,11 @@ export const make = Effect.fnUntraced(function* (
         limits: Delegation.limitsOf(run, switched.get(Delegation.ORCHESTRATION)),
         actor: { kind: "agent", id: run.id, label: agent.name },
       };
-      yield* Effect.forEach(mounted, ({ kit, options }) => kit.release(scope, options), {
-        discard: true,
-      });
+      // Each runs whatever came of the others; then a failed one gives the row back, to be tried again.
+      const released = yield* Effect.forEach(mounted, ({ kit, options }) =>
+        Effect.exit(kit.release(scope, options)),
+      );
+      yield* Effect.all(released, { discard: true });
     });
 
   /**
@@ -1421,6 +1391,8 @@ export const make = Effect.fnUntraced(function* (
       const error = Cause.squash(exit.cause);
       if (isWorkerLeaseLost(error)) {
         yield* lose("another process holds the store's worker lease");
+        // Not woken from: it is woken as it stops, and would take a lease as short again at once.
+        yield* Effect.sleep(Duration.millis(FIRST_BACKOFF));
         continue;
       }
       if (isFatal(error)) {
@@ -1454,10 +1426,8 @@ export const make = Effect.fnUntraced(function* (
     start:
       role === "client"
         ? Effect.void
-        : Effect.asVoid(
-            Effect.all([Effect.forkIn(loop, scope), Effect.forkIn(renewal, scope)], {
-              discard: true,
-            }),
-          ),
+        : Effect.all([Effect.forkIn(loop, scope), Effect.forkIn(renewal, scope)], {
+            discard: true,
+          }),
   };
 });

@@ -1,7 +1,7 @@
 // How a run's permission requests are answered at once, by its agent's access: the `auto`
 // policy. It is the `prompts` part of an access, and holds only as far as the harness asks; the
 // harness's own sandbox and tool list hold the rest.
-import { realpathSync } from "node:fs";
+import { readlinkSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import * as NodePath from "node:path";
 
@@ -18,6 +18,17 @@ import type * as Harness from "./Harness.ts";
  */
 const READ_KINDS = new Set(["read", "search", "think"]);
 
+/** The first part of a glob's pattern that has a wildcard, or anything after it. */
+const WILDCARD = /(?:^|\/)[^/]*[*?[{!(].*$/s;
+
+/** The pattern of a request to search files by name; a grep's is a regular expression, not one. */
+const globOf = (request: Harness.PermissionRequest): string | undefined =>
+  /glob/i.test(request.tool ?? "") &&
+  Predicate.hasProperty(request.input, "pattern") &&
+  typeof request.input.pattern === "string"
+    ? request.input.pattern
+    : undefined;
+
 /** The file paths a permission request's input names, where it names any. */
 const pathsOf = (request: Harness.PermissionRequest): Array<string> => {
   const input = request.input;
@@ -27,36 +38,81 @@ const pathsOf = (request: Harness.PermissionRequest): Array<string> => {
   });
   const listed =
     Predicate.hasProperty(input, "paths") && Array.isArray(input.paths) ? input.paths : [];
-  // A glob's pattern is a path where it is absolute (`/etc/**`); a grep's is a regular expression.
-  const pattern =
-    /glob/i.test(request.tool ?? "") && Predicate.hasProperty(input, "pattern")
-      ? input.pattern
-      : undefined;
+  // Where a glob starts: its pattern as far as it is a path, from the directory it searches in.
+  const start = globOf(request)?.replace(WILDCARD, (rest) => (rest.startsWith("/") ? "/" : ""));
+  const from = /^[/~]/.test(start ?? "") ? undefined : named[0];
   return [
     ...named,
     ...listed.filter((value): value is string => typeof value === "string"),
-    ...(typeof pattern === "string" && /^[/~]/.test(pattern) ? [pattern] : []),
+    ...(start === undefined || start === ""
+      ? []
+      : [from === undefined ? start : `${from}/${start}`]),
   ];
 };
+
+/** Whether a glob goes up from what a wildcard of it matched, which no path tells the place of. */
+const climbs = (request: Harness.PermissionRequest): boolean =>
+  /(?:^|[/{,(|])\.\.(?:$|[/},)|])/.test(WILDCARD.exec(globOf(request) ?? "")?.[0] ?? "");
 
 /** An input a harness cut to a bound (`Harness.bounded`): its paths cannot be read from it. */
 const isCut = (input: unknown): boolean =>
   typeof input === "string" && / \[\.\.\. \d+ more characters\]$/.test(input);
 
-/** `file` with its symbolic links resolved, as far as it exists. */
-const realOf = (file: string): string => {
+/** The most links a path is followed through, as the system has a limit too: a loop never ends. */
+const MAX_LINKS = 40;
+
+const codeOf = (error: unknown): unknown =>
+  Predicate.hasProperty(error, "code") ? error.code : undefined;
+
+/** Whether an error says that nothing is there. */
+const isMissing = (error: unknown): boolean =>
+  ["ENOENT", "ENOTDIR"].includes(String(codeOf(error)));
+
+/**
+ * Where an absolute path leads, as far as it exists: part by part, as the system opens it, each
+ * link followed before a `..` after it, one whose target is not there yet too, which a write
+ * would create. `undefined` when it cannot be told: a loop of links, a directory that cannot be read.
+ */
+export const realOf = (file: string): string | undefined => {
+  const { root } = NodePath.parse(file);
+  const parts = file.slice(root.length).split(NodePath.sep);
+  let at = root;
+  let links = 0;
+  for (let part = parts.shift(); part !== undefined; part = parts.shift()) {
+    // `join` takes a `..` off what is resolved already, and an empty part or a `.` as nothing.
+    const next = NodePath.join(at, part);
+    let target: string | undefined;
+    if (part !== "..") {
+      try {
+        target = readlinkSync(next);
+      } catch (error) {
+        if (codeOf(error) !== "EINVAL" && !isMissing(error)) {
+          return undefined;
+        }
+      }
+    }
+    if (target === undefined) {
+      at = next;
+      continue;
+    }
+    links += 1;
+    if (links > MAX_LINKS) {
+      return undefined;
+    }
+    const absolute = NodePath.isAbsolute(target) ? NodePath.parse(target).root : "";
+    at = absolute === "" ? at : absolute;
+    parts.unshift(...target.slice(absolute.length).split(NodePath.sep));
+  }
+  // By the name the disk has it under, which may be in another case.
   const rest: Array<string> = [];
-  let head = file;
-  for (;;) {
+  for (let head = at; ; head = NodePath.dirname(head)) {
     try {
       return NodePath.join(realpathSync.native(head), ...rest);
-    } catch {
-      const parent = NodePath.dirname(head);
-      if (parent === head) {
-        return file;
+    } catch (error) {
+      if (!isMissing(error) || NodePath.dirname(head) === head) {
+        return undefined;
       }
       rest.unshift(NodePath.basename(head));
-      head = parent;
     }
   }
 };
@@ -70,7 +126,10 @@ export interface ReadScope {
   readonly skills: ReadonlyArray<Agent.Skill>;
 }
 
-/** Whether every path is in one of the directories, `..`, `~` and symbolic links resolved. */
+/**
+ * Whether every path is in one of the directories, `~`, `..` and symbolic links resolved: as the
+ * system opens it as it is, and as a program that takes the `..` out of it first does.
+ */
 const allInside = (
   files: ReadonlyArray<string>,
   cwd: string,
@@ -79,14 +138,19 @@ const allInside = (
   const real = directories.map((directory) => realOf(NodePath.resolve(directory)));
   return files.every((file) => {
     const expanded = file === "~" || file.startsWith("~/") ? homedir() + file.slice(1) : file;
-    const resolved = realOf(NodePath.resolve(cwd, expanded));
-    return real.some(
-      (directory) =>
-        resolved === directory ||
-        resolved.startsWith(
-          directory.endsWith(NodePath.sep) ? directory : directory + NodePath.sep,
-        ),
-    );
+    const given = NodePath.isAbsolute(expanded) ? expanded : `${cwd}${NodePath.sep}${expanded}`;
+    return [given, NodePath.resolve(given)].every((each) => {
+      const resolved = realOf(each);
+      return real.some(
+        (directory) =>
+          resolved !== undefined &&
+          directory !== undefined &&
+          (resolved === directory ||
+            resolved.startsWith(
+              directory.endsWith(NodePath.sep) ? directory : directory + NodePath.sep,
+            )),
+      );
+    });
   });
 };
 
@@ -123,9 +187,6 @@ export const isHostMcp = (
     return false;
   }
   return mcpServers.some((server) => {
-    if (server === "") {
-      return false;
-    }
     const safe = server.replaceAll(/[^A-Za-z0-9_]/g, "_");
     return [`mcp__${server}__`, `mcp__${safe}__`].some(
       (prefix) => tool.startsWith(prefix) && tool.length > prefix.length,
@@ -146,12 +207,11 @@ const WRITE_KINDS = new Set(["edit", "delete", "move"]);
 
 /**
  * The `auto` policy, which answers at once what a harness asks leave for: Nest's own tools are
- * allowed, and the rest follows the agent's access. It is the `prompts` part of an access, and
- * holds only as far as the harness asks; its sandbox and tool list hold the rest.
+ * allowed, and the rest follows the agent's access.
  *
  * - The host's MCP servers' tools are allowed, known by the tool's name alone (`isHostMcp`).
- * - `none` refuses everything but Nest's tools and the host's MCP servers'.
- * - A fetch is allowed when the network is open, at any level but `none`.
+ * - A fetch is allowed when the network is open, at every level.
+ * - `none` refuses everything but that, Nest's tools and the host's MCP servers'.
  * - Without a shell, a command is refused at every level.
  * - `full` allows the rest.
  * - `read` allows reading and searching, where it names no path outside the session's
@@ -174,11 +234,11 @@ export const accessPolicy =
     if (isOurs(names, request) || isHostMcp(mcpServers, request)) {
       return ALLOW;
     }
-    if (access.level === "none") {
-      return reject("The agent has no access of its own: only the application's tools.");
-    }
     if (request.kind === "fetch") {
       return access.network ? ALLOW : reject("The agent has no network access.");
+    }
+    if (access.level === "none") {
+      return reject("The agent has no access of its own: only the application's tools.");
     }
     if (!access.shell && request.kind === "execute") {
       return reject("The agent has no shell.");
@@ -189,7 +249,7 @@ export const accessPolicy =
     const files = pathsOf(request);
     const skills = scope.skills.map((skill) => skill.path);
     if (READ_KINDS.has(request.kind)) {
-      if (isCut(request.input)) {
+      if (isCut(request.input) || climbs(request)) {
         return OUTSIDE;
       }
       return allInside(files, scope.cwd, [...scope.roots, ...skills]) ? ALLOW : OUTSIDE;

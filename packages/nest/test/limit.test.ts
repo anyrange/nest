@@ -235,6 +235,46 @@ describe("maxConcurrentRuns", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("no turn limit, and a cooldown without end, are taken as such", () =>
+    Effect.gen(function* () {
+      const prompts: Array<string> = [];
+      const { nest } = yield* open(
+        (turn) =>
+          Effect.suspend(() => {
+            prompts.push(turn.prompt);
+            return turn.options.model === "a"
+              ? Effect.fail(
+                  new HarnessError({ kind: "usage_limit", harness: "s", reason: "failed" }),
+                )
+              : Effect.succeed("done");
+          }),
+        {
+          turnTimeout: Number.POSITIVE_INFINITY,
+          cooldownMillis: Number.POSITIVE_INFINITY,
+          models: ["s/a", "s/b"],
+        },
+      );
+      for (const turnTimeout of [undefined, 1e300]) {
+        const run = yield* nest.dispatch("echo", {
+          message: "go",
+          ...(turnTimeout === undefined ? {} : { turnTimeout }),
+        });
+        yield* ended(run);
+        assert.strictEqual((yield* run.status).model, "s/b");
+      }
+      assert.isAbove(prompts.length, 0);
+      assert.notInclude(prompts.join("\n"), "for this message");
+      // Both stores take any limit alike.
+      const [run] = yield* nest.runs.list();
+      const all = yield* nest.runs.events(run?.id ?? "");
+      const eventsOf = (limit: number) =>
+        Effect.map(nest.runs.events(run?.id ?? "", { limit }), (events) => events.length);
+      assert.strictEqual(yield* eventsOf(Number.POSITIVE_INFINITY), all.length);
+      assert.strictEqual(yield* eventsOf(1.5), 1);
+      assert.strictEqual(yield* eventsOf(-1), 0);
+    }).pipe(Effect.scoped),
+  );
+
   it.live("a limit that is not a whole number of at least 1 is refused", () =>
     Effect.gen(function* () {
       for (const maxConcurrentRuns of [0, -1, 1.5, Number.NaN]) {
@@ -245,6 +285,19 @@ describe("maxConcurrentRuns", () => {
           error._tag === "InvalidOptions" ? error.reason : error._tag,
           "bad_limit",
         );
+      }
+      // Lengths of time that would have the worker spin, or a model never cool.
+      for (const options of [
+        { lease: 0 },
+        { lease: Number.NaN },
+        { lease: Number.POSITIVE_INFINITY },
+        { cooldownMillis: -1 },
+        { cooldownMillis: Number.NaN },
+      ]) {
+        const error = yield* Effect.flip(
+          open(() => Effect.succeed("x"), options).pipe(Effect.scoped),
+        );
+        assert.match(error.message, /^(lease|cooldownMillis) is a /);
       }
     }),
   );

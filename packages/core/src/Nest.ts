@@ -1394,7 +1394,13 @@ const make = Effect.fnUntraced(function* (
     run: (id) => Effect.map(store.runs.get(id), Option.map(handle)),
     runs: {
       read: (id) => store.runs.get(id),
-      events: (id, eventsOptions = {}) => store.stream(Events.runStream(id), eventsOptions),
+      events: (id, eventsOptions = {}) =>
+        store.stream(Events.runStream(id), {
+          ...eventsOptions,
+          ...(eventsOptions.limit === undefined
+            ? {}
+            : { limit: Queries.countOf(eventsOptions.limit) }),
+        }),
       follow: (id, followOptions = {}) => Queries.follow(rt, id, followOptions),
       list: (listOptions) => Queries.listRuns(rt, listOptions),
       children: (id) => store.runs.list({ parentRun: id }),
@@ -1420,13 +1426,7 @@ const make = Effect.fnUntraced(function* (
       enable: (id) => Schedules.resume(rt, id),
       disable: (id) => Schedules.pause(rt, id),
     },
-    tools: (caller) =>
-      Toolkits.forClient(rt, {
-        kind: "client",
-        actor: caller.actor,
-        ...(caller.project === undefined ? {} : { project: caller.project }),
-        ...(caller.raiseAccess === undefined ? {} : { raiseAccess: caller.raiseAccess }),
-      }),
+    tools: (caller) => Toolkits.forClient(rt, { ...caller, kind: "client" }),
     threads: {
       list: (listOptions) => Queries.listThreads(rt, listOptions),
       read: (id) => Queries.readThread(rt, id),
@@ -1449,17 +1449,14 @@ const make = Effect.fnUntraced(function* (
       answer: (request, answer, answerOptions) =>
         Commands.answer(rt, request, answer, answerOptions),
     },
-    attachments: {
-      put: attachments.put,
-      get: attachments.get,
-      meta: attachments.meta,
-      list: attachments.list,
-      remove: attachments.remove,
-    },
+    attachments,
     events: (filter) => Queries.events(rt, filter),
     eventsHead: store.head,
     readEvents: (filter = {}) =>
-      store.page({ ...filter, limit: Math.min(Math.max(filter.limit ?? 100, 1), 1000) }),
+      store.page({
+        ...filter,
+        limit: Math.min(Math.max(Queries.countOf(filter.limit ?? 100), 1), 1000),
+      }),
     export: (target) => Queries.exportEvents(rt, target),
     workspaces: {
       list: (filter = {}) => store.workspaces.list(filter),
@@ -1588,6 +1585,21 @@ export const layer = (
           return yield* new InvalidOptions({ reason: "bad_limit", name });
         }
       }
+      const lease = options.lease === undefined ? DEFAULT_LEASE : options.lease;
+      if (!(millis(lease) > 0 && Number.isFinite(millis(lease)))) {
+        return yield* new InvalidOptions({
+          reason: "bad_limit",
+          name: "lease",
+          problem: "is a length of time, more than 0 and not without end.",
+        });
+      }
+      if (options.cooldownMillis !== undefined && !(options.cooldownMillis >= 0)) {
+        return yield* new InvalidOptions({
+          reason: "bad_limit",
+          name: "cooldownMillis",
+          problem: "is a number of milliseconds, 0 or more.",
+        });
+      }
       const servers = Agents.mcpServersProblem(options.mcpServers ?? []);
       if (servers !== undefined) {
         return yield* new InvalidOptions({ reason: "bad_mcp_servers", problem: servers });
@@ -1605,12 +1617,7 @@ export const layer = (
         Nest,
         make(options, root, agents, definitions, toolkits, attachments),
       ).pipe(
-        Layer.provide([
-          ToolHost.layer,
-          Failover.layer(
-            options.cooldownMillis === undefined ? {} : { cooldownMillis: options.cooldownMillis },
-          ),
-        ]),
+        Layer.provide([ToolHost.layer, Failover.layer(options.cooldownMillis)]),
         Layer.provide(backend),
       );
     }),

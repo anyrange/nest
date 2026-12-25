@@ -87,8 +87,8 @@ const KIND_TEXT: Readonly<Record<FailureKind, string>> = {
 
 /**
  * A harness could not finish: the kind is all that failover reads. The message is built from the
- * fields alone; what the harness or its provider said (its error, its stderr) is kept in `cause`,
- * for logs, never for a client.
+ * fields alone, `detail` among them: the end of what the harness or its provider said, cleaned. All
+ * it said (its error, its stderr) is kept in `cause`, for logs, never for a client.
  */
 export class HarnessError extends Schema.TaggedError<HarnessError>()("HarnessError", {
   kind: FailureKind,
@@ -375,13 +375,9 @@ export const attachmentName = (attachment: Attachment): string => {
   if ("id" in attachment) {
     return attachment.id;
   }
-  const where = "path" in attachment ? attachment.path : attachment.url;
-  return (
-    where
-      .replace(/[?#].*$/, "")
-      .split(/[\\/]/)
-      .findLast((part) => part !== "") ?? where
-  );
+  // In a path, `#` and `?` are characters of the name.
+  const where = "path" in attachment ? attachment.path : attachment.url.replace(/[?#].*$/, "");
+  return where.split(/[\\/]/).findLast((part) => part !== "") ?? where;
 };
 
 /** How many bytes a base64 string holds. */
@@ -990,7 +986,7 @@ export const boundedDiffs = (diffs: ReadonlyArray<ToolDiff>): ReadonlyArray<Tool
   }));
 
 /** Whether an event only shows text as it comes; the `completed` event that follows has it all. */
-export const isDelta = (event: SessionEvent): boolean =>
+export const isDelta = (event: { readonly type: string }): boolean =>
   event.type === "message.delta" ||
   event.type === "reasoning.delta" ||
   event.type === "tool.output.delta";
@@ -1704,7 +1700,9 @@ const AUTH =
  * Reads a failure's kind from its text. No harness protocol names a usage limit, so the words
  * are all there is to go on.
  */
-export const classifyFailure = (message: string): Exclude<FailureKind, "cancelled" | "timeout"> => {
+export const classifyFailure = (
+  message: string,
+): Extract<FailureKind, "usage_limit" | "auth" | "provider"> => {
   if (USAGE_LIMIT.test(message)) {
     return "usage_limit";
   }

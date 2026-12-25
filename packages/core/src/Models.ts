@@ -236,12 +236,12 @@ export class Failover extends Context.Service<
  */
 export const COOLDOWN_MILLIS = 5 * 60_000;
 
-/** The longest a reported reset time is believed: past it, a reset time is taken as wrong. */
+/** The longest a model cools, whatever its reset time, or `cooldownMillis`, says. */
 export const MAX_COOLDOWN_MILLIS = 7 * 24 * 60 * 60_000;
 
 /**
- * Until when a model that hit its usage limit at `now` cools: its reset time when the harness
- * reported a sane one (in the future, at most `MAX_COOLDOWN_MILLIS` away), else `cooldownMillis`.
+ * Until when a model that hit its usage limit at `now` cools: its reset time where the harness
+ * reported one in the future, else `cooldownMillis`; at most `MAX_COOLDOWN_MILLIS` away.
  */
 export const coolUntil = (
   now: number,
@@ -249,8 +249,8 @@ export const coolUntil = (
   cooldownMillis: number,
 ): number => {
   const reset = resetsAt === undefined ? Number.NaN : resetsAt * 1000;
-  if (!Number.isFinite(reset) || reset <= now) {
-    return now + cooldownMillis;
-  }
-  return Math.min(reset, now + MAX_COOLDOWN_MILLIS);
+  return Math.min(
+    Number.isFinite(reset) && reset > now ? reset : now + cooldownMillis,
+    now + MAX_COOLDOWN_MILLIS,
+  );
 };

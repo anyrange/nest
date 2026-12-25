@@ -206,7 +206,7 @@ export const follow = (
   );
 
 /** How many a `limit` asks for, as a store takes it: whole, and none below 1. */
-const countOf = (limit: number) =>
+export const countOf = (limit: number) =>
   Number.isNaN(limit) ? 0 : Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.trunc(limit)));
 
 /** Runs, newest first. */
@@ -230,7 +230,7 @@ export const listThreads = (rt: Runtime, options: ThreadsListOptions = {}) =>
     ...(options.project === undefined ? {} : { project: options.project }),
     ...(options.agent === undefined ? {} : { agent: options.agent }),
     ...(options.archived === true ? {} : { archived: false }),
-    ...(options.limit === undefined ? {} : { limit: options.limit }),
+    ...(options.limit === undefined ? {} : { limit: countOf(options.limit) }),
   });
 
 /** A thread's messages and answers, from its runs. */

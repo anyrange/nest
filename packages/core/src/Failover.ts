@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { withCauses } from "./errorText.ts";
 import { HarnessError } from "./Harness.ts";
 import * as Models from "./Models.ts";
 import * as Store from "./Store.ts";
@@ -19,10 +20,6 @@ const skippedOf = ({ ref }: Models.ModelRef, until: number): Models.Attempt => (
   until: new Date(until).toISOString(),
 });
 
-/**
- * Failover over the store's cooldowns: a model that hit its usage limit is recorded there until
- * it resets, so whichever process is the worker next skips it too.
- */
 const make = (cooldownMillis: number) =>
   Effect.gen(function* () {
     const store = yield* Store.Store;
@@ -39,7 +36,15 @@ const make = (cooldownMillis: number) =>
       ),
     );
     const cool = (cooldown: Store.Cooldown) =>
-      store.transaction((tx) => tx.cooldowns.set(cooldown)).pipe(Effect.ignore);
+      store
+        .transaction((tx) => tx.cooldowns.set(cooldown))
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `Nest: the cooldown of ${cooldown.model} was not kept: ${withCauses(error)}`,
+            ),
+          ),
+        );
 
     const run = Effect.fn("Failover.run")(function* <M extends Models.ModelRef, A, E, R>(
       models: ReadonlyArray<M>,
@@ -117,8 +122,7 @@ const make = (cooldownMillis: number) =>
     return Models.Failover.of({ run, cooling });
   });
 
-/** Failover, with its cooldowns in the store in context. */
 export const layer = (
-  options: { readonly cooldownMillis?: number } = {},
+  cooldownMillis: number = Models.COOLDOWN_MILLIS,
 ): Layer.Layer<Models.Failover, never, Store.Store> =>
-  Layer.effect(Models.Failover, make(options.cooldownMillis ?? Models.COOLDOWN_MILLIS));
+  Layer.effect(Models.Failover, make(cooldownMillis));

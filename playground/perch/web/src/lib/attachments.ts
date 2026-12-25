@@ -32,12 +32,9 @@ export type OpenTarget =
   /** A web address, which the browser opens. */
   | { readonly kind: "link"; readonly name: string; readonly url: string };
 
-/** The last part of a path or URL, without its query. */
+/** The last part of a path, or of a URL without its query. */
 const lastPart = (where: string): string =>
-  where
-    .replace(/[?#].*$/, "")
-    .split(/[\\/]/)
-    .findLast((part) => part !== "") ?? where;
+  where.split(/[\\/]/).findLast((part) => part !== "") ?? where;
 
 /** An attachment's name, as Nest's `attachmentName` gives it. */
 export const attachmentName = (attachment: AttachmentLike): string => {
@@ -48,7 +45,7 @@ export const attachmentName = (attachment: AttachmentLike): string => {
     return lastPart(attachment.path);
   }
   if ("url" in attachment) {
-    return lastPart(attachment.url);
+    return lastPart(attachment.url.replace(/[?#].*$/, ""));
   }
   return "data" in attachment ? attachment.mediaType : "Attachment";
 };
