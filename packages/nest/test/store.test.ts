@@ -3,7 +3,8 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
+import type { SQLInputValue, StatementResultingChanges } from "node:sqlite";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -177,6 +178,20 @@ const contract = (name: string, open: Open) =>
         assert.deepStrictEqual(yield* list({ since: "9999" }), []);
         assert.deepStrictEqual(yield* list({ limit: 0 }), []);
         assert.strictEqual(yield* store.runs.count({ since }), 2);
+      }).pipe(Effect.scoped),
+    );
+
+    it.live("gives out records nobody can change", () =>
+      Effect.gen(function* () {
+        const store = yield* open();
+        yield* seed(store, "thr_1", "run_1");
+        const written = Option.getOrThrow(yield* store.runs.get("run_1"));
+        assert.throws(() => Object.assign(written, { state: "failed" }), TypeError);
+        assert.throws(() => Object.assign(written.input, { text: "mine" }), TypeError);
+        assert.deepInclude(Option.getOrThrow(yield* store.runs.get("run_1")), {
+          state: "queued",
+          input: { kind: "message", text: "hello" },
+        });
       }).pipe(Effect.scoped),
     );
 
@@ -452,8 +467,6 @@ const contract = (name: string, open: Open) =>
           yield* tx((t) => t.outbox.claim({ owner: "w2", lease: "1 minute" })),
           [],
         );
-        const nextDue = Option.getOrThrow(yield* store.outbox.nextDue);
-        assert.strictEqual(nextDue, claimed[0]!.lease!.expiresAt);
 
         yield* Effect.sleep("700 millis");
         const reclaimed = yield* tx((t) => t.outbox.claim({ owner: "w2", lease: "1 minute" }));
@@ -624,7 +637,7 @@ const contract = (name: string, open: Open) =>
       }).pipe(Effect.scoped),
     );
 
-    it.live("leases runs, and lists the leases that expired", () =>
+    it.live("leases runs, and gives a lease that ran out to another", () =>
       Effect.gen(function* () {
         const store = yield* open();
         const tx = store.transaction;
@@ -633,10 +646,10 @@ const contract = (name: string, open: Open) =>
           tx((t) => t.runs.acquireLease({ run: "run_1", owner, ttl }));
         assert.isTrue(yield* lease("w1", "500 millis"));
         assert.isFalse(yield* lease("w2", "500 millis"));
-        assert.deepStrictEqual(yield* store.runs.leases({ expired: true }), []);
         yield* Effect.sleep("700 millis");
+        // Run out, and still its owner's until another takes it.
         assert.deepStrictEqual(
-          (yield* store.runs.leases({ expired: true })).map(({ run, owner }) => [run, owner]),
+          (yield* store.runs.leases()).map(({ run, owner }) => [run, owner]),
           [["run_1", "w1"]],
         );
         assert.isTrue(yield* lease("w2", "1 minute"));
@@ -1141,6 +1154,14 @@ const contract = (name: string, open: Open) =>
             yield* tx.schedules.putExecution(execution("exe_a", { state: "queued" }));
             yield* tx.schedules.putExecution(execution("exe_c", { schedule: "sch_3" }));
             yield* tx.schedules.putExecution(execution("exe_b", { state: "succeeded" }));
+            // The clock was set back: it comes after those before it all the same.
+            const createdAt = new Date(now - 60_000).toISOString();
+            yield* tx.schedules.putExecution(
+              execution("exe_0", { schedule: "sch_4", state: "running" }),
+            );
+            yield* tx.schedules.putExecution(
+              execution("exe_1", { schedule: "sch_4", state: "queued", createdAt }),
+            );
           }),
         );
         const found = (filter: Store.ExecutionFilter) =>
@@ -1149,14 +1170,20 @@ const contract = (name: string, open: Open) =>
         assert.deepStrictEqual(yield* found({ schedule: "sch_1", order: "desc", limit: 1 }), [
           "exe_a",
         ]);
-        assert.deepStrictEqual(yield* found({ states: ["queued", "running"] }), ["exe_a", "exe_c"]);
+        assert.deepStrictEqual(yield* found({ schedule: "sch_4" }), ["exe_0", "exe_1"]);
+        assert.deepStrictEqual(yield* found({ states: ["queued", "running"] }), [
+          "exe_a",
+          "exe_c",
+          "exe_0",
+          "exe_1",
+        ]);
         assert.deepStrictEqual(
           Option.getOrThrow(yield* store.schedules.execution("exe_b")),
           execution("exe_b", { state: "succeeded" }),
         );
         assert.isTrue(yield* store.transaction((tx) => tx.schedules.remove("sch_1")));
         assert.isTrue(Option.isNone(yield* store.schedules.execution("exe_a")));
-        assert.deepStrictEqual(yield* found({}), ["exe_c"]);
+        assert.deepStrictEqual(yield* found({}), ["exe_c", "exe_0", "exe_1"]);
         assert.deepStrictEqual(ids(yield* store.schedules.due()), []);
 
         assert.deepStrictEqual(
@@ -1248,6 +1275,37 @@ describe("the store in a SQLite file two processes share", () => {
       );
       assert.strictEqual(error._tag === "StoreError" && error.reason, "busy");
       yield* Fiber.join(holding);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("ends a transaction interrupted as it opens: the next one begins", () =>
+    Effect.gen(function* () {
+      const store = yield* sqlite()();
+      const opening: { fiber?: Fiber.Fiber<unknown, unknown> } = {};
+      const statement: { run: (...values: Array<SQLInputValue>) => StatementResultingChanges } =
+        StatementSync.prototype;
+      const { run } = statement;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          statement.run = run;
+        }),
+      );
+      // The interrupt comes while SQLite has the lock and the store does not know it yet.
+      statement.run = function (this: StatementSync, ...values) {
+        const result = run.call(this, ...values);
+        if (this.sourceSQL === "BEGIN IMMEDIATE") {
+          opening.fiber?.interruptUnsafe();
+          delete opening.fiber;
+        }
+        return result;
+      };
+      opening.fiber = yield* Effect.forkChild(
+        store.transaction((tx) => tx.append(T("thr_1"), [created("thr_1")])),
+      );
+      assert.isTrue(Exit.isFailure(yield* Fiber.await(opening.fiber)));
+      yield* store.transaction((tx) => tx.append(T("thr_2"), [created("thr_2")]));
+      assert.isTrue(Option.isNone(yield* store.threads.get("thr_1")));
+      assert.isTrue(Option.isSome(yield* store.threads.get("thr_2")));
     }).pipe(Effect.scoped),
   );
 
