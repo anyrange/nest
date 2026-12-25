@@ -1,4 +1,5 @@
 // What a coding agent is given: the list of items as `llms.txt`, and the prompt the site copies.
+import { fileOf } from "./build.ts";
 import { groups } from "./items.ts";
 import type { Item } from "./items.ts";
 
@@ -16,6 +17,12 @@ export const INSTALL_PROMPT = `Use nestcn, a shadcn registry of agent UI compone
 4. Add each with \`${ADD}\`, then wire it to the project's own data. Read the props in the added file.
 `;
 
+/** Those that are not at the address of a component or a block say where they are. */
+const lineOf = (item: Item) =>
+  `- \`${item.name}\`: ${item.description}${
+    item.kind === undefined || item.kind === "block" ? "" : ` Source: \`${fileOf(item)}\``
+  }\n`;
+
 export const llmsText = (all: ReadonlyArray<Item>): string =>
   `# nestcn
 
@@ -29,14 +36,13 @@ Components take plain props and depend on no agent framework.
 
 - Source of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/nestcn/<name>.tsx
 - Source of a block: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/blocks/<name>.tsx
+- Source of a helper, a hook or a set of tokens: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/<path>, by the path beside it
 - Example of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/demos/<name>.tsx
 ${groups
   .map(
     (group) =>
       `\n## ${group}\n\n${all
-        .flatMap((item) =>
-          item.group === group ? [`- \`${item.name}\`: ${item.description}\n`] : [],
-        )
+        .flatMap((item) => (item.group === group ? [lineOf(item)] : []))
         .join("")}`,
   )
   .join("")}`;

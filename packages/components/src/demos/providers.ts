@@ -235,16 +235,16 @@ export const browse = async (): Promise<ReadonlyArray<ListedAgent>> => {
 /** What only the host can say of a change: it is signed in, there is one more. */
 const answered = (page: ProvidersPage, change: ProvidersChange): ProvidersPage => {
   if (change.type === "add") {
-    const { kind, label, home, command, args, accountHome, signInMethod, color } = change.settings;
-    const known = page.kinds.find(({ id }) => id === kind);
-    return {
+    const { id, settings } = change;
+    const known = page.kinds.find((kind) => kind.id === settings.kind);
+    const added: ProvidersPage = {
       ...page,
       providers: [
         ...page.providers,
         {
-          id: change.id,
-          name: label ?? known?.label ?? kind,
-          kind,
+          id,
+          name: known?.label ?? settings.kind,
+          kind: settings.kind,
           source: "added",
           enabled: true,
           status: "signed_out",
@@ -255,16 +255,11 @@ const answered = (page: ProvidersPage, change: ProvidersChange): ProvidersPage =
             canSignOut: true,
           },
           fields: known?.fields ?? [],
-          home: home ?? undefined,
-          args: args ?? undefined,
-          accountHome: accountHome ?? undefined,
-          signInMethod: signInMethod ?? undefined,
-          color: color ?? undefined,
-          command: command ?? undefined,
           env: {},
         },
       ],
     };
+    return applyChange(added, { type: "update", id, changes: settings });
   }
   if (change.type === "add-from-registry") {
     const agent = listed.find(({ id }) => id === change.agent);

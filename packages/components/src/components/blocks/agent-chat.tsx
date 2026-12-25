@@ -161,6 +161,8 @@ export function AgentChat({
     effort: "high",
   });
   const [attachments, setAttachments] = useState<ReadonlyArray<Attachment>>([]);
+  // How many there ever were: two files may have one name.
+  const attached = useRef(0);
   const files = useRef<HTMLInputElement>(null);
   const working = turns.find(({ state }) => state === "working");
 
@@ -187,16 +189,15 @@ export function AgentChat({
     return () => clearTimeout(timer);
   }, [working, queued]);
 
-  const attach = (added: ReadonlyArray<File>) =>
-    setAttachments((was) => [
-      ...was,
-      ...added.map((file, index) => ({
-        id: `${file.name}-${was.length + index}`,
-        kind: file.type.startsWith("image/") ? ("image" as const) : ("file" as const),
-        name: file.name,
-        url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-      })),
-    ]);
+  const attach = (added: ReadonlyArray<File>) => {
+    const next = added.map((file) => ({
+      id: `${attached.current++}`,
+      kind: file.type.startsWith("image/") ? ("image" as const) : ("file" as const),
+      name: file.name,
+      url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+    }));
+    setAttachments((was) => [...was, ...next]);
+  };
   const drop = (id: string) => setQueued((was) => was.filter((each) => each.id !== id));
 
   return (

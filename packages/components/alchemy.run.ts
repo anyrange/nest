@@ -14,7 +14,6 @@ export default Alchemy.Stack(
       command: "pnpm run build:site",
       outdir: "dist/client",
       assets: { notFoundHandling: "404-page" },
-      dev: { command: "pnpm exec vp dev --port 5199" },
     });
     return { url: site.url };
   }),

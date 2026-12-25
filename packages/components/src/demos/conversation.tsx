@@ -1,5 +1,3 @@
-import { useState } from "react";
-
 import { Conversation } from "@/components/nestcn/conversation";
 import { Fold, FoldChevron, FoldContent, FoldTrigger } from "@/components/nestcn/fold";
 import { UserMessage } from "@/components/nestcn/message";
@@ -20,13 +18,8 @@ function Growing() {
 }
 
 function Following() {
-  const [round] = useState(0);
   return (
-    <Conversation
-      key={round}
-      className="h-80 rounded-xl border border-border"
-      contentClassName="p-4"
-    >
+    <Conversation className="h-80 rounded-xl border border-border" contentClassName="p-4">
       <UserMessage>Why did the worktree start from the tag and not the branch?</UserMessage>
       <p className="text-sm leading-relaxed">
         Because both are called v2. Let me look at how the name is resolved.

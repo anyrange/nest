@@ -46,7 +46,9 @@ export function UsageLimit({
   const reset =
     until === undefined
       ? undefined
-      : formatDuration(Math.max(1, Math.ceil(until / 60_000)) * 60_000);
+      : until === 0
+        ? "Has reset"
+        : `Resets in ${formatDuration(Math.ceil(until / 60_000) * 60_000)}`;
   return (
     <div
       data-slot="usage-limit"
@@ -58,7 +60,7 @@ export function UsageLimit({
         <span className="font-medium tabular-nums">{Math.round(left)}% left</span>
         {reset === undefined ? null : (
           <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
-            Resets in {reset}
+            {reset}
           </span>
         )}
       </div>

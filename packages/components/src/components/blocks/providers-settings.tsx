@@ -55,6 +55,7 @@ import {
   orderWith,
   ownModelId,
   resetOf,
+  savedModels,
   updatesOf,
 } from "@/lib/providers-page";
 import type {
@@ -82,24 +83,19 @@ const DEFAULT = "default";
 
 const DEFAULT_ROLES: ReadonlyArray<LineupRole> = [{ name: DEFAULT, title: "Default model" }];
 
-interface Failure {
-  /** The provider or the list it was about. */
-  readonly about: string | undefined;
-  readonly message: string;
-}
-
 interface Context {
   readonly page: ProvidersPage;
   /** Makes a change, and says why where it could not be made. */
   readonly send: (change: ProvidersChange) => Promise<string | undefined>;
   /** What is being done, by the provider it is done with; `*` for all of them. */
   readonly busy: ReadonlyMap<string, string>;
-  /** What is being added, which has no row yet. */
-  readonly adding: string | undefined;
+  /** The agents that are being added, which have no row yet. */
+  readonly adding: ReadonlyArray<string>;
   /** When all of them were last checked: as the page says, else from here. */
   readonly checkedAt: number | undefined;
   readonly onBrowse: (() => Promise<ReadonlyArray<ListedAgent>>) | undefined;
-  readonly failure: Failure | undefined;
+  /** Why a change was not made, by the provider or the list it was about. */
+  readonly failures: ReadonlyMap<string | undefined, string>;
 }
 
 const PageContext = createContext<Context | null>(null);
@@ -143,6 +139,14 @@ const aboutOf = (change: ProvidersChange): string | undefined =>
 const messageOf = (error: unknown): string =>
   error instanceof Error && error.message !== "" ? error.message : "It was not saved. Try again.";
 
+/** For who is to be told by a rejection: `send` says it in what it resolves with. */
+const orThrow = async (sent: Promise<string | undefined>) => {
+  const problem = await sent;
+  if (problem !== undefined) {
+    throw new Error(problem);
+  }
+};
+
 function Root({
   providers,
   kinds,
@@ -172,53 +176,66 @@ function Root({
   );
   const [page, expect] = useOptimistic(given, applyChange);
   const [busy, setBusy] = useState<ReadonlyMap<string, string>>(new Map());
-  const [adding, setAdding] = useState<string>();
+  const [adding, setAdding] = useState<ReadonlyArray<string>>([]);
   const [checkedHere, setCheckedHere] = useState<number>();
   const told = checked === undefined ? Number.NaN : Date.parse(checked);
   const checkedAt = Number.isNaN(told) ? checkedHere : told;
-  const [failure, setFailure] = useState<Failure>();
+  const [failures, setFailures] = useState<Context["failures"]>(new Map());
   const send = useCallback(
     (change: ProvidersChange) => {
+      const about = aboutOf(change);
       const doing = doingOf(change, providers);
       if (doing !== undefined) {
         setBusy((was) => new Map(was).set(...doing));
       }
       if (change.type === "add-from-registry") {
-        setAdding(change.agent);
+        setAdding((was) => [...was, change.agent]);
       }
-      setFailure(undefined);
+      // Why another provider could not be changed stays: several may be updated at once.
+      setFailures(
+        (was) =>
+          new Map([...was].filter(([of]) => of !== about && providers.some(({ id }) => id === of))),
+      );
+      const make = async () => {
+        try {
+          await onChange(change);
+          if (change.type === "check" && change.id === undefined) {
+            setCheckedHere(Date.now());
+          }
+          return undefined;
+        } catch (error) {
+          const message = messageOf(error);
+          // The dialog it is added in is still open, and says it there.
+          if (change.type !== "add") {
+            setFailures((was) => new Map(was).set(about, message));
+          }
+          return message;
+        } finally {
+          if (doing !== undefined) {
+            setBusy((was) => new Map([...was].filter(([of]) => of !== doing[0])));
+          }
+          if (change.type === "add-from-registry") {
+            setAdding((was) => was.filter((agent) => agent !== change.agent));
+          }
+        }
+      };
+      // Transitions end together, so only a change that shows before it is made is one: an install
+      // would hold what was refused meanwhile on the page.
+      if (applyChange(given, change) === given) {
+        return make();
+      }
       return new Promise<string | undefined>((resolve) => {
         startTransition(async () => {
-          let message: string | undefined;
           expect(change);
-          try {
-            await onChange(change);
-            if (change.type === "check" && change.id === undefined) {
-              setCheckedHere(Date.now());
-            }
-          } catch (error) {
-            message = messageOf(error);
-            // The dialog it is added in is still open, and says it there.
-            if (change.type !== "add") {
-              setFailure({ about: aboutOf(change), message });
-            }
-          } finally {
-            if (doing !== undefined) {
-              setBusy((was) => new Map([...was].filter(([about]) => about !== doing[0])));
-            }
-            if (change.type === "add-from-registry") {
-              setAdding(undefined);
-            }
-          }
-          resolve(message);
+          resolve(await make());
         });
       });
     },
-    [expect, onChange, providers],
+    [expect, given, onChange, providers],
   );
   const context = useMemo(
-    () => ({ page, send, busy, adding, checkedAt, onBrowse, failure }),
-    [page, send, busy, adding, checkedAt, onBrowse, failure],
+    () => ({ page, send, busy, adding, checkedAt, onBrowse, failures }),
+    [page, send, busy, adding, checkedAt, onBrowse, failures],
   );
   return (
     <PageContext value={context}>
@@ -255,10 +272,10 @@ function Section({
 }
 
 function FailureOf({ about, className }: { about: string | undefined; className?: string }) {
-  const { failure } = usePage();
-  return failure === undefined || failure.about !== about ? null : (
+  const message = usePage().failures.get(about);
+  return message === undefined ? null : (
     <p role="alert" className={cn("text-destructive", className)}>
-      {failure.message}
+      {message}
     </p>
   );
 }
@@ -278,7 +295,6 @@ function TextSetting({
   title,
   description,
   value,
-  placeholder,
   onSave,
   before,
   ...props
@@ -312,7 +328,6 @@ function TextSetting({
             id={id}
             aria-describedby={description === undefined ? undefined : `${id}-about`}
             value={typed ?? value}
-            placeholder={placeholder}
             onChange={(event) => setTyped(event.target.value)}
             onBlur={save}
             onKeyDown={(event) => {
@@ -640,17 +655,12 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
   const { page, send } = usePage();
   const { id, name, account, enabled, fields, models, signIn, status } = provider;
   const update = (changes: ProviderChanges) => void send({ type: "update", id, changes });
+  const { hidden, custom } = savedModels(provider);
   const hide = (changed: ReadonlyArray<ProviderModel>, shown: boolean) => {
-    const refs = new Set(changed.map((model) => model.id));
-    update({
-      hiddenModels: models
-        .filter((model) => (refs.has(model.id) ? !shown : model.hidden === true))
-        .map((model) => ownModelId(id, model.id)),
-    });
+    const names = changed.map((model) => ownModelId(id, model.id));
+    const others = hidden.filter((name) => !names.includes(name));
+    update({ hiddenModels: shown ? others : [...others, ...names] });
   };
-  const own = models
-    .filter(({ custom }) => custom === true)
-    .map((model) => ({ id: ownModelId(id, model.id), label: model.name }));
   const who = [account?.email, account?.organization].filter((part) => part !== undefined);
   const canSignIn =
     enabled && signIn !== undefined && status !== "not_installed" && status !== "checking";
@@ -685,7 +695,7 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
             state={signIn}
             signedIn={status === "ready"}
             onSignIn={(method) => void send({ type: "sign-in", id, method })}
-            onAnswer={(answer) => void send({ type: "answer", id, ...answer })}
+            onAnswer={(answer) => orThrow(send({ type: "answer", id, ...answer }))}
             onCancel={() => void send({ type: "cancel", id })}
             onSignOut={() => void send({ type: "sign-out", id })}
           >
@@ -714,7 +724,10 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
       {environment === undefined ? null : (
         <Group title="Environment">
           <SettingRow title={environment.label} description={environment.description}>
-            <EnvEditor env={provider.env} onSave={(env) => update({ env })} />
+            <EnvEditor
+              env={provider.env}
+              onSave={(env) => orThrow(send({ type: "update", id, changes: { env } }))}
+            />
           </SettingRow>
         </Group>
       )}
@@ -733,10 +746,10 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
                   : page.favorites.filter((ref) => ref !== model.id),
               })
             }
-            onAdd={(model) => update({ customModels: [...own, { id: model }] })}
+            onAdd={(model) => update({ customModels: [...custom, { id: model }] })}
             onRemove={(model) =>
               update({
-                customModels: own.filter((each) => each.id !== ownModelId(id, model.id)),
+                customModels: custom.filter((each) => each.id !== ownModelId(id, model.id)),
               })
             }
             onMove={
@@ -807,7 +820,7 @@ function Providers({
   title = "Providers",
   ...props
 }: Omit<ComponentProps<typeof Section>, "title" | "children"> & { title?: ReactNode }) {
-  const { page, send, busy, adding, onBrowse, failure } = usePage();
+  const { page, send, busy, adding, onBrowse, failures } = usePage();
   const beside = useRef<HTMLDivElement>(null);
   // By its id, or, for one that was just added, by the agent it is.
   const [picked, setPicked] = useState<string>();
@@ -838,15 +851,19 @@ function Providers({
   }, [settled, agent]);
   useEffect(goOn, [goOn]);
   // What is not said beside the list: of one that could not be added, or that is not open.
-  const loose =
-    failure?.about !== undefined &&
-    failure.about !== open?.id &&
-    !page.lineups.some(({ name }) => name === failure.about);
+  const loose = [...failures].filter(
+    ([about]) =>
+      about !== undefined && about !== open?.id && !page.lineups.some(({ name }) => name === about),
+  );
   return (
     <Section title={title} {...props}>
       <Actions />
       <FailureOf about={undefined} />
-      {loose ? <FailureOf about={failure.about} /> : null}
+      {loose.map(([about, message]) => (
+        <p key={about} role="alert" className="text-destructive">
+          {providers.find(({ id }) => id === about)?.name ?? about}: {message}
+        </p>
+      ))}
       <div className="grid min-w-0 items-start gap-3 *:min-w-0 *:rounded-2xl *:bg-card *:text-card-foreground @xl:grid-cols-[16rem_minmax(0,1fr)] @4xl:grid-cols-[18rem_minmax(0,1fr)]">
         <div className="flex flex-col gap-0.5 p-1.5">
           <ul className="flex min-w-0 flex-col gap-0.5">
@@ -882,15 +899,16 @@ function Providers({
               );
             })}
           </ul>
-          {adding === undefined ? null : (
+          {adding.map((each) => (
             <p
+              key={each}
               role="status"
               className="flex items-center gap-2.5 px-3 py-2.5 text-muted-foreground"
             >
               <WorkingDots />
-              Adding {adding}
+              Adding {each}
             </p>
-          )}
+          ))}
           {kinds.length === 0 ? null : (
             <AddProvider
               kinds={kinds}
@@ -898,10 +916,7 @@ function Providers({
               used={providers.flatMap(({ kind }) => (kind === undefined ? [] : [kind]))}
               takes={page.takes}
               onAdd={async (provider) => {
-                const problem = await send({ type: "add", ...provider });
-                if (problem !== undefined) {
-                  throw new Error(problem);
-                }
+                await orThrow(send({ type: "add", ...provider }));
                 setPicked(provider.id);
                 added.current = provider.id;
               }}
@@ -950,9 +965,7 @@ const pickable = (page: ProvidersPage): ReadonlyArray<ModelProvider> =>
       name: provider.name,
       icon: <ProviderIcon {...iconOf(provider)} />,
       color: provider.color,
-      models: provider.models
-        .filter(({ hidden }) => hidden !== true)
-        .map(({ id, name, efforts, defaultEffort }) => ({ id, name, efforts, defaultEffort })),
+      models: provider.models.filter(({ hidden }) => hidden !== true),
       unavailable:
         provider.status === "ready"
           ? undefined
@@ -990,8 +1003,7 @@ function LineupOf({ role }: { readonly role: LineupRole }) {
   const save = (next: ReadonlyArray<LineupPick>) =>
     void send({ type: "lineup", name: role.name, models: [...next, ...all.filter(isOff)] });
   /** Puts a pick in a row. A provider that has a row already changes places with this one. */
-  const put = (index: number, { model, effort }: ModelPick) => {
-    const next: LineupPick = { model, ...(effort === undefined ? {} : { effort }) };
+  const put = (index: number, next: ModelPick) => {
     const was = picks[index];
     const to = providerOf(page, next)?.id;
     const other =
@@ -1001,7 +1013,7 @@ function LineupOf({ role }: { readonly role: LineupRole }) {
     const rows = picks.flatMap((pick, at) =>
       at === index ? [next] : at === other && was !== undefined ? [was] : [pick],
     );
-    save(rows.filter((pick, at) => at === index || pick.model !== model));
+    save(rows.filter((pick, at) => at === index || pick.model !== next.model));
   };
   const rows = picks.map((pick, index): LineupModel => {
     const provider = providerOf(page, pick);
@@ -1073,9 +1085,7 @@ function LineupOf({ role }: { readonly role: LineupRole }) {
           <ModelPicker
             providers={others}
             value={undefined}
-            onValueChange={({ model, effort }) =>
-              save([...picks, { model, ...(effort === undefined ? {} : { effort }) }])
-            }
+            onValueChange={(next) => save([...picks, next])}
             align="start"
             label="Add a model"
             className="m-1 self-start text-muted-foreground"

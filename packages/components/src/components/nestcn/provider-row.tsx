@@ -4,7 +4,7 @@
 // slots of `ProviderRow`, which read what its `Root` was given. Pressing it opens it, where you
 // say.
 import { createContext, use, useMemo } from "react";
-import type { ComponentProps, ReactNode } from "react";
+import type { ComponentProps } from "react";
 
 import { AccentIcon, ProviderIcon } from "@/components/nestcn/provider-icon";
 import { WorkingDots } from "@/components/nestcn/working";
@@ -159,11 +159,7 @@ function Version({ children, className, ...props }: ComponentProps<"span">) {
 }
 
 /** How it stands, in words; in place of "Ready", what you say. */
-function Status({
-  children,
-  className,
-  ...props
-}: ComponentProps<"span"> & { children?: ReactNode }) {
+function Status({ children, className, ...props }: ComponentProps<"span">) {
   const { status, busy: doing } = useRow();
   const busy = doing ?? (status === "checking" ? STATUS.checking.label : undefined);
   const { label, className: tone } = STATUS[status];

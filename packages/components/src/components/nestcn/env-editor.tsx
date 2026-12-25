@@ -3,8 +3,8 @@
 // The variables a program runs with. A plain one is shown; a secret is given once and never comes
 // back: the row says that it is kept, and it can be given anew.
 import { LockIcon, PlusIcon, XIcon } from "lucide-react";
-import { createContext, use, useId, useMemo, useState } from "react";
-import type { ComponentProps, SyntheticEvent } from "react";
+import { createContext, use, useMemo, useState } from "react";
+import type { ComponentProps, Dispatch, SetStateAction, SyntheticEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,10 +20,11 @@ export type EnvChanges = Readonly<Record<string, EnvInput | null>>;
 
 interface Context {
   readonly env: Readonly<Record<string, EnvValue>>;
-  readonly onSave: (changes: EnvChanges) => void;
+  /** Whether it was saved. */
+  readonly save: (changes: EnvChanges) => Promise<boolean>;
   /** The one whose value is given anew. */
   readonly editing: string | undefined;
-  readonly edit: (name: string | undefined) => void;
+  readonly edit: Dispatch<SetStateAction<string | undefined>>;
 }
 
 const EnvContext = createContext<Context | null>(null);
@@ -41,9 +42,29 @@ function Root({
   onSave,
   className,
   ...props
-}: ComponentProps<"div"> & Pick<Context, "env" | "onSave">) {
+}: ComponentProps<"div"> &
+  Pick<Context, "env"> & {
+    /** Saves them. Where it rejects, what was typed stays. */
+    onSave: (changes: EnvChanges) => void | Promise<void>;
+  }) {
   const [editing, edit] = useState<string>();
-  const context = useMemo(() => ({ env, onSave, editing, edit }), [env, onSave, editing]);
+  const context = useMemo(
+    () => ({
+      env,
+      save: async (changes: EnvChanges) => {
+        try {
+          await onSave(changes);
+          return true;
+        } catch {
+          // Whoever was to save it says why it was not.
+          return false;
+        }
+      },
+      editing,
+      edit,
+    }),
+    [env, onSave, editing],
+  );
   return (
     <EnvContext value={context}>
       <div
@@ -57,20 +78,16 @@ function Root({
 
 /** The variables there are; pressing a value gives it anew. */
 function List({ className, ...props }: Omit<ComponentProps<"ul">, "children">) {
-  const { env, onSave, editing, edit } = useEnv();
-  const names = Object.keys(env);
-  return names.length === 0 ? null : (
+  const { env, save, editing, edit } = useEnv();
+  const variables = Object.entries(env);
+  return variables.length === 0 ? null : (
     <ul
       data-slot="env-editor-list"
       className={cn("flex min-w-0 flex-col divide-y divide-border", className)}
       {...props}
     >
-      {names.map((name) => {
-        const kept = env[name];
-        if (kept === undefined) {
-          return null;
-        }
-        return editing === name ? (
+      {variables.map(([name, kept]) =>
+        editing === name ? (
           <li key={name} className="py-1.5">
             <Form name={name} />
           </li>
@@ -101,13 +118,13 @@ function List({ className, ...props }: Omit<ComponentProps<"ul">, "children">) {
               size="icon-xs"
               variant="ghost"
               aria-label={`Remove ${name}`}
-              onClick={() => onSave({ [name]: null })}
+              onClick={() => void save({ [name]: null })}
             >
               <XIcon aria-hidden />
             </Button>
           </li>
-        );
-      })}
+        ),
+      )}
     </ul>
   );
 }
@@ -118,33 +135,38 @@ function Form({
   className,
   ...props
 }: Omit<ComponentProps<"form">, "children" | "onSubmit"> & { name?: string | undefined }) {
-  const { env, onSave, edit } = useEnv();
-  const id = useId();
+  const { env, save, edit } = useEnv();
   const was = fixed === undefined ? undefined : env[fixed];
   const [typed, setTyped] = useState("");
   const [value, setValue] = useState(was !== undefined && "value" in was ? was.value : "");
   const [chosen, setChosen] = useState(was === undefined ? undefined : "secret" in was);
+  const [saving, setSaving] = useState(false);
   const name = fixed ?? typed.trim();
   // As its name suggests, until the person says.
   const secret = chosen ?? SECRET.test(name);
   const wrong = name !== "" && !NAME.test(name);
   const ready = name !== "" && !wrong && value !== "";
-  const submit = (event: SyntheticEvent) => {
-    event.preventDefault();
-    if (!ready) {
+  const submit = async () => {
+    if (!ready || saving) {
       return;
     }
-    onSave({ [name]: secret ? { secretValue: value } : value });
-    setTyped("");
-    setValue("");
-    setChosen(undefined);
-    edit(undefined);
+    setSaving(true);
+    if (await save({ [name]: secret ? { secretValue: value } : value })) {
+      setTyped("");
+      setValue("");
+      setChosen(undefined);
+      edit((was) => (was === fixed ? undefined : was));
+    }
+    setSaving(false);
   };
   return (
     <form
       data-slot="env-editor-form"
       autoComplete="off"
-      onSubmit={submit}
+      onSubmit={(event: SyntheticEvent) => {
+        event.preventDefault();
+        void submit();
+      }}
       onKeyDown={(event) => {
         if (event.key === "Escape" && fixed !== undefined) {
           event.stopPropagation();
@@ -159,6 +181,7 @@ function Form({
           aria-label="Name"
           placeholder="NAME"
           value={typed}
+          readOnly={saving}
           aria-invalid={wrong}
           onChange={(event) => setTyped(event.target.value)}
           spellCheck={false}
@@ -173,6 +196,7 @@ function Form({
         placeholder="Value"
         type={secret ? "password" : "text"}
         value={value}
+        readOnly={saving}
         onChange={(event) => setValue(event.target.value)}
         autoFocus={fixed !== undefined}
         autoComplete="off"
@@ -181,17 +205,17 @@ function Form({
         spellCheck={false}
         className="min-w-32 flex-1 font-mono text-xs md:text-xs"
       />
-      <label htmlFor={`${id}-secret`} className="flex items-center gap-1.5 text-xs">
+      <label className="flex items-center gap-1.5 text-xs">
         <input
-          id={`${id}-secret`}
           type="checkbox"
           checked={secret}
+          disabled={saving}
           onChange={(event) => setChosen(event.target.checked)}
           className="size-3.5 accent-foreground"
         />
         Secret
       </label>
-      <Button type="submit" variant="outline" disabled={!ready}>
+      <Button type="submit" variant="outline" disabled={!ready || saving}>
         {fixed === undefined ? (
           <>
             <PlusIcon aria-hidden />

@@ -70,7 +70,11 @@ export function Environments({
           name.toLowerCase().includes(query.trim().toLowerCase()),
         )?.id;
   const selectedId = found ?? chosen;
-  const select = (id: string) => setChosen(id === chosen ? undefined : id);
+  const select = (id: string) => {
+    // What is clicked wins over what the search found.
+    setQuery("");
+    setChosen(found === undefined && id === chosen ? undefined : id);
+  };
   const links = environments.reduce((sum, each) => sum + (each.links?.length ?? 0), 0);
   const troubled = environments.filter(({ state }) => state !== "connected").length;
   return (

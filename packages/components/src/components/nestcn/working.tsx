@@ -11,7 +11,7 @@ export function Shimmer({ className, ...props }: ComponentProps<"span">) {
   return <span data-slot="shimmer" className={cn("agent-shimmer", className)} {...props} />;
 }
 
-/** The time since `since`, by the second. It stops, and keeps its tenths, once `until` is known. */
+/** The time since `since`, by the second. It stops once `until` is known. */
 export function Elapsed({
   since,
   until,

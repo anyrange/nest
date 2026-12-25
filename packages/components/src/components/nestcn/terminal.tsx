@@ -22,6 +22,7 @@ const COLORS: Readonly<Record<AnsiColor, string>> = {
   magenta: "text-purple-600 dark:text-purple-400",
   cyan: "text-cyan-700 dark:text-cyan-400",
   white: "text-foreground",
+  gray: "opacity-60",
 };
 
 export function Terminal({
@@ -53,11 +54,14 @@ export function Terminal({
   const failed = exitCode !== undefined && exitCode !== 0;
   const box = useRef<HTMLDivElement>(null);
   const follows = useRef(true);
+  const ran = useRef(running);
   useLayoutEffect(() => {
     const element = box.current;
-    if (running && follows.current && element !== null) {
+    // Once more when it ends: its last lines may come with the end.
+    if ((running || ran.current) && follows.current && element !== null) {
       element.scrollTop = element.scrollHeight;
     }
+    ran.current = running;
   }, [lines, running]);
   return (
     <div

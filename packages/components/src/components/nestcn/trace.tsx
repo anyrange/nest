@@ -2,7 +2,7 @@
 
 // Where a run's time went: every call as a bar on one clock, so what ran together stands
 // together and what everything waited on is the long one.
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { ComponentProps } from "react";
 
 import { formatDuration } from "@/lib/agent-format";
@@ -44,10 +44,7 @@ export function Trace({
   onSelect?: ((span: TraceSpan) => void) | undefined;
 }) {
   const [active, setActive] = useState<string>();
-  const total = useMemo(
-    () => Math.max(1, now ?? 0, ...spans.map((span) => span.end ?? span.start)),
-    [spans, now],
-  );
+  const total = Math.max(1, now ?? 0, ...spans.map((span) => span.end ?? span.start));
   const step = tickEvery(total);
   const ticks = Array.from({ length: Math.floor(total / step) }, (_, index) => (index + 1) * step)
     // One against the right edge would run into the total.

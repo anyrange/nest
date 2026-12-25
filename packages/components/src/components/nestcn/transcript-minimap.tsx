@@ -18,7 +18,7 @@ export interface MinimapEntry {
   readonly weight?: number | undefined;
 }
 
-/** The last of `ids` whose element has passed the top of `scroller`. */
+/** The last of `ids` whose element has passed the top of `scroller`, or, at its end, the last. */
 export function useCurrentEntry(
   scroller: RefObject<HTMLElement | null>,
   ids: ReadonlyArray<string>,
@@ -31,8 +31,12 @@ export function useCurrentEntry(
       return;
     }
     const read = () => {
-      const top = box.getBoundingClientRect().top + box.clientHeight / 3;
       const all = key.split("\n");
+      if (box.scrollHeight - box.scrollTop - box.clientHeight < 2) {
+        setCurrent(all.at(-1));
+        return;
+      }
+      const top = box.getBoundingClientRect().top + box.clientHeight / 3;
       const passed = all.filter((id) => {
         const element = document.getElementById(id);
         return element !== null && element.getBoundingClientRect().top <= top;
@@ -70,6 +74,7 @@ export function TranscriptMinimap({
         <button
           key={entry.id}
           type="button"
+          aria-label={entry.label}
           aria-current={entry.id === current ? "true" : undefined}
           onClick={() => {
             if (onSelect !== undefined) {

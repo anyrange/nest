@@ -11,7 +11,6 @@ import type { ActivityCall } from "@/lib/agent-format";
 import { cn } from "@/lib/utils";
 
 export type { ActivityCall };
-export { summarizeActivity };
 
 export function Activity({
   calls,

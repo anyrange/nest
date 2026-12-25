@@ -41,8 +41,9 @@ selector, move them there.
 `components/nestcn/highlight.tsx`; add or remove them there. Colors come from `--syntax-*`.
 
 [Perch](../../playground/perch/web/src) is a whole app on these components. They are the thread:
-what is said, done and asked, the composer, and the lists around it. A terminal, a file browser,
-Git pages, a virtualized timeline and settings are the app's own.
+what is said, done and asked, the composer, and the lists around it; and the screens for providers,
+environments and usage. A terminal, a file browser, Git pages, a virtualized timeline and the rest
+of the settings are the app's own.
 
 ## Develop
 

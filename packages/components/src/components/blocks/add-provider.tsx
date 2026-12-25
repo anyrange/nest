@@ -143,6 +143,7 @@ function Registry({
         const all = await onBrowse();
         if (current) {
           setAgents(all);
+          setFailure(undefined);
         }
       } catch (error) {
         if (current) {
@@ -231,7 +232,10 @@ interface AddProviderProps {
   takes?: ReadonlyArray<HostSetting> | undefined;
   /** Adds it. Where it rejects, the dialog stays and says why. */
   onAdd: (provider: NewProvider) => void | Promise<void>;
-  /** Reads the agents of a registry, to add one of them as it is: `onPick` is given it. */
+  /**
+   * Reads the agents of a registry, to add one of them as it is: `onPick` is given it. Keep it the
+   * same function: another is another registry, which is read anew.
+   */
   onBrowse?: (() => Promise<ReadonlyArray<ListedAgent>>) | undefined;
   onPick?: ((agent: ListedAgent) => void) | undefined;
 }
@@ -253,8 +257,14 @@ function Wizard({
   onAdd,
   onBrowse,
   onPick,
+  adding,
+  setAdding,
   onDone,
-}: AddProviderProps & { onDone: () => void }) {
+}: AddProviderProps & {
+  adding: boolean;
+  setAdding: (adding: boolean) => void;
+  onDone: () => void;
+}) {
   const uid = useId();
   const plain = kinds.filter(({ required }) => required.length === 0);
   const featured = plain.length === 0 ? kinds : plain;
@@ -265,7 +275,6 @@ function Wizard({
   const [more, setMore] = useState(false);
   const [identity, setIdentity] = useState<Identity>({});
   const [step, setStep] = useState(0);
-  const [adding, setAdding] = useState(false);
   const [failure, setFailure] = useState<string>();
   const panel = useRef<HTMLDivElement>(null);
   const shown = useRef(step);
@@ -322,8 +331,9 @@ function Wizard({
           ? error.message
           : "It was not added. Try again.",
       );
-      setAdding(false);
       throw error;
+    } finally {
+      setAdding(false);
     }
   };
   const cards = (of: ReadonlyArray<ProviderKind>, name: string) => (
@@ -377,7 +387,10 @@ function Wizard({
                 className="-ml-1 self-start text-muted-foreground"
                 onClick={() => {
                   setMore(!more);
-                  if (more && (agent !== undefined || !featured.some((each) => each === kind))) {
+                  if (
+                    more &&
+                    (agent !== undefined || !featured.some((each) => each.id === kind?.id))
+                  ) {
                     pick(featured[0]);
                   }
                 }}
@@ -523,8 +536,15 @@ export function AddProvider({
     children: ReactNode;
   }) {
   const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  // While one is added it stays: it is where a failure is told.
+  const change = (next: boolean) => {
+    if (!adding) {
+      setOpen(next);
+    }
+  };
   return (
-    <Dialog open={open} onOpenChange={setOpen} {...props}>
+    <Dialog open={open} onOpenChange={change} {...props}>
       <DialogTrigger asChild>{children}</DialogTrigger>
       <DialogContent className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <Wizard
@@ -535,6 +555,8 @@ export function AddProvider({
           onAdd={onAdd}
           onBrowse={onBrowse}
           onPick={onPick}
+          adding={adding}
+          setAdding={setAdding}
           onDone={() => setOpen(false)}
         />
       </DialogContent>

@@ -19,7 +19,8 @@ type Response = SignInAnswer["response"];
 
 interface Actions {
   readonly onSignIn: (method: string) => void;
-  readonly onAnswer: (answer: SignInAnswer) => void;
+  /** Sends an answer. While its promise is pending no other can be sent. */
+  readonly onAnswer: (answer: SignInAnswer) => void | Promise<void>;
   readonly onCancel: () => void;
   readonly onSignOut?: (() => void) | undefined;
 }
@@ -77,16 +78,13 @@ function Root({
 /** How it stands: whose account it is (`children`), what is under way, why it failed. */
 function Status({ children, className, ...props }: ComponentProps<"p">) {
   const { state, signedIn } = useSignIn();
-  const busy = {
+  const busy: Partial<Record<SignInState["phase"], string>> = {
     starting: "Starting the sign-in",
     verifying: "Checking the sign-in",
     signing_out: "Signing out",
   };
   const { phase } = state;
-  const doing =
-    phase === "starting" || phase === "verifying" || phase === "signing_out"
-      ? busy[phase]
-      : undefined;
+  const doing = busy[phase];
   const wrong = phase === "failed" || phase === "waiting" ? state.message : undefined;
   return (
     <div role="status" data-slot="provider-sign-in-status" className="contents">
@@ -166,18 +164,19 @@ function PageLink({ url, children }: { readonly url: string; readonly children: 
 
 function CodeForm({
   label,
+  sending,
   onCode,
 }: {
   readonly label: string;
+  readonly sending: boolean;
   readonly onCode: (code: string) => void;
 }) {
   const id = useId();
   const [code, setCode] = useState("");
   const submit = (event: SyntheticEvent) => {
     event.preventDefault();
-    if (code.trim() !== "") {
+    if (code.trim() !== "" && !sending) {
       onCode(code.trim());
-      setCode("");
     }
   };
   return (
@@ -192,7 +191,7 @@ function CodeForm({
           spellCheck={false}
           className="max-w-80 font-mono text-[13px] md:text-[13px]"
         />
-        <Button type="submit" variant="outline" disabled={code.trim() === ""}>
+        <Button type="submit" variant="outline" disabled={code.trim() === "" || sending}>
           Continue
         </Button>
       </div>
@@ -202,9 +201,11 @@ function CodeForm({
 
 function CredentialsForm({
   fields,
+  sending,
   onValues,
 }: {
   readonly fields: Extract<SignInStep, { type: "credentials" }>["fields"];
+  readonly sending: boolean;
   readonly onValues: (values: Readonly<Record<string, string>>) => void;
 }) {
   const id = useId();
@@ -212,9 +213,8 @@ function CredentialsForm({
   const ready = fields.every(({ name }) => (values[name] ?? "").trim() !== "");
   const submit = (event: SyntheticEvent) => {
     event.preventDefault();
-    if (ready) {
+    if (ready && !sending) {
       onValues(values);
-      setValues({});
     }
   };
   return (
@@ -236,7 +236,7 @@ function CredentialsForm({
           />
         </div>
       ))}
-      <Button type="submit" size="sm" disabled={!ready} className="self-start">
+      <Button type="submit" size="sm" disabled={!ready || sending} className="self-start">
         Sign in
       </Button>
     </form>
@@ -246,11 +246,23 @@ function CredentialsForm({
 /** The one thing to do now, while it waits for the person. */
 function Step({ className, ...props }: Omit<ComponentProps<"div">, "children">) {
   const { state, actions } = useSignIn();
+  const [sending, setSending] = useState(false);
   const { interaction: step, flow } = state;
   if (state.phase !== "waiting" || step === undefined || flow === undefined) {
     return null;
   }
-  const answer = (response: Response) => actions.onAnswer({ flow, interaction: step.id, response });
+  // What was typed stays until the step goes: an answer may not get there, or be refused.
+  const send = async (response: Response) => {
+    setSending(true);
+    try {
+      await actions.onAnswer({ flow, interaction: step.id, response });
+    } catch {
+      // Whoever was to send it says why it was not.
+    } finally {
+      setSending(false);
+    }
+  };
+  const answer = (response: Response) => void send(response);
   return (
     <div
       // Another step is another form: nothing typed into the last one stays.
@@ -262,6 +274,7 @@ function Step({ className, ...props }: Omit<ComponentProps<"div">, "children">) 
       {step.type === "credentials" ? (
         <CredentialsForm
           fields={step.fields}
+          sending={sending}
           onValues={(values) => answer({ type: "credentials", values })}
         />
       ) : step.type === "deviceCode" ? (
@@ -276,7 +289,11 @@ function Step({ className, ...props }: Omit<ComponentProps<"div">, "children">) 
           <PageLink url={step.url}>Open the page</PageLink>
         </>
       ) : step.requiresConsent ? (
-        <Button size="sm" onClick={() => answer({ type: "browser", action: "accept" })}>
+        <Button
+          size="sm"
+          disabled={sending}
+          onClick={() => answer({ type: "browser", action: "accept" })}
+        >
           Go to the sign-in page
         </Button>
       ) : (
@@ -285,6 +302,7 @@ function Step({ className, ...props }: Omit<ComponentProps<"div">, "children">) 
           {step.acceptsCode ? (
             <CodeForm
               label="Paste the code it shows at the end"
+              sending={sending}
               onCode={(code) => answer({ type: "code", code })}
             />
           ) : (
