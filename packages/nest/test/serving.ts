@@ -8,18 +8,18 @@ import { Readable } from "node:stream";
 import { assert } from "vite-plus/test";
 
 import { NestError } from "@nest/core";
-import type { Agent, DispatchOptions, Nest } from "@nest/core";
+import type { DispatchOptions, Nest, Preset } from "@nest/core";
 
-/** `harnesses` with none of the built-in ones. */
+/** `providers` with none of the built-in ones. */
 export const off = { claude: false, codex: false, antigravity: false, pi: false } as const;
 
-/** Dispatches, to Nest's own agent if none is given: what the run said, or how else it ended. */
-export const text = async (nest: Nest, options: DispatchOptions, agent?: Agent | string) => {
-  const run = await (agent === undefined
+/** Dispatches, with a preset where one is given: what the run said, or how else it ended. */
+export const text = async (nest: Nest, options: DispatchOptions, preset?: Preset | string) => {
+  const run = await (preset === undefined
     ? nest.dispatch(options)
-    : typeof agent === "string"
-      ? nest.dispatch(agent, options)
-      : nest.dispatch(agent, options));
+    : typeof preset === "string"
+      ? nest.dispatch(preset, options)
+      : nest.dispatch(preset, options));
   const settled = await run.wait();
   return settled.status === "succeeded" ? settled.text : settled.status;
 };

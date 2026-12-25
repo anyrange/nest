@@ -41,7 +41,7 @@ import { Composer, useComposerSettings } from "./Composer.tsx";
 import { api } from "./lib/api.ts";
 import type { SendSettings, ThreadInfo, Timeline } from "./lib/api.ts";
 import { fail, go, loadOlder, loadTimeline, setState, toast, useStore } from "./lib/store.ts";
-import { isLive } from "./lib/model.ts";
+import { isLive, keyOf, selectionOf } from "./lib/model.ts";
 import { machine } from "./lib/persist.ts";
 import { ProjectIcon } from "./Picker.tsx";
 import { Transcript } from "./Transcript.tsx";
@@ -49,7 +49,7 @@ import { MenuButton, mod, useConfirm } from "./ui.tsx";
 
 const decodeData = Schema.decodeUnknownOption(ThreadData);
 
-/** Where a thread's agent works: its worktree, else its project's directory. */
+/** Where a thread works: its worktree, else its project's directory. */
 export const workspaceOf = (thread: ThreadInfo | undefined) => {
   const data = thread === undefined ? undefined : decodeData(thread.data);
   const root = data === undefined || data._tag === "None" ? undefined : data.value.root;
@@ -143,22 +143,17 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
   const sidebar = useStore((state) => state.sidebar);
   const inspector = useStore((state) => state.inspector);
   const project = projects.find((each) => each.id === thread?.project);
-  const parent = useStore((state) =>
-    thread?.origin.kind === "agent"
-      ? state.threads.find(
-          (each) => each.id === (thread.origin.kind === "agent" ? thread.origin.parentThread : ""),
-        )
-      : undefined,
-  );
   const { root, worktree } = workspaceOf(thread);
   const contextUsed = timeline.contextUsed ?? thread?.contextUsed;
   const contextSize = timeline.contextSize ?? thread?.contextSize;
   const { liveRun, branch } = timeline;
   const running = liveRun !== undefined;
-  const [settings, update] = useComposerSettings(`thread.${threadId}`, {
-    ...(timeline.model === undefined ? {} : { model: timeline.model }),
-    ...(timeline.effort === undefined ? {} : { effort: timeline.effort }),
-  });
+  const [settings, update] = useComposerSettings(
+    `thread.${threadId}`,
+    timeline.model === undefined
+      ? {}
+      : { model: selectionOf(keyOf(timeline.model), timeline.effort, timeline.model) },
+  );
   const { confirm, element } = useConfirm();
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -388,13 +383,7 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
         )}
         {error === undefined ? null : <Notice tone="problem" title={error} />}
         {!timeline.loaded && error === undefined ? <Working>Loading</Working> : null}
-        {timeline.loaded ? (
-          <Transcript
-            root={root}
-            thread={threadId}
-            parent={timeline.hasMore ? undefined : parent}
-          />
-        ) : null}
+        {timeline.loaded ? <Transcript root={root} thread={threadId} /> : null}
       </Conversation>
       <div className="composer-wrap">
         <Composer

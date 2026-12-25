@@ -2,11 +2,15 @@
 
 New to Nest? Start with [Getting started](./guide/getting-started.md).
 
+Three words are used everywhere. A **model** is `{ provider, model, options? }`: the provider that
+runs it (Claude Code, Codex, ...), the model as that provider names it, and its settings. A
+**thread** is a conversation. A **run** is one message on a thread, worked on until it is answered.
+
 ## Guide
 
-- [Agents](./guide/agents.md) · [Tools](./guide/tools.md) · [Toolkits](./guide/toolkits.md)
-- [Runs and threads](./guide/runs-and-threads.md) · [Orchestration](./guide/orchestration.md) · [Jobs](./guide/jobs.md) · [Follows and signals](./guide/follows.md)
-- [Harnesses](./guide/harnesses.md) · [Models and failover](./guide/models.md) · [Workspaces](./guide/workspaces.md)
+- [Getting started](./guide/getting-started.md) · [Runs and threads](./guide/runs-and-threads.md) · [Run options and presets](./guide/presets.md)
+- [Models and failover](./guide/models.md) · [Providers](./guide/providers.md) · [Workspaces](./guide/workspaces.md)
+- [Tools](./guide/tools.md) · [Delegation](./guide/delegation.md) · [Toolkits](./guide/toolkits.md) · [Jobs](./guide/jobs.md) · [Follows and signals](./guide/follows.md)
 
 ## Integrations
 
@@ -23,22 +27,22 @@ New to Nest? Start with [Getting started](./guide/getting-started.md).
 
 ## Entry points
 
-Importing `@anyrange/nest` loads the core and lazy built-in harness definitions; each harness loads on first use.
+Importing `@anyrange/nest` loads the core and the definitions of the built-in providers; the code of each loads when it is first used.
 
-| Import                          | Exports                                                                                                                        |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `@anyrange/nest`                | `createNest`, `defineAgent`, `defineJob`, `defineTool`, `defineToolkit`, `worktree`, `accept`, `reject`, `secret`, `NestError` |
-| `@anyrange/nest/effect`         | `layer`, `dispatch`, `run`, `builtins`, `Nest`, `Agent`, `Job`, `Tool`, `Toolkit`, `Workspace`, `Http`, `Harness`, `Store`     |
-| `@anyrange/nest/core`           | Same as `@anyrange/nest`, with no built-in harnesses                                                                           |
-| `@anyrange/nest/core/effect`    | Same as `@anyrange/nest/effect`, with no built-in harnesses                                                                    |
-| `@anyrange/nest/acp`            | `claude()`, `codex()`, `antigravity()`, `acp()`, `acpRegistry()`                                                               |
-| `@anyrange/nest/pi`             | `pi()`                                                                                                                         |
-| `@anyrange/nest/storage/memory` | `memory()` (default), `layer`                                                                                                  |
-| `@anyrange/nest/storage/sqlite` | `sqlite(file)`, `layer`                                                                                                        |
-| `@anyrange/nest/github`         | `handler()`, `webhook()`, `signalsOf`, `issueOf`, `key`, `parseKey`                                                            |
-| `@anyrange/nest/mcp`            | `handler()`, `serveStdio()`, `route()`, `routes()`, `stdio`, `toolSet()`                                                       |
-| `@anyrange/nest/project`        | `defineConfig()`, `loadProject()`, `load()`, `loadApp()`, `loadAgents()`, `loadConfig()`                                       |
-| `@anyrange/nest/testing`        | `scripted()`, `HarnessFailure`, `scriptedEffect()`, `layer()`, `projectLayer()`                                                |
-| `@anyrange/nest/schemas`        | `Run`, `Thread`, `Request`, `Steer`, `FeedEvent`, `ThreadTimeline`, ..., and `applyEvent` (browser-safe, no Node)              |
-| `@anyrange/nest/remote`         | `connectNest()`, `Remote`, `PROTOCOL`: a Nest on another machine (browser-safe, no Node)                                       |
-| `@anyrange/nest/ssh`            | `ssh()`: machines reached over SSH, with your app's own server put there                                                       |
+| Import                          | Exports                                                                                                                         |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `@anyrange/nest`                | `createNest`, `definePreset`, `defineJob`, `defineTool`, `defineToolkit`, `worktree`, `accept`, `reject`, `secret`, `NestError` |
+| `@anyrange/nest/effect`         | `layer`, `dispatch`, `run`, `builtins`, `Nest`, `Preset`, `Job`, `Tool`, `Toolkit`, `Workspace`, `Http`, `Harness`, `Store`     |
+| `@anyrange/nest/core`           | Same as `@anyrange/nest`, with no built-in providers                                                                            |
+| `@anyrange/nest/core/effect`    | Same as `@anyrange/nest/effect`, with no built-in providers                                                                     |
+| `@anyrange/nest/acp`            | `claude()`, `codex()`, `antigravity()`, `acp()`, `acpRegistry()`                                                                |
+| `@anyrange/nest/pi`             | `pi()`                                                                                                                          |
+| `@anyrange/nest/storage/memory` | `memory()` (default), `layer`                                                                                                   |
+| `@anyrange/nest/storage/sqlite` | `sqlite(file)`, `layer`                                                                                                         |
+| `@anyrange/nest/github`         | `handler()`, `webhook()`, `signalsOf`, `issueOf`, `key`, `parseKey`                                                             |
+| `@anyrange/nest/mcp`            | `handler()`, `serveStdio()`, `route()`, `routes()`, `stdio`, `toolSet()`                                                        |
+| `@anyrange/nest/project`        | `defineConfig()`, `loadProject()`, `load()`, `loadApp()`, `loadPresets()`, `loadJobs()`, `loadConfig()`                         |
+| `@anyrange/nest/testing`        | `scripted()`, `HarnessFailure`, `scriptedEffect()`, `layer()`, `projectLayer()`                                                 |
+| `@anyrange/nest/schemas`        | `Run`, `Thread`, `Request`, `Steer`, `ModelSelection`, `FeedEvent`, `ThreadTimeline`, ..., and `applyEvent` (browser-safe)      |
+| `@anyrange/nest/remote`         | `connectNest()`, `Remote`, `PROTOCOL`: a Nest on another machine (browser-safe, no Node)                                        |
+| `@anyrange/nest/remote/ssh`     | `ssh()`: machines reached over SSH, with your app's own server put there                                                        |

@@ -1,6 +1,6 @@
 // Nest as an MCP server, so that another agent can drive it the way T3 Code's `/mcp` lets an
 // agent launch, message, wait on and interrupt threads: the client tools of Nest's toolkits
-// (orchestration and schedules, and a host's own), which the core defines and checks for a
+// (delegation and schedules, and a host's own), which the core defines and checks for a
 // client caller. This module is only their transport: Streamable HTTP at `/mcp` by `nest serve`
 // (behind the token Nest's other routes take), and stdio by `nest mcp`. The protocol is ToolHost's: the same
 // small MCP Nest serves its tools to harnesses with.
@@ -17,7 +17,7 @@ import * as Http from "@nest/core/Http";
 import { Nest } from "@nest/core/Nest";
 import * as ToolHost from "@nest/core/ToolHost";
 
-export { AgentInfo, RunStatus } from "@nest/core/Toolkits";
+export { PresetInfo, RunStatus } from "@nest/core/Toolkits";
 
 /** Who an MCP client acts as. */
 export const MCP: Events.Actor = { kind: "agent", id: "mcp" };

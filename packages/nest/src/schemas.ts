@@ -20,6 +20,7 @@ export {
   Fields as EventFields,
   JobStarted,
   Live as LiveEvent,
+  ModelUsage,
   Origin,
   RunState,
   SettledState,
@@ -97,11 +98,7 @@ export {
   SignInOptions,
   State as AuthState,
 } from "@nest/core/Auth";
-export {
-  EntrySchema as ModelEntry,
-  ListSchema as ModelList,
-  OptionsSchema as ModelOptions,
-} from "@nest/core/Models";
+export { Choice as ModelChoice, ModelSelection, Options as ModelOptions } from "@nest/core/Models";
 export {
   Access as TokenAccess,
   KindInfo as MachineKindInfo,
@@ -109,7 +106,6 @@ export {
   MachineInput,
   MachineStatus,
 } from "@nest/core/Machine";
-export { DefaultModel } from "@nest/core/Lineups";
 export { Cooldown } from "@nest/core/Cooldowns";
 export { Limits } from "@nest/core/Limits";
 export {

@@ -7,6 +7,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
+import { definedOf } from "./definedOf.ts";
 import {
   NoResult,
   readError,
@@ -18,18 +19,24 @@ import {
 import type { RunError } from "./Errors.ts";
 import * as Events from "./Events.ts";
 import * as History from "./History.ts";
+import type * as Models from "./Models.ts";
+import * as Presets from "./Presets.ts";
 import type { Runtime } from "./Runtime.ts";
+import type * as Schemas from "./Schemas.ts";
 import * as Store from "./Store.ts";
 import * as Timeline from "./Timeline.ts";
 
-/** What an agent answered. */
+/** What a run came to. */
 export interface RunResult<A = unknown> {
-  /** The typed result, or the final message for an agent without one. */
+  readonly run: string;
+  /** Its thread, for the next message (`threads.send`). */
+  readonly thread: string;
+  /** The typed result, or the agent's final message for a run that asks for none. */
   readonly output: A;
   /** The agent's final message. */
   readonly text: string;
-  /** The model that answered; empty for a job, which none does. */
-  readonly model: string;
+  /** The model that answered, with its settings; none for a job, which none does. */
+  readonly model?: Models.ModelSelection | undefined;
   /** What the run used over its turns, as far as its harnesses report it. */
   readonly usage?: Events.UsageTotals | undefined;
   /** For a run in a worktree: its commits, its branch, and whether it left changes uncommitted. */
@@ -39,7 +46,9 @@ export interface RunResult<A = unknown> {
 /** Which runs `runs.list` lists, newest first. */
 export interface RunsListOptions {
   readonly project?: string;
-  readonly agent?: string;
+  /** Those of a preset, or of a job, by its name. */
+  readonly preset?: string;
+  readonly job?: string;
   readonly thread?: string;
   /** The runs a run started: its children. */
   readonly parentRun?: string;
@@ -56,7 +65,6 @@ export interface RunsListOptions {
 /** Which threads `threads.list` lists, most recently changed first. */
 export interface ThreadsListOptions {
   readonly project?: string;
-  readonly agent?: string;
   /** Archived threads too. */
   readonly archived?: boolean;
   readonly limit?: number;
@@ -69,7 +77,7 @@ export interface TranscriptEntry {
   readonly state: Events.RunState;
   readonly text?: string;
   readonly output?: unknown;
-  readonly model?: string;
+  readonly model?: Models.ModelSelection;
   readonly at: string;
 }
 
@@ -212,7 +220,6 @@ export const listRuns = (rt: Runtime, options: RunsListOptions = {}) =>
 export const listThreads = (rt: Runtime, options: ThreadsListOptions = {}) =>
   rt.store.threads.list({
     ...(options.project === undefined ? {} : { project: options.project }),
-    ...(options.agent === undefined ? {} : { agent: options.agent }),
     ...(options.archived === true ? {} : { archived: false }),
     ...(options.limit === undefined ? {} : { limit: countOf(options.limit) }),
   });
@@ -372,29 +379,39 @@ export const exportEvents = Effect.fnUntraced(function* (
   return collected.toSorted((a, b) => a.gseq - b.gseq);
 });
 
-/** What a settled run came to, as its handle's `await` gives it. */
+/**
+ * What a settled run came to, as its handle's `await` gives it: its result read with the schema its
+ * dispatch gave here (`asked`), else with what the store says it answered with.
+ */
 export const exitOf = (
   rt: Runtime,
   run: Store.Run,
+  asked?: Schemas.Codec,
 ): Effect.Effect<Exit.Exit<RunResult, RunError>> => {
   switch (run.state) {
     case "succeeded": {
-      const schema = rt.agents.get(run.agent)?.result;
+      const schema = asked ?? Presets.of(rt, run)?.result;
       const text = run.text ?? "";
-      const model = run.model ?? "";
-      const usage = {
+      const rest = {
+        run: run.id,
+        thread: run.thread,
+        ...(run.model === undefined ? {} : { model: run.model }),
         ...(run.usage === undefined ? {} : { usage: run.usage }),
         ...(run.worktree === undefined ? {} : { worktree: run.worktree }),
       };
       if (schema === undefined) {
-        return Effect.succeed(Exit.succeed({ output: text, text, model, ...usage }));
+        return Effect.succeed(Exit.succeed({ output: text, text, ...rest }));
       }
       return schema.decode(run.output).pipe(
-        Effect.map(({ value }) => Exit.succeed({ output: value, text, model, ...usage })),
+        Effect.map(({ value }) => Exit.succeed({ output: value, text, ...rest })),
         Effect.catch((error) =>
           Effect.succeed(
             Exit.fail(
-              new NoResult({ agent: run.agent, reason: "invalid_stored", cause: new Error(error) }),
+              new NoResult({
+                ...definedOf({ preset: Presets.nameOf(run) }),
+                reason: "invalid_stored",
+                cause: new Error(error),
+              }),
             ),
           ),
         ),

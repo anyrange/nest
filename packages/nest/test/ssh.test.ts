@@ -10,8 +10,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, assert, describe, it } from "vite-plus/test";
 
 import { createNest } from "@nest/core";
-import type { SshKindOptions } from "../src/ssh.ts";
-import { ssh } from "../src/ssh.ts";
+import type { SshKindOptions } from "../src/remote/ssh.ts";
+import { ssh } from "../src/remote/ssh.ts";
 import { errorOf } from "./serving.ts";
 import { until } from "./plain.ts";
 
@@ -41,8 +41,8 @@ const { harness } = scripted(async (turn) => {
   return process.argv[2] + ": " + said;
 });
 const nest = await createNest({
-  harnesses: { s: harness, claude: false, codex: false, antigravity: false, pi: false },
-  models: ["s"],
+  providers: { s: harness, claude: false, codex: false, antigravity: false, pi: false },
+  model: { provider: "s", model: "default" },
   storage: sqlite(join(process.env.NEST_DATA, "nest.db")),
   http: { token: process.env.NEST_TOKEN, manage: true },
 });
@@ -122,7 +122,7 @@ const account = async () => {
     });
   const main = async (more: Partial<SshKindOptions> = {}) => {
     const nest = await createNest({
-      harnesses: {},
+      providers: {},
       machineKinds: { ssh: kind(more) },
       http: { token: "t", manage: true },
     });

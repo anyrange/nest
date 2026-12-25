@@ -19,8 +19,8 @@ export { ContentBlock } from "./Harness.ts";
 export class ToolContext extends Context.Service<
   ToolContext,
   {
-    /** The agent's name. */
-    readonly agent: string;
+    /** The preset the run was dispatched with, by its name; none for one without. */
+    readonly preset: string | undefined;
     readonly project: string;
     /** The thread's id. */
     readonly thread: string;
@@ -31,12 +31,12 @@ export class ToolContext extends Context.Service<
     /** Who dispatched the run, where the dispatch said. */
     readonly actor: Events.Actor | undefined;
     /**
-     * The thread's creation data, as the agent's `data` schema decodes it. The model never chose
+     * The thread's creation data, as the preset's `data` schema decodes it. The model never chose
      * it: a trusted dispatch recorded it when the thread was created.
      */
     readonly data: unknown;
     /**
-     * The run's own data, as the agent's `runData` schema decodes it: what the dispatch of this
+     * The run's own data, as the preset's `runData` schema decodes it: what the dispatch of this
      * run gave, `undefined` when it gave none. The model never chose it.
      */
     readonly runData: unknown;
@@ -299,8 +299,8 @@ export const plainWorkspace = (
 
 /** What an async tool's `run` is given beside its input. */
 export interface CallContext {
-  /** The agent's name. */
-  readonly agent: string;
+  /** The preset the run was dispatched with, by its name; none for one without. */
+  readonly preset: string | undefined;
   readonly project: string;
   /** The thread's id. */
   readonly thread: string;
@@ -310,9 +310,9 @@ export interface CallContext {
   readonly turn: number;
   /** Who dispatched the run, where the dispatch said. */
   readonly actor: Events.Actor | undefined;
-  /** The thread's creation data, as the agent's `data` schema decodes it. */
+  /** The thread's creation data, as the preset's `data` schema decodes it. */
   readonly data: unknown;
-  /** The run's own data, as the agent's `runData` schema decodes it; `undefined` without any. */
+  /** The run's own data, as the preset's `runData` schema decodes it; `undefined` without any. */
   readonly runData: unknown;
   /** Aborted when the call is: its turn was cancelled or timed out. */
   readonly signal: AbortSignal;
@@ -370,7 +370,7 @@ export const SUBMIT_RESULT = "submit_result";
 /** The tool an agent reports a problem with its task or environment through. */
 export const REPORT_PROBLEM = "report_problem";
 
-/** Why a tool cannot be offered; Nest checks when it loads the agent. */
+/** Why a tool cannot be offered; Nest checks when it loads the preset. */
 export const problemOf = (tools: ReadonlyArray<Tool>): string | undefined => {
   const names = tools.map((tool) => tool.name);
   const invalid = names.find((name) => !/^[a-z][a-z0-9_]*$/.test(name));

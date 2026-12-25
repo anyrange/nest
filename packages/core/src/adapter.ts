@@ -16,7 +16,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Redacted from "effect/Redacted";
 
-import type * as Agent from "./Agent.ts";
+import type * as Preset from "./Preset.ts";
 import type * as Attachments from "./Attachments.ts";
 import type * as Auth from "./Auth.ts";
 import type * as Catalog from "./Catalog.ts";
@@ -32,8 +32,8 @@ import type { Definition as HarnessDefinition } from "./Harness.ts";
 import * as Http from "./Http.ts";
 import type * as Job from "./Job.ts";
 import type * as Limits from "./Limits.ts";
-import type * as Lineups from "./Lineups.ts";
 import type * as MachineSchemas from "./Machine.ts";
+import { argumentsOf } from "./Commands.ts";
 import * as Machines from "./Machines.ts";
 import type * as Models from "./Models.ts";
 import * as NestCore from "./Nest.ts";
@@ -42,7 +42,9 @@ import type * as Page from "./ProvidersPage.ts";
 import type * as Providers from "./Providers.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
+import type { StandardSchemaV1 } from "./Schemas.ts";
 import type * as Store from "./Store.ts";
+import * as Tool from "./Tool.ts";
 import type * as Timeline from "./Timeline.ts";
 import type * as Tokens from "./Tokens.ts";
 import type * as Usage from "./Usage.ts";
@@ -50,11 +52,13 @@ import type * as Workspace from "./Workspace.ts";
 import {
   abortable,
   attemptsOf,
+  dispatchCalls,
   errorOf,
   iterate,
   NestError,
   plainCalls,
   REASONS,
+  sendWith,
   settle,
   thrownBy,
   tagOf,
@@ -83,16 +87,16 @@ export type QuestionOption = Harness.QuestionOption;
 export type QuestionAnswer = Harness.QuestionAnswer;
 /** An answer to a request: a decision on an approval, the answers to a question. */
 export type RequestAnswer = Harness.RequestAnswer;
-/** An MCP server a harness's agent connects to itself. */
+/** An MCP server an agent connects to itself. */
 export type McpServerConfig = Harness.McpServerConfig;
-/** What the instructions do to a harness's own system prompt: add to it, or take its place. */
-export type InstructionsMode = Agent.InstructionsMode;
+/** What the instructions do to a provider's own system prompt: add to it, or take its place. */
+export type InstructionsMode = Preset.InstructionsMode;
 /** Who did something: a user, an agent, a service or Nest itself. */
 export type Actor = Events.Actor;
 /** Why a thread or a run began. */
 export type Origin = Events.Origin;
 export type RunState = Events.RunState;
-/** The most a run may do, whatever its agent may: a dispatch's `ceiling`. */
+/** The most a run may do, whatever its preset says: a dispatch's `ceiling`. */
 export type Ceiling = Events.Ceiling;
 /** A run as the store has it: its state, thread, input, model, result or error, times. */
 export type RunInfo = Store.Run;
@@ -101,7 +105,7 @@ export type RunInfo = Store.Run;
  * branch, and whether it left changes uncommitted. A run in the current checkout has none.
  */
 export type WorktreeReport = Events.WorktreeReport;
-/** A thread as the store has it: its agent, project, key, title, workspace, last run. */
+/** A thread as the store has it: its project, key, title, workspace, last run. */
 export type ThreadInfo = Store.Thread;
 /** The files of a thread's workspace as they were, kept to go back to. */
 export type CheckpointInfo = Store.Checkpoint;
@@ -130,7 +134,7 @@ export interface ScheduleSettings extends Schedules.PlainSettings {
    * by default), and twice as long before each next one.
    */
   readonly retry?: { readonly max: number; readonly delay?: number | string };
-  /** Where its runs work, instead of the thread's or the agent's. */
+  /** Where its runs work, instead of the thread's or the preset's. */
   readonly workspace?: WorkspaceChoice;
   /**
    * How long each run may take in all, from when it starts to work: milliseconds, or a duration.
@@ -153,13 +157,13 @@ export interface FollowOptions extends Following.PlainCreateOptions {
 
 /** What `nest.schedules.create` takes. */
 export interface ScheduleOptions extends ScheduleSettings {
-  /** The agent, by name. Default: Nest's own (`default`). */
-  readonly agent?: string;
+  /** The preset or job its runs are of, by name. Default: none, or its thread's. */
+  readonly preset?: string;
   /** The project, for a schedule with no thread. Default: Nest's. */
   readonly project?: string;
   readonly message: string;
   readonly actor?: Actor;
-  /** `false` refuses one whose runs would do more than the agent's own access. Default `true`. */
+  /** `false` refuses one whose runs would do more than the preset's own access. Default `true`. */
   readonly raiseAccess?: boolean;
 }
 
@@ -205,13 +209,13 @@ export type FeedEvent = Events.FeedEvent;
 export type UsageTotals = Events.UsageTotals;
 export type PlanUsage = Harness.PlanUsage;
 export type UsageWindow = Harness.UsageWindow;
-/** A model of a list: `harness/model`, or `{ model, effort }`. */
-export type ModelEntry = Models.Entry;
-/** A failover list, tried in order, or the name of a saved one (`nest.models`). */
-export type ModelList = Models.List;
+/** A model to run on: `{ provider, model, options? }`, as every call, record and event has one. */
+export type ModelSelection = Models.ModelSelection;
+/** A model, a failover list, tried in order, or a saved list (`{ list }`, of `nest.models`). */
+export type ModelChoice = Models.Choice;
 /** What is passed over after a usage limit: a model, or a whole account (`nest.cooldowns`). */
 export type CooldownInfo = Cooldowns.Cooldown;
-/** How much of its plan a harness has used (`nest.usage.limits`). */
+/** How much of its plan a provider has used (`nest.usage.limits`). */
 export type LimitsInfo = Limits.Limits;
 /** A provider as it is set up (`nest.providers`): `catalog()` has how it is. */
 export type ProviderInfo = ProviderRecord.Provider;
@@ -252,6 +256,8 @@ export type Secrets = Providers.PlainSecrets;
 
 /** What a model costs, in US dollars for a million tokens. */
 export type ModelPrice = Usage.Price;
+/** A model a price is of, whatever its settings. */
+export type PricedModel = Usage.Priced;
 /** What the runs used, summed (`nest.usage.totals`): in all, and by row. */
 export type UsageSummary = Usage.Totals;
 export type UsageSum = Usage.Sum;
@@ -267,7 +273,7 @@ export interface UsageOptions extends Usage.PlainTotalsOptions {
 /** A model's settings, as the catalog lists them: `{ effort: "high" }`. */
 export type ModelOptions = Models.Options;
 /**
- * One harness as the catalog has it: whether it is installed and signed in (and why not), its
+ * One provider as the catalog has it: whether it is installed and signed in (and why not), its
  * version, its models with their settings, its default model, and every access with whether it
  * holds it and by what.
  */
@@ -282,9 +288,9 @@ export interface CreatedToken extends TokenInfo {
   readonly token: string;
 }
 
-/** A harness's sign-in as `nest.auth` gives it: its phase, its methods, what is asked now. */
+/** A provider's sign-in as `nest.auth` gives it: its phase, its methods, what is asked now. */
 export type AuthState = Auth.State;
-/** A way to sign a harness in. */
+/** A way to sign a provider in. */
 export type AuthMethod = Auth.Method;
 /** What the person signing in is to do: open a page, type a code there, or type in a key. */
 export type AuthInteraction = Auth.Interaction;
@@ -310,23 +316,8 @@ export interface Budget {
   readonly tokens?: number;
 }
 
-/** The saved default model (`nest.defaultModel`), in the shape a dispatch takes a model in. */
-export type DefaultModel = Lineups.DefaultModel;
-/** What the harness's own tools may do: a level, or it with the network and the shell. */
-export type AccessChoice =
-  | "none"
-  | "read"
-  | "workspace"
-  | "full"
-  | {
-      readonly level?: "none" | "read" | "workspace" | "full";
-      /** Whether the network is open. Default: open for `full`, closed below. */
-      readonly network?: boolean;
-      /** Whether the harness's own shell is there. Default: at every level but `none`. */
-      readonly shell?: boolean;
-      /** What a harness that cannot hold it does: `strict` refuses, `best` runs anyway. */
-      readonly enforce?: "strict" | "best";
-    };
+/** What an agent's own tools may do: a level, or it with the network, the shell and subagents. */
+export type AccessChoice = Events.AccessChoice;
 /**
  * What a message refers to or carries: a file by its `path`, a resource by its `url`, what
  * `nest.attachments` keeps by its `id`, or bytes in base64 (`data`, with their `mediaType`).
@@ -367,7 +358,7 @@ export type FailureReason =
   | "no_result"
   /** A harness failed in a way failover does not try past. */
   | "harness"
-  /** The dispatch could not run as asked, found when it started: creation data, tools, models. */
+  /** The dispatch could not run as asked, found when it started: creation data, tools, a model. */
   | "invalid_dispatch"
   /** The thread was deleted, or is being. */
   | "thread"
@@ -382,11 +373,11 @@ export type FailureReason =
 
 /** One model's try, of a run that failed with `models_exhausted`. */
 export interface Attempt {
-  readonly model: string;
+  readonly model: ModelSelection;
   /**
    * `usage_limit`, `auth`, `provider`, `timeout`; `cooling` for a model skipped after a usage
-   * limit, `access` for one whose harness cannot hold the agent's access, `unknown_harness` for
-   * one whose harness the worker does not have.
+   * limit, `access` for one whose provider cannot hold the run's access, `unknown_provider` for
+   * one whose provider the worker does not have.
    */
   readonly kind: string;
   readonly message: string;
@@ -395,16 +386,20 @@ export interface Attempt {
 }
 
 /** What a run came to. Branch on `status`; `wait()` throws only for misuse. */
-export type Settled<A = unknown> =
+export type Settled<A = unknown> = {
+  readonly run: string;
+  /** Its thread, for the next message (`threads.send`). */
+  readonly thread: string;
+} & (
   | {
       readonly status: "succeeded";
-      /** The typed result, or the final message for an agent without one. */
+      /** The typed result, or the final message for a run that asks for none. */
       readonly output: A;
       /** The agent's final message. */
       readonly text: string;
-      /** The model that answered; empty for a job, which none does. */
-      readonly model: string;
-      /** What it used over its turns: tokens and cost, as far as its harnesses report them. */
+      /** The model that answered; none for a job, which none does. */
+      readonly model?: ModelSelection | undefined;
+      /** What it used over its turns: tokens and cost, as far as its providers report them. */
       readonly usage?: UsageTotals | undefined;
       /** For a run in a worktree: its commits, its branch, and changes it left uncommitted. */
       readonly worktree?: WorktreeReport | undefined;
@@ -427,21 +422,90 @@ export type Settled<A = unknown> =
       readonly supersededBy: string | undefined;
     }
   | {
-      /** Its worker stopped while it ran, and its agent reports that rather than resume. */
+      /** Its worker stopped while it ran, and it reports that rather than resume. */
       readonly status: "interrupted";
-    };
+    }
+);
 
-export interface DispatchOptions<I = unknown, E = unknown> extends NestCore.PlainDispatchOptions<
-  I,
-  E
+/** A JSON Schema of an object, where a result's schema is not one of a library's. */
+export interface JsonObjectSchema {
+  readonly type: "object";
+  // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- a JSON Schema has keywords of any value.
+  readonly [keyword: string]: unknown;
+}
+
+/**
+ * What a result's schema may be: a Standard Schema with JSON Schema (Zod, ArkType, Valibot through
+ * `@valibot/to-json-schema`, Effect Schema through `Schema.toStandardSchemaV1`), or a JSON Schema.
+ */
+export type ResultSchema = StandardSchemaV1 | JsonObjectSchema;
+
+/** The type of a result by its schema; `Else` where there is none. */
+export type ResultOf<S, Else = string> = [S] extends [undefined]
+  ? Else
+  : S extends StandardSchemaV1
+    ? StandardSchemaV1.InferOutput<S>
+    : unknown;
+
+/** What a result check knows besides the result. */
+export interface CheckContext<D = unknown, E = unknown> extends Omit<
+  Preset.CheckContext<D, E>,
+  "workspace"
 > {
-  /** Where the run works, instead of the thread's or the agent's. */
+  /** Aborted when the run is cancelled. */
+  readonly signal: AbortSignal;
+  /** The run's workspace: its `path`, and `exec` to run a command there. */
+  readonly workspace: Tool.PlainWorkspace;
+}
+
+/**
+ * Checks a result its schema accepted, in this process: `accept()` (or a corrected value), or
+ * `reject(failures)`, which sends the failures to the agent to fix. On the `final` answer a
+ * rejection fails the run with `no_result`.
+ */
+export type Check<A = unknown, D = unknown, E = unknown> = (
+  value: A,
+  context: CheckContext<D, E>,
+) => Preset.CheckOutcome<A> | Promise<Preset.CheckOutcome<A>>;
+
+/** A plain check as the check Nest runs: its Promise as an Effect, its context's workspace plain. */
+export const effectCheck =
+  (check: Check): Preset.Check<unknown, unknown> =>
+  (value, context) =>
+    Effect.tryPromise({
+      try: async (signal) =>
+        check(value, {
+          ...context,
+          signal,
+          workspace: Tool.plainWorkspace(context.workspace, signal),
+        }),
+      catch: (error) => error,
+    });
+
+/**
+ * What a dispatch takes. `R` is the schema of the result it asks for, where it asks for one itself,
+ * and `A` what the run then comes to.
+ */
+export interface DispatchOptions<
+  I = unknown,
+  E = unknown,
+  R extends ResultSchema | undefined = ResultSchema | undefined,
+  A = unknown,
+> extends NestCore.PlainDispatchOptions<I, E> {
+  /** The result the agent must answer with, instead of its preset's. */
+  readonly result?: R;
+  /** Checks the result, instead of the preset's check. Like `tools`, it is for the worker alone. */
+  readonly check?: (
+    value: A,
+    context: CheckContext,
+  ) => Preset.CheckOutcome<A> | Promise<Preset.CheckOutcome<A>>;
+  /** Where the run works, instead of the thread's or the preset's. */
   readonly workspace?: WorkspaceChoice;
   /** How long each turn may take, in milliseconds, instead of Nest's. */
   readonly turnTimeout?: number;
   /**
-   * How long a turn may go without a word from its harness, in milliseconds, before the attempt
-   * fails (`idle`) and the next model is tried, instead of the agent's or Nest's; 0 never.
+   * How long a turn may go without a word from its provider, in milliseconds, before the attempt
+   * fails (`idle`) and the next model is tried, instead of the preset's or Nest's; 0 never.
    */
   readonly idleTimeout?: number;
   /**
@@ -453,6 +517,42 @@ export interface DispatchOptions<I = unknown, E = unknown> extends NestCore.Plai
   readonly signal?: AbortSignal;
 }
 
+/** What a dispatch takes and gives: the run, once it is queued. */
+export interface Dispatch {
+  <A, D, I, E, const R extends ResultSchema | undefined = undefined>(
+    preset: Preset.Preset<A, D, I, E>,
+    options: DispatchOptions<I, E, R, ResultOf<R, A>>,
+  ): Promise<Run<ResultOf<R, A>>>;
+  <const R extends ResultSchema | undefined = undefined>(
+    preset: string | undefined,
+    options: DispatchOptions<unknown, unknown, R, ResultOf<R, unknown>>,
+  ): Promise<Run<ResultOf<R, unknown>>>;
+  <const R extends ResultSchema | undefined = undefined>(
+    options: DispatchOptions<unknown, unknown, R, ResultOf<R>>,
+  ): Promise<Run<ResultOf<R>>>;
+}
+
+/** What `nest.run` takes and gives: a dispatch, waited for. */
+export interface RunToEnd {
+  <A, D, I, E, const R extends ResultSchema | undefined = undefined>(
+    preset: Preset.Preset<A, D, I, E>,
+    options: DispatchOptions<I, E, R, ResultOf<R, A>>,
+  ): Promise<Settled<ResultOf<R, A>>>;
+  <const R extends ResultSchema | undefined = undefined>(
+    preset: string | undefined,
+    options: DispatchOptions<unknown, unknown, R, ResultOf<R, unknown>>,
+  ): Promise<Settled<ResultOf<R, unknown>>>;
+  <const R extends ResultSchema | undefined = undefined>(
+    options: DispatchOptions<unknown, unknown, R, ResultOf<R>>,
+  ): Promise<Settled<ResultOf<R>>>;
+}
+
+/** What `nest.threads.send` takes: a dispatch's options, but for which thread it is on. */
+export type SendOptions<
+  R extends ResultSchema | undefined = ResultSchema | undefined,
+  A = unknown,
+> = Omit<DispatchOptions<unknown, unknown, R, A>, "key" | "project" | "thread">;
+
 /**
  * What came of `run.steer`, with the steer's id (`nest.steers.read`):
  *
@@ -460,9 +560,9 @@ export interface DispatchOptions<I = unknown, E = unknown> extends NestCore.Plai
  * - `queued`: no turn took it, so it is the thread's next message, as `run`: once, whoever
  *   retries.
  * - `not_taken`: no turn took it, and it was sent with `queue: false`: nothing came of it. `reason`
- *   says why: `no_turn`, `run_ended`, `declined` (by its harness), or `not_taken` (by no worker).
- * - `uncertain`: it was handed to the harness, and whether the turn took it is not known (its
- *   worker died, or the harness did not answer). It was not sent again: look at the run, then
+ *   says why: `no_turn`, `run_ended`, `declined` (by its provider), or `not_taken` (by no worker).
+ * - `uncertain`: it was handed to the provider, and whether the turn took it is not known (its
+ *   worker died, or the provider did not answer). It was not sent again: look at the run, then
  *   decide.
  * - `cancelled`: the run was cancelled, or its thread deleted, before it was handed over.
  */
@@ -478,12 +578,14 @@ export type SteerOptions = NestCore.SteerOptions;
 
 export interface Run<A = unknown> {
   readonly id: string;
-  readonly agent: string;
+  /** The preset it runs with, or the job it is, by its name; neither where it was given none. */
+  readonly preset?: string | undefined;
+  readonly job?: string | undefined;
   readonly project: string;
   readonly thread: string;
   /**
    * Adds a message to the run's turn in progress, from any process: the store's worker hands it
-   * to the turn, where its harness can take one (`accepted`, stored as `turn.steered`). Where no
+   * to the turn, where its provider can take one (`accepted`, stored as `turn.steered`). Where no
    * turn takes it, it is the thread's next message, which runs after this run (`queued`). Waits
    * for what came of it.
    */
@@ -505,7 +607,7 @@ export interface Run<A = unknown> {
   cancel(options?: { readonly actor?: Actor; readonly reason?: string }): Promise<void>;
   /**
    * Ends the turn in progress where it is, from any process, and waits for the run to end: with
-   * what its agent had said so far (`succeeded`; an agent that owes a typed result fails with
+   * what its agent had said so far (`succeeded`; one that owes a typed result fails with
    * `no_result`). The runs it started go on, and the thread's next message goes on in the same
    * session. `false` when there was no turn to end: a run that is queued, paused, waiting for
    * its children or ended, or a job's, is left as it is.
@@ -534,15 +636,15 @@ export interface EventsOptions extends NestCore.EventsFilter {
 }
 
 export interface Nest {
-  /** The agents' names. */
-  readonly agents: ReadonlyArray<string>;
+  /** The names of its presets and jobs. */
+  readonly presets: ReadonlyArray<string>;
   /** The project a dispatch is in when it names none. */
   readonly project: string;
   /** Whether this process is the store's worker now (it runs runs), or a client of it. */
   role(): Promise<"worker" | "client">;
   /**
    * What a client over HTTP (`nest/remote`) is told of this Nest: its `id`, which the store keeps
-   * and a client tells it from others by, its agents and project, its role and its last event.
+   * and a client tells it from others by, its presets and project, its role and its last event.
    */
   environment(): Promise<EnvironmentDetails>;
   /**
@@ -606,85 +708,85 @@ export interface Nest {
     connect(machine: string): Promise<RemoteNest>;
   };
   /**
-   * Sends an agent a message, on a thread (by `thread` or `key`) or a new one, and returns the
-   * queued run at once. Throws a `NestError` when it cannot run as asked: an unknown agent or
-   * thread, a key and a thread both, invalid creation data, a model of no harness.
+   * Sends a message, and an agent works on it: on a thread (by `thread` or `key`) or a new one, with
+   * the options given, over a preset's where one is given. Returns the queued run at once. Throws a
+   * `NestError` when it cannot run as asked: an unknown preset or thread, a key and a thread both,
+   * invalid creation data, a model of no provider.
    */
-  dispatch<A, D, I, E>(
-    agent: Agent.Agent<A, D, I, E>,
-    options: DispatchOptions<I, E>,
-  ): Promise<Run<A>>;
-  dispatch(agent: string, options: DispatchOptions): Promise<Run>;
-  /** Sends Nest's own agent (`default`) a message: it has no instructions but the dispatch's. */
-  dispatch(options: DispatchOptions): Promise<Run>;
+  readonly dispatch: Dispatch;
+  /** `dispatch`, waited for: what the run came to. */
+  readonly run: RunToEnd;
   /**
-   * What its harnesses are and can run, without a model turn, for a model picker: each with
+   * What its providers are and can run, without a model turn, for a model picker: each with
    * whether it is installed and signed in (and why not), its version, its models with their
-   * settings, allowed values and defaults, its default model, and the access it holds. A harness
+   * settings, allowed values and defaults, its default model, and the access it holds. A provider
    * is asked the first time, and again after five minutes or with `refresh`. Never throws.
    */
   catalog(options?: { readonly refresh?: boolean }): Promise<ReadonlyArray<CatalogEntry>>;
   /**
-   * The model a dispatch runs on when neither it, its agent nor `createNest({ models })` names
+   * The model a dispatch runs on when neither it, its preset nor `createNest({ model })` names
    * one. The store keeps it: with `sqlite(file)` it is there the next time, and in every process
    * on the file.
    */
   readonly defaultModel: {
     /** The one saved; `undefined` when none is. */
-    get(): Promise<DefaultModel | undefined>;
+    get(): Promise<ModelSelection | undefined>;
     /**
-     * Saves one (`harness/model`, as `catalog()` lists them) and returns it by its id there.
-     * Throws a `NestError` for a harness, model or effort the catalog does not have.
+     * Saves one, as `catalog()` lists them, and returns it by its id there. Throws a `NestError`
+     * for a provider, a model or a setting the catalog does not have.
      */
-    set(model: string, options?: ModelOptions): Promise<DefaultModel>;
+    set(model: ModelSelection): Promise<ModelSelection>;
     /** Forgets it. */
     clear(): Promise<void>;
   };
   /**
    * Lists of models saved by a name of yours (`router`, `reviewer`), each tried in order. Whatever
-   * takes `models` takes such a name, read as the run is dispatched. A name no one has saved says
+   * takes a `model` takes such a list, as `{ list: name }`, read as the run is dispatched. A name no one has saved says
    * nothing: the next that would be asked is. `default` is what a dispatch that names no model runs
    * on; `defaultModel` is its first.
    */
   readonly models: {
     /** Every saved list, by its name. */
-    list(): Promise<Readonly<Record<string, ReadonlyArray<ModelEntry>>>>;
-    get(name: string): Promise<ReadonlyArray<ModelEntry> | undefined>;
+    list(): Promise<Readonly<Record<string, ReadonlyArray<ModelSelection>>>>;
+    get(name: string): Promise<ReadonlyArray<ModelSelection> | undefined>;
     /**
-     * Saves a list and returns it by the catalog's ids. Throws a `NestError` for a harness, model
-     * or effort the catalog does not have. A model that goes later is passed over while another
+     * Saves a list and returns it by the catalog's ids. Throws a `NestError` for a provider, model
+     * or setting the catalog does not have. A model that goes later is passed over while another
      * is left.
      */
-    set(name: string, models: ReadonlyArray<ModelEntry>): Promise<ReadonlyArray<ModelEntry>>;
+    set(
+      name: string,
+      models: ReadonlyArray<ModelSelection>,
+    ): Promise<ReadonlyArray<ModelSelection>>;
     remove(name: string): Promise<void>;
-    /** The models a person marked, as `harness/model`, for a picker to put first. */
-    favorites(): Promise<ReadonlyArray<string>>;
-    setFavorites(models: ReadonlyArray<string>): Promise<ReadonlyArray<string>>;
+    /** The models a person marked, without settings, for a picker to put first. */
+    favorites(): Promise<ReadonlyArray<ModelSelection>>;
+    setFavorites(models: ReadonlyArray<ModelSelection>): Promise<ReadonlyArray<ModelSelection>>;
   };
   /**
    * What is passed over after a usage limit: a model, or, for a limit of the whole account, every
-   * model of its harness. A run whose every model waits is paused until the first is ready.
+   * model of its provider. A run whose every model waits is paused until the first is ready.
    */
   readonly cooldowns: {
     list(): Promise<ReadonlyArray<CooldownInfo>>;
     /**
-     * Tries a model again now, every one of a harness (its name), or all of them, and has the runs
-     * that waited for them go on. Returns how many cooldowns it ended.
+     * Tries a model again now, every one of a provider (with no `model`), or all of them, and has
+     * the runs that waited for them go on. Returns how many cooldowns it ended.
      */
-    clear(ref?: string): Promise<number>;
+    clear(target?: Cooldowns.Target): Promise<number>;
   };
   readonly usage: {
     /**
-     * How much of its plan each harness has used, as read in the last minute, or now with
+     * How much of its plan each provider has used, as read in the last minute, or now with
      * `refresh`. One that cannot say says why; it never throws.
      */
     limits(options?: { readonly refresh?: boolean }): Promise<ReadonlyArray<LimitsInfo>>;
-    /** What the runs used, summed by model, harness, agent, project, thread or day. */
+    /** What the runs used, summed by model, provider, preset, project, thread or day. */
     totals(options?: UsageOptions): Promise<UsageSummary>;
-    /** What models cost, by their refs, where you said: it goes before what their harness tells. */
-    prices(): Promise<Readonly<Record<string, ModelPrice>>>;
-    setPrice(model: string, price: ModelPrice): Promise<void>;
-    clearPrice(model: string): Promise<void>;
+    /** What models cost, where you said: it goes before what their provider tells. */
+    prices(): Promise<ReadonlyArray<PricedModel & ModelPrice>>;
+    setPrice(model: PricedModel, price: ModelPrice): Promise<void>;
+    clearPrice(model: PricedModel): Promise<void>;
   };
   /**
    * Which of the things a settings page shows changed, as they do: the saved lists, the providers,
@@ -710,43 +812,43 @@ export interface Nest {
     /**
      * Removes a harness, as `false` in the options leaves out a built-in one. A run that names it
      * and has not started goes to its next model, or fails (`models_exhausted`, with an attempt
-     * of kind `unknown_harness`). Throws `UnknownHarness` for a name Nest does not have.
+     * of kind `unknown_provider`). Throws `UnknownProvider` for a name Nest does not have.
      */
     remove(name: string): Promise<void>;
   };
   /**
-   * Signing the harnesses in and out, by name. The harness's own program does it and keeps the
+   * Signing the providers in and out, by name. The provider's own program does it and keeps the
    * credentials: Nest passes a code or a key on, and stores and logs none. One sign-in at a time
-   * for each harness. Once it has ended, and after a sign-out, the next run starts the harness
+   * for each provider. Once it has ended, and after a sign-out, the next run starts the provider
    * anew and the catalog asks it again; a run in progress finishes as it was signed in. This
    * process's alone, as `harnesses` is.
    *
-   * Each throws `UnknownHarness` for a name Nest does not have, and `AuthError`, whose `reason`
+   * Each throws `UnknownProvider` for a name Nest does not have, and `AuthError`, whose `reason`
    * says why and whose message is fit for the person, where it cannot be done.
    */
   readonly auth: {
     /**
      * Where its sign-in is, its methods (none where Nest cannot sign it in), and whether it can be
      * signed out. `catalog()` says whether it is signed in. It has the page and code of a sign-in
-     * under way: show it only to who may sign the harness in.
+     * under way: show it only to who may sign the provider in.
      */
-    state(harness: string): Promise<AuthState>;
-    /** The state now, then each new one, until the harness is removed or `signal` stops it. */
+    state(provider: string): Promise<AuthState>;
+    /** The state now, then each new one, until the provider is removed or `signal` stops it. */
     watch(
-      harness: string,
+      provider: string,
       options?: { readonly signal?: AbortSignal },
     ): AsyncIterableIterator<AuthState>;
     /**
      * Starts a sign-in and gives its state at once (`starting`): `watch` or `state` says what the
      * person is to do, and how it ended. It is given up after 10 minutes.
      */
-    signIn(harness: string, options?: SignInOptions): Promise<AuthState>;
+    signIn(provider: string, options?: SignInOptions): Promise<AuthState>;
     /** Answers what the sign-in asks (`state.interaction`). */
-    respond(harness: string, answer: AuthAnswer): Promise<AuthState>;
+    respond(provider: string, answer: AuthAnswer): Promise<AuthState>;
     /** Stops the sign-in under way, if there is one; with `flow`, only that one. */
-    cancel(harness: string, options?: { readonly flow?: string }): Promise<AuthState>;
+    cancel(provider: string, options?: { readonly flow?: string }): Promise<AuthState>;
     /** Signs it out on this machine, for every program that shares its sign-in. */
-    signOut(harness: string): Promise<AuthState>;
+    signOut(provider: string): Promise<AuthState>;
   };
   /**
    * The harnesses as a person sets them up, kept in the store: more of a kind, how each runs, which
@@ -796,9 +898,12 @@ export interface Nest {
     /** Makes a change such a page asks for, and returns the page as it then is. */
     save(change: ProvidersPageChange): Promise<ProvidersPage>;
   };
-  /** A run by its id, whichever process dispatched it; `undefined` when there is none. */
-  run(id: string): Promise<Run | undefined>;
   readonly runs: {
+    /**
+     * A run to wait for, follow, steer and cancel, by its id, whichever process dispatched it;
+     * `undefined` when there is none.
+     */
+    handle(id: string): Promise<Run | undefined>;
     /** A run as the store has it now; `undefined` when there is none. */
     read(id: string): Promise<RunInfo | undefined>;
     /** A run's stored events, oldest first: after `after` (a `seq`), at most `limit`. */
@@ -813,7 +918,7 @@ export interface Nest {
     ): AsyncIterableIterator<FeedEvent>;
     /** Runs, newest first: with `parentRun`, a run's children; with `rootRun`, its whole tree. */
     list(options?: NestCore.RunsListOptions): Promise<ReadonlyArray<RunInfo>>;
-    /** The runs a run started (with the orchestration toolkit), oldest first. */
+    /** The runs a run started (with the delegation toolkit, or a job), oldest first. */
     children(id: string): Promise<ReadonlyArray<RunInfo>>;
     /**
      * What a run changed in its files: from the checkpoint before it to the one after it. Where
@@ -854,7 +959,7 @@ export interface Nest {
     list(options?: Schedules.ListOptions): Promise<ReadonlyArray<ScheduleInfo>>;
     /** A schedule by its id; `undefined` when there is none. */
     read(id: string): Promise<ScheduleInfo | undefined>;
-    /** `raiseAccess: false` refuses one whose runs would do more than the agent's own access. */
+    /** `raiseAccess: false` refuses one whose runs would do more than the preset's own access. */
     update(
       id: string,
       changes: ScheduleChanges,
@@ -875,6 +980,15 @@ export interface Nest {
     remove(id: string): Promise<void>;
   };
   readonly threads: {
+    /**
+     * Sends a thread its next message: a dispatch on it. With no option it goes on as it last did;
+     * one given is this run's, and those after it. Its preset, where it has one, may owe a result:
+     * `output` is typed where `result` says of what.
+     */
+    send<const R extends ResultSchema | undefined = undefined>(
+      id: string,
+      options: SendOptions<R, ResultOf<R, unknown>>,
+    ): Promise<Run<ResultOf<R, unknown>>>;
     /** The threads, most recently changed first; archived ones only with `archived: true`. */
     list(options?: NestCore.ThreadsListOptions): Promise<ReadonlyArray<ThreadInfo>>;
     /** A thread with its runs and its transcript, or `undefined`. */
@@ -887,14 +1001,14 @@ export interface Nest {
     timeline(id: string, options?: TimelineOptions): Promise<ThreadTimeline>;
     /**
      * Makes a thread that goes on as this one was after a run (`fromRun`, by default the last that
-     * ended), with the same agent, data and workspace. Its first run goes on in the harness's own
+     * ended), with the same data and workspace. Its first run goes on in the provider's own
      * copy of the session, where there is one, and is told what was said where there is none.
      */
     fork(id: string, options?: ForkOptions): Promise<ThreadInfo>;
     /**
-     * Has the harness make the context of the thread's session smaller, between its runs, and
+     * Has the provider make the context of the thread's session smaller, between its runs, and
      * gives what it says of it: `{}` when there is no session to compact. Throws
-     * `UnsupportedCapability` where its harness cannot.
+     * `UnsupportedCapability` where its provider cannot.
      */
     compact(id: string, options?: CompactOptions): Promise<CompactionResult>;
     /**
@@ -952,7 +1066,7 @@ export interface Nest {
   };
   /**
    * The bytes messages carry (an image, a PDF, a log): kept here under an id, which a dispatch's
-   * or a steer's `attachments` then name (`{ id }`). A harness that takes attachments is given
+   * or a steer's `attachments` then name (`{ id }`). A provider that takes attachments is given
    * the bytes.
    */
   readonly attachments: {
@@ -1003,12 +1117,12 @@ export interface Nest {
     diff(id: string, options?: DiffOptions): Promise<DiffResult>;
   };
   /**
-   * The usage of the plan a harness is signed in with, by its name: each window's
-   * share used (0 to 100) and when it resets, read now without a model turn. A harness that
+   * The usage of the plan a provider is signed in with, by its name: each window's
+   * share used (0 to 100) and when it resets, read now without a model turn. A provider that
    * cannot tell resolves `{ available: false, reason, message }`; a name Nest does not have
-   * throws `UnknownHarness`. Each call asks the harness again.
+   * throws `UnknownProvider`. Each call asks the provider again.
    */
-  planUsage(harness: string): Promise<PlanUsage>;
+  planUsage(provider: string): Promise<PlanUsage>;
   /**
    * Nest's own HTTP routes as a Web handler, behind the `http` option's token, hosts and
    * origins, to mount in any server. The HTTP guide (`docs/integrations/http.md`) lists them.
@@ -1029,25 +1143,20 @@ export interface NestOptions extends Omit<
   | "openTimeout"
   | "maxPause"
   | "lease"
-  | "agents"
-  | "harnesses"
+  | "providers"
   | "sessionIdleTimeout"
   | "attachments"
   | "secrets"
 > {
   /**
-   * The agents: presets a dispatch names. A dispatch that names none runs Nest's own agent,
-   * `default`, unless one is given that name.
+   * The providers, by the name a model selection has as its `provider`. `nest` has Claude Code
+   * (`claude`), Codex (`codex`), Antigravity (`antigravity`) and Pi (`pi`) without them being
+   * listed: give one here to add another (`acp({ ... })`), to change a built-in one's settings
+   * (`claude: claude({ env })`), or `false` to leave one out. The ones given come first in the order
+   * a dispatch with no model looks for an available one in. `nest.harnesses` changes them while Nest
+   * runs.
    */
-  readonly agents?: ReadonlyArray<Agent.Any>;
-  /**
-   * Harnesses by the name models use. `nest` has Claude Code (`claude`), Codex (`codex`) and Pi
-   * (`pi`) without them being listed: give one here to add a harness (`acp({ ... })`), to change a
-   * built-in one's settings (`claude: claude({ env })`), or `false` to leave one out. The ones
-   * given come first in the order a dispatch with no model looks for an available harness in.
-   * `nest.harnesses` changes them while Nest runs.
-   */
-  readonly harnesses?: Readonly<Record<string, HarnessDefinition | false>>;
+  readonly providers?: Readonly<Record<string, HarnessDefinition | false>>;
   /**
    * Where your app keeps the secrets of its providers (`nest.providers`). Without it, one may be a
    * variable of Nest's own environment (`{ secret: "env:NAME" }`).
@@ -1061,13 +1170,13 @@ export interface NestOptions extends Omit<
   /** How long one turn may take, in milliseconds. Default 30 minutes. */
   readonly turnTimeout?: number;
   /**
-   * How long a turn may go without a word from its harness, in milliseconds, before the attempt
+   * How long a turn may go without a word from its provider, in milliseconds, before the attempt
    * fails (`idle`) and the next model is tried. Waiting for an approval or inside one of Nest's
    * tools does not count. Default 10 minutes; 0 never.
    */
   readonly idleTimeout?: number;
   /**
-   * How long a harness may take to open a session, in milliseconds, before the attempt fails
+   * How long a provider may take to open a session, in milliseconds, before the attempt fails
    * (`timeout`) and the next model is tried. Default 90 seconds; 0 as long as it takes.
    */
   readonly openTimeout?: number;
@@ -1079,7 +1188,7 @@ export interface NestOptions extends Omit<
   /** How long the worker's lease lasts unless renewed, in milliseconds. Default 30 seconds. */
   readonly lease?: number;
   /**
-   * How long a harness's session that no run uses stays open, in milliseconds, its process with
+   * How long a provider's session that no run uses stays open, in milliseconds, its process with
    * it: the thread's next run opens it again. Default 5 minutes; 0 keeps each until Nest stops.
    */
   readonly sessionIdleTimeout?: number;
@@ -1167,14 +1276,21 @@ export interface StepContext {
   readonly progress: (message: string) => void;
 }
 
-/** What a job starts an agent with: a dispatch's options, but for those that are the job's. */
-export type JobAgentOptions<I = unknown, E = unknown> = Omit<
-  DispatchOptions<I, E>,
-  "actor" | "budget" | "idempotency" | "idempotencyKey" | "signal" | "supersede" | "tools"
+/**
+ * What a job starts a run with: a dispatch's options, but for those that are the job's, and for
+ * code, which another process that takes the job up would not have. A preset has that.
+ */
+export type JobDelegateOptions<
+  I = unknown,
+  E = unknown,
+  R extends ResultSchema | undefined = ResultSchema | undefined,
+> = Omit<
+  DispatchOptions<I, E, R>,
+  "actor" | "budget" | "check" | "idempotency" | "idempotencyKey" | "signal" | "supersede" | "tools"
 >;
 
-/** What an agent a job started came to: its `output`, `text`, `run`, `thread` and `worktree`. */
-export type JobAgentResult<A = unknown> = Job.AgentResult<A>;
+/** What a run a job started came to: its `output`, `text`, `run`, `thread` and `worktree`. */
+export type JobDelegated<A = unknown> = Job.Delegated<A>;
 
 /** What a job asks a person: one request, with its questions answered together. */
 export interface JobAsk {
@@ -1219,16 +1335,24 @@ export interface JobContext<D = unknown, E = unknown> extends Job.JobFacts<D, E>
     options?: StepOptions,
   ) => Promise<A>;
   /**
-   * Starts an agent, or another job, as a child of this run, and waits for what it comes to. One
-   * that does not succeed fails the step.
+   * Hands work to a run of its own, a child of this one, and waits for what it comes to: with a
+   * preset, another job, or neither. One that does not succeed fails the step.
    */
-  readonly agent: {
-    <A, D2, I, E2>(
+  readonly delegate: {
+    <A, D2, I, E2, const R extends ResultSchema | undefined = undefined>(
       name: string,
-      agent: Agent.Agent<A, D2, I, E2>,
-      options: JobAgentOptions<I, E2>,
-    ): Promise<JobAgentResult<A>>;
-    (name: string, agent: string, options: JobAgentOptions): Promise<JobAgentResult>;
+      preset: Preset.Preset<A, D2, I, E2>,
+      options: JobDelegateOptions<I, E2, R>,
+    ): Promise<JobDelegated<ResultOf<R, A>>>;
+    <const R extends ResultSchema | undefined = undefined>(
+      name: string,
+      preset: string,
+      options: JobDelegateOptions<unknown, unknown, R>,
+    ): Promise<JobDelegated<ResultOf<R, unknown>>>;
+    <const R extends ResultSchema | undefined = undefined>(
+      name: string,
+      options: JobDelegateOptions<unknown, unknown, R>,
+    ): Promise<JobDelegated<ResultOf<R>>>;
   };
   /**
    * Asks a person, and waits for the answer: a request of kind `question`, answered as any is
@@ -1269,7 +1393,7 @@ export const jobBody =
                   }
                 });
               });
-            const { step, agent, ask, sleep, wait, ...rest } = job;
+            const { step, delegate, ask, sleep, wait, ...rest } = job;
             return run({
               ...rest,
               step: (name, work, options) =>
@@ -1289,12 +1413,21 @@ export const jobBody =
                     options,
                   ),
                 ),
-              agent: (name: string, given: Agent.Any | string, options: JobAgentOptions) =>
-                promised(
-                  typeof given === "string"
-                    ? agent(name, given, options)
-                    : agent(name, given, options),
-                ),
+              // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one implementation of the overloads, as the job's own is.
+              delegate: ((
+                name: string,
+                first: Preset.Any | string | JobDelegateOptions,
+                second?: JobDelegateOptions,
+              ) => {
+                const [preset, asked] = argumentsOf<JobDelegateOptions>(first, second);
+                return promised(
+                  preset === undefined || typeof preset === "string"
+                    ? preset === undefined
+                      ? delegate(name, asked)
+                      : delegate(name, preset, asked)
+                    : delegate(name, preset, asked),
+                );
+              }) as JobContext["delegate"],
               ask: (name, asked) => promised(ask(name, asked)),
               sleep: (name, until) => promised(sleep(name, until)),
               wait: (name, asked) => promised(wait(name, asked)),
@@ -1311,19 +1444,26 @@ export const jobBody =
 const isRunCancelled = Schema.is(Errors.RunCancelled);
 const isRunInterrupted = Schema.is(Errors.RunInterrupted);
 
+const whoseOf = (run: { readonly id: string; readonly thread: string }) => ({
+  run: run.id,
+  thread: run.thread,
+});
+
 /** What a run came to, from its `await`: never fails. */
 const settledOf = <A>(run: NestCore.Run<A>): Effect.Effect<Settled<A>> =>
   Effect.gen(function* () {
+    const whose = whoseOf(run);
     const exit = yield* Effect.exit(run.await);
     if (Exit.isSuccess(exit)) {
       return { status: "succeeded", ...exit.value } as const;
     }
     if (Cause.hasInterruptsOnly(exit.cause)) {
-      return { status: "interrupted" } as const;
+      return { ...whose, status: "interrupted" } as const;
     }
     const error = thrownBy(exit.cause);
     if (isRunCancelled(error)) {
       return {
+        ...whose,
         status: "cancelled",
         by: error.by,
         reason: error.reason,
@@ -1331,9 +1471,10 @@ const settledOf = <A>(run: NestCore.Run<A>): Effect.Effect<Settled<A>> =>
       } as const;
     }
     if (isRunInterrupted(error)) {
-      return { status: "interrupted" } as const;
+      return { ...whose, status: "interrupted" } as const;
     }
     return {
+      ...whose,
       status: "failed",
       reason: REASONS[tagOf(error) ?? ""] ?? "harness",
       message: error instanceof Error ? error.message : String(error),
@@ -1349,11 +1490,14 @@ const plainRun = <A>(nest: Nest, run: NestCore.Run<A>): Run<A> => {
   const settledPromise = () =>
     (settled ??= internals.runtime
       .runPromiseExit(settledOf(run))
-      .then((exit) => (Exit.isSuccess(exit) ? exit.value : ({ status: "interrupted" } as const))));
+      .then((exit) =>
+        Exit.isSuccess(exit) ? exit.value : ({ ...whoseOf(run), status: "interrupted" } as const),
+      ));
 
   return {
     id: run.id,
-    agent: run.agent,
+    ...(run.preset === undefined ? {} : { preset: run.preset }),
+    ...(run.job === undefined ? {} : { job: run.job }),
     project: run.project,
     thread: run.thread,
     wait: (options = {}) => abortable(settledPromise(), options.signal),
@@ -1381,12 +1525,13 @@ const plainRun = <A>(nest: Nest, run: NestCore.Run<A>): Run<A> => {
 // --- createNest --------------------------------------------------------------------------------
 
 /**
- * Starts Nest on the values it is given and returns it once its harnesses are built and it knows
+ * Starts Nest on the values it is given and returns it once its providers are known and it knows
  * whether it is the store's worker. Throws a `NestError` when the options are not valid, or
  * (`role: "worker"`) when another process is the worker. `close()` stops it.
  */
 export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
-  const layer = NestCore.layer(options).pipe(
+  const { http, ...given } = options;
+  const layer = NestCore.layer(given).pipe(
     Layer.provide(FetchHttpClient.layer),
     Layer.provideMerge(NodeServices.layer),
   );
@@ -1439,38 +1584,52 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
     (stream, signal) => iterate(context, stream, signal),
   );
 
-  const nest: Nest = {
-    agents: [...service.agents.keys()],
-    project: service.project,
-    dispatch: async (first: Agent.Any | string | DispatchOptions, second?: DispatchOptions) => {
-      const [agent, dispatchOptions]: readonly [Agent.Any | string | undefined, DispatchOptions] =
-        NestCore.argumentsOf(first, second);
-      const { signal, ...rest } = dispatchOptions;
-      signal?.throwIfAborted();
-      const started = await run(
-        agent === undefined
-          ? service.dispatch(rest)
-          : typeof agent === "string"
-            ? service.dispatch(agent, rest)
-            : service.dispatch(agent, rest),
-      );
-      const plain = plainRun(nest, started);
-      if (signal !== undefined) {
-        const onAbort = () => void internals.runtime.runPromiseExit(started.cancel());
-        signal.addEventListener("abort", onAbort, { once: true });
-        void plain.wait().then(() => signal.removeEventListener("abort", onAbort));
-        // It may have ended while the dispatch was written, before anything listened.
-        if (signal.aborted) {
-          onAbort();
-        }
+  const dispatch = async (
+    first: Preset.Any | string | undefined | DispatchOptions,
+    second?: DispatchOptions,
+  ): Promise<Run> => {
+    const [preset, given]: readonly [Preset.Any | string | undefined, DispatchOptions] =
+      argumentsOf(first, second);
+    const { signal, check, ...rest } = given;
+    signal?.throwIfAborted();
+    const dispatchOptions = {
+      ...rest,
+      ...(check === undefined ? {} : { check: effectCheck(check) }),
+    };
+    const started = await run(
+      preset === undefined || typeof preset === "string"
+        ? service.dispatch(preset, dispatchOptions)
+        : service.dispatch(preset, dispatchOptions),
+    );
+    const plain = plainRun<unknown>(nest, started);
+    if (signal !== undefined) {
+      const onAbort = () => void internals.runtime.runPromiseExit(started.cancel());
+      signal.addEventListener("abort", onAbort, { once: true });
+      void plain.wait().then(() => signal.removeEventListener("abort", onAbort));
+      // It may have ended while the dispatch was written, before anything listened.
+      if (signal.aborted) {
+        onAbort();
       }
-      return plain;
+    }
+    return plain;
+  };
+
+  const nest: Nest = {
+    // A preset a dispatch gives by its value is among them from then on.
+    get presets() {
+      return [...service.presets.keys()];
     },
-    run: async (id) => {
-      const found = await run(service.run(id));
-      return Option.isSome(found) ? plainRun(nest, found.value) : undefined;
-    },
+    project: service.project,
     ...shared,
+    ...dispatchCalls(dispatch),
+    runs: {
+      ...shared.runs,
+      handle: async (id) => {
+        const read = await run(service.runs.handle(id));
+        return Option.isSome(read) ? plainRun(nest, read.value) : undefined;
+      },
+    },
+    threads: { ...shared.threads, send: sendWith(dispatch) },
     providers: { ...shared.providers, kinds: () => service.providers.kinds },
     tokens: {
       create: async (tokenOptions) => {
@@ -1481,7 +1640,7 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
       revoke: (id) => run(service.tokens.revoke(id)),
       verify: async (token) => Option.getOrUndefined(await run(service.tokens.verify(token))),
       caller: async (request) =>
-        run(Http.callerOf(HttpServerRequest.fromWeb(request), httpOptionsOf(options.http))),
+        run(Http.callerOf(HttpServerRequest.fromWeb(request), httpOptionsOf(http))),
     },
     machines: {
       ...shared.machines,
@@ -1504,7 +1663,7 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
       remove: (name) => run(service.harnesses.remove(name)),
     },
     fetch: (request) => {
-      routes ??= handler(Http.routes(httpOptionsOf(options.http)));
+      routes ??= handler(Http.routes(httpOptionsOf(http)));
       return routes(request);
     },
     close,

@@ -6,8 +6,10 @@
 // import { connectNest } from "nest/remote";
 //
 // const box = await connectNest({ url: "http://box:3000", token });
-// const run = await box.dispatch("review", { message: "Review the change." });
-// console.log(await run.wait());
+// const settled = await box.run({
+//   message: "Review the change.",
+//   model: { provider: "claude", model: "claude-sonnet-5-5" },
+// });
 // ```
 export {
   connectNest,

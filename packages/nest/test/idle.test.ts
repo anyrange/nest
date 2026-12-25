@@ -5,7 +5,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import * as Nest from "@nest/core/Nest";
 import * as Tool from "@nest/core/Tool";
 import { memory } from "@nest/core/storage/memory";
@@ -32,14 +32,17 @@ const slow = Tool.make("slow", {
   run: () => Effect.as(Effect.sleep("600 millis"), "slowly"),
 });
 
-const worker = Agent.make({ name: "worker", instructions: "Work.", tools: () => [slow] });
-const asker = Agent.make({ name: "asker", instructions: "Ask.", permissions: "ask" });
+const worker = Preset.make({ name: "worker", instructions: "Work.", tools: () => [slow] });
+const asker = Preset.make({ name: "asker", instructions: "Ask.", permissions: "ask" });
 
 const nestWith = (options: Partial<Nest.Options> = {}) =>
   layer({
-    agents: [worker, asker],
-    harnesses: { a: harnessNamed("a").harness, b: harnessNamed("b").harness },
-    models: ["a", "b"],
+    presets: [worker, asker],
+    providers: { a: harnessNamed("a").harness, b: harnessNamed("b").harness },
+    model: [
+      { provider: "a", model: "default" },
+      { provider: "b", model: "default" },
+    ],
     storage: memory(),
     maxPause: 0,
     idleTimeout: "200 millis",
@@ -53,7 +56,7 @@ describe("the idle timeout", () => {
       const run = yield* Nest.dispatch(worker, { message: "quiet" });
       const result = yield* run.await;
       assert.strictEqual(result.text, "b");
-      assert.strictEqual(result.model, "b");
+      assert.deepStrictEqual(result.model, { provider: "b", model: "default" });
       const stored = yield* (yield* Nest.Nest).export({ run: run.id });
       const failed = stored.flatMap(({ event }) =>
         event.type === "attempt.failed" ? [event] : [],
@@ -70,7 +73,7 @@ describe("the idle timeout", () => {
     return Effect.gen(function* () {
       const result = yield* Nest.run(worker, { message: "tool" });
       assert.strictEqual(result.text, "slowly");
-      assert.strictEqual(result.model, "a");
+      assert.deepStrictEqual(result.model, { provider: "a", model: "default" });
     }).pipe(Effect.provide(nest));
   });
 
@@ -90,14 +93,14 @@ describe("the idle timeout", () => {
       }
       const result = yield* run.await;
       assert.strictEqual(result.text, "allow_once");
-      assert.strictEqual(result.model, "a");
+      assert.deepStrictEqual(result.model, { provider: "a", model: "default" });
     }).pipe(Effect.provide(nest));
   });
 
-  it.live("is off at 0, on Nest, on an agent or on a dispatch", () => {
+  it.live("is off at 0, on Nest, on a preset or on a dispatch", () => {
     const nest = nestWith({ idleTimeout: 0 });
-    const patient = Agent.make({ name: "patient", instructions: "Wait.", idleTimeout: 0 });
-    const strictNest = nestWith({ agents: [patient, worker] });
+    const patient = Preset.make({ name: "patient", instructions: "Wait.", idleTimeout: 0 });
+    const strictNest = nestWith({ presets: [patient, worker] });
     return Effect.gen(function* () {
       assert.strictEqual((yield* Nest.run(worker, { message: "quiet" })).text, "late");
       yield* Effect.gen(function* () {

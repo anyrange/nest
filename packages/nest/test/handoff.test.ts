@@ -26,8 +26,8 @@ import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedTurn } from "../src/testing.ts";
 import { withoutTimeLimit, echo, lastLine } from "./helpers.ts";
 
-const A = { models: ["a/one"] };
-const B = { models: ["b/two"] };
+const A = { model: { provider: "a", model: "one" } };
+const B = { model: { provider: "b", model: "two" } };
 
 const fail = (kind: FailureKind, harness = "a") =>
   new HarnessError({ kind, harness, reason: "failed" });
@@ -63,9 +63,12 @@ const open = (
   Effect.map(
     Layer.build(
       layer({
-        agents: [echo],
-        harnesses: { a: a.harness, b: b.harness },
-        models: ["a/one", "b/two"],
+        presets: [echo],
+        providers: { a: a.harness, b: b.harness },
+        model: [
+          { provider: "a", model: "one" },
+          { provider: "b", model: "two" },
+        ],
         storage,
         ...options,
       }),
@@ -95,7 +98,7 @@ describe("handoff", () => {
         }),
       );
       const nest = yield* open(memory(), a, b);
-      const ask = (message: string, options: { models: Array<string> }) =>
+      const ask = (message: string, options: typeof A) =>
         Effect.gen(function* () {
           const run = yield* nest.dispatch("echo", { key: "t", message, ...options });
           yield* run.await;
@@ -136,13 +139,13 @@ describe("handoff", () => {
       assert.deepStrictEqual(yield* eventsOf(nest, first, "context.handoff"), []);
       assert.deepStrictEqual(yield* eventsOf(nest, fourth, "context.handoff"), []);
       const [toB] = yield* eventsOf(nest, second, "context.handoff");
-      assert.deepInclude(toB, { scope: "thread", from: ["a/one"], runs: [first] });
+      assert.deepInclude(toB, { scope: "thread", from: [A.model], runs: [first] });
       const [toA] = yield* eventsOf(nest, third, "context.handoff");
       assert.deepInclude(toA, {
-        model: "a/one",
+        ...A,
         session: "scripted-1",
         scope: "missed",
-        from: ["b/two"],
+        from: [B.model],
         runs: [second],
         omittedRuns: 0,
         omittedTurns: 0,
@@ -207,19 +210,19 @@ describe("handoff", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("another model of the same harness goes on in its session", () =>
+  it.live("another model of the same provider goes on in its session", () =>
     Effect.gen(function* () {
       const a = scriptedEffect(doing("A"));
       const nest = yield* open(memory(), a, scriptedEffect(doing("B")));
-      for (const model of ["a/one", "a/three", "a"]) {
+      for (const model of ["one", "three", "default"]) {
         yield* Effect.flatMap(
-          nest.dispatch("echo", { key: "t", message: model, models: [model] }),
+          nest.dispatch("echo", { key: "t", message: model, model: { provider: "a", model } }),
           (run) => run.await,
         );
       }
       assert.strictEqual(a.opened[1]?.resume, "scripted-1");
-      assert.strictEqual(promptsOf(a)[1], "a/three");
-      // The harness's default model cannot be asked of a session that ran another.
+      assert.strictEqual(promptsOf(a)[1], "three");
+      // The provider's default model cannot be asked of a session that ran another.
       assert.isUndefined(a.opened[2]?.resume);
       assert.match(a.prompts[2] ?? "", /a\/one answered:[\s\S]*a\/three answered:/);
     }).pipe(Effect.scoped),
@@ -238,7 +241,7 @@ describe("handoff", () => {
       const b = scriptedEffect(doing("B"));
       const nest = yield* open(memory(), a, b, { cooldownMillis: 1 });
       const run = yield* nest.dispatch("echo", { key: "t", message: "fix it" });
-      assert.strictEqual((yield* run.await).model, "b/two");
+      assert.deepStrictEqual((yield* run.await).model, B.model);
       const [told = ""] = promptsOf(b);
       assert.include(
         told,
@@ -293,7 +296,7 @@ describe("handoff", () => {
       });
       const b = scriptedEffect(doing("B"));
       const nest = yield* open(memory(), a, b);
-      const dispatch = (message: string, options: { models: Array<string> }) =>
+      const dispatch = (message: string, options: typeof A) =>
         nest.dispatch("echo", { key: "t", message, ...options });
       const failed = yield* dispatch("break", A);
       yield* Effect.flip(failed.await);
@@ -395,7 +398,7 @@ describe("handoff", () => {
         return Effect.succeed("ok");
       });
       const nest = yield* open(memory(), a, b);
-      const ask = (message: string, options: { models: Array<string> }) =>
+      const ask = (message: string, options: typeof A) =>
         Effect.flatMap(nest.dispatch("echo", { key: "t", message, ...options }), (run) =>
           Effect.as(run.await, run.id),
         );
@@ -474,7 +477,7 @@ describe("handoff", () => {
 
         const next = yield* open(storage, a, b);
         const settled = yield* Effect.flatMap(
-          next.run(run.id),
+          next.runs.handle(run.id),
           (found) => Option.getOrThrow(found).await,
         );
         assert.strictEqual(settled.text, "A did third");

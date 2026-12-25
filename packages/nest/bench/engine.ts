@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 
-import { createNest, defineAgent } from "../src/index.ts";
+import { createNest, definePreset } from "../src/index.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { scripted } from "../src/testing.ts";
 import type { Turn } from "../src/testing.ts";
@@ -53,20 +53,20 @@ const work = async (turn: Turn): Promise<string> => {
 };
 
 const dir = await mkdtemp(join(tmpdir(), "nest-bench-"));
-const agent = defineAgent({ name: "coder", instructions: "Work." });
+const agent = definePreset({ name: "coder", instructions: "Work." });
 const started = performance.now();
 const startedCpu = process.cpuUsage();
 const nest = await createNest({
   storage: sqlite(join(dir, "nest.db")),
-  agents: [agent],
-  harnesses: {
+  presets: [agent],
+  providers: {
     claude: false,
     codex: false,
     antigravity: false,
     pi: false,
     bench: scripted(work).harness,
   },
-  models: ["bench"],
+  model: { provider: "bench", model: "default" },
   http: { token: false },
   cwd: dir,
 });

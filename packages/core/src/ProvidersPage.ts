@@ -6,15 +6,15 @@ import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import * as Auth from "./Auth.ts";
-import * as Catalog from "./Catalog.ts";
+import type * as Catalog from "./Catalog.ts";
 import { Cooldown } from "./Cooldowns.ts";
 import * as Harness from "./Harness.ts";
-import type * as Models from "./Models.ts";
+import * as Models from "./Models.ts";
 import * as ProviderRecord from "./ProviderRecord.ts";
 
 /** A model, as a picker has it. */
 export const Model = Schema.Struct({
-  /** Its ref: `harness/model`. */
+  /** As its provider names it: the `model` of a selection. */
   id: Schema.String,
   name: Schema.String,
   description: Schema.optional(Schema.String),
@@ -65,7 +65,7 @@ export const Provider = Schema.Struct({
   installCommand: Schema.optional(Schema.String),
   account: Schema.optional(Harness.Account),
   models: Schema.Array(Model),
-  /** The id of the one it runs on when none is named. */
+  /** The `id` of the one it runs on when none is named. */
   defaultModel: Schema.optional(Schema.String),
   /** Its sign-in; left out for one that is off. */
   signIn: Schema.optional(Auth.State),
@@ -90,14 +90,10 @@ export const Provider = Schema.Struct({
 });
 export type Provider = typeof Provider.Type;
 
-/** A model of a list, with the effort it runs at, where one is set. */
-export const Pick = Schema.Struct({
-  model: Schema.String,
-  effort: Schema.optional(Schema.String),
+export const Lineup = Schema.Struct({
+  name: Schema.String,
+  models: Schema.Array(Models.ModelSelection),
 });
-export type Pick = typeof Pick.Type;
-
-export const Lineup = Schema.Struct({ name: Schema.String, models: Schema.Array(Pick) });
 export type Lineup = typeof Lineup.Type;
 
 /** Those this Nest knows: one on another machine, older or newer, may keep others. */
@@ -117,7 +113,7 @@ export const Page = Schema.Struct({
   /** What there may be more of. */
   kinds: Schema.Array(ProviderRecord.Kind),
   lineups: Schema.Array(Lineup),
-  favorites: Schema.Array(Schema.String),
+  favorites: Schema.Array(Models.ModelSelection),
   /** What is passed over after a limit, and until when. */
   cooldowns: Schema.Array(Cooldown),
   /** The settings of every provider this Nest keeps, beside those in a provider's `fields`. */
@@ -148,11 +144,18 @@ export const Change = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("lineup"),
     name: Schema.String,
-    models: Schema.Array(Pick),
+    models: Schema.Array(Models.ModelSelection),
   }),
-  Schema.Struct({ type: Schema.Literal("favorites"), models: Schema.Array(Schema.String) }),
+  Schema.Struct({
+    type: Schema.Literal("favorites"),
+    models: Schema.Array(Models.ModelSelection),
+  }),
   /** Ends a cooldown: that model, or every one of the provider, is tried again now. */
-  Schema.Struct({ type: Schema.Literal("retry"), ref: Schema.String }),
+  Schema.Struct({
+    type: Schema.Literal("retry"),
+    provider: Schema.String,
+    model: Schema.optional(Schema.String),
+  }),
   Schema.Struct({ ...Auth.SignInOptions.fields, type: Schema.Literal("sign-in"), id }),
   Schema.Struct({ ...Auth.Answer.fields, type: Schema.Literal("answer"), id }),
   Schema.Struct({ type: Schema.Literal("cancel"), id }),
@@ -160,12 +163,12 @@ export const Change = Schema.Union([
 ]);
 export type Change = typeof Change.Type;
 
-const modelOf = (harness: string, model: Harness.ModelInfo): Model => {
+const modelOf = (model: Harness.ModelInfo): Model => {
   const levels = model.options.find(
     ({ id: name, role }) => role === "reasoning" || name === "effort",
   );
   return {
-    id: `${harness}/${model.id}`,
+    id: model.id,
     name: model.label,
     ...(model.description === undefined ? {} : { description: model.description }),
     hidden: model.hidden === true,
@@ -175,9 +178,6 @@ const modelOf = (harness: string, model: Harness.ModelInfo): Model => {
     ...(typeof levels?.default === "string" ? { defaultEffort: levels.default } : {}),
   };
 };
-
-const pickOf = (entry: Models.Entry): Pick =>
-  typeof entry === "string" ? { model: entry } : entry;
 
 export interface Install {
   /** The newer version there is. */
@@ -197,8 +197,8 @@ export interface Parts {
   readonly plans: ReadonlyMap<string, string>;
   /** The providers whose program can be installed, with what there is to do about it. */
   readonly installs: ReadonlyMap<string, Install>;
-  readonly lineups: Readonly<Record<string, ReadonlyArray<Models.Entry>>>;
-  readonly favorites: ReadonlyArray<string>;
+  readonly lineups: Readonly<Record<string, ReadonlyArray<Models.ModelSelection>>>;
+  readonly favorites: ReadonlyArray<Models.ModelSelection>;
   readonly cooldowns: ReadonlyArray<Cooldown>;
 }
 
@@ -260,16 +260,13 @@ export const pageOf = (parts: Parts): Page => ({
       ...(update === undefined ? {} : { update }),
       ...(installCommand === undefined ? {} : { installCommand }),
       ...(account === undefined ? {} : { account }),
-      models: (entry?.models ?? []).map((model) => modelOf(name, model)),
-      ...(entry?.defaultModel === undefined ? {} : { defaultModel: Catalog.defaultRef(entry) }),
+      models: (entry?.models ?? []).map(modelOf),
+      ...(entry?.defaultModel === undefined ? {} : { defaultModel: entry.defaultModel }),
       ...(signIn === undefined ? {} : { signIn }),
     };
   }),
   kinds: parts.kinds,
-  lineups: Object.entries(parts.lineups).map(([name, models]) => ({
-    name,
-    models: models.map(pickOf),
-  })),
+  lineups: Object.entries(parts.lineups).map(([name, models]) => ({ name, models })),
   favorites: parts.favorites,
   cooldowns: parts.cooldowns,
 });

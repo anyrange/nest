@@ -18,7 +18,10 @@ export const Projects = Schema.Array(Project);
 export const WorkspaceMode = Schema.Literals(["local", "worktree"]);
 export type WorkspaceMode = typeof WorkspaceMode.Type;
 
-/** A thread's creation data: the agent reads its workspace from it. */
+/** The preset the server has for what every message shares (`server/preset.ts`), by its name. */
+export const PRESET = "perch";
+
+/** A thread's creation data: its workspace is made from it. */
 export const ThreadData = Schema.Struct({
   project: Schema.String,
   root: Schema.String,
@@ -74,7 +77,6 @@ export type FileHits = typeof FileHits.Type;
 export const Boot = Schema.Struct({
   dataDir: Schema.String,
   fake: Schema.Boolean,
-  agent: Schema.String,
 });
 export type Boot = typeof Boot.Type;
 

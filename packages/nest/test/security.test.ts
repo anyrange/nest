@@ -1,10 +1,10 @@
 // What an outside caller or an agent inside a run must not be able to do, as a review found it
 // could: run an agent from a web page through Nest's HTTP routes, and step outside the access,
-// approvals and tree limits of the run that caused a run, by a schedule or a notify. The plain
+// approvals and tree limits of the run that caused a run, by a schedule or a child's end. The plain
 // API, as a user of `nest` sees it: no Effect import here.
 import { assert, describe, it } from "vite-plus/test";
 
-import { createNest, defineAgent } from "@nest/core";
+import { createNest, definePreset } from "@nest/core";
 import type { Nest } from "@nest/core";
 import { scripted } from "../src/testing.ts";
 import { untilWithin } from "./plain.ts";
@@ -39,8 +39,8 @@ describe("Nest's HTTP routes", () => {
       },
     });
     const nest = await createNest({
-      harnesses: { s: mine.harness, ...off },
-      models: ["s"],
+      providers: { s: mine.harness, ...off },
+      model: { provider: "s", model: "default" },
       http: { token: "s3cret", manage: true },
     });
     const accountAs = async (token: string) => {
@@ -69,7 +69,10 @@ describe("Nest's HTTP routes", () => {
 
   // Good test. Caught: any web page could start a run.
   it("a web page's simple request runs nothing: no token, no session", async () => {
-    const nest = await createNest({ harnesses: { s: harness.harness }, models: ["s"] });
+    const nest = await createNest({
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
+    });
     try {
       const response = await nest.fetch(evil());
       assert.isAtLeast(response.status, 400);
@@ -83,8 +86,8 @@ describe("Nest's HTTP routes", () => {
   // Good test. Caught: the routes took a request with no token.
   it("needs the token, refuses a browser's origin, a body that is not JSON, and another host", async () => {
     const nest = await createNest({
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
       http: { token: "s3cret", allowedOrigins: ["https://app.example"] },
     });
     const auth = { authorization: "Bearer s3cret" };
@@ -114,10 +117,10 @@ describe("Nest's HTTP routes", () => {
         (await post({ ...auth, ...json }, { message: "hi" }, "http://evil.example:3000")).status,
         403,
       );
-      // Above the agent's access, over HTTP: refused unless the server allows it.
+      // Above what a dispatch without a preset has, over HTTP: refused unless the server allows it.
       const raised = await post({ ...auth, ...json }, { message: "hi", access: "full" });
       assert.strictEqual(raised.status, 400);
-      assert.match(await raised.text(), /above/);
+      assert.match(await raised.text(), /above that of a dispatch without a preset/);
       const lower = await post({ ...auth, ...json }, { message: "hi", access: "none" });
       assert.strictEqual(lower.status, 202);
       // An allowed origin, JSON, the token: accepted.
@@ -155,8 +158,8 @@ describe("Nest's HTTP routes", () => {
 
   it("is open only by an explicit choice, and may let a dispatch raise access", async () => {
     const nest = await createNest({
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
       http: { token: false, raiseAccess: true },
     });
     try {
@@ -176,8 +179,8 @@ describe("Nest's HTTP routes", () => {
 
   it("answers with no path of the server's: an attachment, a workspace", async () => {
     const nest = await createNest({
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
       http: { token: "s3cret" },
     });
     const send = (path: string, body?: unknown) =>
@@ -196,7 +199,7 @@ describe("Nest's HTTP routes", () => {
         await send("/attachments", { data: "not base64!", mediaType: "text/plain" }),
         await send("/attachments", { bytes: "x", mediaType: "not a type" }),
         await send("/workspaces/wsp_nope/diff"),
-        await send("/agents/default/dispatch", { message: "x", workspace: { worktree: "wsp_x" } }),
+        await send("/dispatch", { message: "x", workspace: { worktree: "wsp_x" } }),
       ];
       for (const answer of answers) {
         const text = await answer.text();
@@ -212,8 +215,8 @@ describe("Nest's HTTP routes", () => {
 
   it("refuses an empty bearer token, malformed IPv6 Host suffixes, and non-JSON binary bodies", async () => {
     const nest = await createNest({
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
       http: { token: "" },
     });
     try {
@@ -230,8 +233,8 @@ describe("Nest's HTTP routes", () => {
     }
 
     const ipv6 = await createNest({
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
       http: { token: "s3cret", allowedHosts: ["2001:db8::1"] },
     });
     const auth = { authorization: "Bearer s3cret" };
@@ -281,16 +284,16 @@ describe("a run an agent's run caused", () => {
       }
       return "ok";
     });
-    const agent = defineAgent({
+    const planner = definePreset({
       name: "a",
       instructions: "x",
       access: "workspace",
       toolkits: { schedules: {} },
     });
     const nest = await createNest({
-      agents: [agent],
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      presets: [planner],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
     });
     try {
       const run = await nest.dispatch("a", {
@@ -324,30 +327,26 @@ describe("a run an agent's run caused", () => {
     }
   });
 
-  it("a notify delivery keeps its cause's access and approvals, and counts in its tree", async () => {
+  it("a child's end keeps its cause's access and approvals, and counts in its tree", async () => {
     let starts = 0;
     const harness = scripted(async (turn) => {
       if (turn.instructions.includes("ROLE:lead") && starts < 3) {
         starts++;
-        await turn.callTool("start_thread", {
-          agent: "kid",
-          message: `go ${starts}`,
-          notify: true,
-        });
+        await turn.callTool("delegate", { task: `go ${starts}` });
       }
       return "ok";
     });
-    const kid = defineAgent({ name: "kid", instructions: "ROLE:kid" });
-    const lead = defineAgent({
+    const kid = definePreset({ name: "kid", instructions: "ROLE:kid" });
+    const lead = definePreset({
       name: "lead",
       instructions: "ROLE:lead",
       access: "workspace",
-      toolkits: { orchestration: { agents: ["kid"], maxRuns: 3, maxChildren: 1 } },
+      toolkits: { delegation: { preset: "kid", maxRuns: 3, maxChildren: 1 } },
     });
     const nest = await createNest({
-      agents: [lead, kid],
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      presets: [lead, kid],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
     });
     try {
       const run = await nest.dispatch(lead, {
@@ -365,11 +364,11 @@ describe("a run an agent's run caused", () => {
       await pause(300);
       assert.lengthOf(await nest.runs.list({}), 3);
       for (const each of runs) {
-        assert.strictEqual(each.rootRun, run.id, `${each.agent} ${each.origin.kind}`);
+        assert.strictEqual(each.rootRun, run.id, `${each.preset} ${each.origin.kind}`);
         assert.strictEqual(each.permissions, "ask");
       }
       const delivered = runs.find((each) => each.origin.kind === "child");
-      assert.strictEqual(delivered?.agent, "lead");
+      assert.strictEqual(delivered?.preset, "lead");
       assert.strictEqual(delivered?.access?.level, "read");
       assert.strictEqual(delivered?.depth, 0);
     } finally {
@@ -382,24 +381,20 @@ describe("a run an agent's run caused", () => {
     const harness = scripted(async (turn) => {
       if (turn.instructions.includes("ROLE:lead") && starts < 5) {
         starts++;
-        await turn.callTool("start_thread", {
-          agent: "kid",
-          message: `go ${starts}`,
-          notify: true,
-        });
+        await turn.callTool("delegate", { task: `go ${starts}` });
       }
       return "ok";
     });
-    const kid = defineAgent({ name: "kid", instructions: "ROLE:kid" });
-    const lead = defineAgent({
+    const kid = definePreset({ name: "kid", instructions: "ROLE:kid" });
+    const lead = definePreset({
       name: "lead",
       instructions: "ROLE:lead",
-      toolkits: { orchestration: { agents: ["kid"], maxRuns: 2, maxChildren: 1 } },
+      toolkits: { delegation: { preset: "kid", maxRuns: 2, maxChildren: 1 } },
     });
     const nest = await createNest({
-      agents: [lead, kid],
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      presets: [lead, kid],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
     });
     try {
       const run = await nest.dispatch(lead, { message: "begin" });
@@ -423,8 +418,11 @@ describe("a run an agent's run caused", () => {
         const names = (await turn.tools()).map((tool) => tool.name);
         seenToolNames.push(names);
         if (turn.instructions.includes("ROLE:lead")) {
-          const started = await turn.callTool("start_thread", { agent: "kid", message: "child" });
-          assert.isFalse(started.isError, started.text);
+          if (turn.prompt.endsWith("begin")) {
+            // Waited for, it starts no run of the lead's as it ends.
+            const started = await turn.callTool("delegate", { task: "child", mode: "wait" });
+            assert.isFalse(started.isError, started.text);
+          }
           return "lead done";
         }
         childTools = names;
@@ -432,28 +430,28 @@ describe("a run an agent's run caused", () => {
       },
       { steer: false },
     );
-    const worker = defineAgent({
+    const worker = definePreset({
       name: "worker",
       instructions: "ROLE:worker",
       access: "workspace",
       toolkits: { schedules: {} },
     });
-    const kid = defineAgent({
+    const kid = definePreset({
       name: "kid",
       instructions: "ROLE:kid",
       access: "read",
       toolkits: { schedules: {} },
     });
-    const lead = defineAgent({
+    const lead = definePreset({
       name: "lead",
       instructions: "ROLE:lead",
       access: "workspace",
-      toolkits: { orchestration: { agents: ["kid"], maxRuns: 3 } },
+      toolkits: { delegation: { preset: "kid", maxRuns: 3 } },
     });
     const nest = await createNest({
-      agents: [worker, lead, kid],
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      presets: [worker, lead, kid],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
     });
     try {
       // Lowered access and disabled toolkits on a root run survive queued steer.
@@ -492,7 +490,7 @@ describe("a run an agent's run caused", () => {
             .every((each) => each.state === "succeeded"),
       );
       const child = runs.find((each) => each.rootRun === root.id && each.id !== root.id)!;
-      const childHandle = await nest.run(child.id);
+      const childHandle = await nest.runs.handle(child.id);
       assert.isDefined(childHandle);
       const steeredChild = await childHandle.steer("follow up");
       assert.strictEqual(steeredChild.outcome, "queued");
@@ -513,8 +511,10 @@ describe("a run an agent's run caused", () => {
     let release: (() => void) | undefined;
     const harness = scripted(async (turn) => {
       if (turn.instructions.includes("ROLE:lead")) {
-        const started = await turn.callTool("start_thread", { agent: "kid", message: "work" });
-        assert.isFalse(started.isError, started.text);
+        if (turn.prompt.endsWith("go")) {
+          const started = await turn.callTool("delegate", { task: "work" });
+          assert.isFalse(started.isError, started.text);
+        }
         return "lead done";
       }
       if (turn.prompt.endsWith("work")) {
@@ -530,20 +530,20 @@ describe("a run an agent's run caused", () => {
       }
       return "kid done";
     });
-    const kid = defineAgent({
+    const kid = definePreset({
       name: "kid",
       instructions: "ROLE:kid",
       toolkits: { schedules: {} },
     });
-    const lead = defineAgent({
+    const lead = definePreset({
       name: "lead",
       instructions: "ROLE:lead",
-      toolkits: { orchestration: { agents: ["kid"] }, schedules: {} },
+      toolkits: { delegation: { preset: "kid" }, schedules: {} },
     });
     const nest = await createNest({
-      agents: [lead, kid],
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      presets: [lead, kid],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
     });
     try {
       const root = await nest.dispatch(lead, { message: "go" });
@@ -554,7 +554,7 @@ describe("a run an agent's run caused", () => {
       );
       assert.isDefined(schedule);
       const child = (await nest.runs.list({})).find((each) => each.id !== root.id)!;
-      const handle = await nest.run(child.id);
+      const handle = await nest.runs.handle(child.id);
       await handle!.cancel();
       release?.();
       const [after] = await nest.schedules.list({});

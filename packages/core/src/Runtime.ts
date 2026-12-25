@@ -1,4 +1,4 @@
-// What Nest's modules share once it has started: its configuration, its agents and harnesses, the
+// What Nest's modules share once it has started: its configuration, its presets and providers, the
 // store, the bus of live events, and what the worker of this process does for the rest
 // (stopping a run it runs, closing a thread's session). A record, not a service: the
 // modules take it as an argument.
@@ -7,7 +7,7 @@ import type * as Effect from "effect/Effect";
 import type * as PubSub from "effect/PubSub";
 import type * as HttpClient from "effect/http/HttpClient";
 
-import type * as Agents from "./Agents.ts";
+import type * as Presets from "./Presets.ts";
 import type * as Attachments from "./Attachments.ts";
 import type * as Catalog from "./Catalog.ts";
 import type { CompactError } from "./Errors.ts";
@@ -20,7 +20,6 @@ import type * as Models from "./Models.ts";
 import type * as Providers from "./Providers.ts";
 import type * as Store from "./Store.ts";
 import type * as Timeline from "./Timeline.ts";
-import type * as Tool from "./Tool.ts";
 import type * as Toolkit from "./Toolkit.ts";
 import type * as Workspace from "./Workspace.ts";
 
@@ -34,7 +33,7 @@ export interface Config {
   readonly project: string;
   /** Who this Nest acts as, where a call names no one. */
   readonly actor: Events.Actor;
-  readonly models: Models.List | undefined;
+  readonly model: Models.Choice | undefined;
   readonly turnTimeoutMillis: number;
   /** How long a turn may go without a harness event; 0 never. */
   readonly idleTimeoutMillis: number;
@@ -55,8 +54,8 @@ export interface Config {
   readonly sessionIdleMillis: number;
   /** The most sessions open at once, as far as idle ones can be closed; `Infinity` for any. */
   readonly maxLiveSessions: number;
-  /** What every run's session is given, beneath its agent's and its dispatch's. */
-  readonly session: Agents.SessionDefaults;
+  /** What every run's session is given, beneath its preset's and its dispatch's. */
+  readonly session: Presets.SessionDefaults;
 }
 
 /** A cancel: who, why, and the run that replaced it for a supersede. */
@@ -72,7 +71,7 @@ export interface Interrupt {
   readonly reason: string | undefined;
 }
 
-/** A wait `wait_children` armed on a turn, for the turn's end. */
+/** A wait `delegate` armed on a turn, for the turn's end. */
 export type ArmedWait = Omit<typeof Events.WaitArmed.Type, "type">;
 
 /** What the worker of this process does for the rest of it; nothing in a client. */
@@ -105,7 +104,7 @@ export interface Local {
     from: string,
     to: string,
   ) => Effect.Effect<
-    { readonly model: string; readonly id: string; readonly of: string } | undefined
+    { readonly model: Models.ModelSelection; readonly id: string; readonly of: string } | undefined
   >;
   /**
    * Compacts the context of a thread's session between its turns, opening it again when it was
@@ -126,6 +125,7 @@ export interface Local {
   readonly isWorker: () => boolean;
   /**
    * Arms a wait on a run's turn in progress, in this process: `false` when it runs no such turn.
+   * One armed in the turn already waits for these runs too.
    * At the turn's end the run waits for the wait's runs, or goes on at once when they have ended.
    */
   readonly armWait: (
@@ -137,7 +137,11 @@ export interface Local {
 
 export interface Runtime {
   readonly config: Config;
-  readonly agents: ReadonlyMap<string, Agents.Named>;
+  /**
+   * The presets and jobs, by name. A preset with a name that a dispatch in this process gives by its
+   * value is one from then on.
+   */
+  readonly presets: Map<string, Presets.Named>;
   /** The harnesses, by name, each built on first use; they may change while Nest runs. */
   readonly harnesses: Harnesses.Harnesses;
   /** The harnesses as people set them up, which the store keeps. */
@@ -147,10 +151,12 @@ export interface Runtime {
   /** How much of their plans is used: asked when something needs it, and kept a minute. */
   readonly limits: Limits.Service;
   /**
-   * Tools dispatches in this process gave their runs, by run: they live here, and only a run
-   * this process works has them.
+   * The code dispatches in this process gave their runs, by run: it lives here, and only a run this
+   * process works has it.
    */
-  readonly dispatchTools: Map<string, ReadonlyArray<Tool.Tool>>;
+  readonly inline: Map<string, Presets.Inline>;
+  /** That of the last runs that ended, for what goes on from them: a child's end, a question. */
+  readonly kept: Map<string, Presets.Inline>;
   /** The toolkits, built-in and the host's, by name. */
   readonly toolkits: ReadonlyMap<string, Toolkit.Kit<Runtime>>;
   /** The other machines this Nest reaches. */

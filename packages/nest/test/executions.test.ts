@@ -12,7 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import { ThreadError } from "@nest/core/Errors";
 import * as Firing from "@nest/core/Firing";
 import { HarnessError } from "@nest/core/Harness";
@@ -25,7 +25,7 @@ import { faulty, withEnv, lastLine, untilWithin } from "./helpers.ts";
 
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-executions-")), "nest.db");
 
-const echo = Agent.make({ name: "echo", instructions: "ROLE:echo" });
+const echo = Preset.make({ name: "echo", instructions: "ROLE:echo" });
 
 /** Reads again until it is `done`, for ten seconds at most. */
 const eventually = untilWithin("10 seconds");
@@ -58,9 +58,9 @@ type Harnessed = Effect.Success<typeof makeHarness>;
 
 const on = (harness: Harnessed, overrides: Partial<Nest.Options> = {}) =>
   layer({
-    agents: [echo],
-    harnesses: { s: harness.scripted.harness },
-    models: ["s"],
+    presets: [echo],
+    providers: { s: harness.scripted.harness },
+    model: { provider: "s", model: "default" },
     maxPause: 0,
     ...overrides,
   });
@@ -99,7 +99,7 @@ describe("a schedule's threads", () => {
         const threadsOf = (options: Partial<Schedules.CreateOptions>) =>
           Effect.gen(function* () {
             const made = yield* nest.schedules.create({
-              agent: "echo",
+              preset: "echo",
               name: "Beat",
               message: "beat",
               every: HOUR,
@@ -109,7 +109,7 @@ describe("a schedule's threads", () => {
               yield* nest.schedules.trigger(made.id);
               yield* ended(nest, made.id, count);
             }
-            const runs = (yield* nest.runs.list({ agent: "echo" })).filter(
+            const runs = (yield* nest.runs.list({ preset: "echo" })).filter(
               ({ origin }) => origin.kind === "schedule" && origin.schedule === made.id,
             );
             return { made, threads: [...new Set(runs.map(({ thread }) => thread))] };
@@ -150,14 +150,13 @@ describe("what it is dispatched with", () => {
             yield* original.await;
             const made = yield* nest.schedules.create({
               name: "Nightly upstream sync",
-              agent: "echo",
+              preset: "echo",
               message: "Follow the sync skill",
               cron: "0 3 * * *",
               timezone: "Asia/Almaty",
               context: "fresh",
               workspace: "worktree",
-              model: "s/large",
-              options: { effort: "high" },
+              model: { provider: "s", model: "large", options: { effort: "high" } },
               instructions: "Be brief.",
               access: { level: "workspace", network: false },
               permissions: "ask",
@@ -174,14 +173,16 @@ describe("what it is dispatched with", () => {
             assert.strictEqual(done?.state, "succeeded", done?.error);
             const run = Option.getOrThrow(yield* nest.runs.read(done?.runs[0] ?? ""));
             assert.deepInclude(run, {
-              model: "s/large",
+              model: { provider: "s", model: "large", options: { effort: "high" } },
               instructions: "Be brief.",
               permissions: "ask",
               workspace: "worktree",
               turnTimeout: 3_605_000,
             });
             assert.deepStrictEqual(run.access, { level: "workspace", network: false });
-            assert.deepStrictEqual(run.models, [{ model: "s/large", effort: "high" }]);
+            assert.deepStrictEqual(run.models, [
+              { provider: "s", model: "large", options: { effort: "high" } },
+            ]);
             const thread = Option.getOrThrow(yield* nest.threads.read(run.thread)).thread;
             assert.notStrictEqual(thread.workspace?.path, undefined);
             assert.notStrictEqual(thread.workspace?.path, cwd);
@@ -199,7 +200,7 @@ describe("what it is dispatched with", () => {
         const refused = (options: Partial<Schedules.CreateOptions>) =>
           Effect.map(
             Effect.flip(
-              nest.schedules.create({ agent: "echo", message: "x", every: HOUR, ...options }),
+              nest.schedules.create({ preset: "echo", message: "x", every: HOUR, ...options }),
             ),
             (error) => error.message,
           );
@@ -220,7 +221,6 @@ describe("what it is dispatched with", () => {
           [{ until: "soon" }, /`until`/],
           [{ every: undefined, at: Date.now() * 1e6 }, /`at`/],
           [{ every: 9e15 }, /never comes/],
-          [{ model: "s", models: ["s"] }, /not both/],
           [{ workspace: "current", ref: "main" }, /no worktree/],
           [{ name: " " }, /its name/],
           [{ notify: { thread: "thr_nope" } }, /no thread thr_nope/],
@@ -233,8 +233,8 @@ describe("what it is dispatched with", () => {
     ),
   );
 
-  it.live("refuses a fresh thread for an agent that makes its threads with data", () => {
-    const typed = Agent.make({
+  it.live("refuses a fresh thread for a preset that makes its threads with data", () => {
+    const typed = Preset.make({
       name: "typed",
       instructions: "ROLE:typed",
       data: Schema.Struct({ pr: Schema.Int }),
@@ -243,11 +243,11 @@ describe("what it is dispatched with", () => {
       (nest) =>
         Effect.gen(function* () {
           const refused = yield* Effect.flip(
-            nest.schedules.create({ agent: "typed", message: "x", every: HOUR }),
+            nest.schedules.create({ preset: "typed", message: "x", every: HOUR }),
           );
           assert.match(refused.message, /creation data/);
         }),
-      { agents: [echo, typed] },
+      { presets: [echo, typed] },
     );
   });
 });
@@ -257,7 +257,7 @@ describe("times that overlap", () => {
     withNest((nest, harness) =>
       Effect.gen(function* () {
         const make = (overlap: Store.Overlap) =>
-          nest.schedules.create({ agent: "echo", message: "hold", every: HOUR, overlap });
+          nest.schedules.create({ preset: "echo", message: "hold", every: HOUR, overlap });
         const ids = {
           skip: (yield* make("skip")).id,
           queue: (yield* make("queue")).id,
@@ -303,7 +303,7 @@ describe("times that overlap", () => {
     withNest((nest, harness) =>
       Effect.gen(function* () {
         const made = yield* nest.schedules.create({
-          agent: "echo",
+          preset: "echo",
           message: "hold",
           every: "1 second",
           overlap: "skip",
@@ -333,7 +333,7 @@ describe("times missed while no worker ran", () => {
       const id = yield* Effect.gen(function* () {
         const client = yield* Nest.Nest;
         const made = yield* client.schedules.create({
-          agent: "echo",
+          preset: "echo",
           message: "beat",
           every: "2 minutes",
           ...(misfire === undefined ? {} : { misfire }),
@@ -376,7 +376,7 @@ describe("executions that fail", () => {
       Effect.gen(function* () {
         harness.state.failures = 2;
         const made = yield* nest.schedules.create({
-          agent: "echo",
+          preset: "echo",
           message: "flaky",
           at: Date.now(),
           retry: { max: 2, delay: 20 },
@@ -402,7 +402,7 @@ describe("executions that fail", () => {
         yield* told.await;
         const made = yield* nest.schedules.create({
           name: "Doomed",
-          agent: "echo",
+          preset: "echo",
           message: "fail",
           every: HOUR,
           retry: { max: 1, delay: 0 },
@@ -450,9 +450,9 @@ describe("executions that fail", () => {
       const harness = yield* makeHarness;
       const id = yield* Effect.gen(function* () {
         const nest = yield* Nest.Nest;
-        return (yield* nest.schedules.create({ agent: "echo", message: "x", at: Date.now() })).id;
+        return (yield* nest.schedules.create({ preset: "echo", message: "x", at: Date.now() })).id;
       }).pipe(Effect.provide(on(harness, { storage: sqlite(database), role: "client" })));
-      const other = Agent.make({ name: "other", instructions: "ROLE:other" });
+      const other = Preset.make({ name: "other", instructions: "ROLE:other" });
       yield* Effect.gen(function* () {
         const nest = yield* Nest.Nest;
         const [execution] = yield* ended(nest, id, 1);
@@ -463,7 +463,9 @@ describe("executions that fail", () => {
         // A thread whose files are being put back takes it later.
         assert.isFalse(Firing.isPermanent(new ThreadError({ thread: "thr_1", reason: "busy" })));
       }).pipe(
-        Effect.provide(on(harness, { storage: sqlite(database), role: "worker", agents: [other] })),
+        Effect.provide(
+          on(harness, { storage: sqlite(database), role: "worker", presets: [other] }),
+        ),
       );
     }),
   );
@@ -475,7 +477,7 @@ describe("executions that fail", () => {
       const id = yield* Effect.gen(function* () {
         const nest = yield* Nest.Nest;
         const made = yield* nest.schedules.create({
-          agent: "echo",
+          preset: "echo",
           message: "flaky",
           at: Date.now(),
           retry: { max: 1, delay: "1 second" },
@@ -498,7 +500,7 @@ describe("its ends", () => {
     withNest((nest) =>
       Effect.gen(function* () {
         const made = yield* nest.schedules.create({
-          agent: "echo",
+          preset: "echo",
           message: "beat",
           every: "1 second",
           maxExecutions: 1,
@@ -521,7 +523,7 @@ describe("its ends", () => {
     withNest((nest) =>
       Effect.gen(function* () {
         const made = yield* nest.schedules.create({
-          agent: "echo",
+          preset: "echo",
           message: "beat",
           every: "1 second",
           until: Date.now() + 1500,
@@ -540,7 +542,7 @@ describe("its ends", () => {
         const told = yield* nest.dispatch("echo", { message: "hello" });
         yield* told.await;
         const made = yield* nest.schedules.create({
-          agent: "echo",
+          preset: "echo",
           message: "hold",
           at: Date.now(),
           timeout: 150,
@@ -567,7 +569,7 @@ describe("its ends", () => {
     withNest((nest, harness) =>
       Effect.gen(function* () {
         const made = yield* nest.schedules.create({
-          agent: "echo",
+          preset: "echo",
           message: "hold",
           every: HOUR,
           retry: { max: 3, delay: 0 },
@@ -579,7 +581,7 @@ describe("its ends", () => {
           (held) => held === 1,
         );
         const run = (yield* nest.schedules.history(made.id))[0]?.runs[0] ?? "";
-        yield* Option.getOrThrow(yield* nest.run(run)).cancel();
+        yield* Option.getOrThrow(yield* nest.runs.handle(run)).cancel();
         const [execution] = yield* ended(nest, made.id, 1);
         assert.strictEqual(execution?.state, "cancelled");
         assert.lengthOf(execution?.runs ?? [], 1);
@@ -596,12 +598,12 @@ describe("changing one", () => {
     withNest((nest) =>
       Effect.gen(function* () {
         const made = yield* nest.schedules.create({
-          agent: "echo",
+          preset: "echo",
           name: "Nightly",
           message: "one",
           cron: "0 3 * * *",
           timezone: "Asia/Almaty",
-          model: "s/large",
+          model: { provider: "s", model: "large" },
           timeout: HOUR,
         });
         const changed = yield* nest.schedules.update(made.id, {
@@ -615,7 +617,7 @@ describe("changing one", () => {
           message: "two",
           cron: "0 4 * * *",
           timezone: "Asia/Almaty",
-          model: "s/large",
+          model: { provider: "s", model: "large" },
           createdAt: made.createdAt,
         });
         assert.isFalse("timeout" in changed);
@@ -647,7 +649,7 @@ describe("changing one", () => {
     withNest((nest, harness) =>
       Effect.gen(function* () {
         const made = yield* nest.schedules.create({
-          agent: "echo",
+          preset: "echo",
           message: "hold",
           every: "1 second",
           overlap: "queue",

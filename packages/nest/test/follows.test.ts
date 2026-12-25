@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import * as Job from "@nest/core/Job";
 import * as Nest from "@nest/core/Nest";
 import type * as Storage from "@nest/core/Storage";
@@ -27,23 +27,23 @@ const storages: ReadonlyArray<readonly [string, () => Storage.Storage]> = [
   ["sqlite", () => sqlite(file())],
 ];
 
-const worker = Agent.make({ name: "worker", instructions: "ROLE:worker" });
-const boss = Agent.make({
+const worker = Preset.make({ name: "worker", instructions: "ROLE:worker" });
+const boss = Preset.make({
   name: "boss",
   instructions: "ROLE:boss",
-  toolkits: { orchestration: { agents: ["worker"], read: "project" } },
+  toolkits: { delegation: { preset: "worker", reach: "project" } },
 });
-const typed = Agent.make({
+const typed = Preset.make({
   name: "typed",
   instructions: "ROLE:boss",
   result: Schema.Struct({ ok: Schema.Boolean }),
-  toolkits: { orchestration: { agents: ["worker"], read: "project" } },
+  toolkits: { delegation: { preset: "worker", reach: "project" } },
 });
 
 /** Workers whose message starts with `slow` wait for the gate; the boss does what `lead` says. */
 const setUp = (
   storage: Storage.Storage,
-  options: { readonly lead?: Script; readonly agents?: ReadonlyArray<Agent.Any> } = {},
+  options: { readonly lead?: Script; readonly jobs?: ReadonlyArray<Preset.Any> } = {},
 ) =>
   Effect.gen(function* () {
     const gate = yield* Deferred.make<void>();
@@ -60,9 +60,10 @@ const setUp = (
       gate,
       harness,
       nest: layer({
-        agents: [worker, boss, typed, ...(options.agents ?? [])],
-        harnesses: { s: harness.harness },
-        models: ["s"],
+        presets: [worker, boss, typed],
+        jobs: options.jobs ?? [],
+        providers: { s: harness.harness },
+        model: { provider: "s", model: "default" },
         storage,
       }),
     };
@@ -80,7 +81,7 @@ const told = (id: string) =>
           (found) => Option.isSome(found) && found.value.state === "told",
         ),
       );
-      const run = Option.getOrThrow(yield* nest.run(follow.run ?? ""));
+      const run = Option.getOrThrow(yield* nest.runs.handle(follow.run ?? ""));
       yield* run.await;
       return Option.getOrThrow(yield* nest.runs.read(run.id));
     }),
@@ -121,7 +122,7 @@ for (const [kind, storage] of storages) {
           assert.deepStrictEqual(run.origin, { kind: "follow", follow: follow.id });
           assert.match(textOf(run), /^Write the summary\.\n/);
           assert.include(textOf(run), "succeeded: did slow one");
-          assert.match(textOf(run), /worker \(run run_\S+, thread thr_\S+\) cancelled/);
+          assert.match(textOf(run), /thread thr_\S+ \(run run_\S+\) cancelled/);
           assert.strictEqual((yield* nest.runs.list({ thread: me.thread })).length, 2);
         }).pipe(Effect.provide(provided));
       }),
@@ -251,16 +252,12 @@ for (const [kind, storage] of storages) {
           lead: (turn) =>
             turn.prompt.includes("delegate")
               ? Effect.gen(function* () {
-                  answered(
-                    yield* turn.callTool("start_thread", {
-                      agent: "worker",
-                      message: "slow child",
-                      notify: true,
-                    }),
-                  );
+                  answered(yield* turn.callTool("delegate", { task: "slow child" }));
                   return "started";
                 })
-              : Effect.succeed(turn.prompt.includes("notify have ended") ? "all done" : "noted"),
+              : Effect.succeed(
+                  turn.prompt.includes("What you started has ended") ? "all done" : "noted",
+                ),
         });
         yield* Effect.gen(function* () {
           const nest = yield* Nest.Nest;
@@ -384,7 +381,7 @@ for (const [kind, storage] of storages) {
 
     it.live("takes each signal once, from its dispatch on, holding nothing meanwhile", () =>
       Effect.gen(function* () {
-        const { nest: provided } = yield* setUp(storage(), { agents: [release] });
+        const { nest: provided } = yield* setUp(storage(), { jobs: [release] });
         yield* Effect.gen(function* () {
           const nest = yield* Nest.Nest;
           yield* nest.signal("merged", { payload: { pr: 1 } });

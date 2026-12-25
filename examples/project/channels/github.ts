@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Nest from "nest/effect";
 import * as GitHub from "nest/github";
 
-import triage from "../agents/triage/agent.ts";
+import triage from "../presets/triage/preset.ts";
 
 /**
  * Triages every opened issue. The route verifies the delivery, then this dispatches with the

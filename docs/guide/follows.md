@@ -11,7 +11,7 @@ follow. It is in the store, so it holds when a process stops.
 ## A dispatch that tells a thread
 
 ```ts
-await nest.dispatch("deployer", {
+await nest.dispatch({
   message: "Deploy staging.",
   notify: {
     thread,
@@ -52,14 +52,14 @@ await nest.follows.cancel(follow.id);
 
 ## For an agent
 
-With the [orchestration toolkit](orchestration.md) an agent has `notify_when({ runs?, threads?,
+With the [delegation toolkit](delegation.md) an agent has `notify_when({ runs?, threads?,
 signals?, mode?, message?, timeoutSeconds? })`, and ends its turn instead of asking again and again
 whether something is done. It is told on its own thread, by a run in the tree of the run that asked:
 under its access, counted against its `maxRuns`, and not once that run was cancelled. `runs` and
-`threads` are those it may read: with `read: "project"`, any of its project, whoever started them.
+`threads` are those it may read: with `reach: "project"`, any of its project, whoever started them.
 A signal counts from when the agent's run was created, so one that came while it worked is not
 missed. A thread has 16 follows of its agent open at most. `cancel_notify` takes one back. An agent with a typed `result` is refused it, since its run's answer is not
-a message: it waits with `wait_children`.
+a message: it delegates with `mode: "wait"`.
 
 Tell the agent which signals your application sends, and how they are named: it cannot list them.
 

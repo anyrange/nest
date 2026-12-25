@@ -4,16 +4,20 @@ import { assert, describe, it } from "@effect/vitest";
 
 import { z } from "zod";
 
-import { createNest, defineAgent, defineJob } from "../src/index.ts";
+import { createNest, definePreset, defineJob } from "../src/index.ts";
 import type { Nest, NestOptions } from "../src/index.ts";
 import { scripted } from "../src/testing.ts";
 import type { AsyncScript } from "../src/testing.ts";
 import { off } from "./serving.ts";
 
 /** Each turn uses 100 tokens and a dollar, then does what the script says. */
-const nestWith = (script: AsyncScript, agents: NonNullable<NestOptions["agents"]>) =>
+const nestWith = (
+  script: AsyncScript,
+  presets: NonNullable<NestOptions["presets"]>,
+  jobs: NonNullable<NestOptions["jobs"]> = [],
+) =>
   createNest({
-    harnesses: {
+    providers: {
       ...off,
       s: scripted(async (turn) => {
         turn.emit({
@@ -24,11 +28,12 @@ const nestWith = (script: AsyncScript, agents: NonNullable<NestOptions["agents"]
         return script(turn);
       }).harness,
     },
-    models: ["s"],
-    agents,
+    model: { provider: "s", model: "default" },
+    presets,
+    jobs,
   });
 
-const worker = defineAgent({ name: "worker", instructions: "Work." });
+const worker = definePreset({ name: "worker", instructions: "Work." });
 
 describe("a budget", () => {
   it("refuses an agent's children, and lets the turn under way end", async () => {
@@ -39,25 +44,25 @@ describe("a budget", () => {
           return "did it";
         }
         for (let index = 0; index < 3; index++) {
-          const outcome = await turn.callTool("start_thread", { agent: "worker", message: "work" });
+          const outcome = await turn.callTool("delegate", { task: "work" });
           refusals.push(outcome.isError ? outcome.text : "started");
           const { run } = (outcome.structured ?? {}) as { readonly run?: string };
-          await (run === undefined ? undefined : (await nest.run(run))?.wait());
+          await (run === undefined ? undefined : (await nest.runs.handle(run))?.wait());
         }
         return "led";
       },
       [
         worker,
-        defineAgent({
+        definePreset({
           name: "lead",
           instructions: "Lead.",
-          toolkits: { orchestration: { agents: ["worker"] } },
+          toolkits: { delegation: { preset: "worker" } },
           budget: { cost: 10 },
         }),
       ],
     );
     try {
-      // The dispatch lowers the agent's; it could not raise it.
+      // The dispatch lowers the preset's; it could not raise it.
       const run = await nest.dispatch("lead", {
         message: "lead",
         budget: { cost: 2, tokens: 9e9 },
@@ -83,7 +88,7 @@ describe("a budget", () => {
     const nest = await nestWith(
       async () => "no result",
       [
-        defineAgent({
+        definePreset({
           name: "typed",
           instructions: "Answer.",
           result: z.object({ ok: z.boolean() }),
@@ -105,16 +110,16 @@ describe("a budget", () => {
     }
   });
 
-  it("holds a job's agents, and refuses one that is none", async () => {
+  it("holds what a job hands out, and refuses one that is none", async () => {
     const many = defineJob({
       name: "many",
       run: async (job) => {
         for (let index = 1; ; index++) {
-          await job.agent(`work-${index}`, "worker", { message: "work" });
+          await job.delegate(`work-${index}`, "worker", { message: "work" });
         }
       },
     });
-    const nest = await nestWith(async () => "did it", [worker, many]);
+    const nest = await nestWith(async () => "did it", [worker], [many]);
     try {
       const run = await nest.dispatch("many", { message: "go", budget: { cost: 2 } });
       const settled = await run.wait();

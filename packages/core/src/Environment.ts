@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
  * The version of what a remote client and Nest's routes agree on. It goes up when a client of
  * the version before would misread an answer; a new route or field leaves it as it is.
  */
-export const PROTOCOL = 1;
+export const PROTOCOL = 2;
 
 /**
  * The header a client names the environment in that a request is for. A Nest that is another one
@@ -30,8 +30,8 @@ export const EnvironmentDetails = Schema.Struct({
   ...Environment.fields,
   /** The project a dispatch is in when it names none. */
   project: Schema.String,
-  /** The agents' names. */
-  agents: Schema.Array(Schema.String),
+  /** The names of its presets and jobs. */
+  presets: Schema.Array(Schema.String),
   /** Whether the process that answers is the store's worker now, or a client of it. */
   role: Schema.Literals(["worker", "client"]),
   /** The `gseq` of the last event it has. */

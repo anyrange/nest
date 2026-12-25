@@ -1,5 +1,5 @@
 // Perch's backend process: `node server/main.ts [--dev] [--port 0] [--data DIR] [--no-demo]`.
-// On another machine, `nest/ssh` starts it and says where by `PORT`, `NEST_DATA` and `NEST_TOKEN`.
+// On another machine, `nest/remote/ssh` starts it and says where by `PORT`, `NEST_DATA` and `NEST_TOKEN`.
 // Electron starts it with its own Node (`ELECTRON_RUN_AS_NODE`), and it runs in a terminal too,
 // for a browser. One process: the Nest that is the store's worker, the app's routes, and the
 // window's page (Vite's dev server with `--dev`, else the built `web/dist`). Once it listens it

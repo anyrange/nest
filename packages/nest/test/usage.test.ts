@@ -307,12 +307,12 @@ describe("nest.planUsage", () => {
       }).pipe(
         Effect.provide(
           layer({
-            agents: [],
-            harnesses: {
+            presets: [],
+            providers: {
               told: scriptedEffect(() => Effect.succeed("ok"), { planUsage: told }).harness,
               silent: scriptedEffect(() => Effect.succeed("ok")).harness,
             },
-            models: ["told"],
+            model: { provider: "told", model: "default" },
           }),
         ),
       ),
@@ -320,9 +320,9 @@ describe("nest.planUsage", () => {
 
   it("is a Promise in the plain API", async () => {
     const nest = await createNest({
-      agents: [],
-      harnesses: { told: scripted(async () => "ok", { planUsage: told }).harness },
-      models: ["told"],
+      presets: [],
+      providers: { told: scripted(async () => "ok", { planUsage: told }).harness },
+      model: { provider: "told", model: "default" },
     });
     try {
       assert.deepStrictEqual(await nest.planUsage("told"), told);

@@ -11,7 +11,7 @@ import { z } from "zod";
 import {
   accept,
   createNest,
-  defineAgent,
+  definePreset,
   defineTool,
   image,
   NestError,
@@ -49,7 +49,7 @@ const lookUp = defineTool({
   name: "look_up",
   description: "Looks a word up.",
   input: z.object({ word: z.string().min(1) }),
-  run: async ({ word }, context) => `${word} is in ${context.agent}'s dictionary`,
+  run: async ({ word }, context) => `${word} is in ${context.preset}'s dictionary`,
 });
 
 const Review = z.object({
@@ -57,7 +57,7 @@ const Review = z.object({
   score: z.number().int(),
 });
 
-const review = defineAgent({
+const review = definePreset({
   name: "review",
   instructions: "Review the change.",
   result: Review,
@@ -65,9 +65,9 @@ const review = defineAgent({
   tools: (data) => (data.repo === "acme/app" ? [lookUp] : []),
 });
 
-const echo = defineAgent({ name: "echo", instructions: "Echo what you are told." });
+const echo = definePreset({ name: "echo", instructions: "Echo what you are told." });
 
-const asking = defineAgent({
+const asking = definePreset({
   name: "asking",
   instructions: "Ask before you edit.",
   permissions: "ask",
@@ -117,9 +117,9 @@ const harness = scripted(script);
 
 beforeAll(async () => {
   nest = await createNest({
-    harnesses: { s: harness.harness },
-    models: ["s"],
-    agents: [echo, review, asking],
+    providers: { s: harness.harness },
+    model: { provider: "s", model: "default" },
+    presets: [echo, review, asking],
     // A usage limit fails the run here, rather than pausing it until the model's reset.
     maxPause: 0,
     http: { token: "plain-secret", allowedHosts: ["nest"] },
@@ -142,7 +142,7 @@ describe("the plain API", () => {
     // Zod strips what its schema does not name.
     assert.deepStrictEqual(settled.output, { verdict: "approve", score: 3 });
     assert.strictEqual(settled.text, "Looks good.");
-    assert.strictEqual(settled.model, "s");
+    assert.deepStrictEqual(settled.model, { provider: "s", model: "default" });
   });
 
   it("gives a tool's Zod issues back to the agent, which can correct its call", async () => {
@@ -227,7 +227,7 @@ describe("the plain API", () => {
 
   it("tells what the host's own schema threw as a result is read again", async () => {
     let broken = false;
-    const agent = defineAgent({
+    const agent = definePreset({
       name: "breaking",
       instructions: "Review.",
       result: Review.refine(() => {
@@ -237,11 +237,11 @@ describe("the plain API", () => {
         return true;
       }),
     });
-    const own = await createNest({ harnesses: { s: scripted(script).harness }, agents: [agent] });
+    const own = await createNest({ providers: { s: scripted(script).harness }, presets: [agent] });
     const run = await own.dispatch(agent, { message: "submit" });
     assert.strictEqual((await run.wait()).status, "succeeded");
     broken = true;
-    const again = await (await own.run(run.id))?.wait();
+    const again = await (await own.runs.handle(run.id))?.wait();
     assert.strictEqual(again?.status, "failed");
     if (again?.status === "failed") {
       assert.match(again.message, /the schema broke/);
@@ -251,6 +251,10 @@ describe("the plain API", () => {
 
   it("stops waiting, not the run, when wait's own signal aborts", async () => {
     const run = await nest.dispatch(echo, { key: thread(), message: "wait" });
+    await until(
+      () => run.status(),
+      (status) => status.state === "running",
+    );
     const stop = AbortSignal.timeout(20);
     const waited = await run.wait({ signal: stop }).catch((error: unknown) => error);
     assert.instanceOf(waited, DOMException);
@@ -268,6 +272,8 @@ describe("the plain API", () => {
     );
     const second = await nest.dispatch(echo, { key: id, message: "fresh", supersede: "draft" });
     assert.deepStrictEqual(await first.wait(), {
+      run: first.id,
+      thread: first.thread,
       status: "cancelled",
       by: { kind: "system", id: "nest" },
       reason: "superseded",
@@ -282,7 +288,7 @@ describe("the plain API", () => {
     await first.wait();
     await (await nest.dispatch(echo, { key, message: "two" })).wait();
     const id = first.thread;
-    const listed = (await nest.threads.list({ agent: "echo" })).find((t) => t.id === id);
+    const listed = (await nest.threads.list()).find((t) => t.id === id);
     assert.deepInclude(listed, { title: "Notes", key, runs: 2, archived: false });
     const detail = await nest.threads.read(id);
     assert.deepStrictEqual(
@@ -331,7 +337,7 @@ describe("the plain API", () => {
     assert.isUndefined(await nest.runs.read("run_nope"));
     // A run read back by its ID streams its log's events, to the end.
     const events: Array<string> = [];
-    for await (const { event } of (await nest.run(run.id))?.events() ?? []) {
+    for await (const { event } of (await nest.runs.handle(run.id))?.events() ?? []) {
       events.push(event.type);
     }
     assert.deepStrictEqual(events, followed);
@@ -360,15 +366,15 @@ describe("the plain API", () => {
 describe("a plain Nest closing", () => {
   it("leaves its unfinished runs in the store, for the next worker to resume or report", async () => {
     const database = join(mkdtempSync(join(tmpdir(), "nest-plain-")), "nest.db");
-    const reporting = defineAgent({
+    const reporting = definePreset({
       name: "reporting",
       instructions: "Echo.",
       onInterrupted: "report",
     });
     const options = (turn: (turn: Turn) => Promise<string>) => ({
-      harnesses: { s: scripted(turn).harness },
-      models: ["s"],
-      agents: [echo, reporting],
+      providers: { s: scripted(turn).harness },
+      model: { provider: "s", model: "default" },
+      presets: [echo, reporting],
       storage: sqlite(database),
     });
     const first = await createNest(options(script));
@@ -384,11 +390,13 @@ describe("a plain Nest closing", () => {
     // The next worker on the store takes them up: echo resumes, reporting reports.
     const next = await createNest(options(async () => "resumed"));
     try {
-      assert.deepInclude(await (await next.run(resumed.id))?.wait(), {
+      assert.deepInclude(await (await next.runs.handle(resumed.id))?.wait(), {
         status: "succeeded",
         output: "resumed",
       });
-      assert.deepStrictEqual(await (await next.run(reported.id))?.wait(), {
+      assert.deepStrictEqual(await (await next.runs.handle(reported.id))?.wait(), {
+        run: reported.id,
+        thread: reported.thread,
         status: "interrupted",
       });
     } finally {
@@ -400,12 +408,18 @@ describe("a plain Nest closing", () => {
 describe("plain options", () => {
   it("are checked when Nest starts, with a NestError naming the fix", async () => {
     const nameless = await createNest({
-      harnesses: {},
-      agents: [echo, echo],
+      providers: {},
+      presets: [echo, echo],
     }).catch((error: unknown) => error);
     assert.instanceOf(nameless, NestError);
     assert.strictEqual(nameless.tag, "InvalidOptions");
     assert.match(nameless.message, /echo/);
+    // One that is gone, or misspelt, would leave every built-in provider on.
+    const old: object = { harnesses: { claude: false } };
+    const unknown = await createNest(old).catch((error: unknown) => error);
+    assert.instanceOf(unknown, NestError);
+    assert.strictEqual(unknown.tag, "InvalidOptions");
+    assert.include(unknown.message, "Nest has no option harnesses.");
   });
 
   it("refuse a Standard Schema without JSON Schema, naming the libraries that have it", () => {
@@ -418,7 +432,7 @@ describe("plain options", () => {
       },
     };
     assert.throws(
-      () => defineAgent({ name: "lost", instructions: "Hi.", result: handmade }),
+      () => definePreset({ name: "lost", instructions: "Hi.", result: handmade }),
       /handmade schema gives no JSON Schema[\s\S]*Zod 4\.2[\s\S]*toStandardJsonSchema/,
     );
     assert.throws(
@@ -474,7 +488,7 @@ describe("nest/github's plain handler", () => {
     const response = await github(deliver(body));
     assert.strictEqual(response.status, 200);
     const { run } = (await response.json()) as { run: string };
-    assert.deepInclude(await (await nest.run(run))?.wait(), { output: "from github" });
+    assert.deepInclude(await (await nest.runs.handle(run))?.wait(), { output: "from github" });
     assert.strictEqual((await github(deliver(body, { secret: "wrong" }))).status, 401);
     assert.strictEqual((await github(new Request("http://nest/github"))).status, 405);
     const ping = await github(
@@ -518,7 +532,7 @@ describe("nest/mcp's plain handler", () => {
     assert.strictEqual((await call("Bearer wrong")).status, 401);
     const listed = await call("Bearer secret");
     assert.strictEqual(listed.status, 200);
-    assert.include(await listed.text(), "list_agents");
+    assert.include(await listed.text(), "list_presets");
   });
 });
 
@@ -527,7 +541,7 @@ describe("what a review agent needs, plainly", () => {
 
   it("a check rejects through the agent, corrects, and runs commands in the workspace", async () => {
     const contexts: Array<{ attempt: number; final: boolean; repo: string; out: string }> = [];
-    const grounded = defineAgent({
+    const grounded = definePreset({
       name: "grounded",
       instructions: "Find one thing.",
       result: Finding,
@@ -546,10 +560,10 @@ describe("what a review agent needs, plainly", () => {
         return accept({ ...finding, path: finding.path.toLowerCase() });
       },
     });
-    const reporting = defineAgent({
+    const reporting = definePreset({
       name: "reporting",
       instructions: "Work.",
-      models: [{ model: "s/deep", effort: "high" }],
+      model: { provider: "s", model: "deep", options: { effort: "high" } },
     });
     const harness = scripted(async (turn) => {
       if (turn.prompt.includes("is not a line")) {
@@ -565,9 +579,9 @@ describe("what a review agent needs, plainly", () => {
       return `effort ${turn.effort}`;
     });
     const plain = await createNest({
-      harnesses: { s: harness.harness },
-      models: ["s"],
-      agents: [grounded, reporting],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
+      presets: [grounded, reporting],
       maxPause: 0,
     });
     try {
@@ -618,7 +632,7 @@ describe("what a review agent needs, plainly", () => {
         return "Noted.";
       },
     });
-    const batched = defineAgent({
+    const batched = definePreset({
       name: "batched",
       instructions: "Report.",
       data: z.object({ repo: z.string() }),
@@ -631,7 +645,7 @@ describe("what a review agent needs, plainly", () => {
         return accept();
       },
     });
-    const bare = defineAgent({ name: "bare", instructions: "Work." });
+    const bare = definePreset({ name: "bare", instructions: "Work." });
     const harness = scripted(async (turn) => {
       prompts.push(turn.prompt);
       await turn.callTool("note", {});
@@ -639,9 +653,9 @@ describe("what a review agent needs, plainly", () => {
       return "Done.";
     });
     const plain = await createNest({
-      harnesses: { s: harness.harness },
-      models: ["s"],
-      agents: [batched, bare],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
+      presets: [batched, bare],
     });
     try {
       const key = thread();
@@ -711,20 +725,24 @@ describe("what a review agent needs, plainly", () => {
         return `${ran.output} (${context.workspace.path})`;
       },
     });
-    const inDirectory = defineAgent({
+    const inDirectory = definePreset({
       name: "boxed",
       instructions: "Read back.",
       workspace: { path: directory },
       tools: [readBack],
     });
-    const outside = defineAgent({ name: "unboxed", instructions: "Read back.", tools: [readBack] });
+    const outside = definePreset({
+      name: "unboxed",
+      instructions: "Read back.",
+      tools: [readBack],
+    });
     const harness = scripted(
       async (turn) => (await turn.callTool("read_back", { value: "$(touch pwned); `x`" })).text,
     );
     const plain = await createNest({
-      harnesses: { s: harness.harness },
-      models: ["s"],
-      agents: [inDirectory, outside],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
+      presets: [inDirectory, outside],
       maxPause: 0,
     });
     try {
@@ -748,11 +766,11 @@ describe("what a review agent needs, plainly", () => {
     }
   });
 
-  it("a run of the Claude preset says the model and effort it ran on, as the agent names them", async () => {
+  it("a run on Claude says the model and effort it ran on, as the agent names them", async () => {
     const plain = await createNest({
-      harnesses: { claude: claude({ command: process.execPath, args: [FAKE_ACP] }) },
-      models: [{ model: "claude/opus", effort: "high" }],
-      agents: [echo],
+      providers: { claude: claude({ command: process.execPath, args: [FAKE_ACP] }) },
+      model: { provider: "claude", model: "opus", options: { effort: "high" } },
+      presets: [echo],
       maxPause: 0,
     });
     try {
@@ -763,7 +781,11 @@ describe("what a review agent needs, plainly", () => {
       assert.strictEqual(said.model, "opus");
       assert.strictEqual(said.effort, "high");
       const status = await run.status();
-      assert.strictEqual(status.model, "claude/opus");
+      assert.deepStrictEqual(status.model, {
+        provider: "claude",
+        model: "opus",
+        options: { effort: "high" },
+      });
       assert.deepStrictEqual(status.settings, {
         model: "opus",
         modelName: "Opus",
@@ -809,9 +831,9 @@ describe("steering and attachments, plainly", () => {
 
   it("adds a steer to the turn in progress, and logs it on that turn", async () => {
     const plain = await createNest({
-      harnesses: { s: scripted(steerable).harness },
-      models: ["s"],
-      agents: [echo],
+      providers: { s: scripted(steerable).harness },
+      model: { provider: "s", model: "default" },
+      presets: [echo],
     });
     try {
       const run = await plain.dispatch(echo, { key: thread(), message: "await-steer" });
@@ -849,14 +871,14 @@ describe("steering and attachments, plainly", () => {
       { url: "https://example.com/shot.png", name: "Screenshot" },
     ];
     const taking = await createNest({
-      harnesses: { s: scripted(steerable).harness },
-      models: ["s"],
-      agents: [echo],
+      providers: { s: scripted(steerable).harness },
+      model: { provider: "s", model: "default" },
+      presets: [echo],
     });
     const listing = await createNest({
-      harnesses: { s: scripted(steerable, { attachments: false }).harness },
-      models: ["s"],
-      agents: [echo],
+      providers: { s: scripted(steerable, { attachments: false }).harness },
+      model: { provider: "s", model: "default" },
+      presets: [echo],
     });
     try {
       const run = await taking.dispatch(echo, { key: thread(), message: "look", attachments });
@@ -918,7 +940,7 @@ describe("rich tool results and kept attachments, plainly", () => {
       ),
   });
 
-  const looking = defineAgent({
+  const looking = definePreset({
     name: "looking",
     instructions: "Look at the page.",
     tools: [screenshot],
@@ -932,9 +954,9 @@ describe("rich tool results and kept attachments, plainly", () => {
 
   it("gives a tool's blocks to the harness, and kept bytes by their id", async () => {
     const plain = await createNest({
-      harnesses: { s: scripted(telling).harness },
-      models: ["s"],
-      agents: [looking],
+      providers: { s: scripted(telling).harness },
+      model: { provider: "s", model: "default" },
+      presets: [looking],
     });
     try {
       const kept = await plain.attachments.put({ bytes: "Some notes.", name: "notes.md" });

@@ -12,68 +12,75 @@ import * as Store from "./Store.ts";
 import * as Workspace from "./Workspace.ts";
 
 /**
- * What is wrong with what Nest was given: an agent without a name (`no_name`) or instructions
- * (`no_instructions`), a name that is not one (`bad_agent_name`), two agents of one name
- * (`duplicate_agent`), tools that break a rule (`bad_tools`), a workspace that is not one
+ * What is wrong with what Nest was given: a preset without a name (`no_name`), a name that is not one
+ * (`bad_preset_name`), two presets of one name (`duplicate_preset`), a model that is not one
+ * (`bad_model`), tools that break a rule (`bad_tools`), a workspace that is not one
  * (`bad_workspace`), a skill that cannot be read (`bad_skill`), toolkits that are not valid
- * (`bad_toolkit`), a project's or a harness's name that is not one (`bad_project`,
- * `bad_harness_name`), a limit or a length of time that is not one (`bad_limit`), MCP servers
+ * (`bad_toolkit`), a project's or a provider's name that is not one (`bad_project`,
+ * `bad_provider_name`), a limit or a length of time that is not one (`bad_limit`), MCP servers
  * that are not ones (`bad_mcp_servers`), a question about usage or a price that is not one
- * (`bad_usage`), or something that is not an agent, a harness or a storage value
- * (`not_an_agent`, `not_a_harness`, `not_a_storage`).
+ * (`bad_usage`), something that is not a preset, a provider or a storage value
+ * (`not_a_preset`, `not_a_provider`, `not_a_storage`), or an option there is not
+ * (`unknown_option`).
  */
 export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("InvalidOptions", {
   reason: Schema.Literals([
     "no_name",
-    "no_instructions",
-    "bad_agent_name",
-    "duplicate_agent",
+    "bad_preset_name",
+    "duplicate_preset",
+    "bad_model",
     "bad_tools",
-    "not_an_agent",
-    "not_a_harness",
+    "not_a_preset",
+    "not_a_provider",
     "not_a_storage",
     "bad_skill",
     "bad_workspace",
     "bad_project",
     "bad_toolkit",
-    "bad_harness_name",
+    "bad_provider_name",
     "bad_limit",
     "bad_mcp_servers",
     "bad_usage",
+    "unknown_option",
   ]),
-  agent: Schema.optional(Schema.String),
+  /** The preset, or the job, by its name. */
+  preset: Schema.optional(Schema.String),
   name: Schema.optional(Schema.String),
   problem: Schema.optional(Schema.String),
 }) {
   override get message(): string {
-    const agent = `Agent ${this.agent ?? ""}`;
+    const preset = `Preset ${this.preset ?? ""}`;
     switch (this.reason) {
       case "no_name":
-        return 'An agent has no name: give it one, such as defineAgent({ name: "review", ... }).';
-      case "no_instructions":
-        return `${agent} has no instructions: give it instructions: "...".`;
-      case "bad_agent_name":
-        return `${agent}: an agent's name is lowercase letters, digits, - and _.`;
-      case "duplicate_agent":
-        return `Two agents are named ${this.agent ?? ""}.`;
+        return 'A preset Nest is given needs a name, such as definePreset({ name: "review", ... }).';
+      case "bad_preset_name":
+        return this.preset === "default"
+          ? "default is what Nest calls a run without a preset: give the preset another name."
+          : `${preset}: a preset's name is lowercase letters, digits, - and _.`;
+      case "duplicate_preset":
+        return `Two presets or jobs are named ${this.preset ?? ""}: give one another name, or leave it out of a preset that is made for one dispatch.`;
+      case "bad_model":
+        return `${preset}: a model is { provider, model, options? }, a list of them, or { list: "name" }.`;
       case "bad_tools":
-        return `${agent}: ${this.problem ?? "its tools are not valid."}`;
-      case "not_an_agent":
-        return "agents holds something that is not an agent: make one with defineAgent.";
-      case "not_a_harness":
-        return `Harness ${this.name ?? ""} is not one: make it with claude(), codex(), acp() or pi().`;
+        return `${preset}: ${this.problem ?? "its tools are not valid."}`;
+      case "not_a_preset":
+        return "presets and jobs hold what definePreset and defineJob make, and one of these is not.";
+      case "not_a_provider":
+        return `Provider ${this.name ?? ""} is not one: make it with claude(), codex(), acp() or pi().`;
       case "bad_skill":
-        return `${agent}: ${this.problem ?? "a skill could not be read."}`;
+        return `${preset}: ${this.problem ?? "a skill could not be read."}`;
       case "bad_workspace":
-        return `${agent}: its workspace is "current", { path }, "worktree", worktree({ ... }), or a function of the thread's data that gives one.`;
+        return `${preset}: its workspace is "current", { path }, "worktree", worktree({ ... }), or a function of the thread's data that gives one.`;
       case "bad_toolkit":
-        return `${this.agent === undefined ? `Toolkit ${this.name ?? ""}` : agent}: ${this.problem ?? "its toolkits are not valid."}`;
+        return `${this.preset === undefined ? `Toolkit ${this.name ?? ""}` : preset}: ${this.problem ?? "its toolkits are not valid."}`;
       case "bad_project":
         return `"${this.name ?? ""}" is not a project name: use letters, digits, ., _ and -.`;
-      case "bad_harness_name":
-        return `"${this.name ?? ""}" is not a harness name: use letters, digits, ., _ and -.`;
+      case "bad_provider_name":
+        return `"${this.name ?? ""}" is not a provider's name: use letters, digits, ., _ and -.`;
       case "bad_mcp_servers":
-        return `${this.agent === undefined ? "Nest's MCP servers" : agent}: ${this.problem ?? "the MCP servers are not valid."}`;
+        return `${this.preset === undefined ? "Nest's MCP servers" : preset}: ${this.problem ?? "the MCP servers are not valid."}`;
+      case "unknown_option":
+        return `Nest has no option ${this.name ?? ""}. Its options: ${this.problem ?? "see Options"}.`;
       case "bad_usage":
         return `${this.name ?? "The usage"}: ${this.problem ?? "it is not valid."}`;
       case "bad_limit":
@@ -84,22 +91,22 @@ export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("Invali
   }
 }
 
-export class UnknownAgent extends Schema.TaggedError<UnknownAgent>()("UnknownAgent", {
-  agent: Schema.String,
+export class UnknownPreset extends Schema.TaggedError<UnknownPreset>()("UnknownPreset", {
+  preset: Schema.String,
   known: Schema.Array(Schema.String),
 }) {
   override get message(): string {
-    return `There is no agent "${this.agent}". Agents: ${this.known.join(", ") || "none"}.`;
+    return `There is no preset or job "${this.preset}". There are: ${this.known.join(", ") || "none"}.`;
   }
 }
 
-/** A harness by a name Nest does not have: it was not given, or was removed. */
-export class UnknownHarness extends Schema.TaggedError<UnknownHarness>()("UnknownHarness", {
-  harness: Schema.String,
+/** A provider by a name Nest does not have: it was not given, or was removed. */
+export class UnknownProvider extends Schema.TaggedError<UnknownProvider>()("UnknownProvider", {
+  provider: Schema.String,
   known: Schema.Array(Schema.String),
 }) {
   override get message(): string {
-    return `There is no harness "${this.harness}". Harnesses: ${this.known.join(", ") || "none"}.`;
+    return `There is no provider "${this.provider}". Providers: ${this.known.join(", ") || "none"}.`;
   }
 }
 
@@ -188,7 +195,7 @@ export class ThreadError extends Schema.TaggedError<ThreadError>()("ThreadError"
 
 /**
  * Why a schedule cannot be made or changed: `not_found` (no such schedule), `invalid` (its
- * options, said in `issues`), `thread` (its thread is archived, deleted or another agent's).
+ * options, said in `issues`), `thread` (its thread is archived or deleted).
  */
 export class ScheduleError extends Schema.TaggedError<ScheduleError>()("ScheduleError", {
   reason: Schema.Literals(["not_found", "invalid", "thread"]),
@@ -277,52 +284,56 @@ export class WorkerUnavailable extends Schema.TaggedError<WorkerUnavailable>()(
  * Why a dispatch cannot run as asked.
  *
  * - `thread_and_key`: it named a thread by both its id and its key.
- * - `wrong_agent`, `wrong_project`: the thread named is another agent's, or in another project.
- * - `no_models`, `invalid_model`, `unknown_harness`: the models (`model`, `harness`); a harness
+ * - `wrong_project`: the thread named is in another project.
+ * - `invalid_preset`: what was given as a preset is not one, or not a valid one (`issues`).
+ * - `no_models`, `invalid_model`, `unknown_provider`: the models (`model`, `provider`); a provider
  *   Nest was not given, or that was removed.
- * - `invalid_models_name`: `models` is a list's name that cannot be one.
- * - `no_harness`: no model was named, and no harness is available to take its default from
+ * - `invalid_models_name`: `list` is a list's name that cannot be one.
+ * - `no_provider`: no model was named, and no provider is available to take its default from
  *   (`issues` says why each is not).
- * - `unknown_model`: the catalog lists the harness's models, and none is the one named
+ * - `unknown_model`: the catalog lists the provider's models, and none is the one named
  *   (`issues` lists them).
- * - `invalid_model_options`: `options` beside a list of models, or a value the catalog says the
- *   model does not take (`issues`).
- * - `model_and_models`: both `model` and `models`.
- * - `invalid_access`: an access that is not a level or `{ level?, network?, shell?, enforce? }`.
- * - `access_raised`: over HTTP, an access or permissions above the agent's own, which the server
- *   did not allow (`raiseAccess`).
- * - `tools_need_worker`: tools given with the dispatch, in a process that is not the store's
- *   worker (they cannot travel to it).
- * - `no_data_schema`, `invalid_data`: creation data for an agent without a data schema, or data
- *   that does not match it (`issues`).
+ * - `invalid_model_options`: a value the catalog says the model does not take (`issues`).
+ * - `invalid_result`: a result's schema Nest cannot use (`issues`).
+ * - `invalid_skills`: a skill that cannot be read (`issues`).
+ * - `invalid_access`: an access that is not a level or
+ *   `{ level?, network?, shell?, enforce?, subagents? }`.
+ * - `access_raised`: over HTTP, more than the preset's own access, permissions or reach, which the
+ *   server did not allow (`raiseAccess`).
+ * - `tools_need_worker`: tools, or a check, given with the dispatch, in a process that is not the
+ *   store's worker (they cannot travel to it).
+ * - `code_gone`: the run has tools or a check that lived in a process that is no longer its worker.
+ * - `no_data_schema`, `invalid_data`: creation data where no preset has a data schema for it, or
+ *   data that does not match it (`issues`).
  * - `invalid_stored_data`: the thread's recorded creation data no longer matches.
- * - `no_run_data_schema`, `invalid_run_data`: run data for an agent without a run data schema, or
+ * - `no_run_data_schema`, `invalid_run_data`: run data where no preset has a schema for it, or
  *   run data that does not match it (`issues`).
  * - `invalid_stored_run_data`: the run's recorded data no longer matches.
- * - `invalid_tools`: the agent's tools for this thread (`issues`).
+ * - `invalid_tools`: the tools for this thread (`issues`).
  * - `invalid_workspace`: a workspace that is not one, or a worktree id Nest does not know.
  * - `invalid_ref`: a ref that starts with `-`, or one given for a run with no worktree.
  * - `invalid_attachments`: attachments that are not a list of `{ path }`, `{ url }`,
  *   `{ data, mediaType }` or `{ id }`.
  * - `invalid_mcp_servers`: MCP servers that are not ones, or two of one name, or one named `nest`.
- * - `invalid_mode`: a mode the harness does not have, or one for a harness that has none.
- * - `access_not_held`: under `enforce: "strict"`, no harness of the models can hold the agent's
- *   access (`issues` says why for each).
+ * - `invalid_mode`: a mode the provider does not have, or one for a provider that has none.
+ * - `access_not_held`: under `enforce: "strict"`, no provider of the models can hold the access
+ *   (`issues` says why for each).
  * - `invalid_notify`: the thread to tell when the run ends is not there, or is the run's own.
  * - `invalid_budget`: a budget that is not `{ cost?, tokens? }`, each more than 0.
  * - `invalid_time`: `turnTimeout`, `idleTimeout` or `maxPause` is no length of time, or one without
  *   end (`issues` names it).
  * - `invalid_toolkits`: a toolkit the dispatch names that Nest does not have, or its options.
- * - `not_an_agent`: something only an agent takes (a model, tools, a steer), for a job (`issues`).
+ * - `is_a_job`: something only a run of a model takes (a model, tools, a steer), for a job
+ *   (`issues`).
  */
 const DispatchProblem = Schema.Literals([
   "thread_and_key",
-  "wrong_agent",
   "wrong_project",
+  "invalid_preset",
   "no_models",
   "invalid_model",
   "invalid_models_name",
-  "unknown_harness",
+  "unknown_provider",
   "no_data_schema",
   "invalid_data",
   "invalid_stored_data",
@@ -338,96 +349,104 @@ const DispatchProblem = Schema.Literals([
   "invalid_notify",
   "invalid_budget",
   "invalid_time",
-  "no_harness",
+  "no_provider",
   "unknown_model",
   "invalid_model_options",
-  "model_and_models",
+  "invalid_result",
+  "invalid_skills",
   "tools_need_worker",
+  "code_gone",
   "invalid_access",
   "access_raised",
   "invalid_mcp_servers",
   "invalid_mode",
-  "not_an_agent",
+  "is_a_job",
 ]);
 export type DispatchProblem = typeof DispatchProblem.Type;
 
 export class InvalidDispatch extends Schema.TaggedError<InvalidDispatch>()("InvalidDispatch", {
   reason: DispatchProblem,
-  agent: Schema.optional(Schema.String),
+  /** The preset, or the job, by its name; `default` for a dispatch without one. */
+  preset: Schema.optional(Schema.String),
   thread: Schema.optional(Schema.String),
   model: Schema.optional(Schema.String),
-  harness: Schema.optional(Schema.String),
+  provider: Schema.optional(Schema.String),
   /** What is wrong with what the caller gave, for it to fix. */
   issues: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
-    const agent = this.agent ?? "The agent";
+    const named = this.preset === undefined || this.preset === "default" ? undefined : this.preset;
+    const what = named ?? "The dispatch";
     switch (this.reason) {
       case "thread_and_key":
         return "Name a thread by its id or by its key, not both.";
-      case "wrong_agent":
-        return `Thread ${this.thread ?? ""} is not ${agent}'s${this.issues === undefined ? "" : `: it is ${this.issues}'s`}.`;
+      case "invalid_preset":
+        return `The preset is not valid: ${this.issues ?? ""}`;
       case "wrong_project":
         return `Thread ${this.thread ?? ""} is in another project${this.issues === undefined ? "" : `: ${this.issues}`}.`;
       case "no_models":
-        return `${agent} has no models: name them in Nest's options, the agent, or the dispatch.`;
-      case "no_harness":
-        return `No model was named, and no harness is available to run one:\n${this.issues ?? ""}`;
+        return `${what} has no models: name one in Nest's options, the preset, or the dispatch.`;
+      case "no_provider":
+        return `No model was named, and no provider is available to run one:\n${this.issues ?? ""}`;
       case "unknown_model":
-        return `${this.harness ?? "The harness"} has no model "${this.model ?? ""}". ${this.issues ?? ""}`;
+        return `${this.provider ?? "The provider"} has no model "${this.model ?? ""}". ${this.issues ?? ""}`;
       case "invalid_model_options":
         return `${this.model === undefined ? "The model options" : `Model ${this.model}`}: ${this.issues ?? "the options are not valid."}`;
-      case "model_and_models":
-        return "Give model (with its options) or models (a failover list), not both.";
+      case "invalid_result":
+        return this.issues ?? "The result's schema is not one Nest can use.";
+      case "invalid_skills":
+        return `${what}: ${this.issues ?? "a skill could not be read."}`;
+      case "code_gone":
+        return `The run was given ${this.issues ?? "code"} in a process that is no longer its worker, and cannot go on without: put it on a preset with a name, which every process that may work the store is given.`;
       case "invalid_access":
-        return `${agent}: ${this.issues ?? "the access is not one."}`;
+        return `${what}: ${this.issues ?? "the access is not one."}`;
       case "access_raised":
-        return `Refused: ${this.issues ?? `the dispatch asks for more access than ${agent} has.`}`;
+        return `Refused: ${this.issues ?? `the dispatch asks for more access than ${what} has.`}`;
       case "tools_need_worker":
-        return "Tools given with a dispatch run in the process that is the store's worker, and this one is not: give them to a toolkit or an agent instead.";
+        return "Tools and a check given with a dispatch run in the process that is the store's worker, and this one is not: put them on a preset with a name, or in a toolkit, there.";
       case "invalid_model":
-        return `"${this.model ?? ""}" is not a model: use harness/model.`;
+        return `"${this.model ?? ""}" is not a model: it is { provider, model, options? }.`;
       case "invalid_models_name":
-        return `"${this.model ?? ""}" is not the name of a list of models: use letters, digits, ., _ and -. A model goes in \`model\`, or in a list.`;
-      case "unknown_harness":
-        return `Model "${this.model ?? ""}" names harness "${this.harness ?? ""}", which Nest does not have. ${this.issues ?? ""}`.trimEnd();
+        return `"${this.model ?? ""}" is not the name of a list of models: use letters, digits, ., _ and -. `;
+      case "unknown_provider":
+        return `Nest has no provider "${this.provider ?? ""}"${this.model === undefined || this.model === "default" ? "" : `, which model "${this.model}" is on`}. ${this.issues ?? ""}`.trimEnd();
       case "no_data_schema":
-        return `${agent} takes no creation data: give it a data schema.`;
+        return `${named ?? "A dispatch without a preset"} takes no creation data: give the preset a data schema.`;
       case "invalid_data":
-        return `The creation data does not match ${agent}'s data schema:\n${this.issues ?? ""}`;
+        return `The creation data does not match ${what}'s data schema:\n${this.issues ?? ""}`;
       case "invalid_stored_data":
-        return `Thread ${this.thread ?? ""} has creation data that ${agent}'s data schema no longer accepts.`;
+        return `Thread ${this.thread ?? ""} has creation data that ${what}'s data schema no longer accepts.`;
       case "no_run_data_schema":
-        return `${agent} takes no run data: give it a runData schema.`;
+        return `${named ?? "A dispatch without a preset"} takes no run data: give the preset a runData schema.`;
       case "invalid_run_data":
-        return `The run data does not match ${agent}'s runData schema:\n${this.issues ?? ""}`;
+        return `The run data does not match ${what}'s runData schema:\n${this.issues ?? ""}`;
       case "invalid_stored_run_data":
-        return `A run of thread ${this.thread ?? ""} has run data that ${agent}'s runData schema no longer accepts.`;
+        return `A run of thread ${this.thread ?? ""} has run data that ${what}'s runData schema no longer accepts.`;
       case "invalid_workspace":
-        return `${agent}: ${this.issues ?? "the workspace is not one."}`;
+        return `${what}: ${this.issues ?? "the workspace is not one."}`;
       case "invalid_ref":
-        return `${agent}: ${this.issues ?? "the ref is not valid."}`;
+        return `${what}: ${this.issues ?? "the ref is not valid."}`;
       case "invalid_attachments":
         return `The attachments are not valid:\n${this.issues ?? ""}`;
       case "invalid_toolkits":
-        return `${agent}: ${this.issues ?? "the toolkits are not valid."}`;
+        return `${what}: ${this.issues ?? "the toolkits are not valid."}`;
       case "invalid_notify":
-        return `${agent}: \`notify\` is not valid: ${this.issues ?? ""}`;
+        return `${what}: \`notify\` is not valid: ${this.issues ?? ""}`;
       case "invalid_budget":
-        return `${agent}: \`budget\` is not valid: ${this.issues ?? ""}`;
+        return `${what}: \`budget\` is not valid: ${this.issues ?? ""}`;
       case "invalid_time":
-        return `${agent}: ${this.issues ?? "a time limit is not valid."}`;
+        return `${what}: ${this.issues ?? "a time limit is not valid."}`;
       case "invalid_mcp_servers":
         return `The MCP servers are not valid: ${this.issues ?? "each needs a name of its own, and a command or a url."}`;
-      case "not_an_agent":
-        return `${agent} is a job, whose work is the host's code: ${this.issues ?? "it takes no such thing"}.`;
+      case "is_a_job":
+        return `${what} is a job, whose work is the host's code: ${this.issues ?? "it takes no such thing"}.`;
       case "invalid_mode":
-        return `${agent}: ${this.issues ?? "the mode is not one its harness has."}`;
+        return `${what}: ${this.issues ?? "the mode is not one its provider has."}`;
       case "access_not_held":
-        return `${agent}: no harness of its models can hold its access (${this.issues ?? ""}). Choose a model whose harness holds it, or set enforce: "best".`;
+        return `${what}: no provider of its models can hold its access (${this.issues ?? ""}). Choose a model whose provider holds it, or set enforce: "best".`;
       default:
-        return `${agent}: ${this.issues ?? "its tools are not valid."}`;
+        return `${what}: ${this.issues ?? "its tools are not valid."}`;
     }
   }
 }
@@ -457,7 +476,8 @@ const NO_RESULT_TEXT = {
 
 /** An agent ended its turn, even when reminded, without a valid result. */
 export class NoResult extends Schema.TaggedError<NoResult>()("NoResult", {
-  agent: Schema.String,
+  /** The preset, or the job, whose run it is; none for a run of neither. */
+  preset: Schema.optional(Schema.String),
   reason: NoResultReason,
   /** For `rejected`: what the check said of the last result. */
   failures: Schema.optional(Schema.Array(Schema.String)),
@@ -465,8 +485,8 @@ export class NoResult extends Schema.TaggedError<NoResult>()("NoResult", {
 }) {
   override get message(): string {
     return this.reason === "invalid_stored"
-      ? `${this.agent}'s stored result does not match its result schema.`
-      : `${this.agent} gave no valid result, even when reminded: ${NO_RESULT_TEXT[this.reason]}.${
+      ? `The stored result${this.preset === undefined ? "" : ` of ${this.preset}`} does not match its schema.`
+      : `${this.preset ?? "The agent"} gave no valid result, even when reminded: ${NO_RESULT_TEXT[this.reason]}.${
           this.failures === undefined || this.failures.length === 0
             ? ""
             : ` ${this.failures.join(" ")}`
@@ -510,7 +530,7 @@ export class BudgetSpent extends Schema.TaggedError<BudgetSpent>()("BudgetSpent"
   }
 }
 
-/** The worker running the run died, and its agent's `onInterrupted` reports that. */
+/** The worker running the run died, and its `onInterrupted` says to report that. */
 export class RunInterrupted extends Schema.TaggedError<RunInterrupted>()("RunInterrupted", {
   run: Schema.String,
 }) {
@@ -522,7 +542,7 @@ export class RunInterrupted extends Schema.TaggedError<RunInterrupted>()("RunInt
 /**
  * Why a job, or a step of one, failed:
  *
- * - `failed`: its code threw, or the run of a `job.agent` did not succeed (`detail` says how).
+ * - `failed`: its code threw, or the run of a `job.run` did not succeed (`detail` says how).
  * - `interrupted`: the process stopped in the middle of the step, which is not to be done again (or
  *   was cut off too often): it may have been done.
  * - `not_json`: what a step or the job gave cannot be kept, as it is not JSON.
@@ -552,14 +572,14 @@ export class JobError extends Schema.TaggedError<JobError>()("JobError", {
 }
 
 export type DispatchError =
-  | UnknownAgent
+  | UnknownPreset
   | InvalidDispatch
   | ThreadError
   | Store.StoreError
   | Store.ThreadKeyTaken;
 
 export type RunError =
-  | UnknownAgent
+  | UnknownPreset
   | RunCancelled
   | RunInterrupted
   | BudgetSpent
@@ -576,14 +596,14 @@ export type RunError =
 export type CompactError =
   | ThreadError
   | UnsupportedCapability
-  | UnknownHarness
+  | UnknownProvider
   | InvalidDispatch
   | Harness.HarnessError
   | Store.StoreError;
 
 /** How a run's error is stored. */
 const StoredError = Schema.Union([
-  UnknownAgent,
+  UnknownPreset,
   BudgetSpent,
   Harness.HarnessError,
   Models.ModelsExhausted,
@@ -646,7 +666,7 @@ export const readError = (stored: unknown): RunError =>
 const StoredCompactError = Schema.Union([
   ThreadError,
   UnsupportedCapability,
-  UnknownHarness,
+  UnknownProvider,
   InvalidDispatch,
   Harness.HarnessError,
   Store.StoreError,

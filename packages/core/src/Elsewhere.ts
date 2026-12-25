@@ -1,11 +1,11 @@
-// Child runs on other machines: an agent whose host lets it (`orchestration`'s `machines`) starts
-// an agent of a machine this Nest reaches. Such a child is a run here too, of a job that stands for
+// Child runs on other machines: an agent whose host lets it (`delegation`'s `machines`) hands a task
+// to the Nest of a machine this one reaches. Such a child is a run here too, of a job that stands for
 // it: it dispatches there, passes on what that run asks a person, and ends as it ends. So whoever
 // waits for it, cancels it or is told of it does so as with any child, and a restart of this
 // process changes nothing: the run there goes on, and the job finds it again by its own ids.
 //
-// The job's name is `<agent>@<machine>`, which no agent of the host's can have. It is made when it
-// is asked for by that name, and is listed nowhere; a client starts none by it (`Agents.resolve`).
+// The job's name is `<preset>@<machine>`, which no preset or job of the host's can have. It is made when it
+// is asked for by that name, and is listed nowhere; a client starts none by it (`Presets.resolve`).
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -14,8 +14,8 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as Agent from "./Agent.ts";
-import type * as Agents from "./Agents.ts";
+import * as Preset from "./Preset.ts";
+import * as Presets from "./Presets.ts";
 import * as Budget from "./Budget.ts";
 import * as Commands from "./Commands.ts";
 import { withCauses } from "./errorText.ts";
@@ -23,6 +23,7 @@ import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as Job from "./Job.ts";
 import * as Machines from "./Machines.ts";
+import * as Models from "./Models.ts";
 import type * as Remote from "./Remote.ts";
 import type { Runtime } from "./Runtime.ts";
 import * as Store from "./Store.ts";
@@ -33,7 +34,7 @@ export const CANCEL = "machine.cancel";
 
 /** How long a machine may take to be reached before a run that is to begin there fails. */
 const REACH = Duration.minutes(1);
-/** How long `list_agents` waits for a machine. */
+/** How long `capabilities` waits for a machine. */
 const LIST = Duration.seconds(8);
 /** How often a machine that is not there is tried again. */
 const AGAIN = Schedule.min([
@@ -43,21 +44,33 @@ const AGAIN = Schedule.min([
 
 const SEPARATOR = "@";
 
-export const nameOf = (agent: string, machine: string) => `${agent}${SEPARATOR}${machine}`;
+const nameOf = (preset: string | undefined, machine: string) =>
+  `${preset ?? Presets.DEFAULT}${SEPARATOR}${machine}`;
 
-/** The agent and the machine a name is of; `undefined` for an agent of this Nest. */
+/** The preset there and the machine a job's name is of; `undefined` for a job of this Nest. */
 export const partsOf = (
   name: string,
-): { readonly agent: string; readonly machine: string } | undefined => {
+): { readonly preset: string | undefined; readonly machine: string } | undefined => {
   const at = name.indexOf(SEPARATOR);
-  return at === -1 ? undefined : { agent: name.slice(0, at), machine: name.slice(at + 1) };
+  if (at === -1) {
+    return undefined;
+  }
+  const preset = name.slice(0, at);
+  return {
+    preset: preset === Presets.DEFAULT ? undefined : preset,
+    machine: name.slice(at + 1),
+  };
 };
 
 // --- the job -------------------------------------------------------------------------------------
 
 /** What a thread of one keeps: the machine by its id, whatever it is called later. */
-const ThreadData = Schema.Struct({ machine: Schema.String, agent: Schema.String });
-export type ThreadData = typeof ThreadData.Type;
+const ThreadData = Schema.Struct({
+  machine: Schema.String,
+  /** The preset its runs there are dispatched with, if any. */
+  preset: Schema.optional(Schema.String),
+});
+type ThreadData = typeof ThreadData.Type;
 const decodeThreadData = Schema.decodeUnknownOption(ThreadData);
 
 /** What is chosen of a run for the machine, beside its message. */
@@ -65,8 +78,10 @@ const RunData = Schema.Struct({
   title: Schema.optional(Schema.String),
   /** The creation data of the thread there. */
   data: Schema.optional(Schema.Unknown),
-  model: Schema.optional(Schema.String),
-  effort: Schema.optional(Schema.String),
+  model: Schema.optional(Models.ModelSelection),
+  access: Schema.optional(Events.RunAccess),
+  /** Whether it works in a worktree of its own there. */
+  worktree: Schema.optional(Schema.Boolean),
 });
 export type RunData = typeof RunData.Type;
 
@@ -83,18 +98,15 @@ const isAway = (error: unknown): boolean =>
 const whileAway = Schedule.while(AGAIN, ({ input }) => isAway(input));
 
 /** The run there that a run here stands for: dispatched under its id. */
-const runThere = Effect.fnUntraced(function* (there: Remote.Remote, agent: string, id: string) {
-  const found = yield* there.runs.list({ agent, idempotencyKey: id, limit: 10 });
+const runThere = Effect.fnUntraced(function* (there: Remote.Remote, id: string) {
+  const found = yield* there.runs.list({ idempotencyKey: id, limit: 10 });
   // A Nest that does not know the filter answers with others.
   const own = found.find((run) => run.idempotencyKey === id);
-  return own === undefined ? undefined : Option.getOrUndefined(yield* there.run(own.id));
+  return own === undefined ? undefined : Option.getOrUndefined(yield* there.runs.handle(own.id));
 });
 
 const decodePermission = Schema.decodeUnknownOption(Harness.PermissionRequest);
 const decodeQuestions = Schema.decodeUnknownOption(Harness.QuestionRequest);
-
-/** The question's `id` an approval is asked as here. */
-const DECISION = "decision";
 
 /** What a run there asks, as its job asks it here. */
 const askOf = (request: Store.Request): Job.Ask | undefined => {
@@ -116,7 +128,7 @@ const askOf = (request: Store.Request): Job.Ask | undefined => {
     title: asked.title,
     questions: [
       {
-        id: DECISION,
+        id: Commands.DECISION,
         prompt: `May it do this? ${asked.title}${input}`,
         options: [
           { id: "allow_once", label: "Allow once" },
@@ -135,7 +147,7 @@ const answerOf = (request: Store.Request, answer: Job.Answer): Harness.RequestAn
       ? { answers: answer.answers }
       : { answers: answer.status === "declined" ? answer.answers : {}, cancelled: true };
   }
-  const chosen = answer.status === "answered" ? answer.answers[DECISION] : undefined;
+  const chosen = answer.status === "answered" ? answer.answers[Commands.DECISION] : undefined;
   return {
     outcome: chosen === "allow_once" || chosen === "allow_always" ? chosen : "reject",
   };
@@ -160,9 +172,9 @@ const writeUsage = (rt: Runtime, id: string, used: ReadonlyArray<UsageReport.Row
       yield* Store.keyNotTaken(
         tx.append(
           Events.runStream(id),
-          used.map(({ key, cost, runs: _runs, partialCost: _partial, ...tokens }) => ({
+          used.map(({ key, provider, model, cost, runs: _runs, partialCost: _, ...tokens }) => ({
             type: "usage",
-            model: key,
+            model: { provider: provider ?? key, model: model ?? Models.DEFAULT },
             ...tokens,
             ...(cost === undefined ? {} : { cost: { amount: cost, currency: "USD" } }),
           })),
@@ -179,7 +191,7 @@ const jobFor = (full: () => Runtime) =>
     run: (job) =>
       Effect.gen(function* () {
         const rt = full();
-        const { machine, agent } = job.data;
+        const { machine, preset } = job.data;
         const called = Option.match(yield* rt.machines.read(machine), {
           onNone: () => machine,
           onSome: ({ name }) => name,
@@ -198,10 +210,10 @@ const jobFor = (full: () => Runtime) =>
               }),
             );
             const run = Option.getOrUndefined(yield* rt.store.runs.get(job.run));
-            const { title, data, model, effort } = job.runData;
+            const { title, data, model, access, worktree } = job.runData;
             const budget = yield* Budget.left(rt.store, run?.rootRun ?? job.run);
             const begun = yield* there
-              .dispatch(agent, {
+              .dispatch(preset, {
                 // Its thread there is this one's, and its run this run's, however often it is asked.
                 key: job.thread,
                 idempotencyKey: job.run,
@@ -211,7 +223,8 @@ const jobFor = (full: () => Runtime) =>
                 ...(title === undefined ? {} : { title }),
                 ...(data === undefined ? {} : { data }),
                 ...(model === undefined ? {} : { model }),
-                ...(effort === undefined ? {} : { options: { effort } }),
+                ...(access === undefined ? {} : { access }),
+                ...(worktree === true ? { workspace: "worktree" as const } : {}),
                 ...(run?.ceiling === undefined ? {} : { ceiling: ceilingOf(run, run.ceiling) }),
                 ...(budget === undefined ? {} : { budget }),
               })
@@ -221,7 +234,7 @@ const jobFor = (full: () => Runtime) =>
                 // Its answer may be what was lost: asked again, it is the same run.
                 Effect.retry({ while: isAway, schedule: AGAIN, times: 15 }),
               );
-            // An older Nest passes over what it does not know, and would give it all its agent has.
+            // An older Nest passes over what it does not know, and would give it all its preset has.
             if (
               run?.ceiling !== undefined &&
               (yield* Effect.retry(begun.status, whileAway)).ceiling === undefined
@@ -242,7 +255,7 @@ const jobFor = (full: () => Runtime) =>
 
         return yield* job.step(
           "follow",
-          ({ progress }) => Effect.scoped(follow(rt, job, { machine, agent, called }, progress)),
+          ({ progress }) => Effect.scoped(follow(rt, job, { machine, called }, progress)),
           // It only looks: this process may stop as often as it likes meanwhile.
           { attempts: Number.POSITIVE_INFINITY },
         );
@@ -254,7 +267,7 @@ const ceilingOf = (run: Store.Run, ceiling: Events.Ceiling): Events.Ceiling => (
   ...ceiling,
   toolkits:
     run.limits !== undefined && run.depth >= run.limits.maxDepth
-      ? ceiling.toolkits.filter((name) => name !== "orchestration")
+      ? ceiling.toolkits.filter((name) => name !== "delegation")
       : ceiling.toolkits,
 });
 
@@ -265,12 +278,12 @@ const stepOf = (request: string) => `ask ${request}`;
 const follow = Effect.fnUntraced(function* (
   rt: Runtime,
   job: Job.JobContext<typeof ThreadData.Type, RunData>,
-  at: { readonly machine: string; readonly agent: string; readonly called: string },
+  at: { readonly machine: string; readonly called: string },
   progress: (message: string) => Effect.Effect<void>,
 ) {
   // Each of its calls waits for a machine that is away: what was asked here stays asked meanwhile.
   const there = yield* Effect.retry(rt.machines.connect(at.machine), whileAway);
-  const run = yield* Effect.retry(runThere(there, at.agent, job.run), whileAway);
+  const run = yield* Effect.retry(runThere(there, job.run), whileAway);
   if (run === undefined) {
     return yield* Effect.fail(new Error(`${at.called} has no run for this one any more.`));
   }
@@ -348,19 +361,19 @@ const follow = Effect.fnUntraced(function* (
   return ended.success.output;
 });
 
-// --- the agents by name --------------------------------------------------------------------------
+// --- the presets by name -------------------------------------------------------------------------
 
-/** The agents as given, and one that stands for each agent of a machine, when it is asked for. */
-class Reaching extends Map<string, Agents.Named> {
-  readonly #standIn: Agent.Spec;
-  readonly #made = new Map<string, Agents.Named>();
+/** The presets as given, and the job that stands for each of a machine, when it is asked for. */
+class Reaching extends Map<string, Presets.Named> {
+  readonly #standIn: Preset.Spec;
+  readonly #made = new Map<string, Presets.Named>();
 
-  constructor(agents: ReadonlyMap<string, Agents.Named>, standIn: Agent.Spec) {
-    super(agents);
+  constructor(presets: ReadonlyMap<string, Presets.Named>, standIn: Preset.Spec) {
+    super(presets);
     this.#standIn = standIn;
   }
 
-  override get(name: string): Agents.Named | undefined {
+  override get(name: string): Presets.Named | undefined {
     if (partsOf(name) === undefined) {
       return super.get(name);
     }
@@ -380,19 +393,47 @@ class Reaching extends Map<string, Agents.Named> {
 }
 
 export const reaching = (
-  agents: ReadonlyMap<string, Agents.Named>,
+  presets: ReadonlyMap<string, Presets.Named>,
   full: () => Runtime,
-): ReadonlyMap<string, Agents.Named> => new Reaching(agents, Agent.specOf(jobFor(full)));
+): Map<string, Presets.Named> => new Reaching(presets, Preset.specOf(jobFor(full)));
 
-// --- what the orchestration toolkit does there ---------------------------------------------------
+// --- what the delegation toolkit does there ------------------------------------------------------
 
-/** The machine a thread's agent works on, by its id; `undefined` for a thread of this one. */
-export const machineOf = (thread: Store.Thread): string | undefined =>
-  partsOf(thread.agent) === undefined
-    ? undefined
-    : Option.getOrUndefined(decodeThreadData(thread.data))?.machine;
+/** The machine a run's work is on, by its id; `undefined` for a run of this one. */
+export const machineOf = (run: Store.Run, thread: Store.Thread): string | undefined =>
+  Commands.isElsewhere(run)
+    ? Option.getOrUndefined(decodeThreadData(thread.data))?.machine
+    : undefined;
 
-/** An agent there is on a machine, to list. */
+/**
+ * What to dispatch for a child on another machine: the job that stands for it, with what is chosen
+ * for the run there. The one place a call to another machine for a child begins.
+ */
+export const plan = Effect.fnUntraced(function* (
+  rt: Runtime,
+  given: {
+    readonly machine: { readonly id: string; readonly name: string };
+    readonly preset: string | undefined;
+    readonly options: Commands.DispatchOptions;
+    readonly chosen: RunData;
+    readonly ceiling: Events.Ceiling | undefined;
+  },
+) {
+  const { machine, preset, options } = given;
+  const data: ThreadData = { machine: machine.id, ...(preset === undefined ? {} : { preset }) };
+  return yield* Commands.prepare(
+    rt,
+    rt.presets.get(nameOf(preset, machine.name)),
+    {
+      ...options,
+      ...(options.thread === undefined ? { data } : {}),
+      runData: given.chosen,
+    },
+    given.ceiling,
+  );
+});
+
+/** A machine, reached or not, to list. */
 export interface Listed {
   readonly machine: string;
   readonly there?: Remote.Remote | undefined;
@@ -430,13 +471,12 @@ export const steer = Effect.fnUntraced(function* (
   },
 ) {
   const thread = Option.getOrUndefined(yield* rt.store.threads.get(run.thread));
-  const machine = thread === undefined ? undefined : machineOf(thread);
-  const agent = partsOf(run.agent)?.agent;
-  if (machine === undefined || agent === undefined) {
+  const machine = thread === undefined ? undefined : machineOf(run, thread);
+  if (machine === undefined) {
     return yield* Effect.fail(`Run ${run.id} is on no machine.`);
   }
   const there = yield* rt.machines.connect(machine);
-  const found = yield* runThere(there, agent, run.id);
+  const found = yield* runThere(there, run.id);
   if (found === undefined) {
     return { id: request.idempotencyKey, status: "not_taken" as const, reason: "no_turn" };
   }
@@ -458,16 +498,15 @@ export const steer = Effect.fnUntraced(function* (
  */
 export const cancelThere = Effect.fnUntraced(function* (rt: Runtime, id: string) {
   const run = Option.getOrUndefined(yield* rt.store.runs.get(id));
-  const agent = run === undefined ? undefined : partsOf(run.agent)?.agent;
   const thread =
     run === undefined ? undefined : Option.getOrUndefined(yield* rt.store.threads.get(run.thread));
-  const machine = thread === undefined ? undefined : machineOf(thread);
-  if (run === undefined || agent === undefined || machine === undefined) {
+  const machine = run === undefined || thread === undefined ? undefined : machineOf(run, thread);
+  if (run === undefined || machine === undefined) {
     return;
   }
   yield* Effect.gen(function* () {
     const there = yield* rt.machines.connect(machine);
-    const found = yield* runThere(there, agent, id);
+    const found = yield* runThere(there, id);
     yield* (
       found?.cancel({
         actor: run.cancelledBy ?? Commands.SYSTEM,

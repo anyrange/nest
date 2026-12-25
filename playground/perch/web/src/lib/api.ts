@@ -3,7 +3,7 @@
 // one's (`/nest/machines/:id/app/*`): the same routes under another base. What comes back is
 // decoded with Nest's schemas (`nest/schemas`) and the app's (`shared/api.ts`), never cast.
 import * as Schema from "effect/Schema";
-import type { ProvidersPageChange } from "nest";
+import type { ModelSelection as Selection, ProvidersPageChange } from "nest";
 import {
   AttachmentMeta,
   CatalogEntry as CatalogEntrySchema,
@@ -13,7 +13,7 @@ import {
   Machine,
   MachineKindInfo,
   MachineStatus,
-  ModelOptions,
+  ModelSelection,
   PlanUsage,
   ProvidersPage,
   Run,
@@ -27,6 +27,7 @@ import {
   FileHits,
   GitInfo,
   Places,
+  PRESET,
   Project,
   Projects,
 } from "../../../shared/api.ts";
@@ -117,10 +118,6 @@ const SteerAnswer = Schema.Struct({
 });
 const Interrupted = Schema.Struct({ interrupted: Schema.Boolean });
 const Head = Schema.Struct({ gseq: Schema.Number });
-const DefaultModel = Schema.Struct({
-  model: Schema.String,
-  options: Schema.optional(ModelOptions),
-});
 const Compacted = Schema.Struct({
   beforeTokens: Schema.optional(Schema.Number),
   afterTokens: Schema.optional(Schema.Number),
@@ -143,8 +140,7 @@ export type MachineState = typeof MachineStatus.Type;
 
 /** What a message is sent with, as the composer chose it. */
 export interface SendSettings {
-  readonly model?: string | undefined;
-  readonly effort?: string | undefined;
+  readonly model?: Selection | undefined;
   readonly access: AccessMode;
   readonly plan: boolean;
 }
@@ -159,13 +155,14 @@ export const ACCESS: Readonly<
   full: { access: "full", permissions: "auto" },
 };
 
+/** What every message says it runs with. */
 const dispatchBody = (settings: SendSettings) => ({
+  preset: PRESET,
   ...(settings.model === undefined ? {} : { model: settings.model }),
-  ...(settings.effort === undefined ? {} : { options: { effort: settings.effort } }),
   ...ACCESS[settings.access],
   ...(settings.plan ? { mode: "plan" } : {}),
   // A thread may start others, as in T3, but not from a run that may only read.
-  ...(settings.access === "read" ? { toolkits: { orchestration: false } } : {}),
+  ...(settings.access === "read" ? { toolkits: { delegation: false } } : {}),
 });
 
 const icons = new Map<string, Promise<string | undefined>>();
@@ -235,13 +232,13 @@ export const api = {
   catalog: (refresh = false) =>
     call(Schema.Array(CatalogEntrySchema), `/nest/catalog${refresh ? "?refresh=1" : ""}`),
   defaultModel: () =>
-    call(DefaultModel, "/nest/default-model").catch((error: unknown) => {
+    call(ModelSelection, "/nest/default-model").catch((error: unknown) => {
       if (error instanceof ApiError && error.status === 404) {
         return undefined;
       }
       throw error;
     }),
-  planUsage: (harness: string) => call(PlanUsage, `/nest/plan-usage/${harness}`),
+  planUsage: (provider: string) => call(PlanUsage, `/nest/plan-usage/${provider}`),
   head: () => call(Head, "/nest/events/head"),
   threads: (options: { archived?: boolean; limit?: number } = {}) =>
     call(
@@ -254,6 +251,8 @@ export const api = {
       `/nest/threads/${thread}/timeline?limit=${options.limit ?? 30}${options.beforeRun === undefined ? "" : `&beforeRun=${options.beforeRun}`}`,
     ),
   runs: (thread: string) => call(Schema.Array(Run), `/nest/runs?thread=${thread}&limit=200`),
+  /** The runs a run started on threads of their own, newest first. */
+  childRuns: (run: string) => call(Schema.Array(Run), `/nest/runs?parentRun=${run}`),
   threadDiff: (thread: string) =>
     call(DiffResult, `/nest/threads/${thread}/diff?includeUntracked=1`),
   newThread: (
@@ -261,10 +260,9 @@ export const api = {
     data: ThreadData,
     settings: SendSettings,
     attachments: ReadonlyArray<{ id: string }>,
-    agent: string,
     idempotencyKey: string,
   ) =>
-    call(Accepted, `/nest/agents/${agent}/runs`, {
+    call(Accepted, "/nest/runs", {
       body: {
         message,
         idempotencyKey,
@@ -279,10 +277,9 @@ export const api = {
     message: string,
     settings: SendSettings,
     attachments: ReadonlyArray<{ id: string }>,
-    agent: string,
     idempotencyKey: string,
   ) =>
-    call(Accepted, `/nest/agents/${agent}/runs`, {
+    call(Accepted, "/nest/runs", {
       body: {
         thread,
         message,

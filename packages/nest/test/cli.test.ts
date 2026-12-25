@@ -42,7 +42,8 @@ describe("cli", () => {
           yield* run(["run", "echo", "again", "--root", PROJECT, "--key", key, "--json"]);
           const second = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
           assert.match(second.thread, /^thr_/);
-          assert.strictEqual(second.model, "fake/sonnet");
+          assert.strictEqual(second.preset, "echo");
+          assert.deepStrictEqual(second.model, { provider: "fake", model: "sonnet" });
           assert.match(
             JSON.parse(second.text).prompts[0],
             /User asked:\n> hello there[\s\S]*again$/,
@@ -62,15 +63,78 @@ describe("cli", () => {
       it.effect("run fails with Nest's message", () =>
         Effect.gen(function* () {
           const error = yield* Effect.flip(
-            run(["run", "--agent", "nobody", "hi", "--root", PROJECT]),
+            run(["run", "--preset", "nobody", "hi", "--root", PROJECT]),
           );
-          assert.match(String(error), /no agent "nobody"/);
+          assert.match(String(error), /no preset or job "nobody"/);
           assert.isTrue(
             (yield* TestConsole.errorLines).some((line) =>
-              /\[nest\] There is no agent/.test(String(line)),
+              /\[nest\] There is no preset or job/.test(String(line)),
             ),
           );
         }),
+      );
+
+      it.effect(
+        "run takes models as provider/model@effort, with --effort for those that say none",
+        () =>
+          Effect.gen(function* () {
+            const root = ["--root", PROJECT];
+            const modelsOf = (...args: ReadonlyArray<string>) =>
+              Effect.gen(function* () {
+                yield* run(["run", "echo", "hi", "there", ...root, "--json", ...args]);
+                const said: { readonly thread: string } = JSON.parse(
+                  String((yield* TestConsole.logLines).at(-1)),
+                );
+                yield* run(["thread", "show", said.thread, "--json", ...root]);
+                const shown: { readonly runs: ReadonlyArray<Store.Run> } = JSON.parse(
+                  String((yield* TestConsole.logLines).at(-1)),
+                );
+                return shown.runs[0]?.models;
+              });
+            const sonnet = { provider: "fake", model: "sonnet" };
+            assert.deepStrictEqual(yield* modelsOf("--model=fake/sonnet"), [sonnet]);
+            assert.deepStrictEqual(yield* modelsOf("--model=fake"), [
+              { provider: "fake", model: "default" },
+            ]);
+            assert.deepStrictEqual(
+              yield* modelsOf("--model=fake/sonnet@low", "--model=fake/sonnet", "--effort=high"),
+              [
+                { ...sonnet, options: { effort: "low" } },
+                { ...sonnet, options: { effort: "high" } },
+              ],
+            );
+          }),
+      );
+
+      it.effect(
+        "run refuses a model that is none, a provider it does not know, and an effort alone",
+        () =>
+          Effect.gen(function* () {
+            const refused = (...args: ReadonlyArray<string>) =>
+              Effect.map(Effect.flip(run(["run", "hi", "--root", PROJECT, ...args])), String);
+            for (const bad of ["/sonnet", "fake/", "fake/sonnet@", "@high"]) {
+              assert.include(yield* refused(`--model=${bad}`), `"${bad}" is not a model`);
+            }
+            assert.match(yield* refused("--effort=high"), /--effort goes with --model/);
+            assert.match(yield* refused("--model=nobody/x"), /Nest has no provider "nobody"/);
+            assert.match(
+              yield* Effect.map(
+                Effect.flip(
+                  run([
+                    "schedule",
+                    "add",
+                    "x",
+                    "--every=1 hour",
+                    "--effort=high",
+                    "--root",
+                    PROJECT,
+                  ]),
+                ),
+                String,
+              ),
+              /--effort goes with --model/,
+            );
+          }),
       );
 
       it.effect("signal sends one, once for an id", () =>
@@ -135,15 +199,14 @@ describe("cli", () => {
             "10",
           );
           assert.deepInclude(made, {
-            agent: "echo",
+            preset: "echo",
             message: "Follow the skill",
             name: "Nightly",
             cron: "0 3 * * *",
             timezone: "Asia/Almaty",
             context: "fresh",
             workspace: "worktree",
-            model: "fake/sonnet",
-            options: { effort: "high" },
+            model: { provider: "fake", model: "sonnet", options: { effort: "high" } },
             overlap: "skip",
             misfire: "once",
             timeout: 3_600_000,
@@ -193,22 +256,22 @@ describe("cli", () => {
           const root = ["--root", PROJECT];
           yield* run(["run", "echo", "first", ...root, "--key", key, "--title", "A title"]);
 
-          yield* run(["thread", "ls", ...root, "--agent", "echo", "--json"]);
+          yield* run(["thread", "ls", ...root, "--json"]);
           const threads: Array<{
             id: string;
             key?: string;
-            agent: string;
             title: string;
             status: string;
             runs: number;
           }> = JSON.parse(String((yield* TestConsole.logLines).at(-1)));
           const summary = threads.find((entry) => entry.key === key);
-          assert.deepInclude(summary, { agent: "echo", title: "A title", status: "idle", runs: 1 });
+          assert.deepInclude(summary, { title: "A title", status: "idle", runs: 1 });
           const thread = summary?.id ?? "";
 
           yield* run(["thread", "show", thread, ...root]);
           const shown = (yield* TestConsole.logLines).map(String).join("\n");
-          assert.include(shown, `${thread} echo ${key}: A title`);
+          assert.include(shown, `${thread} ${key}: A title`);
+          assert.match(shown, /^run_\S+ {2}succeeded {2}echo {2}fake\/sonnet/m);
           assert.include(shown, "  > first");
 
           yield* run(["export", "--thread", thread, ...root]);
@@ -222,7 +285,7 @@ describe("cli", () => {
           assert.include(exported, "run.succeeded");
 
           yield* run(["thread", "archive", thread, ...root]);
-          yield* run(["thread", "ls", ...root, "--agent", "echo", "--json"]);
+          yield* run(["thread", "ls", ...root, "--json"]);
           const after: Array<{ id: string }> = JSON.parse(
             String((yield* TestConsole.logLines).at(-1)),
           );

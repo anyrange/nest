@@ -7,14 +7,14 @@
 // that differ.
 import { useSyncExternalStore } from "react";
 
-import type { ProvidersPageChange } from "nest";
+import type { ModelSelection, ProvidersPageChange } from "nest";
 import { applyEvent } from "nest/schemas";
 
 import type { Boot, GitInfo, Project } from "../../../shared/api.ts";
 import { api, follow, followChanges, pause } from "./api.ts";
 import type { Catalog, Feed, MachineInfo, Providers, ThreadInfo, Timeline } from "./api.ts";
 import { load, machine, save } from "./persist.ts";
-import { isLive } from "./model.ts";
+import { isLive, keyOf, selectionOf } from "./model.ts";
 
 export type Route =
   | { readonly kind: "home"; readonly project?: string | undefined }
@@ -40,9 +40,7 @@ export interface State {
   readonly threadsLoaded: boolean;
   readonly archived: ReadonlyArray<ThreadInfo> | undefined;
   readonly catalog: Catalog | undefined;
-  readonly defaultModel:
-    | { readonly model: string; readonly effort?: string | undefined }
-    | undefined;
+  readonly defaultModel: ModelSelection | undefined;
   readonly route: Route;
   readonly timelines: Readonly<Record<string, Timeline>>;
   readonly timelineErrors: Readonly<Record<string, string>>;
@@ -270,7 +268,7 @@ export const refreshThreads = async () => {
 };
 
 /** The starred models as the person has them, while Nest does not yet. */
-let stars: ReadonlyArray<string> | undefined;
+let stars: ReadonlyArray<ModelSelection> | undefined;
 const withStars = (providers: Providers): Providers =>
   stars === undefined ? providers : { ...providers, favorites: stars };
 
@@ -282,10 +280,7 @@ export const refreshCatalog = (refresh = false) =>
       setState({
         providers: withStars(providers),
         catalog,
-        defaultModel:
-          defaultModel === undefined
-            ? undefined
-            : { model: defaultModel.model, effort: defaultModel.options?.effort },
+        defaultModel,
       }),
   );
 
@@ -534,16 +529,15 @@ export const loadOlder = async (thread: string) => {
 
 // --- navigation --------------------------------------------------------------------------------
 
-/** Stars a model in the picker, or takes its star away. */
-export const toggleFavorite = (model: string) => {
+/** Stars a model in the picker, by its key, or takes its star away. */
+export const toggleFavorite = (key: string) => {
   const { providers } = state;
   if (providers === undefined) {
     return;
   }
   const { favorites } = providers;
-  const models = favorites.includes(model)
-    ? favorites.filter((each) => each !== model)
-    : [...favorites, model];
+  const others = favorites.filter((each) => keyOf(each) !== key);
+  const models = others.length < favorites.length ? others : [...favorites, selectionOf(key)];
   const isSaving = stars !== undefined;
   stars = models;
   setState({ providers: { ...providers, favorites: models } });

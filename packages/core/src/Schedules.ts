@@ -1,4 +1,4 @@
-// Schedules: a message dispatched to an agent at a time (`at`), every so long (`every`) or by a
+// Schedules: a message dispatched at a time (`at`), every so long (`every`) or by a
 // cron expression on a time zone's clock (`cron`), on a thread that is there, one of the
 // schedule's own, or a new one each time. What a caller does with one is here: making, changing,
 // pausing, resuming, triggering, reading and removing it, each checked in the transaction that
@@ -9,12 +9,13 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import type * as Access from "./Access.ts";
-import * as Agents from "./Agents.ts";
+import type * as Preset from "./Preset.ts";
+import * as Presets from "./Presets.ts";
 import * as Commands from "./Commands.ts";
 import { InvalidDispatch, ScheduleError } from "./Errors.ts";
 import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
-import type * as Models from "./Models.ts";
+import * as Models from "./Models.ts";
 import * as Recurrence from "./Recurrence.ts";
 import * as Queries from "./Queries.ts";
 import type { Runtime } from "./Runtime.ts";
@@ -71,15 +72,13 @@ export interface PlainSettings {
   readonly notify?:
     | { readonly thread: string; readonly on?: Store.NotifyOn | undefined }
     | undefined;
-  /** What the harness's own tools may do in its runs, instead of the agent's. */
+  /** What the provider's own tools may do in its runs, over the preset's. */
   readonly access?: Access.Level | Events.RunAccess | undefined;
-  /** How its runs' permission requests are answered, instead of the agent's choice. */
+  /** How its runs' permission requests are answered, instead of the preset's choice. */
   readonly permissions?: Access.Permissions | undefined;
-  /** The model its runs are on, with `options`; or `models`, a failover list. As a dispatch's. */
-  readonly model?: string | undefined;
-  readonly options?: Models.Options | undefined;
-  readonly models?: Models.List | undefined;
-  /** Instructions for its runs, after the agent's own. */
+  /** The model its runs are on, a failover list, or a saved list: as a dispatch's. */
+  readonly model?: Models.Choice | undefined;
+  /** Instructions for its runs, after the preset's own. */
   readonly instructions?: string | undefined;
   readonly ref?: string | undefined;
 }
@@ -95,7 +94,7 @@ export interface Settings extends PlainSettings {
   readonly retry?:
     | { readonly max: number; readonly delay?: Duration.Input | undefined }
     | undefined;
-  /** Where its runs work, instead of the thread's or the agent's; and a worktree's ref. */
+  /** Where its runs work, instead of the thread's or the preset's; and a worktree's ref. */
   readonly workspace?: Workspace.Choice | undefined;
   /**
    * How long each run may take in all, from when it starts to work (its time in the queue does
@@ -105,13 +104,16 @@ export interface Settings extends PlainSettings {
 }
 
 export interface CreateOptions extends Settings {
-  /** The agent, by name. Default: Nest's own (`default`). */
-  readonly agent?: string | undefined;
+  /**
+   * The preset or job its runs are dispatched with. Default: none, so that each goes on as its
+   * thread's last run did, or, on a new thread, as any dispatch without one.
+   */
+  readonly preset?: Preset.Any | string | undefined;
   /** The project, for a schedule with no thread. Default: Nest's. */
   readonly project?: string | undefined;
   readonly message: string;
   readonly actor?: Events.Actor | undefined;
-  /** `false` refuses one whose runs would do more than the agent's own access. Default `true`. */
+  /** `false` refuses one whose runs would do more than the preset's own access. Default `true`. */
   readonly raiseAccess?: boolean | undefined;
 }
 
@@ -162,17 +164,15 @@ export interface Maker<E> {
   readonly owner?: {
     readonly run: string;
     readonly tree: Events.Tree;
-    /** The run's toolkits, for runs of the same agent. */
-    readonly toolkits?: Store.Run["toolkits"];
   };
-  /** One that stands on its own: who made it, and in which run. */
-  readonly madeBy?: { readonly agent: string; readonly run: string };
+  /** One that stands on its own: the thread and the run it was made in. */
+  readonly madeBy?: { readonly thread: string; readonly run: string };
 }
 
 /** Who changes a schedule, as far as it limits what they may. */
 export interface Caller<E> {
   readonly check?: Guard<E> | undefined;
-  /** Refuses a change that leaves it with more access than its agent's own. */
+  /** Refuses a change that leaves it with more access than its preset's own. */
   readonly raiseAccess?: boolean | undefined;
   /** For an agent: the most its runs may do from now on, at most what they might before. */
   readonly ceiling?: Events.Ceiling | undefined;
@@ -212,17 +212,15 @@ const timeOf = (at: Time): number => new Date(at).getTime();
 
 const isCount = (value: number) => Number.isSafeInteger(value) && value >= 1;
 
-/** A thread a schedule may run on: one of its agent's, neither archived nor deleted. */
-const usable = (thread: Store.Thread | undefined, agent: string): string | undefined =>
+/** Why a thread cannot take a schedule's runs: it is gone, or archived. */
+const unusable = (thread: Store.Thread | undefined): string | undefined =>
   thread === undefined
     ? "it does not exist."
     : thread.deletedAt !== undefined
       ? `thread ${thread.id} was deleted.`
       : thread.archived
         ? `thread ${thread.id} is archived.`
-        : thread.agent !== agent
-          ? `thread ${thread.id} is ${thread.agent}'s, not ${agent}'s.`
-          : undefined;
+        : undefined;
 
 /** A schedule's fields that its settings are written to. */
 type Fields = { -readonly [K in keyof Store.Schedule]?: Store.Schedule[K] | undefined };
@@ -241,7 +239,7 @@ const given = <T>(value: T | null | undefined): value is T => value !== undefine
  * `undefined` is taken away. What they come to together is `checkWhole`'s.
  */
 const fieldsOf = Effect.fnUntraced(function* (
-  agent: string,
+  preset: string,
   id: string,
   changes: Changes,
   before: Store.Schedule | undefined,
@@ -266,8 +264,6 @@ const fieldsOf = Effect.fnUntraced(function* (
     "access",
     "permissions",
     "model",
-    "options",
-    "models",
     "instructions",
     "workspace",
     "ref",
@@ -417,39 +413,32 @@ const fieldsOf = Effect.fnUntraced(function* (
     fields.permissions = changes.permissions;
   }
   if (given(changes.model)) {
-    yield* Agents.parseModels(agent, [changes.model]);
-    fields.model = changes.model;
-    if (before?.models !== undefined && changes.models === undefined) {
-      fields.models = undefined;
+    const { model } = changes;
+    if (!Presets.isChoice(model)) {
+      return yield* new InvalidDispatch({
+        reason: "invalid_model",
+        preset,
+        model: JSON.stringify(model),
+      });
     }
-  }
-  if (given(changes.models)) {
-    if (typeof changes.models === "string") {
-      yield* Agents.checkListName(agent, changes.models);
-      fields.models = changes.models;
-    } else {
-      yield* Agents.parseModels(agent, changes.models);
-      fields.models = changes.models.map((entry) =>
-        typeof entry === "string" ? entry : present({ model: entry.model, effort: entry.effort }),
-      );
+    if (Models.isSavedList(model)) {
+      yield* Presets.checkListName(preset, model.list);
+    } else if (Models.listOf(model).length === 0) {
+      return yield* new InvalidDispatch({ reason: "no_models", preset });
     }
-    fields.model = given(changes.model) ? changes.model : undefined;
-    fields.options = undefined;
-  }
-  if (given(changes.options)) {
-    fields.options = present({ ...changes.options });
+    fields.model = model;
   }
   if (given(changes.instructions)) {
     fields.instructions = changes.instructions;
   }
   if (given(changes.workspace)) {
     if (!Workspace.isChoice(changes.workspace)) {
-      return yield* new InvalidDispatch({ reason: "invalid_workspace", agent });
+      return yield* new InvalidDispatch({ reason: "invalid_workspace", preset });
     }
     fields.workspace = Workspace.recorded(changes.workspace);
   }
   if (given(changes.ref)) {
-    const problem = Commands.refProblem(agent, changes.ref, undefined);
+    const problem = Commands.refProblem(preset, changes.ref, undefined);
     if (problem !== undefined) {
       return yield* problem;
     }
@@ -460,9 +449,7 @@ const fieldsOf = Effect.fnUntraced(function* (
 
 /** A schedule's settings that do not go together, as they are in all. */
 const checkWhole = (schedule: Store.Schedule) => {
-  const problem =
-    Agents.choiceProblem(schedule.agent, schedule) ??
-    Commands.refProblem(schedule.agent, schedule.ref, schedule.workspace);
+  const problem = Commands.refProblem(Presets.labelOf(schedule), schedule.ref, schedule.workspace);
   if (problem !== undefined) {
     return problem;
   }
@@ -475,25 +462,50 @@ const checkWhole = (schedule: Store.Schedule) => {
   return undefined;
 };
 
-/** Refuses a schedule whose runs would do more than its agent says, or work where it does not. */
-const checkRaise = (agent: Agents.Named, schedule: Store.Schedule) => {
-  const { access, permissions, workspace } = schedule;
-  const raised = Agents.raisedOver(agent.name, agent, { access, permissions, workspace });
-  return raised === undefined
-    ? Effect.void
-    : Effect.fail(
-        new InvalidDispatch({
-          reason: "access_raised",
-          agent: agent.name,
-          issues: `${raised} This caller may lower an agent's access, not raise it (raiseAccess).`,
-        }),
-      );
-};
+/** The last run of the thread a schedule goes on with, where it names no preset of its own. */
+const goesOnAs = (reads: Pick<Store.Reads, "runs" | "threads">, schedule: Store.Schedule) =>
+  Effect.gen(function* () {
+    if (Presets.nameOf(schedule) !== undefined) {
+      return undefined;
+    }
+    const thread =
+      schedule.thread !== undefined
+        ? yield* reads.threads.get(schedule.thread)
+        : schedule.threadKey !== undefined
+          ? yield* reads.threads.byKey({ project: schedule.project, key: schedule.threadKey })
+          : Option.none<Store.Thread>();
+    const last = Option.isNone(thread) ? undefined : thread.value.lastRun;
+    return last === undefined ? undefined : Option.getOrUndefined(yield* reads.runs.get(last));
+  });
 
-/** A new thread each time has no one to give it the data its agent makes a thread with. */
-const checkData = (agent: Agents.Named, schedule: Store.Schedule) =>
+/** Refuses a schedule whose runs would do more than its preset says, or work where it does not. */
+const checkRaise = Effect.fnUntraced(function* (
+  rt: Runtime,
+  spec: Presets.Named,
+  schedule: Store.Schedule,
+) {
+  const { access, permissions, workspace } = schedule;
+  const last = yield* goesOnAs(rt.store, schedule);
+  const base = last === undefined ? spec : (Presets.baseOf(rt, last) ?? spec);
+  const raised =
+    Presets.raisedOver(base, { access, permissions, workspace }) ??
+    // One an agent made is held to what that agent may do.
+    (last === undefined || schedule.ceiling !== undefined
+      ? undefined
+      : Presets.goesOnRaised(base, last));
+  if (raised !== undefined) {
+    return yield* new InvalidDispatch({
+      reason: "access_raised",
+      preset: base.name,
+      issues: `${raised} This caller may lower a preset's access, not raise it (raiseAccess).`,
+    });
+  }
+});
+
+/** A new thread each time has no one to give it the data its preset makes a thread with. */
+const checkData = (spec: Presets.Named, schedule: Store.Schedule) =>
   schedule.context === "fresh"
-    ? Effect.asVoid(Agents.dataFor(agent, undefined, false))
+    ? Effect.asVoid(Presets.dataFor(spec, undefined, false))
     : Effect.void;
 
 /** Checks the thread told of a schedule's ends: in its project, and one a message can go on. */
@@ -507,6 +519,10 @@ const checkNotify = Effect.fnUntraced(function* (
     return;
   }
   const thread = Option.getOrUndefined(yield* tx.threads.get(id));
+  const last =
+    thread?.lastRun === undefined
+      ? undefined
+      : Option.getOrUndefined(yield* tx.runs.get(thread.lastRun));
   const problem =
     thread === undefined
       ? `there is no thread ${id} to notify.`
@@ -514,18 +530,18 @@ const checkNotify = Effect.fnUntraced(function* (
         ? `thread ${id}, which it notifies, is archived or deleted.`
         : thread.project !== schedule.project
           ? `thread ${id}, which it notifies, is in project ${thread.project}, not ${schedule.project}.`
-          : rt.agents.get(thread.agent)?.result !== undefined
-            ? `thread ${id} cannot be notified: ${thread.agent} answers with a result, not a message.`
+          : last !== undefined && Presets.of(rt, last)?.result !== undefined
+            ? `thread ${id} cannot be notified: it answers with a result, not a message.`
             : undefined;
   if (problem !== undefined) {
     return yield* new ScheduleError({ reason: "thread", schedule: schedule.id, issues: problem });
   }
 });
 
-/** The project of the thread a schedule is on, checked: one its agent can run on. */
+/** The project of the thread a schedule is on, checked: one that takes a message. */
 const checkThread = Effect.fnUntraced(function* (
   tx: Store.Tx,
-  schedule: Pick<Store.Schedule, "id" | "thread" | "agent">,
+  schedule: Pick<Store.Schedule, "id" | "thread">,
   project: string | undefined,
 ) {
   if (schedule.thread === undefined) {
@@ -533,7 +549,7 @@ const checkThread = Effect.fnUntraced(function* (
   }
   const thread = Option.getOrUndefined(yield* tx.threads.get(schedule.thread));
   const problem =
-    usable(thread, schedule.agent) ??
+    unusable(thread) ??
     (project !== undefined && thread?.project !== project
       ? `thread ${schedule.thread} is not in project ${project}.`
       : undefined);
@@ -572,7 +588,7 @@ const nextFrom = (schedule: Store.Schedule, now: number) => {
 };
 
 /**
- * Writes a schedule, checked: its agent, its thread, when it fires and what its runs are
+ * Writes a schedule, checked: its preset, its thread, when it fires and what its runs are
  * dispatched with; and, for one an agent makes inside a run (`maker`), its `check` in the
  * transaction that writes it.
  */
@@ -581,17 +597,24 @@ export const create = Effect.fn("Nest.schedules.create")(function* <E = never>(
   options: CreateOptions,
   maker?: Maker<E>,
 ) {
-  const agent = yield* Agents.resolve(rt.agents, options.agent);
+  const spec = yield* Presets.resolve(rt, options.preset);
+  if (options.preset !== undefined && spec.name === Presets.DEFAULT) {
+    return yield* invalid("its preset needs a name, by which a later run finds it.");
+  }
   const id = Events.makeId("sch");
   const { message: _message, ...fields } = present(
-    yield* fieldsOf(agent.name, id, options, undefined),
+    yield* fieldsOf(spec.name, id, options, undefined),
   );
   const owner = maker?.owner;
   const draft: Store.Schedule = {
     ...fields,
     id,
     project: options.project ?? rt.config.project,
-    agent: agent.name,
+    ...(options.preset === undefined
+      ? {}
+      : spec.job === undefined
+        ? { preset: spec.name }
+        : { job: spec.name }),
     message: options.message,
     enabled: true,
     ...(maker === undefined ? {} : { ceiling: maker.ceiling }),
@@ -600,7 +623,6 @@ export const create = Effect.fn("Nest.schedules.create")(function* <E = never>(
       : {
           ownerRun: owner.run,
           tree: owner.tree,
-          ...(owner.toolkits === undefined ? {} : { toolkits: owner.toolkits }),
         }),
     ...(maker?.madeBy === undefined ? {} : { madeBy: maker.madeBy }),
     ...(maker === undefined || fields.notify === undefined
@@ -613,9 +635,9 @@ export const create = Effect.fn("Nest.schedules.create")(function* <E = never>(
   if (problem !== undefined) {
     return yield* problem;
   }
-  yield* checkData(agent, draft);
+  yield* checkData(spec, draft);
   if (options.raiseAccess === false) {
-    yield* checkRaise(agent, draft);
+    yield* checkRaise(rt, spec, draft);
   }
   const created = yield* Store.keyNotTaken(
     rt.store.transaction((tx) =>
@@ -767,18 +789,18 @@ export const update = Effect.fn("Nest.schedules.update")(function* <E = never>(
 ) {
   return yield* change(rt, id, (tx, found) =>
     Effect.gen(function* () {
-      const agent = yield* Agents.resolve(rt.agents, found.agent);
-      const fields = yield* fieldsOf(found.agent, id, changes, found);
+      const spec = yield* Presets.needBase(rt, found);
+      const fields = yield* fieldsOf(spec.name, id, changes, found);
       const { nextRunAt, ceiling, ...rest } = found;
       const { notify, ...merged } = present({ ...rest, ...fields });
       const lowered =
         ceiling === undefined || caller.ceiling === undefined
           ? ceiling
-          : Agents.meet(ceiling, caller.ceiling);
+          : Presets.meet(ceiling, caller.ceiling);
       const told =
         found.notify?.ceiling === undefined || caller.notifyCeiling === undefined
           ? (found.notify?.ceiling ?? caller.notifyCeiling)
-          : Agents.meet(found.notify.ceiling, caller.notifyCeiling);
+          : Presets.meet(found.notify.ceiling, caller.notifyCeiling);
       const changed: Store.Schedule = {
         ...(merged as Store.Schedule),
         ...(lowered === undefined ? {} : { ceiling: lowered }),
@@ -798,10 +820,10 @@ export const update = Effect.fn("Nest.schedules.update")(function* <E = never>(
         return yield* problem;
       }
       if (changed.context !== found.context) {
-        yield* checkData(agent, changed);
+        yield* checkData(spec, changed);
       }
       if (caller.raiseAccess === false) {
-        yield* checkRaise(agent, changed);
+        yield* checkRaise(rt, spec, changed);
       }
       if (changed.thread !== found.thread) {
         yield* checkThread(tx, changed, found.project);

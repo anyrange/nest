@@ -1,11 +1,11 @@
 # Workspaces
 
-A workspace is where a thread's runs work: the directory its harness is started in, that its
+A workspace is where a thread's runs work: the directory its agent is started in, that its
 tools and its result check run commands in. It is not a sandbox. What the agent may do there is
-its `access`, held by its harness's own sandbox and tool list ([agents.md](agents.md#access-and-permissions)).
+its `access`, held by its provider's own sandbox and tool list ([presets.md](presets.md#access-and-permissions)).
 Nest runs no command for an agent.
 
-There are four choices, on an agent (`workspace`) or a dispatch (`workspace`):
+There are four choices, for a dispatch's `workspace` or a [preset's](presets.md):
 
 | Choice                            | Where the run works                                                              |
 | --------------------------------- | -------------------------------------------------------------------------------- |
@@ -15,27 +15,23 @@ There are four choices, on an agent (`workspace`) or a dispatch (`workspace`):
 | `{ worktree: id }`                | A worktree Nest made before (`nest.workspaces.list()`), continued by this thread |
 
 ```ts
-import { createNest, defineAgent, worktree } from "@anyrange/nest";
-
-const fixer = defineAgent({
-  name: "fixer",
-  instructions: "Fix the failing test.",
+const run = await nest.dispatch({
+  key: "issue-42",
+  message: "The parser test fails. Fix it.",
   access: "workspace",
   workspace: "worktree",
 });
-
-const nest = await createNest({ harnesses, agents: [fixer] });
-const run = await nest.dispatch(fixer, { key: "issue-42", message: "The parser test fails." });
 ```
 
-- An agent's `workspace` may be a function of the thread's creation data:
+- `worktree` (`import { worktree } from "@anyrange/nest"`) gives a worktree with
+  [options](#worktrees). A preset's `workspace` may be a function of the thread's creation data:
   `workspace: (data) => worktree({ repository: data.repository, retain: "run" })`.
-- A dispatch's `workspace` is for this run, in place of the thread's or the agent's. A worktree
-  choice from a dispatch takes no `auth`, `directory` or `mirrors`: those are the agent's to give,
-  and the run's worktree gets them from the agent's own choice.
+- A dispatch's `workspace` is for this run, in place of the thread's or the preset's. A worktree
+  choice from a dispatch takes no `auth`, `directory` or `mirrors`: those are the preset's to give,
+  and the run's worktree gets them from the preset's own choice.
 - A thread that has a worktree keeps it: later runs without a `workspace` go on in it, from any
-  process. A thread that works in `current` or a path records nothing, and each run takes the
-  agent's choice again.
+  process. A thread that works in `current` or a path records nothing: each run says where
+  it works, or goes on where the last one did.
 - `{ worktree: id }` attaches the thread to a worktree another thread made, which its later runs
   go on in. The worktree stays recorded as the first thread's.
 - From the CLI: `nest run --workspace current|worktree|<dir>`, and `--worktree <id>`.
@@ -44,7 +40,7 @@ const run = await nest.dispatch(fixer, { key: "issue-42", message: "The parser t
 
 A worktree is made from `repository` (default: the repository Nest's `cwd` is in) at
 `<directory>/<repository name>/<id>`, on a branch `nest/<id>` from `base`. Its id is
-`<agent>-<thread slug>-<hash>`, readable and safe as a directory and branch name. Your own
+`thread-<thread slug>-<hash>`, readable and safe as a directory and branch name. Your own
 checkout is untouched. A worktree of the repository Nest runs in has the agent work in the same
 subdirectory of it as Nest's `cwd`.
 
@@ -70,12 +66,12 @@ took the worktree (`sha` and `subject`, oldest first, the last 100 at most), the
 end event (`run.succeeded`, `run.failed`, `run.cancelled`) as `worktree`, and so on the run's
 record (`run.status()`, `nest.runs.read`), its result (`await`, `wait()`), `GET /runs/:id` and the
 dispatch route's answer, MCP's `read_run` and `wait_run`, and `nest run` (a line per commit on
-stderr; in `--json`). An agent that waited for the run, or started it with `notify`, reads it in the
+stderr; in `--json`). The agent that delegated the run reads it in the
 run's outcome:
 
 ```ts
 const result = await run.wait();
-// { status: "succeeded", ..., worktree: { worktree: "builder-...", branch: "nest/builder-...",
+// { status: "succeeded", ..., worktree: { worktree: "thread-...", branch: "nest/thread-...",
 //   commits: [{ sha: "3f2a...", subject: "Fix the parser" }], uncommitted: false } }
 ```
 
@@ -90,7 +86,7 @@ A dispatch's `ref` puts the run's worktree at a commit, branch or tag (detached)
 that commit, as a reviewer does:
 
 ```ts
-const review = defineAgent({
+const review = definePreset({
   name: "review",
   instructions: "Review the diff from main to HEAD.",
   data: z.object({ repository: z.string() }),
@@ -196,19 +192,18 @@ diffs any directory. `@anyrange/nest/schemas` has `DiffResult` and `DiffFile`.
 
 ## Checkpoints
 
-With `checkpoints: true` (on `createNest` or `layer`, an agent, or a dispatch; default `false`),
+With `checkpoints: true` (on `createNest` or `layer`, a preset, or a dispatch; default `false`),
 Nest keeps the files of a run's workspace before the run and after it, to see what it changed and
 to go back to:
 
 ```ts
-const fixer = defineAgent({
-  name: "fixer",
+const run = await nest.dispatch({
+  key: "issue-42",
+  message: "Fix the parser.",
   access: "workspace",
   workspace: "worktree",
   checkpoints: true,
 });
-
-const run = await nest.dispatch(fixer, { key: "issue-42", message: "Fix the parser." });
 await run.wait();
 await nest.runs.diff(run.id); // from the checkpoint before it to the one after
 await nest.threads.rollback(run.thread); // its files, and the thread, as before the run
@@ -246,7 +241,7 @@ await nest.threads.rollback(run.thread); // its files, and the thread, as before
 for good, and diffs one ([above](#what-changed)):
 
 ```ts
-const worktrees = await nest.workspaces.list({ thread }); // { id, thread, project, agent, path, retain, details, createdAt }
+const worktrees = await nest.workspaces.list({ thread }); // { id, thread, project, kind, path, retain, details, createdAt }
 await nest.workspaces.remove(id, { force: false });
 await nest.workspaces.diff(id);
 ```
@@ -263,6 +258,6 @@ nest workspace rm [--force] <id...>
   thread works in it, with the same check.
 
 > [!NOTE]
-> A worktree separates your checkout from the agent's edits; it is not isolation. The harness
+> A worktree separates your checkout from the agent's edits; it is not isolation. The provider
 > runs on the host as your user, with its own logins, and what it can reach is what its
 > sandbox and `access` allow. Real separation needs a container or another machine.

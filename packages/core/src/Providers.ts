@@ -11,11 +11,12 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
 import type * as Catalog from "./Catalog.ts";
-import type { InvalidOptions, UnknownHarness } from "./Errors.ts";
+import type { InvalidOptions, UnknownProvider } from "./Errors.ts";
 import type * as Harness from "./Harness.ts";
 import * as Harnesses from "./Harnesses.ts";
 import * as Record_ from "./ProviderRecord.ts";
 import type { Added, Changes, Field, Kind, Provider, Saved } from "./ProviderRecord.ts";
+import * as Models from "./Models.ts";
 import * as Settings from "./Settings.ts";
 import type * as Store from "./Store.ts";
 
@@ -206,12 +207,12 @@ export interface Service {
     name: string,
     definition: Harness.Definition,
   ) => Effect.Effect<void, InvalidOptions | Store.StoreError>;
-  readonly removeBase: (name: string) => Effect.Effect<void, UnknownHarness | Store.StoreError>;
+  readonly removeBase: (name: string) => Effect.Effect<void, UnknownProvider | Store.StoreError>;
   /** What a person set, over what a harness says of itself. */
   readonly overlay: (entry: Catalog.Entry) => Catalog.Entry;
   readonly labelOf: (id: string) => string | undefined;
   /** Notes the context window a run on a model had, for the catalog. */
-  readonly noteContext: (ref: string, size: number) => Effect.Effect<void>;
+  readonly noteContext: (model: Models.ModelRef, size: number) => Effect.Effect<void>;
 }
 
 export interface Options {
@@ -777,12 +778,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       };
     },
     labelOf: (id) => saved.get(id)?.label,
-    noteContext: (ref, size) =>
-      contexts.get(ref) === size
+    noteContext: (model, size) => {
+      const key = Models.keyOf(model);
+      return contexts.get(key) === size
         ? Effect.void
         : store
-            .transaction((tx) => tx.settings.set(CONTEXTS + ref, size))
-            .pipe(Effect.andThen(sync), Effect.ignore),
+            .transaction((tx) => tx.settings.set(CONTEXTS + key, size))
+            .pipe(Effect.andThen(sync), Effect.ignore);
+    },
   };
   // As it was left: added ones are there from the start.
   yield* sync;

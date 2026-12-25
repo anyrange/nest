@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { createNest, defineAgent } from "@nest/core";
+import { accept, createNest, definePreset, defineTool } from "@nest/core";
 import type { FeedEvent, Nest } from "@nest/core";
 import { errorOf, pause, serve } from "./serving.ts";
 import { connectNest } from "../src/remote.ts";
@@ -23,8 +23,8 @@ import { until } from "./plain.ts";
 const TOKEN = "host-secret";
 
 const Review = z.object({ verdict: z.enum(["approve", "reject"]), score: z.number().int() });
-const review = defineAgent({ name: "review", instructions: "Review it.", result: Review });
-const asking = defineAgent({
+const review = definePreset({ name: "review", instructions: "Review it.", result: Review });
+const asking = definePreset({
   name: "asking",
   instructions: "Ask before you edit.",
   permissions: "ask",
@@ -83,9 +83,9 @@ const harness = scripted(script);
 
 beforeAll(async () => {
   nest = await createNest({
-    harnesses: { s: harness.harness },
-    models: ["s"],
-    agents: [review, asking],
+    providers: { s: harness.harness },
+    model: { provider: "s", model: "default" },
+    presets: [review, asking],
     maxPause: 0,
     http: { token: TOKEN },
   });
@@ -123,21 +123,21 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
 
   it("say what it is and has", async () => {
     assert.strictEqual(await the().role(), "worker");
-    assert.includeMembers([...the().agents], ["review", "asking"]);
+    assert.includeMembers([...the().presets], ["review", "asking"]);
     assert.strictEqual(the().project, "default");
     assert.include(await the().harnesses.names(), "s");
     const catalog = await the().catalog();
     assert.isTrue(catalog.find(({ name }) => name === "s")?.available);
   });
 
-  it("run an agent, and tell what it came to", async () => {
+  it("run a message, and tell what it came to", async () => {
     const run = await the().dispatch({ message: "hello", project: "greetings" });
-    assert.deepStrictEqual([run.agent, run.project], ["default", "greetings"]);
+    assert.deepStrictEqual([run.preset, run.project], [undefined, "greetings"]);
     assert.include(await run.wait(), { status: "succeeded", output: "hello", text: "hello" });
     assert.strictEqual((await run.status()).state, "succeeded");
-    const again = await the().run(run.id);
+    const again = await the().runs.handle(run.id);
     assert.strictEqual(again?.thread, run.thread);
-    assert.isUndefined(await the().run("run_none"));
+    assert.isUndefined(await the().runs.handle("run_none"));
     assert.isUndefined(await the().runs.read("run_none"));
 
     const typed = await (await the().dispatch(review, { message: "review" })).wait();
@@ -150,9 +150,65 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
       assert.strictEqual(failed.error.tag, "ModelsExhausted");
       assert.deepStrictEqual(
         failed.attempts.map(({ model, kind }) => [model, kind]),
-        [["s", "usage_limit"]],
+        [[{ provider: "s", model: "default" }, "usage_limit"]],
       );
     }
+  });
+
+  it("give a result by the dispatch's own schema, decoded with it", async () => {
+    // Its transform is the caller's code: the agent is told of what goes into it.
+    const Loud = z.object({
+      verdict: z
+        .enum(["approve", "reject"])
+        .transform((verdict) => verdict.toUpperCase())
+        .pipe(z.string()),
+      score: z.number(),
+    });
+    const wanted = { verdict: "APPROVE", score: 3 };
+    const run = await the().dispatch({ message: "review", result: Loud });
+    const settled = await run.wait();
+    assert.isTrue(settled.status === "succeeded");
+    if (settled.status === "succeeded") {
+      assert.deepStrictEqual(settled.output, wanted);
+      const loud: string = settled.output.verdict;
+      assert.strictEqual(loud, "APPROVE");
+      assert.strictEqual(settled.text, "Looks good.");
+    }
+    // In place of its preset's, by the preset or its name.
+    const options = { message: "review", result: Loud };
+    for (const over of [await the().run(review, options), await the().run("review", options)]) {
+      assert.deepStrictEqual(over.status === "succeeded" ? over.output : over, wanted);
+    }
+    // A JSON Schema types nothing, and is held to all the same.
+    const { $schema: _, ...plain } = z.toJSONSchema(Review);
+    const untyped = await the().run({ message: "review", result: plain });
+    assert.deepInclude(untyped, { status: "succeeded", output: { verdict: "approve", score: 3 } });
+    const list = z.array(z.string());
+    assert.deepStrictEqual(
+      (await errorOf(the().dispatch({ message: "review", result: list }))).slice(0, 2),
+      ["InvalidDispatch", "invalid_result"],
+    );
+  });
+
+  it("dispatch and wait in one call, and send a thread its next message", async () => {
+    const first = await the().run({ message: "hello", key: randomUUID() });
+    assert.include(first, { status: "succeeded", output: "hello" });
+    const typed = await the().run(review, { message: "review" });
+    assert.isTrue(typed.status === "succeeded" && typed.output.score === 3);
+    assert.include(await the().run({ message: "limit" }), { status: "failed" });
+
+    const begun = await the().dispatch(asking, { message: "one" });
+    await begun.wait();
+    const next = await the().threads.send(begun.thread, { message: "edit" });
+    assert.strictEqual(next.thread, begun.thread);
+    // It goes on as the thread's last run did: with its preset, which asks.
+    assert.strictEqual(next.preset, "asking");
+    await until(async () => (await next.requests.pending()).length === 1);
+    await next.cancel();
+    assert.strictEqual(
+      (await errorOf(the().threads.send("thr_none", { message: "x" })))[0],
+      "ThreadError",
+    );
   });
 
   it("cancel, interrupt and steer a run, by whom they say", async () => {
@@ -160,6 +216,8 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
     await run.cancel({ actor: { kind: "user", id: "ann" }, reason: "enough" });
     const cancelled = await run.wait();
     assert.deepStrictEqual(cancelled, {
+      run: run.id,
+      thread: run.thread,
       status: "cancelled",
       by: { kind: "user", id: "ann" },
       reason: "enough",
@@ -348,8 +406,9 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
     assert.isFalse(await the().attachments.remove(kept.id));
     assert.isUndefined(await the().attachments.get(kept.id));
 
-    assert.deepStrictEqual(await the().defaultModel.set("s"), { model: "s" });
-    assert.deepStrictEqual(await the().defaultModel.get(), { model: "s" });
+    const model = { provider: "s", model: "default" };
+    assert.deepStrictEqual(await the().defaultModel.set(model), model);
+    assert.deepStrictEqual(await the().defaultModel.get(), model);
     await the().defaultModel.clear();
     assert.isUndefined(await the().defaultModel.get());
     assert.deepStrictEqual([...(await the().workspaces.list())], []);
@@ -358,7 +417,7 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
   it("throw the same errors", async () => {
     assert.deepStrictEqual(
       (await errorOf(the().dispatch("nobody", { message: "hi" })))[0],
-      "UnknownAgent",
+      "UnknownPreset",
     );
     assert.deepStrictEqual(await errorOf(the().dispatch({ message: "hi", thread: "thr_none" })), [
       "ThreadError",
@@ -373,7 +432,7 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
       "ScheduleError",
       "not_found",
     ]);
-    assert.strictEqual((await errorOf(the().planUsage("nothing")))[0], "UnknownHarness");
+    assert.strictEqual((await errorOf(the().planUsage("nothing")))[0], "UnknownProvider");
     const follow = async () => {
       for await (const _ of the().runs.follow("run_none")) {
         // There is nothing to follow.
@@ -385,20 +444,22 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
   it("save models, tell usage and prices, and end cooldowns", async () => {
     const name = `list-${where === "over HTTP" ? "there" : "here"}`;
     assert.isUndefined(await the().models.get(name));
-    assert.deepStrictEqual(await the().models.set(name, ["s"]), ["s"]);
-    assert.deepStrictEqual(await the().models.get(name), ["s"]);
+    const models = [{ provider: "s", model: "default" }];
+    assert.deepStrictEqual(await the().models.set(name, models), models);
+    assert.deepStrictEqual(await the().models.get(name), models);
     assert.property(await the().models.list(), name);
-    const run = await the().dispatch({ message: "usage", models: name });
+    const run = await the().dispatch({ message: "usage", model: { list: name } });
     assert.include(await run.wait(), { status: "succeeded" });
     await the().models.remove(name);
     assert.notProperty(await the().models.list(), name);
-    assert.deepStrictEqual(await the().models.setFavorites(["s"]), ["s"]);
-    assert.deepStrictEqual(await the().models.favorites(), ["s"]);
+    assert.deepStrictEqual(await the().models.setFavorites(models), models);
+    assert.deepStrictEqual(await the().models.favorites(), models);
 
-    await the().usage.setPrice("s/m", { input: 1, output: 2 });
-    assert.deepInclude(await the().usage.prices(), { "s/m": { input: 1, output: 2 } });
-    await the().usage.clearPrice("s/m");
-    assert.notProperty(await the().usage.prices(), "s/m");
+    const priced = { provider: "s", model: "m" };
+    await the().usage.setPrice(priced, { input: 1, output: 2 });
+    assert.deepInclude(await the().usage.prices(), { ...priced, input: 1, output: 2 });
+    await the().usage.clearPrice(priced);
+    assert.isEmpty(await the().usage.prices());
     const { total } = await the().usage.totals({ since: 60_000, thread: run.thread });
     assert.include(total, { runs: 1, inputTokens: 5 });
     assert.strictEqual((await the().usage.totals({ thread: "thr_none" })).total.runs, 0);
@@ -422,7 +483,7 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
       }
     })().catch(() => undefined);
     await until(async () => {
-      await the().models.set("changing", ["s"]);
+      await the().models.set("changing", [{ provider: "s", model: "default" }]);
       await pause(100);
       await the().models.remove("changing");
       return kinds.includes("models");
@@ -516,8 +577,8 @@ describe("a connection", () => {
     git("commit", "-q", "--allow-empty", "-m", "first");
     const there = await createNest({
       cwd,
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
       http: { token: TOKEN },
     });
     const at = await serve(there.fetch);
@@ -605,7 +666,7 @@ describe("a connection", () => {
     const again = await connectNest({ url: server.url, token: TOKEN, environment: id });
     assert.strictEqual(again.environment.id, id);
 
-    const other = await createNest({ harnesses: { s: harness.harness }, http: { token: TOKEN } });
+    const other = await createNest({ providers: { s: harness.harness }, http: { token: TOKEN } });
     const there = await serve((request) => other.fetch(request));
     assert.deepStrictEqual(
       (await errorOf(connectNest({ url: there.url, token: TOKEN, environment: id }))).slice(0, 2),
@@ -648,7 +709,7 @@ describe("a connection", () => {
         id: "env_x",
         protocol: 99,
         project: "default",
-        agents: [],
+        presets: [],
         role: "worker",
         head: 0,
       }),
@@ -689,12 +750,83 @@ describe("a connection", () => {
     await under.close();
   });
 
-  it("refuses to send what only code beside the agent can be given", async () => {
+  it("refuses to send what only code beside the run can be given", async () => {
     const options = { message: "hi", workspace: { kind: "worktree", directory: "/tmp" } } as const;
     assert.deepStrictEqual((await errorOf(box.dispatch(options))).slice(0, 2), [
       "InvalidDispatch",
       "invalid_workspace",
     ]);
+    const add = defineTool({
+      name: "add",
+      description: "Adds.",
+      input: z.object({ a: z.number() }),
+      run: async ({ a }) => String(a + 1),
+    });
+    const before = server.seen.length;
+    // Its types take neither, but they come through a variable.
+    for (const [name, code] of [
+      ["tools", { tools: [add] }],
+      ["check", { check: () => accept() }],
+    ] as const) {
+      const given = { message: "hi", result: Review, ...code };
+      for (const refused of [
+        box.dispatch(given),
+        box.run(given),
+        box.threads.send("thr_any", given),
+      ]) {
+        const [tag, reason, message] = await errorOf(refused);
+        assert.deepStrictEqual([tag, reason], ["InvalidDispatch", "tools_need_worker"]);
+        assert.include(message, name);
+      }
+    }
+    const unnamed = definePreset({ instructions: "Be brief." });
+    assert.deepStrictEqual((await errorOf(box.dispatch(unnamed, { message: "hi" }))).slice(0, 2), [
+      "InvalidDispatch",
+      "invalid_preset",
+    ]);
+    assert.strictEqual(server.seen.length, before);
+  });
+
+  it("is held to a preset's access, and to read without one, unless the server lets it raise", async () => {
+    const there = await createNest({
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
+      presets: [review, asking],
+      http: { token: TOKEN, raiseAccess: true },
+    });
+    const at = await serve(there.fetch);
+    const trusted = await connectNest({ url: at.url, token: TOKEN });
+    const above = (remote: RemoteNest) => [
+      remote.dispatch({ message: "hello", access: "workspace" }),
+      remote.dispatch(review, { message: "review", access: "full" }),
+      remote.dispatch(asking, { message: "hello", permissions: "auto" }),
+    ];
+    for (const refused of above(box)) {
+      assert.deepStrictEqual((await errorOf(refused)).slice(0, 2), [
+        "InvalidDispatch",
+        "access_raised",
+      ]);
+    }
+    for (const raised of above(trusted)) {
+      assert.include(await (await raised).wait(), { status: "succeeded" });
+    }
+    const lower = await box.dispatch({ message: "hello", access: "none" });
+    assert.strictEqual((await lower.status()).access?.level, "none");
+    assert.include(await lower.wait(), { status: "succeeded" });
+    await trusted.close();
+    await at.stop();
+    await there.close();
+  });
+
+  it("says when a result is not what its schema here takes", async () => {
+    // More than its JSON Schema says: the other machine cannot know of it.
+    const result = z.object({ score: z.number().refine((score) => score > 5, "Too low.") });
+    const settled = await box.run({ message: "review", result });
+    assert.isTrue(settled.status === "failed");
+    if (settled.status === "failed") {
+      assert.strictEqual(settled.error.tag, "NoResult");
+      assert.match(settled.error.message, /does not match its schema here: Too low\./);
+    }
   });
 
   it("is ended by close, and by a signal, while the run goes on", async () => {
@@ -709,7 +841,7 @@ describe("a connection", () => {
     await remote.close();
     assert.strictEqual((await still)[0], "Interrupted");
     release();
-    assert.include(await (await box.run(run.id))?.wait(), { output: "held on" });
+    assert.include(await (await box.runs.handle(run.id))?.wait(), { output: "held on" });
   });
 });
 
@@ -783,8 +915,8 @@ describe("a network in between", () => {
 
   it("may lead to another Nest that takes the same token, which does nothing for this one", async () => {
     const other = await createNest({
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
       http: { token: TOKEN },
     });
     let swapped = false;
@@ -877,11 +1009,11 @@ describe("a network in between", () => {
 });
 
 describe("a schedule's caller", () => {
-  it("is recorded, and may hold itself to the agent's own access", async () => {
+  it("is recorded, and may hold itself to the preset's own access", async () => {
     const there = await createNest({
-      harnesses: { s: harness.harness },
-      models: ["s"],
-      agents: [asking],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
+      presets: [asking],
       http: { token: TOKEN, raiseAccess: true },
     });
     const at = await serve(there.fetch);
@@ -891,12 +1023,12 @@ describe("a schedule's caller", () => {
     const { id, createdBy } = await remote.schedules.create({
       message: "hello",
       every: "1 hour",
-      agent: "asking",
+      preset: "asking",
       actor: sam,
     });
     assert.deepStrictEqual(createdBy, sam);
     for (const refused of [
-      remote.schedules.create({ ...raised, agent: "asking", raiseAccess: false }),
+      remote.schedules.create({ ...raised, preset: "asking", raiseAccess: false }),
       remote.schedules.update(id, { permissions: "auto" }, { raiseAccess: false }),
     ]) {
       assert.deepStrictEqual((await errorOf(refused)).slice(0, 2), [
@@ -918,7 +1050,7 @@ describe("providers", () => {
       "refused",
     ]);
     const there = await createNest({
-      harnesses: { s: harness.harness },
+      providers: { s: harness.harness },
       providerKinds: {
         fake: { label: "Fake", fields: ["home"], make: () => scripted(script).harness },
         acp: {
@@ -955,7 +1087,10 @@ describe("providers", () => {
     await remote.providers.reorder(["work", "s"]);
     assert.strictEqual((await remote.providers.list())[0]?.id, "work");
     assert.deepStrictEqual(await remote.providers.page(), await there.providers.page());
-    const page = await remote.providers.save({ type: "favorites", models: ["s"] });
+    const page = await remote.providers.save({
+      type: "favorites",
+      models: [{ provider: "s", model: "default" }],
+    });
     assert.deepStrictEqual(page, await there.providers.page());
 
     assert.deepStrictEqual(await remote.providers.registry(), await there.providers.registry());
@@ -972,7 +1107,7 @@ describe("providers", () => {
     await until(() => states.length > 0);
     assert.deepStrictEqual(states[0], await remote.auth.state("work"));
     assert.deepStrictEqual(states[0], await there.auth.state("work"));
-    // It ends with its harness, as in the same process.
+    // It ends with its provider, as in the same process.
     await remote.providers.remove("work");
     await watching;
     assert.strictEqual((await errorOf(remote.providers.remove("work")))[0], "ProviderError");

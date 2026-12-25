@@ -291,7 +291,7 @@ describe("a provider's program", () => {
   });
 });
 
-describe("the registry with the built-in harnesses", () => {
+describe("the registry with the built-in providers", () => {
   it("does not offer another build of what Nest runs itself", async () => {
     const distribution = { npx: { package: "it@1" } };
     const agents = ["claude-acp", "codex-acp", "antigravity-acp", "pi-acp", "goose"].map((id) => ({
@@ -383,7 +383,7 @@ describe("nest.providers.install and the registry", () => {
   };
   const using = async (options: NestOptions, body: (nest: Nest) => Promise<void>) => {
     const nest = await createNest({
-      harnesses: { claude: false, codex: false, antigravity: false, pi: false },
+      providers: { claude: false, codex: false, antigravity: false, pi: false },
       ...options,
     });
     try {

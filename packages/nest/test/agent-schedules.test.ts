@@ -6,7 +6,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import * as Nest from "@nest/core/Nest";
 import type * as Store from "@nest/core/Store";
 import { layer, scriptedEffect } from "../src/testing.ts";
@@ -15,17 +15,17 @@ import { untilWithin } from "./helpers.ts";
 
 const eventually = untilWithin("10 seconds");
 
-const worker = Agent.make({
+const worker = Preset.make({
   name: "upstream-sync",
   instructions: "ROLE:sync",
   access: "workspace",
-  toolkits: { orchestration: true },
+  toolkits: { delegation: true },
 });
-const outsider = Agent.make({ name: "outsider", instructions: "ROLE:outsider" });
+const outsider = Preset.make({ name: "outsider", instructions: "ROLE:outsider" });
 
 /** A planner whose one turn does what a test says, with the schedules options it is given. */
-const planner = (schedules: Agent.SchedulesOptions, more: { access?: "read" | "full" } = {}) =>
-  Agent.make({
+const planner = (schedules: Preset.SchedulesOptions, more: { access?: "read" | "full" } = {}) =>
+  Preset.make({
     name: "planner",
     instructions: "ROLE:planner",
     access: more.access ?? "workspace",
@@ -34,12 +34,12 @@ const planner = (schedules: Agent.SchedulesOptions, more: { access?: "read" | "f
 
 type Act = (turn: ScriptedTurn) => Effect.Effect<unknown>;
 
-const PROJECT = { scope: "project", agents: ["upstream-sync"] } as const;
+const PROJECT = { scope: "project", presets: ["upstream-sync"] } as const;
 
 /** Runs `act` in a planner's turn, then `then` outside it. */
 const planning = <A, E>(
   options: {
-    readonly schedules: Agent.SchedulesOptions;
+    readonly schedules: Preset.SchedulesOptions;
     readonly access?: "read" | "full";
   },
   act: Act,
@@ -50,7 +50,7 @@ const planning = <A, E>(
     const harness = scriptedEffect((turn) =>
       turn.instructions.includes("ROLE:planner")
         ? Effect.as(act(turn), "planned")
-        : Effect.succeed("done"),
+        : Effect.succeed(`done with ${turn.options.access.level}`),
     );
     return yield* Effect.gen(function* () {
       const nest = yield* Nest.Nest;
@@ -60,13 +60,13 @@ const planning = <A, E>(
     }).pipe(
       Effect.provide(
         layer({
-          agents: [
+          presets: [
             planner(options.schedules, options.access === undefined ? {} : options),
             worker,
             outsider,
           ],
-          harnesses: { s: harness.harness },
-          models: ["s"],
+          providers: { s: harness.harness },
+          model: { provider: "s", model: "default" },
           maxPause: 0,
         }),
       ),
@@ -75,7 +75,7 @@ const planning = <A, E>(
 
 const nightly = {
   name: "Nightly sync",
-  agent: "upstream-sync",
+  preset: "upstream-sync",
   message: "sync",
   cron: "0 3 * * *",
   timezone: "Asia/Almaty",
@@ -110,7 +110,11 @@ describe("a schedule that belongs to the run that made it", () => {
       );
     }).pipe(
       Effect.provide(
-        layer({ agents: [planner({})], harnesses: { s: harness.harness }, models: ["s"] }),
+        layer({
+          presets: [planner({})],
+          providers: { s: harness.harness },
+          model: { provider: "s", model: "default" },
+        }),
       ),
     );
   });
@@ -124,7 +128,7 @@ describe("a schedule that belongs to the run that made it", () => {
           for (const input of [
             nightly,
             { message: "x", everySeconds: 60, context: "fresh" },
-            { message: "x", everySeconds: 60, model: "s/large" },
+            { message: "x", everySeconds: 60, model: { provider: "s", model: "large" } },
             { message: "x", everySeconds: 60, access: "full" },
             { message: "x", everySeconds: 60, workspace: "worktree" },
             { message: "x", cron: "* * * * * *" },
@@ -138,7 +142,10 @@ describe("a schedule that belongs to the run that made it", () => {
         Effect.gen(function* () {
           const [other, apart, model, access, workspace, often, told, kept] = seen;
           assert.match(other?.text ?? "", /may not schedule upstream-sync/);
-          assert.match(apart?.text ?? "", /only your own thread/);
+          assert.match(
+            apart?.text ?? "",
+            /on threads of its own \(context fresh\) needs a `preset` you may schedule: none/,
+          );
           assert.match(model?.text ?? "", /Refused: model/);
           assert.match(access?.text ?? "", /Refused: access/);
           assert.match(workspace?.text ?? "", /Refused: workspace/);
@@ -181,7 +188,7 @@ describe("a schedule that stands on its own", () => {
       yield* run.cancel();
       const [kept, bound] = yield* nest.schedules.list();
       assert.deepInclude(kept, { id, enabled: true });
-      assert.deepStrictEqual(kept?.madeBy, { agent: "planner", run: run.id });
+      assert.deepStrictEqual(kept?.madeBy, { thread: run.thread, run: run.id });
       assert.isUndefined(kept?.ownerRun);
       // The other belongs to the run, and went with it.
       assert.isFalse(bound?.enabled);
@@ -193,28 +200,28 @@ describe("a schedule that stands on its own", () => {
       );
       assert.strictEqual(execution?.state, "succeeded", execution?.error);
       const fired = Option.getOrThrow(yield* nest.runs.read(execution?.runs[0] ?? ""));
-      assert.deepInclude(fired, { rootRun: fired.id, depth: 0, agent: "upstream-sync" });
+      assert.deepInclude(fired, { rootRun: fired.id, depth: 0, preset: "upstream-sync" });
     }).pipe(
       Effect.provide(
         layer({
-          agents: [planner(PROJECT), worker, outsider],
-          harnesses: { s: harness.harness },
-          models: ["s"],
+          presets: [planner(PROJECT), worker, outsider],
+          providers: { s: harness.harness },
+          model: { provider: "s", model: "default" },
           maxPause: 0,
         }),
       ),
     );
   });
 
-  it.live("is for the agents the host named, as many and as often as it said", () => {
+  it.live("is for the presets the host named, as many and as often as it said", () => {
     const seen: Array<Outcome> = [];
     return planning(
       { schedules: { ...PROJECT, maxSchedules: 1, minEverySeconds: 3600 } },
       (turn) =>
         Effect.gen(function* () {
           for (const input of [
-            { ...nightly, agent: "outsider" },
-            { ...nightly, agent: "planner" },
+            { ...nightly, preset: "outsider" },
+            { ...nightly, preset: "planner" },
             { ...nightly, cron: "*/5 * * * *" },
             nightly,
             nightly,
@@ -235,7 +242,7 @@ describe("a schedule that stands on its own", () => {
     );
   });
 
-  it.live("may do no more than the run that made it, nor than its own agent", () => {
+  it.live("may do no more than the run that made it, nor than its own preset", () => {
     const seen: Array<Outcome> = [];
     return planning(
       { schedules: PROJECT, access: "read" },
@@ -249,8 +256,8 @@ describe("a schedule that stands on its own", () => {
         }),
       (nest) =>
         Effect.gen(function* () {
-          assert.match(seen[1]?.text ?? "", /above upstream-sync's own/);
-          const levelOf = Effect.fnUntraced(function* (id: string) {
+          assert.match(seen[1]?.text ?? "", /above that of upstream-sync/);
+          const ranWith = Effect.fnUntraced(function* (id: string) {
             yield* nest.schedules.trigger(id);
             const [execution] = yield* eventually(
               nest.schedules.history(id),
@@ -258,11 +265,11 @@ describe("a schedule that stands on its own", () => {
             );
             const run = Option.getOrThrow(yield* nest.runs.read(execution?.runs[0] ?? ""));
             assert.deepStrictEqual(run.ceiling?.toolkits, ["schedules"]);
-            return run.access?.level;
+            return run.text;
           });
-          // The sync agent has `workspace`; the planner that scheduled it has `read`.
-          assert.strictEqual(yield* levelOf(idOf(seen[0])), "read");
-          assert.strictEqual(yield* levelOf(idOf(seen[2])), "none");
+          // The sync preset has `workspace`; the planner that scheduled it has `read`.
+          assert.strictEqual(yield* ranWith(idOf(seen[0])), "done with read");
+          assert.strictEqual(yield* ranWith(idOf(seen[2])), "done with none");
         }),
     );
   });
@@ -270,7 +277,7 @@ describe("a schedule that stands on its own", () => {
   const granted = {
     ...PROJECT,
     access: "workspace",
-    toolkits: ["orchestration"],
+    toolkits: ["delegation"],
   } as const;
 
   it.live("may do what the host granted instead", () => {
@@ -285,13 +292,13 @@ describe("a schedule that stands on its own", () => {
         Effect.sync(() => {
           assert.deepInclude(scheduleOf(seen[0]).ceiling, {
             level: "workspace",
-            toolkits: ["orchestration"],
+            toolkits: ["delegation"],
           });
         }),
     );
   });
 
-  it.live("but not where the run was given less than its agent has", () => {
+  it.live("but not where the run was given less than its preset has", () => {
     const seen: Array<Outcome> = [];
     return planning(
       { schedules: granted, access: "full" },
@@ -320,7 +327,7 @@ describe("a schedule that stands on its own", () => {
     const ready = Deferred.makeUnsafe<void>();
     const act: Act = (turn) =>
       Effect.gen(function* () {
-        const call = (name: string, input: Record<string, string | null>, as = name) =>
+        const call = (name: string, input: Record<string, unknown>, as = name) =>
           Effect.map(turn.callTool(name, input), (outcome) => {
             seen.set(as, outcome);
             return outcome;
@@ -334,7 +341,7 @@ describe("a schedule that stands on its own", () => {
         yield* call("update_schedule", {
           schedule: mine,
           message: "sync all",
-          model: "s/large",
+          model: { provider: "s", model: "large" },
           timezone: "UTC",
           name: null,
         });
@@ -355,13 +362,13 @@ describe("a schedule that stands on its own", () => {
       Effect.gen(function* () {
         // Another thread of the planner's, with a schedule of the host's on it.
         theirs = (yield* nest.schedules.create({
-          agent: "outsider",
+          preset: "outsider",
           message: "x",
           every: "1 hour",
         })).id;
         const second = yield* nest.dispatch("planner", { key: "second", message: "plan" });
         hosts = (yield* nest.schedules.create({
-          agent: "planner",
+          preset: "planner",
           thread: second.thread,
           message: "x",
           every: "1 hour",
@@ -380,12 +387,12 @@ describe("a schedule that stands on its own", () => {
         assert.isFalse(updated?.isError, updated?.text);
         assert.deepInclude(updated?.structured, {
           message: "sync all",
-          model: "s/large",
+          model: { provider: "s", model: "large" },
           timezone: "UTC",
         });
         assert.isFalse("name" in scheduleOf(updated));
         assert.match(text("often"), /60 seconds at most often/);
-        assert.match(text("raised"), /above upstream-sync's own/);
+        assert.match(text("raised"), /above that of upstream-sync/);
         for (const name of [
           "pause_schedule",
           "resume_schedule",
@@ -437,26 +444,26 @@ describe("a schedule that stands on its own", () => {
     );
   });
 
-  it.live("is what its options must say: the agents named, and known", () => {
-    const build = (schedules: Agent.SchedulesOptions) =>
+  it.live("is what its options must say: the presets named, and known", () => {
+    const build = (schedules: Preset.SchedulesOptions) =>
       Effect.flip(
         Effect.scoped(
           Effect.provide(
             Effect.void,
             layer({
-              agents: [planner(schedules), worker],
-              harnesses: { s: scriptedEffect(() => Effect.succeed("ok")).harness },
+              presets: [planner(schedules), worker],
+              providers: { s: scriptedEffect(() => Effect.succeed("ok")).harness },
             }),
           ),
         ),
       );
     return Effect.gen(function* () {
-      assert.match(String(yield* build({ scope: "project" })), /names the agents/);
+      assert.match(String(yield* build({ scope: "project" })), /names the presets/);
       assert.match(
-        String(yield* build({ scope: "project", agents: ["nobody"] })),
-        /nobody, which is not an agent/,
+        String(yield* build({ scope: "project", presets: ["nobody"] })),
+        /nobody, which is not a preset/,
       );
-      assert.match(String(yield* build({ agents: ["upstream-sync"] })), /scope: "project"/);
+      assert.match(String(yield* build({ presets: ["upstream-sync"] })), /scope: "project"/);
       assert.match(String(yield* build({ access: "full" })), /scope: "project"/);
     });
   });

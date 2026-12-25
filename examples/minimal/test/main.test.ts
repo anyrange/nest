@@ -6,22 +6,15 @@ import { scripted } from "nest/testing";
 import { ask } from "../main.ts";
 
 describe("minimal example", () => {
-  it("streams the reply and settles", async () => {
+  it("answers on the first provider that is ready", async () => {
     const harness = scripted(async (turn) => {
-      turn.say("Rhine, ");
-      turn.say("Nile.");
       assert.include(turn.prompt, "Name two rivers");
       return "Rhine, Nile.";
     });
-    let written = "";
-    const settled = await ask(
-      "Name two rivers",
-      (text) => {
-        written += text;
-      },
-      { harnesses: { s: harness.harness }, models: ["s"] },
-    );
-    assert.strictEqual(settled.status, "succeeded");
-    assert.strictEqual(written, "Rhine, Nile.");
+    const settled = await ask("Name two rivers", {
+      // The built-in ones are left out: a test never asks a real one.
+      providers: { s: harness.harness, claude: false, codex: false, antigravity: false, pi: false },
+    });
+    assert.deepInclude(settled, { status: "succeeded", output: "Rhine, Nile." });
   });
 });

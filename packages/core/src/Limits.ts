@@ -5,15 +5,15 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 
-import type { UnknownHarness } from "./Errors.ts";
+import type { UnknownProvider } from "./Errors.ts";
 import * as Harness from "./Harness.ts";
 import type * as Harnesses from "./Harnesses.ts";
 import * as Models from "./Models.ts";
 
 /** One harness's plan, as it was last read. */
 export const Limits = Schema.Struct({
-  /** The harness's name: what a model ref names before the `/`. */
-  harness: Schema.String,
+  /** The provider, by its name in Nest. */
+  provider: Schema.String,
   label: Schema.String,
   usage: Harness.PlanUsage,
 });
@@ -29,7 +29,7 @@ export interface Service {
   readonly list: (options?: Options) => Effect.Effect<ReadonlyArray<Limits>>;
   /** What was read last, however long ago, without a read; `undefined` when nothing was. */
   readonly last: (name: string) => Limits | undefined;
-  readonly read: (name: string, options?: Options) => Effect.Effect<Limits, UnknownHarness>;
+  readonly read: (name: string, options?: Options) => Effect.Effect<Limits, UnknownProvider>;
 }
 
 const MAX_AGE = 60_000;
@@ -43,7 +43,7 @@ export const make = Effect.fnUntraced(function* (
   // By its slot, not its name: what a replaced harness said goes with it.
   const kept = new WeakMap<Harnesses.Slot, { readonly at: number; readonly limits: Limits }>();
   /** The reads under way, so that callers at once start one program. */
-  const asking = new WeakMap<Harnesses.Slot, Fiber.Fiber<Limits, UnknownHarness>>();
+  const asking = new WeakMap<Harnesses.Slot, Fiber.Fiber<Limits, UnknownProvider>>();
 
   const ask = (name: string, slot: Harnesses.Slot) =>
     Effect.gen(function* () {
@@ -52,7 +52,7 @@ export const make = Effect.fnUntraced(function* (
         harness.planUsage ??
         Harness.noPlanUsage("unsupported", `${harness.label} cannot tell its plan's usage.`)
       );
-      const limits: Limits = { harness: name, label: harness.label, usage };
+      const limits: Limits = { provider: name, label: harness.label, usage };
       kept.set(slot, { at: yield* Clock.currentTimeMillis, limits });
       onRead();
       return limits;

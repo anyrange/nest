@@ -13,21 +13,25 @@ import * as Stream from "effect/Stream";
 
 import type {
   Attempt,
+  DispatchOptions,
   FailureReason,
   FollowOptions,
   Nest,
+  Run,
   ScheduleChanges,
   ScheduleOptions,
 } from "./adapter.ts";
+import * as Models from "./Models.ts";
 import type * as NestCore from "./Nest.ts";
+import type * as Preset from "./Preset.ts";
 import type * as Store from "./Store.ts";
 
 // --- errors ------------------------------------------------------------------------------------
 
 /**
- * What the plain API throws, for misuse only: an unknown agent, options that are not valid, a
+ * What the plain API throws, for misuse only: an unknown preset, options that are not valid, a
  * thread that does not exist. What a run comes to (an answer, a failure, a cancel) is a value of
- * `wait()`, never thrown. `tag` is the kind of error (`UnknownAgent`, `InvalidDispatch`,
+ * `wait()`, never thrown. `tag` is the kind of error (`UnknownPreset`, `InvalidDispatch`,
  * `InvalidOptions`, `ThreadError`, ...), `reason` its reason where it has one, and `cause` the
  * error itself.
  */
@@ -89,7 +93,7 @@ export const REASONS: Readonly<Record<string, FailureReason>> = {
   JobError: "job",
   HarnessError: "harness",
   InvalidDispatch: "invalid_dispatch",
-  UnknownAgent: "invalid_dispatch",
+  UnknownPreset: "invalid_dispatch",
   ThreadError: "thread",
   WorkspaceError: "workspace",
   StoreError: "storage",
@@ -99,7 +103,7 @@ const hasAttempts = Schema.is(
   Schema.Struct({
     attempts: Schema.Array(
       Schema.Struct({
-        model: Schema.String,
+        model: Models.ModelSelection,
         kind: Schema.String,
         reason: Schema.String,
         until: Schema.optional(Schema.String),
@@ -182,6 +186,34 @@ export type Failing<T, E> =
           ? { readonly [K in keyof T]: Failing<T[K], E> }
           : T;
 
+/** A dispatch, with a preset (or its name) or without, whatever its result's type. */
+export type AnyDispatch = (
+  first: Preset.Any | string | undefined | DispatchOptions,
+  second?: DispatchOptions,
+) => Promise<Run>;
+
+/* oxlint-disable typescript/no-unsafe-type-assertion -- one implementation of the overloads: the
+   type of a result is of the schema that decodes it. */
+
+/** `dispatch` and `run` over their one implementation. */
+export const dispatchCalls = (dispatch: AnyDispatch): Pick<Nest, "dispatch" | "run"> => ({
+  dispatch: dispatch as Nest["dispatch"],
+  run: (async (
+    first: Preset.Any | string | undefined | DispatchOptions,
+    second?: DispatchOptions,
+  ) => {
+    const started = await dispatch(first, second);
+    return started.wait();
+  }) as Nest["run"],
+});
+
+/** `threads.send` over a dispatch. */
+export const sendWith = (dispatch: AnyDispatch): Nest["threads"]["send"] =>
+  ((thread: string, options: DispatchOptions) =>
+    dispatch({ ...options, thread })) as Nest["threads"]["send"];
+
+/* oxlint-enable typescript/no-unsafe-type-assertion */
+
 /** The calls that are the same wherever the Nest is. */
 type SharedKey =
   | "role"
@@ -211,9 +243,12 @@ type Service = NestCore.Nest["Service"];
 
 /** The Effects those calls run: a Nest's own, or a remote's. */
 export type Calls<E = unknown> = Failing<
-  Pick<Service, Exclude<SharedKey, "follows" | "schedules">>,
+  Pick<Service, Exclude<SharedKey, "follows" | "runs" | "schedules" | "threads">>,
   E
 > & {
+  /** All but `handle` and `send`, which give a run of their maker's. */
+  readonly runs: Failing<Omit<Service["runs"], "handle">, E>;
+  readonly threads: Failing<Omit<Service["threads"], "send">, E>;
   /** All but `kinds`, which a Nest in this process has at hand. */
   readonly providers: Failing<Omit<Service["providers"], "kinds">, E>;
   /** All but `kinds`, for the same reason, and `connect`, which gives another of its maker's. */
@@ -239,7 +274,9 @@ export const plainCalls = (
     events: Stream.Stream<A, unknown>,
     signal: AbortSignal | undefined,
   ) => AsyncGenerator<A>,
-): Pick<Nest, SharedKey> & {
+): Pick<Nest, Exclude<SharedKey, "runs" | "threads">> & {
+  readonly runs: Omit<Nest["runs"], "handle">;
+  readonly threads: Omit<Nest["threads"], "send">;
   readonly providers: Omit<Nest["providers"], "kinds">;
   readonly machines: Omit<Nest["machines"], "kinds" | "connect">;
 } => ({
@@ -309,11 +346,11 @@ export const plainCalls = (
     remove: (id, removeOptions = {}) => run(service.workspaces.remove(id, removeOptions)),
     diff: (id, diffOptions = {}) => run(service.workspaces.diff(id, diffOptions)),
   },
-  planUsage: (harness) => run(service.planUsage(harness)),
+  planUsage: (provider) => run(service.planUsage(provider)),
   catalog: (catalogOptions = {}) => run(service.catalog(catalogOptions)),
   defaultModel: {
     get: async () => Option.getOrUndefined(await run(service.defaultModel.get)),
-    set: (model, modelOptions = {}) => run(service.defaultModel.set(model, modelOptions)),
+    set: (model) => run(service.defaultModel.set(model)),
     clear: () => run(service.defaultModel.clear),
   },
   models: {
@@ -326,7 +363,7 @@ export const plainCalls = (
   },
   cooldowns: {
     list: () => run(service.cooldowns.list),
-    clear: (ref) => run(service.cooldowns.clear(ref)),
+    clear: (target) => run(service.cooldowns.clear(target)),
   },
   usage: {
     limits: (limitsOptions = {}) => run(service.usage.limits(limitsOptions)),
@@ -367,11 +404,12 @@ export const plainCalls = (
     update: (machine, updateOptions = {}) => run(service.machines.update(machine, updateOptions)),
   },
   auth: {
-    state: (harness) => run(service.auth.state(harness)),
-    watch: (harness, watchOptions = {}) => stream(service.auth.watch(harness), watchOptions.signal),
-    signIn: (harness, signInOptions = {}) => run(service.auth.signIn(harness, signInOptions)),
-    respond: (harness, answer) => run(service.auth.respond(harness, answer)),
-    cancel: (harness, cancelOptions = {}) => run(service.auth.cancel(harness, cancelOptions)),
-    signOut: (harness) => run(service.auth.signOut(harness)),
+    state: (provider) => run(service.auth.state(provider)),
+    watch: (provider, watchOptions = {}) =>
+      stream(service.auth.watch(provider), watchOptions.signal),
+    signIn: (provider, signInOptions = {}) => run(service.auth.signIn(provider, signInOptions)),
+    respond: (provider, answer) => run(service.auth.respond(provider, answer)),
+    cancel: (provider, cancelOptions = {}) => run(service.auth.cancel(provider, cancelOptions)),
+    signOut: (provider) => run(service.auth.signOut(provider)),
   },
 });

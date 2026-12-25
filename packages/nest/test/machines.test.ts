@@ -52,8 +52,8 @@ const machine = async (name: string, options: NestOptions = {}) => {
     return `${name}: ${said}`;
   });
   const nest: Nest = await createNest({
-    harnesses: { s: harness },
-    models: ["s"],
+    providers: { s: harness },
+    model: { provider: "s", model: "default" },
     maxPause: 0,
     ...options,
   });
@@ -224,14 +224,14 @@ describe("a machine that is kept", () => {
     const there = await box();
     const secrets = keychain();
     const store = () => sqlite(join(dir, "hub.db"));
-    const first = await createNest({ harnesses: {}, storage: store(), secrets });
+    const first = await createNest({ providers: {}, storage: store(), secrets });
     await first.machines.add("box", {
       settings: { url: there.server.url },
       token: { secretValue: BOX },
     });
     await first.close();
 
-    const again = await createNest({ harnesses: {}, storage: store(), secrets });
+    const again = await createNest({ providers: {}, storage: store(), secrets });
     ending.push(() => again.close());
     const reached = await again.machines.connect("box");
     const run = await reached.dispatch({ message: "hello" });
@@ -243,7 +243,7 @@ describe("a machine that is kept", () => {
     const { there, here } = await both();
     const port = Number(new URL(there.server.url).port);
     await there.server.stop();
-    const other = await createNest({ harnesses: {}, http: { token: BOX } });
+    const other = await createNest({ providers: {}, http: { token: BOX } });
     ending.push(() => other.close());
     const taking = await serve((request) => other.fetch(request), port);
     ending.push(() => taking.stop());
@@ -437,7 +437,7 @@ describe("a client of the main Nest", () => {
     const { token } = await here.nest.tokens.create({ label: "laptop", machines: "all" });
     const laptop = await connectNest({ url: here.server.url, token });
     ending.push(() => laptop.close());
-    const again = await (await laptop.machines.connect("box")).run(run.id);
+    const again = await (await laptop.machines.connect("box")).runs.handle(run.id);
     assert.isDefined(again);
     const following = errorOf(
       (async () => {

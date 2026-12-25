@@ -17,31 +17,28 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import * as Schema from "effect/Schema";
 import { createNest } from "nest";
 import type { HarnessDefinition, MachineKind, Nest, NestOptions } from "nest";
-import { ssh } from "nest/ssh";
+import { ssh } from "nest/remote/ssh";
 import { sqlite } from "nest/storage/sqlite";
 
 import { AddProjectBody, CheckoutBody, OpenBody, RenameProjectBody } from "../shared/api.ts";
 import type { Boot, Places } from "../shared/api.ts";
-import { AGENT, coder } from "./agent.ts";
-import { demoHarness } from "./demo.ts";
+import { DEMO, demoHarness } from "./demo.ts";
 import { bundle, ENTRY } from "./bundle.ts";
 import { checkout, GitError, gitInfo, searchFiles } from "./git.ts";
 import { findIcon } from "./icon.ts";
+import { shared } from "./preset.ts";
 import { openProjects, ProjectError } from "./projects.ts";
 import type { Projects } from "./projects.ts";
-
-/** The scripted harness of Perch's own, for a machine with no other. */
-const DEMO = "demo";
 
 export interface PerchOptions {
   /** Where the store, the projects and the worktrees are. */
   readonly dataDir: string;
   /** The window's token; a new one when not given. */
   readonly token?: string;
-  /** Whether to offer the demo harness. Default true. */
+  /** Whether to offer the demo provider. Default true. */
   readonly demo?: boolean;
-  /** Harnesses beside or instead of Nest's own (`false` turns one off). */
-  readonly harnesses?: Readonly<Record<string, HarnessDefinition | false>>;
+  /** Providers beside or instead of Nest's own (`false` turns one off). */
+  readonly providers?: Readonly<Record<string, HarnessDefinition | false>>;
   /** Where agents to add are looked up. Default: the official ACP registry. */
   readonly providerRegistry?: NestOptions["providerRegistry"];
   /** The ways to reach other machines. Default: SSH, which puts this server there. */
@@ -148,17 +145,17 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
   const demo = options.demo !== false;
   const nest = await createNest({
     storage: sqlite(NodePath.join(dataDir, "nest.db")),
-    agents: [coder(dataDir)],
+    presets: [shared(dataDir)],
     // Beside these are the ones Nest has built in, and those the person added in Settings.
-    harnesses: { ...options.harnesses, ...(demo ? { [DEMO]: demoHarness().harness } : {}) },
+    providers: { ...options.providers, ...(demo ? { [DEMO]: demoHarness().harness } : {}) },
     ...(options.providerRegistry === undefined
       ? {}
       : { providerRegistry: options.providerRegistry }),
     cwd: dataDir,
     machineKinds: options.machineKinds ?? { ssh: perchOver(dataDir) },
-    // The window is the person at this machine: what it dispatches may raise the agent's access
-    // and choose a workspace, as a dispatch in this process could, and it sets up the providers
-    // and the other machines (`manage`).
+    // The window is the person at this machine: what it dispatches has the access the composer
+    // says, above the `read` of one that says none (`raiseAccess`), and it sets up the providers and
+    // the other machines (`manage`).
     http: { token, raiseAccess: true, manage: true, sseHeartbeatMillis: 10_000 },
   });
   // One the code gives comes before Nest's own, and a dispatch with no model takes the first
@@ -167,7 +164,7 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
   if (order.length > 1 && order[0] === DEMO) {
     await nest.providers.reorder([...order.slice(1), DEMO]);
   }
-  // The catalog's first read asks every harness, which takes a while: start it now, so the
+  // The catalog's first read asks every provider, which takes a while: start it now, so the
   // window's model picker has it by the time it opens.
   void nest.catalog({ refresh: true }).catch(() => {});
 
@@ -234,7 +231,7 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
       .slice(1);
     const [resource, id, sub] = parts;
     if (resource === "boot" && method === "GET") {
-      const boot: Boot = { dataDir, fake: demo, agent: AGENT };
+      const boot: Boot = { dataDir, fake: demo };
       return json(response, 200, boot);
     }
     if (resource === "places" && method === "GET") {

@@ -13,7 +13,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as Agents from "./Agents.ts";
+import * as Presets from "./Presets.ts";
 import * as Checkpoints from "./Checkpoints.ts";
 import * as Commands from "./Commands.ts";
 import { readCompactError, ThreadError, UnknownRun } from "./Errors.ts";
@@ -21,6 +21,7 @@ import type { CompactError } from "./Errors.ts";
 import * as Events from "./Events.ts";
 import * as Follows from "./Follows.ts";
 import * as Harness from "./Harness.ts";
+import * as Models from "./Models.ts";
 import type { Cancel, Runtime } from "./Runtime.ts";
 import * as Steers from "./Steers.ts";
 import * as Store from "./Store.ts";
@@ -143,7 +144,10 @@ export const fork = Effect.fn("Nest.fork")(function* (
       ? yield* rt.local.forkSession(id, copy)
       : undefined;
   const session =
-    copied !== undefined && copied.of === last?.session && copied.model === last.model
+    copied !== undefined &&
+    last?.model !== undefined &&
+    copied.of === last.session &&
+    Models.sameModel(copied.model, last.model)
       ? { model: copied.model, id: copied.id }
       : undefined;
   const by = options.actor ?? rt.config.actor;
@@ -161,7 +165,6 @@ export const fork = Effect.fn("Nest.fork")(function* (
             type: "thread.created",
             thread: copy,
             project: thread.project,
-            agent: thread.agent,
             title: options.title ?? thread.title,
             ...(thread.data === undefined ? {} : { data: thread.data }),
             origin: { kind: "caller", actor: by },
@@ -567,15 +570,16 @@ const directoryOf = Effect.fnUntraced(function* (
   thread: Store.Thread,
   run: Store.Run | undefined,
 ) {
-  const given = rt.agents.get(thread.agent);
-  // An agent this Nest does not have: its thread's worktree, or where Nest is.
+  const setUp = run ?? (yield* Commands.setUpBy(rt.store, thread));
+  const given = setUp === undefined ? undefined : Presets.baseOf(rt, setUp);
+  // Nothing ran in it yet, or a preset this Nest does not have: its worktree, or where Nest is.
   return given === undefined
     ? (thread.workspace?.path ?? rt.config.root)
-    : (yield* Agents.placeOf(
+    : (yield* Presets.placeOf(
         given,
         { root: rt.config.root, path: Context.get(rt.services, Path.Path) },
         thread,
-        run,
+        setUp,
       ))?.path;
 });
 
@@ -628,7 +632,7 @@ const checkpointOf = (
 
 const noDirectory = (thread: Store.Thread) =>
   new Workspace.WorkspaceError({
-    workspace: thread.workspace?.id ?? Workspace.idOf(thread.agent, thread.id),
+    workspace: thread.workspace?.id ?? Workspace.idOf(thread.id),
     reason: "not_found",
   });
 

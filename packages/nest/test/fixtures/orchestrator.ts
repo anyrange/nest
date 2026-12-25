@@ -1,7 +1,7 @@
-// A worker process for a test to kill, with the orchestration test's agents: `lead` starts one
+// A worker process for a test to kill, with the delegation test's presets: `lead` starts one
 // `worker` child and waits for it, and the child's turn never ends. It works on the SQLite file it
 // is given, with a short lease, and prints both runs' ids once the parent waits and the child runs.
-import { createNest, defineAgent } from "../../src/index.ts";
+import { createNest, definePreset } from "../../src/index.ts";
 import { sqlite } from "../../src/storage/sqlite.ts";
 import { scripted } from "../../src/testing.ts";
 
@@ -12,9 +12,7 @@ const harness = scripted(async (turn) => {
   if (!turn.instructions.includes("ROLE:lead")) {
     return new Promise<never>(() => {});
   }
-  const started = await turn.callTool("start_thread", { agent: "worker", message: "slow" });
-  const { run } = started.structured as { run: string };
-  const result = await turn.callTool("wait_children", { runs: [run] });
+  const result = await turn.callTool("delegate", { task: "slow", mode: "wait" });
   if (result.isError) {
     throw new Error(result.text);
   }
@@ -26,14 +24,14 @@ const harness = scripted(async (turn) => {
 });
 
 const nest = await createNest({
-  harnesses: { s: harness.harness },
-  models: ["s"],
-  agents: [
-    defineAgent({ name: "worker", instructions: "ROLE:worker" }),
-    defineAgent({
+  providers: { s: harness.harness },
+  model: { provider: "s", model: "default" },
+  presets: [
+    definePreset({ name: "worker", instructions: "ROLE:worker" }),
+    definePreset({
       name: "lead",
       instructions: "ROLE:lead",
-      toolkits: { orchestration: { agents: ["worker"] } },
+      toolkits: { delegation: { preset: "worker" } },
     }),
   ],
   storage: sqlite(database),

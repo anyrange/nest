@@ -1,7 +1,7 @@
 # Nest on another machine
 
 `connectNest` gives an app the calls of a Nest that runs somewhere else: on a server, a
-workstation, a container. That machine has a whole Nest of its own (its store, worker, harnesses,
+workstation, a container. That machine has a whole Nest of its own (its store, worker, providers,
 sign-ins and worktrees) and does all the work; a client holds only where it is. A run goes on when
 the client's laptop sleeps, and any client finds it again.
 
@@ -9,7 +9,7 @@ the client's laptop sleeps, and any client finds it again.
 import { connectNest } from "@anyrange/nest/remote";
 
 const box = await connectNest({ url: "http://127.0.0.1:4317", token });
-const run = await box.dispatch("review", { message: "Review the change." });
+const run = await box.dispatch({ message: "Review the change." });
 
 for await (const event of run.events()) {
   // The run's events, as they come, through any number of dropped connections.
@@ -32,7 +32,7 @@ import { createNest } from "@anyrange/nest";
 import { sqlite } from "@anyrange/nest/storage/sqlite";
 
 const nest = await createNest({
-  agents: [review],
+  presets: [review],
   storage: sqlite("/var/lib/my-app/nest.db"),
   http: { token: process.env.MY_APP_TOKEN },
 });
@@ -76,7 +76,7 @@ await nest.tokens.create({ label: "Sam's phone", access: "use", machines: ["box"
 `machines` names the [other machines](#one-nest-for-many-machines) it reaches through this Nest, or
 is `"all"`, those added later too. Without it, it reaches none.
 
-Who may dispatch may have an agent work with all that agent is allowed. And whoever has a `full`
+Who may dispatch may have an agent work with all that a preset there allows. And whoever has a `full`
 token where `manage` is on may run any program on that machine, so for such a one `machines` keeps
 order and is no wall: give `use` to a device you may lose.
 
@@ -111,11 +111,11 @@ for, and another Nest refuses it before it does anything.
 What it gives has the calls of a `Nest` in the same process, so code written for one takes the
 other, but for:
 
-- `dispatch` takes an agent the server has, by its name or its value. With the value, the result is
-  typed, and checked against its schema here. `tools` are code, so they cannot be sent: give them
-  to an agent or a toolkit there. Nor can a worktree's `auth`, `directory`, `mirrors` or
+- `dispatch` takes what it takes there, a `result` too, which is typed, and checked against its schema
+  here. A preset is one the server has, by its name or its value. `tools` and `check` are code, so they
+  cannot be sent: give them to a preset or a toolkit there. Nor can a worktree's `auth`, `directory`, `mirrors` or
   `mirrorTimeout`.
-- A dispatch is held to the agent's own access unless the server has `raiseAccess`
+- A dispatch is held to its preset's own access (`read`, without one) unless the server has `raiseAccess`
   ([http.md](http.md#who-may-call-them)).
 - A message, with attachments given inline, is at most 1 MiB: keep larger ones with
   `attachments.put` first, and name them by `id`.
@@ -200,18 +200,16 @@ const main = await connectNest({ url: "https://nest.example", token: phoneToken 
 
 await main.machines.list(); // [{ id: "env_...", name: "box", kind: "url", addedAt }]
 const box = await main.machines.connect("box");
-const run = await box.dispatch("review", { message: "Review the change." });
+const run = await box.dispatch({ message: "Review the change." });
 await box.fetch("/api/projects"); // your app's own routes there
 ```
 
-The run is the box's: its store, harnesses, sign-ins and files. The main Nest passes each request on
+The run is the box's: its store, providers, sign-ins and files. The main Nest passes each request on
 as it comes, feeds and bytes too, with its own token for the box in place of the client's, and keeps
 nothing of it. On the main Nest itself, `nest.machines.connect("box")` gives the same.
 
 - **What the client may do goes with it.** The box holds the request to the lesser of the client's
   access and the main Nest's token there, and writes down who asked (`{ kind: "user", id, label }`).
-  The Nest there has to know of this: one older than 0.17 takes the request for the main
-  Nest's own.
 - **It goes one step.** What was passed on to a machine is not passed on from there.
 - **Revoking the client's token** ends its feeds from the machines too, within seconds. So does
   `machines.remove`, for everyone's: what runs there goes on.
@@ -229,8 +227,8 @@ nothing of it. On the main Nest itself, `nest.machines.connect("box")` gives the
 
 `machines.update(machine)` is for a kind that brings the server up, as `ssh` does.
 
-An agent of the main Nest may hand work to the agents of a machine, where its host lets it:
-[a child on another machine](../guide/orchestration.md#a-child-on-another-machine).
+An agent of the main Nest may hand work to a machine, where its host lets it:
+[a child on another machine](../guide/delegation.md#a-child-on-another-machine).
 
 Over HTTP a client adds and removes machines with a `full` token where the server has
 `manage` ([http.md](http.md#other-machines)).
@@ -261,7 +259,7 @@ with its server bundled, which is copied there.
 
 ```ts
 import { createNest } from "@anyrange/nest";
-import { ssh } from "@anyrange/nest/ssh";
+import { ssh } from "@anyrange/nest/remote/ssh";
 
 const nest = await createNest({
   machineKinds: {
@@ -325,7 +323,7 @@ import { Remote } from "@anyrange/nest/remote";
 
 const program = Effect.gen(function* () {
   const box = yield* Remote.connect({ url: "http://127.0.0.1:4317", token: Redacted.make(token) });
-  const run = yield* box.dispatch("review", { message: "Review the change." });
+  const run = yield* box.dispatch({ message: "Review the change." });
   return yield* run.await;
 }).pipe(Effect.provide(FetchHttpClient.layer));
 ```

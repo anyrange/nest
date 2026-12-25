@@ -3,7 +3,7 @@ import { defineConfig } from "nest/project";
 
 // Claude Code, Codex, Antigravity and Pi are built in; the config says only what differs.
 export default defineConfig({
-  harnesses: {
+  providers: {
     // Any ACP agent, by its command: OpenCode here.
     opencode: acp({
       command: "npx",
@@ -12,5 +12,9 @@ export default defineConfig({
     }),
   },
   // Tried in order: Codex takes over when Claude is out of quota, signed out or down, then Pi.
-  models: ["claude/claude-sonnet-5-5", "codex", "pi"],
+  model: [
+    { provider: "claude", model: "claude-sonnet-5-5" },
+    { provider: "codex", model: "default" },
+    { provider: "pi", model: "default" },
+  ],
 });

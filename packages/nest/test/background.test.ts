@@ -9,7 +9,7 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import * as Harness from "@nest/core/Harness";
 import * as Nest from "@nest/core/Nest";
 import { memory } from "@nest/core/storage/memory";
@@ -17,9 +17,9 @@ import { claude } from "@nest/provider-acp";
 import { layer } from "../src/testing.ts";
 import { FAKE_ACP, reply, sessionOptions, turnOf } from "./helpers.ts";
 
-const builder = Agent.make({ name: "builder", instructions: "Build." });
-const asker = Agent.make({ name: "asker", instructions: "Build.", permissions: "ask" });
-const typed = Agent.make({
+const builder = Preset.make({ name: "builder", instructions: "Build." });
+const asker = Preset.make({ name: "asker", instructions: "Build.", permissions: "ask" });
+const typed = Preset.make({
   name: "typed",
   instructions: "Build.",
   result: Schema.Struct({ ok: Schema.Boolean }),
@@ -27,11 +27,11 @@ const typed = Agent.make({
 
 const nestWith = (options: Partial<Nest.Options> = {}) =>
   layer({
-    agents: [builder, asker, typed],
-    harnesses: {
+    presets: [builder, asker, typed],
+    providers: {
       claude: claude({ command: process.execPath, args: [FAKE_ACP], label: "fake" }),
     },
-    models: ["claude"],
+    model: { provider: "claude", model: "default" },
     storage: memory(),
     ...options,
   });
@@ -56,7 +56,7 @@ const ownRun = (thread: string) =>
       Effect.retry({ schedule: Schedule.spaced(Duration.millis(20)), times: 300 }),
       Effect.orDie,
     );
-    return Option.getOrThrow(yield* nest.run(found?.id ?? ""));
+    return Option.getOrThrow(yield* nest.runs.handle(found?.id ?? ""));
   });
 
 describe("an agent that goes on by itself", () => {

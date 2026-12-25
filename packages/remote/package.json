@@ -1,10 +1,9 @@
 {
-  "name": "@nest/machine-ssh",
+  "name": "@nest/remote",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
     "./*": "./src/*.ts"
   },
   "scripts": {

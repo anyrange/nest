@@ -34,14 +34,13 @@ import {
 } from "@nest/core/Errors";
 import type * as Access from "@nest/core/Access";
 import type * as Events from "@nest/core/Events";
-import * as Agents from "@nest/core/Agents";
+import * as Presets from "@nest/core/Presets";
 import * as Catalog from "@nest/core/Catalog";
 import { HarnessError } from "@nest/core/Harness";
 import type * as Harness from "@nest/core/Harness";
 import * as Http from "@nest/core/Http";
 import type * as Limits from "@nest/core/Limits";
-import type * as Lineups from "@nest/core/Lineups";
-import type * as Models from "@nest/core/Models";
+import * as Models from "@nest/core/Models";
 import type * as Machine from "@nest/core/Machine";
 import * as Nest from "@nest/core/Nest";
 import type * as ProviderRecord from "@nest/core/ProviderRecord";
@@ -70,6 +69,20 @@ const textIn = (value: unknown, field: string): string | undefined =>
 
 const actorName = (actor: Events.Actor | undefined) =>
   actor === undefined ? "" : ` by ${actor.label ?? `${actor.kind} ${actor.id}`}`;
+
+const isSelection = Schema.is(Models.ModelSelection);
+
+/** A model as a person reads and types it: `claude/claude-opus-5-5@high`. */
+const modelText = (model: Models.ModelSelection): string => {
+  const effort = Models.effortOf(model.options);
+  return `${Models.keyOf(model)}${effort === undefined ? "" : `@${effort}`}`;
+};
+
+/** The model an event names. */
+const modelIn = (event: Events.Fields): string => {
+  const model = event["model"];
+  return isSelection(model) ? modelText(model) : "";
+};
 
 /**
  * Writes a run's activity as lines through the `Console` in context, so a test's `TestConsole`
@@ -108,12 +121,12 @@ const activity = (console: Console.Console) => {
         flush();
         return;
       case "attempt.started":
-        return line(`[nest] model ${text(event, "model") ?? ""}`);
+        return line(`[nest] model ${modelIn(event)}`);
       case "attempt.skipped":
-        return line(`[nest] skipped ${text(event, "model") ?? ""}: ${text(event, "reason") ?? ""}`);
+        return line(`[nest] skipped ${modelIn(event)}: ${text(event, "reason") ?? ""}`);
       case "attempt.failed": {
         const message = textIn(event["error"], "message") ?? "";
-        return line(`[nest] ${text(event, "model") ?? ""} failed: ${message.split("\n")[0]}`);
+        return line(`[nest] ${modelIn(event)} failed: ${message.split("\n")[0]}`);
       }
       case "subagent.updated": {
         const id = text(event, "agent") ?? "";
@@ -293,20 +306,20 @@ const attachmentOf = (value: string): Harness.Attachment =>
 /** The access flags `run` and `schedule add` take: the shape every surface takes. */
 const accessFlags = {
   access: Flag.Literals("access", ["none", "read", "workspace", "full"]).pipe(
-    Flag.withDescription("What the harness's own tools may do, instead of the agent's."),
+    Flag.withDescription("What the agent's own tools may do, instead of the preset's."),
     Flag.optional,
   ),
   noShell: Flag.Boolean("no-shell").pipe(
-    Flag.withDescription("Take the harness's own shell away (its file tools stay)."),
+    Flag.withDescription("Take the agent's own shell away (its file tools stay)."),
     Flag.withDefault(false),
   ),
   noNetwork: Flag.Boolean("no-network").pipe(
-    Flag.withDescription("Take the network away from the harness's own tools."),
+    Flag.withDescription("Take the network away from the agent's own tools."),
     Flag.withDefault(false),
   ),
   enforce: Flag.Literals("enforce", ["strict", "best"]).pipe(
     Flag.withDescription(
-      "strict refuses a harness that cannot hold the access; best runs with a notice.",
+      "strict refuses a provider that cannot hold the access; best runs with a notice.",
     ),
     Flag.optional,
   ),
@@ -349,38 +362,79 @@ const workspaceOf = (value: string, directory: string): Workspace.Choice =>
   value === "current" || value === "worktree" ? value : { path: directory };
 
 /**
- * `[agent] message`: `--agent` if given, else a first word that names one of the agents (and is
- * not the whole message), else Nest's own.
+ * The models typed, each `provider/model`, `provider/model@effort`, or a provider alone for its
+ * default; with `--effort` for those that say none.
  */
-const agentAndWords = (
+const modelsOf = (typed: ReadonlyArray<string>, effort: string | undefined) =>
+  Effect.gen(function* () {
+    if (typed.length === 0 && effort !== undefined) {
+      return yield* new BadOptions({ issue: "--effort goes with --model." });
+    }
+    return yield* Effect.forEach(typed, (text) => {
+      const at = text.lastIndexOf("@");
+      const model = Models.parse(at < 0 ? text : text.slice(0, at));
+      const own = at < 0 ? effort : text.slice(at + 1);
+      return model === undefined || own === ""
+        ? Effect.fail(
+            new BadOptions({
+              issue: `"${text}" is not a model: it is provider/model, as nest catalog lists them.`,
+            }),
+          )
+        : Effect.succeed({ ...model, ...(own === undefined ? {} : { options: { effort: own } }) });
+    });
+  });
+
+/** `--model` and `--effort` as a dispatch's or a schedule's `model`. */
+const modelOfFlags = (input: {
+  readonly model: ReadonlyArray<string>;
+  readonly effort: Option.Option<string>;
+}) =>
+  Effect.map(modelsOf(input.model, Option.getOrUndefined(input.effort)), (models) => {
+    const [first, ...rest] = models;
+    return first === undefined ? {} : { model: rest.length === 0 ? first : models };
+  });
+
+/**
+ * `[preset] message`: `--preset` if given, else a first word that names a preset or a job (and is
+ * not the whole message), else none.
+ */
+const presetAndWords = (
   nest: Nest.Nest["Service"],
   flag: Option.Option<string>,
   message: ReadonlyArray<string>,
-): readonly [string, ReadonlyArray<string>] => {
+): readonly [string | undefined, ReadonlyArray<string>] => {
   if (Option.isSome(flag)) {
     return [flag.value, message];
   }
   const [first, ...rest] = message;
-  return first !== undefined && rest.length > 0 && nest.agents.has(first)
+  return first !== undefined && rest.length > 0 && nest.presets.has(first)
     ? [first, rest]
-    : [Agents.DEFAULT, message];
+    : [undefined, message];
 };
 
-/** The `[agent] message` of `run` and `schedule add`. */
-const agentMessage = Argument.String("message").pipe(
+/** The `[preset] message` of `run` and `schedule add`. */
+const presetMessage = Argument.String("message").pipe(
   Argument.withDescription(
-    "[agent] message: the message, its words joined with spaces; a first word that names one of the project's agents (and is not the whole message) is that agent. Default: Nest's own agent.",
+    "[preset] message: the message, its words joined with spaces; a first word that names one of the project's presets or jobs (and is not the whole message) is that one. Default: none.",
   ),
   Argument.variadic({ min: 1 }),
 );
 
+const presetFlag = optional(
+  "preset",
+  "The preset or job, by name. Default: the first word, where it names one.",
+);
+
+/** What a run is of: its preset, its job, or `default`. */
+const labelOf = Presets.labelOf;
+
 const runCommand = Command.make(
   "run",
   {
-    message: agentMessage,
-    agent: optional("agent", "The agent, by name. Default: the first word, or Nest's own."),
+    message: presetMessage,
+    preset: presetFlag,
     thread: optional("thread", "Go on with this thread, by its id. Default: a new one."),
-    key: optional("key", "Go on with the agent's thread of this key, or start one with it."),
+    key: optional("key", "Go on with the project's thread of this key, or start one with it."),
     project: optional(
       "project",
       "The project a new thread is in. Default: the config's, or default.",
@@ -392,12 +446,12 @@ const runCommand = Command.make(
     ),
     model: Flag.String("model").pipe(
       Flag.withDescription(
-        "A model to run on, as harness/model (`nest catalog` lists them); repeat for a failover list. Default: the agent's, the config's, the one `nest model set` saved, else the first available harness's own.",
+        "A model to run on, as provider/model or provider/model@effort (`nest catalog` lists them); repeat for a failover list. Default: the preset's, the config's, the one `nest model set` saved, else the first available provider's own.",
       ),
       Flag.atLeast(0),
     ),
-    effort: optional("effort", "The model's effort, one the catalog lists for it."),
-    instructions: optional("instructions", "Instructions for the run, after the agent's own."),
+    effort: optional("effort", "The effort of the --model given, one the catalog lists for it."),
+    instructions: optional("instructions", "Instructions for the run, after the preset's own."),
     ...accessFlags,
     cwd: optional("cwd", "Where the agent works, from its workspace. Default: the workspace."),
     workspace: optional(
@@ -428,18 +482,11 @@ const runCommand = Command.make(
         : Option.isSome(input.workspace)
           ? workspaceOf(input.workspace.value, path.resolve(input.workspace.value))
           : undefined;
-      const [agent, words] = agentAndWords(nest, input.agent, input.message);
+      const [preset, words] = presetAndWords(nest, input.preset, input.message);
       const access = accessOfFlags(input);
-      const models =
-        input.model.length > 1
-          ? { models: input.model }
-          : input.model.length === 1 && input.model[0] !== undefined
-            ? { model: input.model[0] }
-            : {};
-      const started = yield* nest.dispatch(agent, {
+      const started = yield* nest.dispatch(preset, {
         message: words.join(" "),
-        ...models,
-        ...(Option.isSome(input.effort) ? { options: { effort: input.effort.value } } : {}),
+        ...(yield* modelOfFlags(input)),
         ...given("instructions", input.instructions),
         ...access,
         ...given("thread", input.thread),
@@ -458,7 +505,7 @@ const runCommand = Command.make(
         actor: CLI,
       });
       yield* Console.error(
-        `[nest] ${started.agent}, thread ${started.thread}, run ${started.id}${(yield* nest.role) === "client" ? " (run by the store's worker)" : ""}`,
+        `[nest] ${labelOf(started)}, thread ${started.thread}, run ${started.id}${(yield* nest.role) === "client" ? " (run by the store's worker)" : ""}`,
       );
       const printer = yield* started.events().pipe(
         Stream.runForEach((event) => Effect.sync(() => log.onEvent(event))),
@@ -488,7 +535,7 @@ const runCommand = Command.make(
             : Effect.void,
         ),
       );
-      const typed = nest.agents.get(started.agent)?.result !== undefined;
+      const typed = typeof result.output !== "string" || result.output !== result.text;
       if (result.worktree !== undefined) {
         const { worktree, branch, commits, uncommitted } = result.worktree;
         yield* Console.error(
@@ -500,11 +547,7 @@ const runCommand = Command.make(
       }
       yield* Console.log(
         input.json
-          ? JSON.stringify(
-              { run: started.id, agent: started.agent, thread: started.thread, ...result },
-              null,
-              2,
-            )
+          ? JSON.stringify({ preset: started.preset, job: started.job, ...result }, null, 2)
           : typed
             ? JSON.stringify(result.output, null, 2)
             : result.text,
@@ -512,7 +555,7 @@ const runCommand = Command.make(
     },
     (effect, input) => withNest(input.root, Effect.scoped(effect), "auto"),
   ),
-).pipe(Command.withDescription("Send an agent one message and print its answer."));
+).pipe(Command.withDescription("Send one message and print the answer."));
 
 /** Whether a host the server binds is every address (`0.0.0.0`, `::`), not one name. */
 const isWildcard = (host: string) => host === "0.0.0.0" || host === "::" || host === "[::]";
@@ -544,7 +587,7 @@ const serveCommand = Command.make(
     ),
     raiseAccess: Flag.Boolean("raise-access").pipe(
       Flag.withDescription(
-        "Let a dispatch ask for more access than its agent's own, or auto where it asks.",
+        "Let a dispatch ask for more access than its preset's own (read, without one), or auto where it asks.",
       ),
       Flag.withDefault(false),
     ),
@@ -658,7 +701,7 @@ const mcpCommand = Command.make(
   }),
 ).pipe(
   Command.withDescription(
-    "Serve Nest's MCP tools (list_agents, start_thread, wait_run, ...) over stdio, for a local agent.",
+    "Serve Nest's MCP tools (list_providers, start_thread, wait_run, ...) over stdio, for a local agent.",
   ),
 );
 
@@ -687,7 +730,7 @@ const workspaceList = Command.make(
           [
             workspace.id,
             workspace.kind,
-            `${workspace.agent} ${workspace.thread}`,
+            workspace.thread,
             workspace.retain === "run" ? "for a run" : "for the thread",
             workspace.path,
           ].join("\t"),
@@ -738,7 +781,6 @@ const firstLine = (value: string, length = 100) => {
 const threadList = Command.make(
   "ls",
   {
-    agent: optional("agent", "Only this agent's."),
     project: optional("project", "Only this project's."),
     archived: Flag.Boolean("archived").pipe(
       Flag.withDescription("Include archived threads."),
@@ -750,7 +792,6 @@ const threadList = Command.make(
   Effect.fnUntraced(function* (input) {
     const nest = yield* Nest.Nest;
     const threads = yield* nest.threads.list({
-      ...given("agent", input.agent),
       ...given("project", input.project),
       archived: input.archived,
     });
@@ -763,7 +804,7 @@ const threadList = Command.make(
     const rows = threads.map((thread) =>
       [
         thread.id,
-        `${thread.agent}${thread.key === undefined ? "" : ` ${thread.key}`}`,
+        thread.key ?? "-",
         `${thread.status}${thread.archived ? " (archived)" : ""}`,
         `${thread.runs} run${thread.runs === 1 ? "" : "s"}`,
         thread.updatedAt,
@@ -773,14 +814,15 @@ const threadList = Command.make(
     return yield* Console.log(rows.join("\n"));
   }, onNest),
 ).pipe(
-  Command.withDescription("List threads, most recently changed first: id, agent, status, title."),
+  Command.withDescription("List threads, most recently changed first: id, key, status, title."),
 );
 
 const describeRun = (run: Store.Run, requests: ReadonlyArray<Store.Request>): Array<string> => {
   const head = [
     run.id,
     run.state,
-    run.model ?? "",
+    run.preset ?? run.job ?? "",
+    run.model === undefined ? "" : modelText(run.model),
     run.createdAt,
     run.ref === undefined ? "" : `at ${run.ref}`,
     run.pausedUntil === undefined ? "" : `until ${run.pausedUntil}`,
@@ -822,7 +864,7 @@ const threadShow = Command.make(
     const { thread } = detail;
     const requests = yield* nest.requests.list({ thread: thread.id });
     yield* Console.log(
-      `${thread.id} ${thread.agent}${thread.key === undefined ? "" : ` ${thread.key}`}: ${thread.title}\n${thread.status}${thread.archived ? ", archived" : ""}, ${thread.runs} run${thread.runs === 1 ? "" : "s"}, created ${thread.createdAt}${thread.workspace === undefined ? "" : `, worktree ${thread.workspace.id}`}`,
+      `${thread.id}${thread.key === undefined ? "" : ` ${thread.key}`}: ${thread.title}\n${thread.status}${thread.archived ? ", archived" : ""}, ${thread.runs} run${thread.runs === 1 ? "" : "s"}, created ${thread.createdAt}${thread.workspace === undefined ? "" : `, worktree ${thread.workspace.id}`}`,
     );
     return yield* Console.log(
       detail.runs.map((run) => describeRun(run, requests).join("\n")).join("\n"),
@@ -880,7 +922,7 @@ const runArgument = Argument.String("run").pipe(Argument.withDescription("The ru
 
 const findRun = (id: string) =>
   Effect.gen(function* () {
-    const found = yield* (yield* Nest.Nest).run(id);
+    const found = yield* (yield* Nest.Nest).runs.handle(id);
     if (Option.isNone(found)) {
       return yield* new UnknownRun({ run: id });
     }
@@ -1036,7 +1078,7 @@ const lastOf = ({ lastOutcome, consecutiveFailures = 0 }: Store.Schedule): strin
 const describeSchedule = (schedule: Store.Schedule): string =>
   [
     schedule.id,
-    `${schedule.agent}${schedule.thread === undefined ? "" : ` ${schedule.thread}`}${schedule.threadKey === undefined ? "" : ` key ${schedule.threadKey}`}`,
+    `${labelOf(schedule)}${schedule.thread === undefined ? "" : ` ${schedule.thread}`}${schedule.threadKey === undefined ? "" : ` key ${schedule.threadKey}`}`,
     whenOf(schedule),
     schedule.enabled && schedule.nextRunAt !== undefined
       ? `next ${timeOf(schedule.nextRunAt)}`
@@ -1083,7 +1125,7 @@ const scheduleList = Command.make(
   }, onNest),
 ).pipe(
   Command.withDescription(
-    "List the schedules: id, agent and thread, when, next, how it last went, name or message.",
+    "List the schedules: id, preset and thread, when, next, how it last went, name or message.",
   ),
 );
 
@@ -1115,7 +1157,7 @@ const scheduleFlags = {
     Flag.optional,
   ),
   thread: optional("thread", "On this thread, by its id."),
-  key: optional("key", "On the agent's thread of this key."),
+  key: optional("key", "On the project's thread of this key."),
   until: optional("until", "It does not fire after this ISO time."),
   maxExecutions: optionalInt("max-executions", "It fires this many times at most."),
   overlap: Flag.Literals("overlap", ["skip", "queue", "allow"]).pipe(
@@ -1140,11 +1182,13 @@ const scheduleFlags = {
     Flag.optional,
   ),
   model: Flag.String("model").pipe(
-    Flag.withDescription("A model its runs are on, as harness/model; repeat for a failover list."),
+    Flag.withDescription(
+      "A model its runs are on, as provider/model or provider/model@effort; repeat for a failover list.",
+    ),
     Flag.atLeast(0),
   ),
-  effort: optional("effort", "The model's effort, one the catalog lists for it."),
-  instructions: optional("instructions", "Instructions for its runs, after the agent's own."),
+  effort: optional("effort", "The effort of the --model given, one the catalog lists for it."),
+  instructions: optional("instructions", "Instructions for its runs, after the preset's own."),
   workspace: optional(
     "workspace",
     "Where its runs work: current (the root), worktree (a worktree of the thread's own), or a directory.",
@@ -1163,7 +1207,6 @@ const settingsOfFlags = Effect.fnUntraced(function* (input: Given<typeof schedul
   if (Option.isSome(input.notifyOn) && Option.isNone(input.notify)) {
     return yield* new BadSchedule({ problem: "--notify-on goes with --notify." });
   }
-  const effort = Option.getOrUndefined(input.effort);
   return {
     ...given("name", input.name),
     ...given("at", input.at),
@@ -1192,14 +1235,7 @@ const settingsOfFlags = Effect.fnUntraced(function* (input: Given<typeof schedul
     ...(Option.isSome(input.notify)
       ? { notify: { thread: input.notify.value, ...given("on", input.notifyOn) } }
       : {}),
-    ...(input.model.length > 1
-      ? {
-          models: input.model.map((model) => (effort === undefined ? model : { model, effort })),
-        }
-      : {
-          ...(input.model[0] === undefined ? {} : { model: input.model[0] }),
-          ...(effort === undefined ? {} : { options: { effort } }),
-        }),
+    ...(yield* modelOfFlags(input)),
     ...(Option.isSome(input.workspace)
       ? { workspace: workspaceOf(input.workspace.value, path.resolve(input.workspace.value)) }
       : {}),
@@ -1210,8 +1246,8 @@ const settingsOfFlags = Effect.fnUntraced(function* (input: Given<typeof schedul
 const scheduleAdd = Command.make(
   "add",
   {
-    message: agentMessage,
-    agent: optional("agent", "The agent, by name. Default: the first word, or Nest's own."),
+    message: presetMessage,
+    preset: presetFlag,
     project: optional("project", "The project, for a schedule with no thread."),
     ...scheduleFlags,
     json,
@@ -1222,11 +1258,11 @@ const scheduleAdd = Command.make(
       return yield* new BadSchedule({ problem: "Give --at, --every or --cron, one of them." });
     }
     const nest = yield* Nest.Nest;
-    const [agent, words] = agentAndWords(nest, input.agent, input.message);
+    const [preset, words] = presetAndWords(nest, input.preset, input.message);
     const schedule = yield* nest.schedules.create(
       Schedules.fromPlain({
         ...(yield* settingsOfFlags(input)),
-        agent,
+        ...(preset === undefined ? {} : { preset }),
         message: words.join(" "),
         ...given("project", input.project),
       }),
@@ -1235,13 +1271,14 @@ const scheduleAdd = Command.make(
   }, onNest),
 ).pipe(
   Command.withDescription(
-    "Schedule a message to an agent, once (--at) or repeating (--every, --cron). The store's worker (nest serve) fires it.",
+    "Schedule a message, once (--at) or repeating (--every, --cron). The store's worker (nest serve) fires it.",
   ),
 );
 
 /** What `--clear` takes away, by the flag that sets it. */
 const CLEARS = {
   name: "name",
+  model: "model",
   timezone: "timezone",
   until: "until",
   "max-executions": "maxExecutions",
@@ -1250,7 +1287,6 @@ const CLEARS = {
   retries: "retry",
   "suspend-after": "suspendAfter",
   notify: "notify",
-  effort: "options",
   instructions: "instructions",
   workspace: "workspace",
   ref: "ref",
@@ -1268,7 +1304,7 @@ const scheduleUpdate = Command.make(
   {
     id: scheduleId,
     message: optional("message", "The message, instead of the one it has."),
-    clear: Flag.Literals("clear", ["model", ...Struct.keys(CLEARS)]).pipe(
+    clear: Flag.Literals("clear", Struct.keys(CLEARS)).pipe(
       Flag.withDescription("Takes a setting away, by its flag's name; repeat for more."),
       Flag.atLeast(0),
     ),
@@ -1278,16 +1314,7 @@ const scheduleUpdate = Command.make(
   },
   Effect.fnUntraced(function* (input) {
     const nest = yield* Nest.Nest;
-    const cleared = Object.fromEntries(
-      input.clear.flatMap((name) =>
-        name === "model"
-          ? [
-              ["model", null],
-              ["models", null],
-            ]
-          : [[CLEARS[name], null]],
-      ),
-    );
+    const cleared = Object.fromEntries(input.clear.map((name) => [CLEARS[name], null]));
     const schedule = yield* nest.schedules.update(
       input.id,
       Schedules.fromPlain({
@@ -1474,7 +1501,7 @@ const describeEntry = (entry: Catalog.Entry): Array<string> => {
   ] as const;
   return [
     head,
-    `  auth ${entry.auth}${entry.account?.email === undefined ? "" : ` as ${entry.account.email}`}; default model ${entry.defaultModel === undefined ? `its own (${entry.name})` : Catalog.defaultRef(entry)}`,
+    `  auth ${entry.auth}${entry.account?.email === undefined ? "" : ` as ${entry.account.email}`}; default model ${entry.defaultModel === undefined ? `its own (${entry.name})` : modelText(Catalog.defaultOf(entry))}`,
     ...(models.length === 0
       ? ["  (it lists no models: any model it takes is passed to it)"]
       : models),
@@ -1487,15 +1514,11 @@ const describeEntry = (entry: Catalog.Entry): Array<string> => {
   ];
 };
 
-/** A saved model on a line: `claude/claude-opus-5-5, effort high`. */
-const describeModel = ({ model, options }: Lineups.DefaultModel): string =>
-  options?.effort === undefined ? model : `${model}, effort ${options.effort}`;
-
 const catalogCommand = Command.make(
   "catalog",
   {
     refresh: Flag.Boolean("refresh").pipe(
-      Flag.withDescription("Ask every harness again."),
+      Flag.withDescription("Ask every provider again."),
       Flag.withDefault(false),
     ),
     json,
@@ -1511,13 +1534,13 @@ const catalogCommand = Command.make(
     return yield* Console.log(
       [
         ...entries.flatMap(describeEntry),
-        ...(Option.isSome(saved) ? [`saved default: ${describeModel(saved.value)}`] : []),
+        ...(Option.isSome(saved) ? [`saved default: ${modelText(saved.value)}`] : []),
       ].join("\n"),
     );
   }, onNest),
 ).pipe(
   Command.withDescription(
-    "List the harnesses: installed and signed in or why not, their models with efforts, the access they hold.",
+    "List the providers: installed and signed in or why not, their models with efforts, the access they hold.",
   ),
 );
 
@@ -1753,7 +1776,9 @@ const providerOrder = Command.make(
 ).pipe(Command.withDescription("Put the providers in order."));
 
 const providerCommand = Command.make("provider").pipe(
-  Command.withDescription("The providers: the harnesses runs go to, more accounts of one, agents."),
+  Command.withDescription(
+    "The providers runs go to: Claude Code, Codex, more accounts of one, other agents.",
+  ),
   Command.withSubcommands([
     providerList,
     providerAdd,
@@ -1798,8 +1823,8 @@ const modelGet = Command.make(
       return yield* Console.log(JSON.stringify(saved ?? null, null, 2));
     }
     return yield* saved === undefined
-      ? Console.error("[nest] no default model is saved: `nest model set <harness/model>`")
-      : Console.log(describeModel(saved));
+      ? Console.error("[nest] no default model is saved: `nest model set <provider/model>`")
+      : Console.log(modelText(saved));
   }, onNest),
 ).pipe(Command.withDescription("Print the saved default model."));
 
@@ -1807,18 +1832,23 @@ const modelSet = Command.make(
   "set",
   {
     model: Argument.String("model").pipe(
-      Argument.withDescription("The model, as harness/model (`nest catalog` lists them)."),
+      Argument.withDescription(
+        "The model, as provider/model or provider/model@effort (`nest catalog` lists them).",
+      ),
     ),
     effort: optional("effort", "Its effort, one the catalog lists for it."),
     root,
   },
   Effect.fnUntraced(function* (input) {
     const nest = yield* Nest.Nest;
-    const saved = yield* nest.defaultModel.set(input.model, given("effort", input.effort));
-    yield* Console.log(describeModel(saved));
-    const { models = [] } = yield* Project.load(input.root);
-    if (models.length > 0) {
-      yield* Console.error("[nest] this project's config names models, which go before it");
+    const [model] = yield* modelsOf([input.model], Option.getOrUndefined(input.effort));
+    if (model === undefined) {
+      return;
+    }
+    const saved = yield* nest.defaultModel.set(model);
+    yield* Console.log(modelText(saved));
+    if ((yield* Project.load(input.root)).model !== undefined) {
+      yield* Console.error("[nest] this project's config names a model, which goes before it");
     }
   }, onNest),
 ).pipe(Command.withDescription("Save the model runs go to when nothing else names one."));
@@ -1840,20 +1870,8 @@ const modelCommand = Command.make("model").pipe(
 
 // --- saved lists of models, limits and usage ---------------------------------------------------
 
-const describeModels = (models: ReadonlyArray<Models.Entry>): string =>
-  models
-    .map((entry) =>
-      typeof entry === "string"
-        ? entry
-        : `${entry.model}${entry.effort === undefined ? "" : `@${entry.effort}`}`,
-    )
-    .join(", ");
-
-/** `claude/haiku@low`: a model with its effort. */
-const entryOf = (text: string): Models.Entry => {
-  const at = text.lastIndexOf("@");
-  return at <= 0 ? text : { model: text.slice(0, at), effort: text.slice(at + 1) };
-};
+const describeModels = (models: ReadonlyArray<Models.ModelSelection>): string =>
+  models.map(modelText).join(", ");
 
 const modelsList = Command.make(
   "list",
@@ -1866,7 +1884,7 @@ const modelsList = Command.make(
     }
     const saved = Object.entries(lists);
     return yield* saved.length === 0
-      ? Console.error("[nest] no list is saved: `nest models set <name> <harness/model>...`")
+      ? Console.error("[nest] no list is saved: `nest models set <name> <provider/model>...`")
       : Console.log(saved.map(([name, models]) => `${name}: ${describeModels(models)}`).join("\n"));
   }, onNest),
 ).pipe(Command.withDescription("Print the saved lists of models."));
@@ -1879,7 +1897,7 @@ const modelsSet = Command.make(
     ),
     models: Argument.String("model").pipe(
       Argument.withDescription(
-        "Its models in the order they are tried, each harness/model or harness/model@effort.",
+        "Its models in the order they are tried, each provider/model or provider/model@effort.",
       ),
       Argument.variadic({ min: 1 }),
     ),
@@ -1887,10 +1905,10 @@ const modelsSet = Command.make(
   },
   Effect.fnUntraced(function* (input) {
     const nest = yield* Nest.Nest;
-    const saved = yield* nest.models.set(input.name, input.models.map(entryOf));
+    const saved = yield* nest.models.set(input.name, yield* modelsOf(input.models, undefined));
     yield* Console.log(`${input.name}: ${describeModels(saved)}`);
   }, onNest),
-).pipe(Command.withDescription("Save a list of models by a name, for `models` to name."));
+).pipe(Command.withDescription("Save a list of models by a name, for `model: { list }` to name."));
 
 const modelsClear = Command.make(
   "clear",
@@ -1907,29 +1925,36 @@ const modelsCommand = Command.make("models").pipe(
   Command.withSubcommands([modelsList, modelsSet, modelsClear]),
 );
 
-const describeLimits = ({ harness, usage }: Limits.Limits): string => {
+const describeLimits = ({ provider, usage }: Limits.Limits): string => {
   if (!usage.available) {
-    return `${harness}: ${usage.message}`;
+    return `${provider}: ${usage.message}`;
   }
   const windows = usage.windows.map(
     ({ id, label, usedPercent, resetsAt }) =>
       `${label ?? id} ${Math.round(usedPercent)}%${resetsAt === undefined ? "" : `, resets ${resetsAt}`}`,
   );
-  return `${harness}${usage.plan === undefined ? "" : ` (${usage.plan})`}: ${windows.join("; ") || "no limits"}`;
+  return `${provider}${usage.plan === undefined ? "" : ` (${usage.plan})`}: ${windows.join("; ") || "no limits"}`;
 };
 
 const limitsCommand = Command.make(
   "limits",
   {
-    clear: optional("clear", "Try a model again now, every one of a harness (its name), or `all`."),
+    clear: optional(
+      "clear",
+      "Try a model again now, every one of a provider (its name), or `all`.",
+    ),
     json,
     root,
   },
   Effect.fnUntraced(function* (input) {
     const nest = yield* Nest.Nest;
     if (Option.isSome(input.clear)) {
-      const ref = input.clear.value;
-      const cleared = yield* nest.cooldowns.clear(ref === "all" ? undefined : ref);
+      const [provider = "", ...model] = input.clear.value.split("/");
+      const cleared = yield* nest.cooldowns.clear(
+        provider === "all"
+          ? undefined
+          : { provider, ...(model.length === 0 ? {} : { model: model.join("/") }) },
+      );
       return yield* Console.error(`[nest] ${cleared} cooldown(s) ended`);
     }
     const cooldowns = yield* nest.cooldowns.list;
@@ -1940,8 +1965,8 @@ const limitsCommand = Command.make(
         : [
             ...limits.map(describeLimits),
             ...cooldowns.map(
-              ({ ref, scope, until }) =>
-                `passed over: ${ref}${scope === "account" ? " (every model)" : ""} until ${until}`,
+              ({ provider, model, until }) =>
+                `passed over: ${model === undefined ? `${provider} (every model)` : `${provider}/${model}`} until ${until}`,
             ),
           ].join("\n"),
     );
@@ -2187,7 +2212,9 @@ const machineCommand = Command.make("machine").pipe(
 );
 
 export const cli = Command.make("nest").pipe(
-  Command.withDescription("Runs agents on coding-agent harnesses."),
+  Command.withDescription(
+    "Runs coding agents on any model: Claude Code, Codex, Antigravity, Pi and more.",
+  ),
   Command.withSubcommands([
     runCommand,
     catalogCommand,

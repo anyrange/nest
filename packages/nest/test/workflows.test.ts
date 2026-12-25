@@ -7,7 +7,7 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import type { WorkflowUpdated } from "@nest/core/Harness";
 import * as Nest from "@nest/core/Nest";
 import { memory } from "@nest/core/storage/memory";
@@ -18,15 +18,15 @@ import * as Workflows from "@nest/provider-acp/Workflows";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import { FAKE_ACP } from "./helpers.ts";
 
-const builder = Agent.make({ name: "builder", instructions: "Build." });
+const builder = Preset.make({ name: "builder", instructions: "Build." });
 
 const nestWith = (options: Partial<Nest.Options> = {}) =>
   layer({
-    agents: [builder],
-    harnesses: {
+    presets: [builder],
+    providers: {
       claude: claude({ command: process.execPath, args: [FAKE_ACP], label: "fake" }),
     },
-    models: ["claude"],
+    model: { provider: "claude", model: "default" },
     storage: memory(),
     ...options,
   });
@@ -170,7 +170,7 @@ describe("a workflow", () => {
       assert.deepInclude(events[last], { workflow: "w", state: "cancelled" });
       assert.strictEqual(events[last + 1]?.type, "turn.completed");
       assert.strictEqual((yield* workflowOf(run.thread)).agents[0]?.state, "cancelled");
-    }).pipe(Effect.provide(nestWith({ harnesses: { claude: harness.harness } })));
+    }).pipe(Effect.provide(nestWith({ providers: { claude: harness.harness } })));
   });
 });
 

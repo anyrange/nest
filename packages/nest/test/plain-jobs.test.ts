@@ -7,14 +7,14 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { assert, describe, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { createNest, defineAgent, defineJob, NestError } from "@nest/core";
+import { createNest, definePreset, defineJob, NestError } from "@nest/core";
 import type { Nest, NestOptions } from "@nest/core";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { scripted } from "../src/testing.ts";
 import { nestOf, produce as produceIn } from "./fixtures/job.ts";
 import { killedWorker, lastLine, until } from "./plain.ts";
 
-const writer = defineAgent({
+const writer = definePreset({
   name: "writer",
   instructions: "Write a script.",
   result: z.object({ lines: z.array(z.string()) }),
@@ -38,16 +38,17 @@ const VERDICT = {
   ],
 };
 
-/** Does `work` on a Nest with these agents, and closes it. */
+/** Does `work` on a Nest with these jobs, and closes it. */
 const withNest = async <A>(
-  agents: NestOptions["agents"],
+  jobs: NonNullable<NestOptions["jobs"]>,
   work: (nest: Nest) => Promise<A>,
   options: Partial<NestOptions> = {},
 ): Promise<A> => {
   const nest = await createNest({
-    harnesses: { s: scripts.harness },
-    models: ["s"],
-    agents: [writer, ...(agents ?? [])],
+    providers: { s: scripts.harness },
+    model: { provider: "s", model: "default" },
+    presets: [writer],
+    jobs,
     ...options,
   });
   try {
@@ -64,7 +65,7 @@ const waits = (nest: Nest, run: string) =>
   );
 
 describe("defineJob", () => {
-  it("runs agents and steps, waits for a person across a restart, and gives a typed output", async () => {
+  it("hands out work, does steps, waits for a person across a restart, and gives a typed output", async () => {
     let renders = 0;
     let caught = 0;
     const published: Array<string> = [];
@@ -72,7 +73,7 @@ describe("defineJob", () => {
       name: "produce",
       runData: z.object({ piece: z.string() }),
       run: async (job) => {
-        const script = await job.agent("write", writer, { message: job.runData.piece });
+        const script = await job.delegate("write", writer, { message: job.runData.piece });
         const video = await job.step("render", async ({ progress }) => {
           progress("half way");
           renders += 1;
@@ -123,7 +124,7 @@ describe("defineJob", () => {
         const [request] = await nest.requests.list({ run: id });
         assert(request !== undefined);
         await nest.requests.answer(request.id, { answers: { verdict: "yes" } });
-        const settled = await (await nest.run(id))?.wait();
+        const settled = await (await nest.runs.handle(id))?.wait();
         assert(settled?.status === "succeeded");
         assert.deepStrictEqual(settled.output, { file: "cats.mp4", review: "answered" });
       },
@@ -139,7 +140,7 @@ describe("defineJob", () => {
     // Its lease holds a while yet: this process takes over once it runs out.
     const nest = await nestOf(database, produceIn(log), log);
     try {
-      const settled = await (await nest.run(run))?.wait();
+      const settled = await (await nest.runs.handle(run))?.wait();
       assert.deepInclude(settled, { status: "succeeded", output: "script.wav rendered" });
       assert.deepStrictEqual(readFileSync(log, "utf8").trim().split("\n"), [
         "write",

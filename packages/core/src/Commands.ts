@@ -11,10 +11,10 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 
-import type * as Access from "./Access.ts";
-import type * as Agent from "./Agent.ts";
-import * as Agents from "./Agents.ts";
+import * as Preset from "./Preset.ts";
+import * as Presets from "./Presets.ts";
 import {
   InvalidAnswer,
   InvalidDispatch,
@@ -25,6 +25,7 @@ import {
 } from "./Errors.ts";
 import type { DispatchError } from "./Errors.ts";
 import * as Budget from "./Budget.ts";
+import { definedOf } from "./definedOf.ts";
 import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
 import * as Follows from "./Follows.ts";
@@ -32,22 +33,22 @@ import * as Harness from "./Harness.ts";
 import * as History from "./History.ts";
 import * as Lineups from "./Lineups.ts";
 import * as Models from "./Models.ts";
-import { accessOf } from "./Policy.ts";
 import type { Cancel, Runtime } from "./Runtime.ts";
+import * as Schemas from "./Schemas.ts";
 import * as Steers from "./Steers.ts";
 import * as Store from "./Store.ts";
 import * as Tool from "./Tool.ts";
 import * as Workspace from "./Workspace.ts";
 
 /** The options both shapes take alike: no Effect type here. */
-export interface PlainDispatchOptions<D = unknown, E = unknown> {
+export interface PlainDispatchOptions<D = unknown, E = unknown> extends Preset.RunOptions {
   /**
    * The thread, by its id (`thr_...`): the next message of it. Messages on one thread run one
    * at a time, in order. Give it, or `key`, or neither for a new thread.
    */
   readonly thread?: string;
   /**
-   * The thread by a key of the caller's, unique per agent in a project (a GitHub issue's
+   * The thread by a key of the caller's, unique in a project (a GitHub issue's
    * `github:owner/repo#12`): the thread that has it, or a new one that takes it.
    */
   readonly key?: string;
@@ -57,19 +58,19 @@ export interface PlainDispatchOptions<D = unknown, E = unknown> {
   /**
    * What the message refers to or carries: files (by `path`, from the agent's working directory
    * when relative), resources (by `url`), bytes Nest keeps (by the `id` `attachments.put` gave),
-   * or the bytes themselves (`data`, in base64), which the run's log then holds. A harness that
+   * or the bytes themselves (`data`, in base64), which the run's log then holds. A provider that
    * takes them gets them in its own form; for any other they are listed in the message's text.
    */
   readonly attachments?: ReadonlyArray<Harness.Attachment>;
   /** The thread's title, when this dispatch creates it (or to rename it). Default: the message. */
   readonly title?: string;
   /**
-   * The thread's creation data, for an agent with a `data` schema, in the schema's input form:
+   * The thread's creation data, for a preset with a `data` schema, in the schema's input form:
    * recorded when this dispatch creates the thread, and ignored on every later one.
    */
   readonly data?: D;
   /**
-   * This run's own data, for an agent with a `runData` schema, in the schema's input form:
+   * This run's own data, for a preset with a `runData` schema, in the schema's input form:
    * recorded with the run, and given to its tools and its check, never to the model. Where `data`
    * is the thread's and never changes, each dispatch gives its own.
    */
@@ -79,81 +80,30 @@ export interface PlainDispatchOptions<D = unknown, E = unknown> {
   /** The commit, branch or tag the run's worktree is put at. A later run goes on at the last. */
   readonly ref?: string;
   /**
-   * How permission requests are answered, instead of the agent's choice: `auto` at once by its
-   * access, `ask` by someone through `run.requests` while the turn waits.
-   */
-  readonly permissions?: Harness.Permissions;
-  /**
-   * What the run and all it leads to may use together: `cost` in US dollars, `tokens`, or both.
-   * With either used up, none of them starts another turn. The agent's own, where it is lower.
-   */
-  readonly budget?: Events.Budget;
-  /**
-   * The model to run on, as `harness/model` (or a harness's name alone, for its default), with
-   * `options`. Default: the agent's models, else Nest's, else the saved default
-   * (`nest.defaultModel`), else the default model of the first available harness. Give this or
-   * `models`.
-   */
-  readonly model?: string;
-  /**
-   * The model's settings, as the catalog lists them for it: `{ effort: "high" }`. With no
-   * `model`, for whichever model the run takes.
-   */
-  readonly options?: Models.Options;
-  /**
-   * A failover list, tried in order, instead of the agent's models; or the name of a saved one
-   * (`Nest.models`). While no one has saved that one, it is as if it was left out.
-   */
-  readonly models?: Models.List | undefined;
-  /** Instructions for this run, after the agent's own (the default agent has none). */
-  readonly instructions?: string;
-  /**
-   * What the instructions do to the harness's own system prompt, instead of the agent's choice:
-   * `append` adds to it, `replace` takes its place, where the harness can.
-   */
-  readonly instructionsMode?: Agent.InstructionsMode;
-  /**
    * What the host knows of the moment (the file open, what is selected), for the agent to read
    * with this message alone: facts, not rules, and recorded with the run. It never makes the
    * thread begin a new session.
    */
   readonly context?: string;
   /**
-   * The mode the harness works in, as it names its modes (`plan`), instead of the agent's:
-   * `options.mode` by a shorter name, also with `models`.
+   * Begins a new session with the provider, told nothing of the thread's runs before it: for a
+   * message that has nothing to do with them.
    */
-  readonly mode?: string;
+  readonly freshContext?: boolean;
   /**
-   * MCP servers for the harness's agent, beside the agent's and Nest's: one takes the place of
-   * another of its name. They are recorded with the run, `env` and `headers` too: one with a
-   * secret belongs on the agent.
-   */
-  readonly mcpServers?: ReadonlyArray<Harness.McpServerConfig>;
-  /**
-   * Whether the workspace's files are kept before and after this run, to go back to
-   * (`threads.rollback`), instead of the agent's choice.
-   */
-  readonly checkpoints?: boolean;
-  /**
-   * What the harness's own tools may do in this run, instead of the agent's: a level, or the
-   * level with the network, the shell and what a harness that cannot hold it does.
-   */
-  readonly access?: Access.Level | Events.RunAccess;
-  /**
-   * The most the run, and what it causes, may do, whatever its agent may: for a host that passes
-   * on what somebody else asks for. It lowers its agent's access, approvals and toolkits, and never
-   * raises them.
+   * The most the run, and what it causes, may do, whatever else says: for a host that passes on
+   * what somebody else asks for. It lowers the access, approvals and toolkits, and never raises
+   * them.
    */
   readonly ceiling?: Events.Ceiling;
   /**
-   * Tools for this run, beside the agent's. They run in this process, so only one that is the
+   * Tools for this run, beside its preset's. They run in this process, so only one that is the
    * store's worker takes them; a run another process takes up later fails without them.
    */
   readonly tools?: ReadonlyArray<Tool.Tool>;
   /**
-   * A second dispatch with the same key, for the same agent in the project (and thread, when it
-   * names one), gets the first one's run instead of a new one, unless that run failed or was
-   * cancelled.
+   * A second dispatch with the same key in the project (and thread, when it names one) gets the
+   * first one's run instead of a new one, unless that run failed or was cancelled.
    */
   readonly idempotencyKey?: string;
   /**
@@ -170,9 +120,9 @@ export interface PlainDispatchOptions<D = unknown, E = unknown> {
   readonly actor?: Events.Actor;
   /**
    * Toolkits switched on (with their options as JSON, or `true`) or off (`false`) for this run,
-   * over the agent's own.
+   * over its preset's: `{ delegation: true }`.
    */
-  readonly toolkits?: Agent.ToolkitOptions;
+  readonly toolkits?: Preset.ToolkitOptions;
   /**
    * A thread to tell once this run has ended, however it does: its next message says what came of
    * it, after `message`. It is a follow (`nest.follows`) made with the run.
@@ -180,34 +130,60 @@ export interface PlainDispatchOptions<D = unknown, E = unknown> {
   readonly notify?: { readonly thread: string; readonly message?: string | undefined };
 }
 
-export interface DispatchOptions<D = unknown, E = unknown> extends PlainDispatchOptions<D, E> {
+/**
+ * A dispatch. `R` is the schema of the result it asks for, where it asks for one itself, and `A`
+ * what the run then comes to.
+ */
+export interface DispatchOptions<
+  D = unknown,
+  E = unknown,
+  R extends Schemas.Result | undefined = Schemas.Result | undefined,
+  A = unknown,
+>
+  extends PlainDispatchOptions<D, E>, Preset.TimeOptions {
+  /**
+   * The result the agent must answer with, instead of its preset's: an Effect Schema, a Standard
+   * Schema (Zod, Valibot, ArkType) or a JSON Schema. It goes through the `submit_result` tool, or
+   * the provider's own structured output.
+   */
+  readonly result?: R;
+  /**
+   * Checks the result, in this process, instead of the preset's check. Like `tools`, it is only
+   * for the store's worker, and is gone for another process.
+   */
+  readonly check?: Preset.Check<A, unknown>;
   /**
    * Keeps `cwd` inside the workspace with symbolic links resolved: the run fails where it leads
    * out. For a caller that may not raise access (HTTP without `raiseAccess`).
    */
   readonly restrictCwd?: boolean;
-  /** Where the run works, instead of the thread's or the agent's. */
+  /**
+   * `false` refuses a dispatch whose run would have more than its preset's own access: for a caller
+   * that passes on what somebody else asks for (HTTP without `raiseAccess`). Default `true`.
+   */
+  readonly raiseAccess?: boolean;
+  /** Where the run works, instead of the thread's or the preset's. */
   readonly workspace?: Workspace.Choice;
-  /** How long each turn may take, instead of Nest's. */
-  readonly turnTimeout?: Duration.Input;
-  /**
-   * How long a turn may go without a word from its harness before the attempt fails (`idle`)
-   * and the next model is tried, instead of the agent's or Nest's; 0 never.
-   */
-  readonly idleTimeout?: Duration.Input;
-  /**
-   * How long the run may wait in all, paused, for a usage limit to reset, instead of Nest's; 0
-   * fails it at once, with when each model is back in its attempts.
-   */
-  readonly maxPause?: Duration.Input;
 }
+
+/** The preset and options of a dispatch's arguments: `(preset, options)`, or `(options)`. */
+export const argumentsOf = <O extends { readonly message: string }>(
+  first: Preset.Any | string | O | undefined,
+  second: O | undefined,
+): readonly [Preset.Any | string | undefined, O | { readonly message: string }] =>
+  first === undefined || typeof first === "string" || Preset.isPreset(first)
+    ? [first, second ?? { message: "" }]
+    : [undefined, first];
 
 /** What a dispatch wrote: the run, new or the idempotency key's. */
 export interface Dispatched {
   readonly run: Store.Run;
   readonly created: boolean;
+  /** Reads its result, where the dispatch asked for one of its own. */
+  readonly result?: Schemas.Codec;
 }
 
+const decodeQuestions = Schema.decodeUnknownOption(Harness.QuestionRequest);
 const decodeAttachments = Schema.decodeUnknownEffect(Schema.Array(Harness.Attachment));
 
 /** The most attachments one message carries, each reference to the same one counted. */
@@ -238,13 +214,13 @@ export const attachmentBytes = (attachment: Harness.Attachment): number =>
  */
 const attachmentsOf = Effect.fnUntraced(function* (
   rt: Runtime,
-  agent: string,
+  preset: string | undefined,
   given: ReadonlyArray<Harness.Attachment> = [],
 ): Effect.fn.Return<ReadonlyArray<Harness.Attachment>, InvalidDispatch> {
   const invalid = (issues: string, cause?: unknown) =>
     new InvalidDispatch({
       reason: "invalid_attachments",
-      agent,
+      ...(preset === undefined ? {} : { preset }),
       issues,
       ...(cause === undefined ? {} : { cause }),
     });
@@ -286,22 +262,6 @@ const attachmentsOf = Effect.fnUntraced(function* (
   }
   return checked;
 });
-
-/** The mode a dispatch asks for: its own, or the one of its model's options. */
-const modeOf = (
-  agent: string,
-  mode: string | undefined,
-  options: Models.Options | undefined,
-  given: Models.Options | undefined,
-): Effect.Effect<string | undefined, InvalidDispatch> => {
-  const invalid = (issues: string) =>
-    Effect.fail(new InvalidDispatch({ reason: "invalid_mode", agent, issues }));
-  if (mode !== undefined && given?.mode !== undefined && mode !== given.mode) {
-    return invalid(`mode is "${mode}", and options.mode "${given.mode}": give one.`);
-  }
-  const asked = mode ?? options?.mode;
-  return asked?.trim() === "" ? invalid("a mode has a name.") : Effect.succeed(asked);
-};
 
 /** The states of a run that has not ended: it holds its thread's slot. */
 export const OPEN_STATES: ReadonlyArray<Events.RunState> = Follows.OPEN;
@@ -421,10 +381,12 @@ const cascade = (tx: Store.Tx, id: string) =>
 // --- children --------------------------------------------------------------------------------------
 
 /** How a child ended, as its parent is told. */
-export const outcomeOf = (run: Store.Run): Events.ChildOutcome => ({
+const outcomeOf = (run: Store.Run, title: string | undefined): Events.ChildOutcome => ({
   run: run.id,
   thread: run.thread,
-  agent: run.agent,
+  ...(title === undefined ? {} : { title }),
+  ...(run.preset === undefined ? {} : { preset: run.preset }),
+  ...(run.job === undefined ? {} : { job: run.job }),
   state: Events.isSettled(run.state) ? run.state : "interrupted",
   ...(run.text === undefined ? {} : { text: run.text }),
   ...(run.output === undefined ? {} : { output: run.output }),
@@ -434,6 +396,14 @@ export const outcomeOf = (run: Store.Run): Events.ChildOutcome => ({
     : {}),
   ...(run.worktree === undefined ? {} : { worktree: run.worktree }),
 });
+
+/** What ended runs came to, each by the title of its thread. */
+export const outcomesOf = (tx: Store.Reads | Store.Tx, runs: ReadonlyArray<Store.Run>) =>
+  Effect.forEach(runs, (run) =>
+    Effect.map(tx.threads.get(run.thread), (thread) =>
+      outcomeOf(run, Option.getOrUndefined(thread)?.title),
+    ),
+  );
 
 /**
  * Whether a wait on `targets` is met: `all` when every one has ended, `any` when one has; with
@@ -451,18 +421,28 @@ export const isMet = (
   return mode === "all" ? ended.length === targets.length : ended.length > 0;
 };
 
-/** The input that resumes a run after its wait: what has ended, and what still runs. */
+/** The input that resumes a run after its wait: what has ended or asks, and what still runs. */
 export const childrenInput = (
+  tx: Store.Tx,
   wait: string,
   mode: "all" | "any",
   targets: ReadonlyArray<Store.Run>,
-): Extract<Events.TurnInput, { readonly kind: "children" }> => ({
-  kind: "children",
-  wait,
-  mode,
-  settled: targets.flatMap((target) => (Events.isSettled(target.state) ? [outcomeOf(target)] : [])),
-  running: targets.flatMap((target) => (Events.isSettled(target.state) ? [] : [target.id])),
-});
+  asking: ReadonlyArray<Events.ChildQuestion> = [],
+) =>
+  Effect.map(
+    outcomesOf(
+      tx,
+      targets.filter(({ state }) => Events.isSettled(state)),
+    ),
+    (settled): Extract<Events.TurnInput, { readonly kind: "children" }> => ({
+      kind: "children",
+      wait,
+      mode,
+      settled,
+      running: targets.flatMap(({ id, state }) => (Events.isSettled(state) ? [] : [id])),
+      ...(asking.length === 0 ? {} : { asking }),
+    }),
+  );
 
 /** The runs of these ids, as the transaction has them. */
 export const runsIn = (tx: Store.Tx, ids: ReadonlyArray<string>) =>
@@ -471,8 +451,115 @@ export const runsIn = (tx: Store.Tx, ids: ReadonlyArray<string>) =>
     (found) => found.flatMap((run) => (Option.isSome(run) ? [run.value] : [])),
   );
 
-/** Whether a run stands for one on another machine, by its agent's name (`Elsewhere`). */
-const isElsewhere = (agent: string) => agent.includes("@");
+/** Whether a run stands for one on another machine, by its job's name (`Elsewhere`). */
+export const isElsewhere = (run: Pick<Store.Run, "job">): boolean =>
+  run.job?.includes("@") === true;
+
+// --- what children ask -----------------------------------------------------------------------------
+
+/** The question's `id` an approval of a run on another machine is asked as here. */
+export const DECISION = "decision";
+
+/**
+ * Whether a request is one the run that started this one may answer: a question. An approval is for
+ * a person, one of a run on another machine too, which is asked here as a question.
+ */
+export const isForParent = (
+  run: Store.Run,
+  request: Pick<Store.Request, "kind" | "payload">,
+): boolean =>
+  request.kind === "question" &&
+  !(
+    isElsewhere(run) &&
+    Option.match(decodeQuestions(request.payload), {
+      onNone: () => true,
+      onSome: ({ questions }) => questions.some(({ id }) => id === DECISION),
+    })
+  );
+
+/** What a child asks, as its parent is told. */
+export const questionOf = (
+  child: Store.Run,
+  request: Pick<Store.Request, "id" | "payload">,
+): Events.ChildQuestion => ({
+  run: child.id,
+  thread: child.thread,
+  request: request.id,
+  asked: request.payload,
+});
+
+const isResumed = Schema.is(Events.RunResumed);
+
+/** What a run was told of its children when it went on: who ended, by run, and what was asked. */
+export const toldOf = (reads: Pick<Store.Reads, "stream">, run: string) =>
+  Effect.map(reads.stream(Events.runStream(run)), (events) => {
+    const inputs = events.flatMap(({ event }) =>
+      isResumed(event) && event.input?.kind === "children" ? [event.input] : [],
+    );
+    return {
+      outcomes: new Set(inputs.flatMap(({ settled }) => settled.map((child) => child.run))),
+      questions: new Set(inputs.flatMap(({ asking = [] }) => asking.map(({ request }) => request))),
+    };
+  });
+
+/** What the targets of a run's wait ask now that it was not told of yet. */
+export const askingOf = Effect.fnUntraced(function* (
+  tx: Store.Tx,
+  run: string,
+  targets: ReadonlyArray<Store.Run>,
+) {
+  const open: Array<Events.ChildQuestion> = [];
+  for (const target of targets) {
+    if (Events.isSettled(target.state)) {
+      continue;
+    }
+    for (const request of yield* tx.requests.list({ run: target.id, status: "open" })) {
+      if (isForParent(target, request)) {
+        open.push(questionOf(target, request));
+      }
+    }
+  }
+  if (open.length === 0) {
+    return open;
+  }
+  const told = yield* toldOf(tx, run);
+  return open.filter(({ request }) => !told.questions.has(request));
+});
+
+/**
+ * What follows a request a run opens, in the transaction that opened it: where the run that started
+ * it may answer, that one is woken to. One that waits for it is resumed; one that does not is told
+ * on its thread, as it is of a child's end.
+ */
+export const onAsked = Effect.fnUntraced(function* (tx: Store.Tx, id: string, request: string) {
+  const run = Option.getOrUndefined(yield* tx.runs.get(id));
+  const asked = Option.getOrUndefined(yield* tx.requests.get(request));
+  if (run?.parentRun === undefined || asked === undefined || !isForParent(run, asked)) {
+    return;
+  }
+  if (run.notify === true) {
+    yield* tx.outbox.add({
+      kind: "child.notify",
+      payload: { child: id, parentRun: run.parentRun, request },
+      dedupeKey: `asked:${request}`,
+    });
+    return;
+  }
+  for (const waiter of yield* tx.waits.waiters(id)) {
+    const waiting = Option.getOrUndefined(yield* tx.runs.get(waiter.run));
+    // A job looks at what it waits for itself, and answers nothing.
+    if (waiting === undefined || waiting.job !== undefined) {
+      continue;
+    }
+    yield* tx.waits.clear(waiter.run);
+    yield* Follows.dropRow(tx, `wake:${waiter.run}`);
+    yield* tx.outbox.add({
+      kind: "run.resume",
+      payload: { run: waiter.run, wait: waiter.wait, reason: "question" },
+      dedupeKey: `children:${waiter.run}`,
+    });
+  }
+});
 
 /**
  * What follows a run's end, in the transaction that ended it: its own wait and resume rows go;
@@ -511,7 +598,7 @@ export const afterSettle = Effect.fnUntraced(function* (
   }
   yield* tx.waits.clear(id);
   // One that stands for a run on another machine: that one is cancelled too, once it hears of it.
-  if (run.state === "cancelled" && isElsewhere(run.agent)) {
+  if (run.state === "cancelled" && isElsewhere(run)) {
     yield* tx.outbox.add({
       kind: "machine.cancel",
       payload: { run: id },
@@ -553,28 +640,37 @@ export const afterSettle = Effect.fnUntraced(function* (
   });
 });
 
-/** A dispatch checked against Nest's agents, harnesses and toolkits, ready to be written. */
+/** A dispatch checked against Nest's presets, providers and toolkits, ready to be written. */
 export interface Plan {
   readonly id: string;
-  /** The agent as the run has it: the dispatch's instructions and access over its own. */
-  readonly agent: Agents.Named;
-  /** The access the dispatch asked for, as recorded. */
-  readonly access: Events.RunAccess | undefined;
-  readonly tools: ReadonlyArray<Tool.Tool>;
+  /** What it runs with: its preset (or its job, or the plain one), with the dispatch over it. */
+  readonly spec: Presets.Named;
+  /** The dispatch, over what its thread's last run had where it goes on as that one did. */
   readonly options: DispatchOptions;
+  /** What of it is recorded as it is, beside what `write` reads from `options`. */
+  readonly recorded: Pick<
+    Store.Run,
+    | "access"
+    | "asChild"
+    | "code"
+    | "idleTimeout"
+    | "job"
+    | "maxPause"
+    | "onInterrupted"
+    | "preset"
+    | "result"
+    | "resultRetries"
+    | "runData"
+    | "skills"
+    | "tools"
+    | "turnTimeout"
+  >;
+  readonly inline: Presets.Inline | undefined;
   readonly models: ReadonlyArray<Models.ModelRef>;
-  /** The model's settings beside the effort, by their `id`. */
-  readonly modelOptions: Readonly<Record<string, Models.OptionValue>> | undefined;
-  readonly mode: string | undefined;
   readonly permissions: Harness.Permissions;
   readonly attachments: ReadonlyArray<Harness.Attachment>;
-  /** The run's own data, as JSON. */
-  readonly runData: unknown;
   readonly actor: Events.Actor;
   readonly project: string;
-  readonly turnTimeout: number | undefined;
-  readonly idleTimeout: number | undefined;
-  readonly maxPause: number | undefined;
   /** For a run another run caused: the most it may do. */
   readonly ceiling: Events.Ceiling | undefined;
 }
@@ -608,7 +704,7 @@ const isBudget = Schema.is(Events.Budget);
 
 /** A dispatch's access, as recorded: a level alone is `{ level }`. */
 const runAccessOf = (
-  agent: string,
+  preset: string,
   given: DispatchOptions["access"],
 ): Effect.Effect<Events.RunAccess | undefined, InvalidDispatch> => {
   const access = Events.runAccessOf(given);
@@ -617,9 +713,9 @@ const runAccessOf = (
     : Effect.fail(
         new InvalidDispatch({
           reason: "invalid_access",
-          agent,
+          preset,
           issues:
-            'access is "none", "read", "workspace" or "full", or { level?, network?, shell?, enforce? }.',
+            'access is "none", "read", "workspace" or "full", or { level?, network?, shell?, enforce?, subagents? }.',
         }),
       );
 };
@@ -627,31 +723,22 @@ const runAccessOf = (
 /** Saves the model a dispatch runs on when nothing else names one; gives it as it was saved. */
 export const setDefaultModel = Effect.fn("Nest.setDefaultModel")(function* (
   rt: Runtime,
-  model: string,
-  options: Models.Options = {},
+  model: Models.ModelSelection,
 ) {
-  const checked = yield* Agents.checkDefault(rt.harnesses, rt.catalog, model, options);
-  const { model: ref, options: settings } = checked;
-  yield* rt.store.transaction((tx) =>
-    Lineups.set(tx, Lineups.DEFAULT, {
-      models: [ref],
-      ...(settings === undefined ? {} : { options: settings }),
-    }),
-  );
+  const [checked = model] = yield* Presets.checkSaved(rt, [model]);
+  yield* rt.store.transaction((tx) => Lineups.set(tx, Lineups.DEFAULT, { models: [checked] }));
   return checked;
 });
 
 /** Saves the models a person marked, in order; gives them as they were saved. */
 export const setFavorites = Effect.fn("Nest.models.setFavorites")(function* (
   rt: Runtime,
-  refs: ReadonlyArray<string>,
+  models: ReadonlyArray<Models.ModelSelection>,
 ) {
-  // Only that each is one: a favourite stays while its harness is away.
-  if (refs.length > 0) {
-    yield* Agents.parseModels(Agents.DEFAULT, refs);
-  }
+  // Only that each is one: a favourite stays while its provider is away.
+  yield* Presets.checkSelections(models);
   return yield* rt.store.transaction((tx) =>
-    Effect.andThen(Lineups.setFavorites(tx, refs), Lineups.favorites(tx)),
+    Effect.andThen(Lineups.setFavorites(tx, models), Lineups.favorites(tx)),
   );
 });
 
@@ -659,29 +746,32 @@ export const setFavorites = Effect.fn("Nest.models.setFavorites")(function* (
 export const setModels = Effect.fn("Nest.models.set")(function* (
   rt: Runtime,
   name: string,
-  entries: ReadonlyArray<Models.Entry>,
+  given: ReadonlyArray<Models.ModelSelection>,
 ) {
-  const models = yield* Agents.checkLineup(rt.harnesses, rt.catalog, name, entries);
+  yield* Presets.checkListName(Presets.DEFAULT, name);
+  const models = yield* Presets.checkSaved(rt, given);
   yield* rt.store.transaction((tx) => Lineups.set(tx, name, { models }));
   return models;
 });
 
 /**
- * What of a dispatch only an agent takes, for one of a job: the first it has. A job runs on no
- * harness, so access given to it would hold nothing; one another run caused is held by its ceiling,
- * which its own agents are under.
+ * What of a dispatch only a run of a model takes, for one of a job: the first it has. A job runs on
+ * no provider, so access given to it would hold nothing; one another run caused is held by its
+ * ceiling, which the runs it starts are under.
  */
-const agentOnly = (options: DispatchOptions, called: boolean): string | undefined =>
+const modelOnly = (options: DispatchOptions, called: boolean): string | undefined =>
   (called && options.access !== undefined ? "access" : undefined) ??
   (called && options.permissions !== undefined ? "permissions" : undefined) ??
   (
     [
       "model",
-      "models",
-      "options",
       "tools",
+      "result",
+      "check",
+      "skills",
       "instructions",
       "context",
+      "freshContext",
       "mode",
       "mcpServers",
       "workspace",
@@ -690,8 +780,8 @@ const agentOnly = (options: DispatchOptions, called: boolean): string | undefine
     ] as const
   ).find((name) => options[name] !== undefined);
 
-/** A dispatch's own time limits, in milliseconds. */
-const timesOf = Effect.fnUntraced(function* (agent: string, options: DispatchOptions) {
+/** Time limits, in milliseconds. */
+const timesOf = Effect.fnUntraced(function* (preset: string, options: Preset.TimeOptions) {
   const times: { [K in "turnTimeout" | "idleTimeout" | "maxPause"]?: number } = {};
   for (const name of ["turnTimeout", "idleTimeout", "maxPause"] as const) {
     const given = options[name];
@@ -702,7 +792,7 @@ const timesOf = Effect.fnUntraced(function* (agent: string, options: DispatchOpt
     if (Option.isNone(millis) || !(millis.value >= 0 && Number.isFinite(millis.value))) {
       return yield* new InvalidDispatch({
         reason: "invalid_time",
-        agent,
+        preset,
         issues: `${name} is a duration of no less than 0, and not without end.`,
       });
     }
@@ -711,31 +801,290 @@ const timesOf = Effect.fnUntraced(function* (agent: string, options: DispatchOpt
   return times;
 });
 
-/** Checks a dispatch: the agent, its models and access, attachments, workspace, ref, toolkits. */
+/**
+ * What a dispatch that names no preset has of its thread's last run: what it ran with, its model,
+ * access, instructions and workspace, but not what was one message's alone (its result, tools,
+ * context, data and budget). It is held to no ceiling, but to the access the ceiling left.
+ */
+const goingOn = (rt: Runtime, last: Store.Run): DispatchOptions => {
+  const base = Presets.baseOf(rt, last);
+  const held = base === undefined ? undefined : Presets.effective(base, last);
+  const off = Object.fromEntries(
+    Object.keys({ ...base?.toolkits, ...last.toolkits })
+      .filter((name) => last.ceiling?.toolkits.includes(name) === false)
+      .map((name) => [name, false]),
+  );
+  const access: Events.RunAccess | undefined =
+    last.ceiling === undefined || held === undefined
+      ? last.access
+      : {
+          level: held.access,
+          enforce: held.enforce,
+          ...(held.network === undefined ? {} : { network: held.network }),
+          ...(held.shell === undefined ? {} : { shell: held.shell }),
+          ...(held.subagents === undefined ? {} : { subagents: held.subagents }),
+        };
+  const toolkits = { ...last.toolkits, ...off };
+  return {
+    message: "",
+    ...definedOf(
+      Struct.pick(last, [
+        "checkpoints",
+        "cwd",
+        "idleTimeout",
+        "instructions",
+        "instructionsMode",
+        "maxPause",
+        "mcpServers",
+        "mode",
+        "onInterrupted",
+        "permissions",
+        "reportProblems",
+        "restrictCwd",
+        "skills",
+        "turnTimeout",
+        "workspace",
+      ]),
+    ),
+    ...(access === undefined ? {} : { access }),
+    ...(Object.keys(toolkits).length === 0 ? {} : { toolkits }),
+  };
+};
+
+/**
+ * What a child that runs as its parent does has of it: what the parent's dispatch gave its session,
+ * but for its instructions and its mode, which are for the parent's task.
+ */
+export const childOf = (rt: Runtime, parent: Store.Run) =>
+  Struct.pick(goingOn(rt, parent), [
+    "checkpoints",
+    "idleTimeout",
+    "maxPause",
+    "mcpServers",
+    "reportProblems",
+    "skills",
+    "toolkits",
+    "turnTimeout",
+  ]);
+
+/**
+ * The code of a run's dispatch that a run Nest starts to go on with its work has too: its tools and
+ * toolkits. Kept for a while after the run (`Runtime.kept`), in the process that has it.
+ */
+export const keptFor = (rt: Runtime, run: Store.Run): Presets.Inline => {
+  const inline = rt.inline.get(run.id) ?? rt.kept.get(run.id);
+  return inline === undefined ? {} : Struct.pick(inline, ["data", "runData", "toolkits", "tools"]);
+};
+
+/**
+ * The run a thread's next one is set up as: its last. A copy with none has the run it was copied
+ * at, and a thread whose runs were all rolled back the last of those.
+ */
+export const setUpBy = (reads: Pick<Store.Reads, "runs">, thread: Store.Thread) => {
+  const id = thread.lastRun ?? thread.forkedFrom?.run ?? thread.rolledBackRuns?.at(-1);
+  return id === undefined
+    ? Effect.succeed(undefined)
+    : Effect.map(reads.runs.get(id), Option.getOrUndefined);
+};
+
+/** The thread a dispatch is on, as far as it is there yet, and the run it goes on as. */
+const threadBefore = Effect.fnUntraced(function* (rt: Runtime, options: DispatchOptions) {
+  const thread =
+    options.thread !== undefined
+      ? yield* threadIn(rt.store, options.thread)
+      : options.key === undefined
+        ? undefined
+        : Option.getOrUndefined(
+            yield* rt.store.threads.byKey({
+              project: options.project ?? rt.config.project,
+              key: options.key,
+            }),
+          );
+  const last = thread === undefined ? undefined : yield* setUpBy(rt.store, thread);
+  // One another run caused was held to what that one may do. The thread goes on as whoever has it
+  // had it work, as far as someone did.
+  let own = last;
+  while (own?.ceiling !== undefined && own.previousRun !== undefined) {
+    own = Option.getOrUndefined(yield* rt.store.runs.get(own.previousRun));
+  }
+  return { thread, last: own === undefined || own.ceiling !== undefined ? last : own };
+});
+
+/** The options as given, without those that say `undefined`: one of those is left out. */
+const defined = (options: DispatchOptions): DispatchOptions => ({
+  ...definedOf({ ...options }),
+  message: options.message,
+});
+
+/**
+ * A preset without a name as options of the dispatch: what it says is recorded as the dispatch's
+ * own, and what of it is code goes beside it.
+ */
+const inlined = Effect.fnUntraced(function* (
+  spec: Presets.Named,
+  options: DispatchOptions,
+  data: unknown,
+) {
+  const access = Events.runAccessOf(options.access);
+  const over = access === undefined ? spec : Presets.overAccess(spec, access);
+  const context = Presets.joined([spec.context(data), options.context]);
+  const skills = [...spec.skills, ...(options.skills ?? [])];
+  const budget = Budget.lower(spec.budget, options.budget);
+  const instructions = Presets.joined([spec.instructions, options.instructions]);
+  const workspace =
+    options.workspace ??
+    (spec.workspace === undefined ? undefined : yield* Presets.workspaceOf(spec, data));
+  const plainKits = Object.entries(spec.toolkits).filter(([, kit]) => isJson(kit));
+  const merged: DispatchOptions = {
+    ...definedOf({
+      permissions: spec.permissions,
+      ...Struct.pick(spec, [
+        "checkpoints",
+        "idleTimeout",
+        "instructionsMode",
+        "maxPause",
+        "mode",
+        "model",
+        "onInterrupted",
+        "reportProblems",
+        "resultRetries",
+        "turnTimeout",
+      ]),
+      ...options,
+      access: {
+        level: over.access,
+        enforce: over.enforce,
+        ...(over.network === undefined ? {} : { network: over.network }),
+        ...(over.shell === undefined ? {} : { shell: over.shell }),
+        ...(over.subagents === undefined ? {} : { subagents: over.subagents }),
+      },
+      toolkits: { ...Object.fromEntries(plainKits), ...options.toolkits },
+      mcpServers: Presets.mergeServers(spec.mcpServers, options.mcpServers),
+      skills,
+      ...(budget === undefined ? {} : { budget }),
+      ...(instructions === "" ? {} : { instructions }),
+      ...(context === "" ? {} : { context }),
+      ...(workspace === undefined ? {} : { workspace }),
+    }),
+    message: options.message,
+  };
+  const kits = Object.entries(spec.toolkits).filter(([, kit]) => !isJson(kit));
+  const hasTools = spec.data !== undefined || spec.tools(undefined).length > 0;
+  const inline: Presets.Inline = {
+    ...(hasTools ? { tools: spec.tools } : {}),
+    ...(spec.data === undefined ? {} : { data: spec.data }),
+    ...(spec.runData === undefined ? {} : { runData: spec.runData }),
+    ...(options.result !== undefined || spec.result === undefined ? {} : { result: spec.result }),
+    ...(options.result !== undefined || spec.check === undefined ? {} : { check: spec.check }),
+    ...(kits.length === 0 ? {} : { toolkits: Object.fromEntries(kits) }),
+  };
+  return { options: merged, inline };
+});
+
+/** Checks a dispatch: what it runs with, its models and access, attachments, workspace, toolkits. */
 export const prepare = Effect.fn("Nest.prepare")(function* (
   rt: Runtime,
-  agentOrName: Agent.Any | string | undefined,
-  options: DispatchOptions,
+  presetOrName: Preset.Any | string | undefined,
+  asked: DispatchOptions,
   /** What the run that causes this one may do; `undefined` for a caller's own dispatch. */
   cause?: Events.Ceiling,
+  /** For a child that runs as its parent's preset does. */
+  asChild = false,
+  /** Code the run has beside its options', of the run it goes on from. */
+  code: Presets.Inline = {},
 ): Effect.fn.Return<Plan, DispatchError> {
-  const ceiling = cause ?? options.ceiling;
-  const named = yield* Agents.resolve(rt.agents, agentOrName);
-  if (options.thread !== undefined && options.key !== undefined) {
-    return yield* new InvalidDispatch({ reason: "thread_and_key", agent: named.name });
+  const ceiling = cause ?? asked.ceiling;
+  if (asked.thread !== undefined && asked.key !== undefined) {
+    return yield* new InvalidDispatch({ reason: "thread_and_key" });
   }
-  const runAccess = yield* runAccessOf(named.name, options.access);
-  const agent = Agents.effective(named, {
-    instructions: options.instructions,
-    access: runAccess,
-    ceiling,
-  });
-  const job = agent.job !== undefined;
-  const refused = job ? agentOnly(options, cause === undefined) : undefined;
+  const { thread, last } = yield* threadBefore(rt, asked);
+  const before = presetOrName === undefined ? last : undefined;
+  const base =
+    before === undefined
+      ? yield* Presets.resolve(rt, presetOrName)
+      : yield* Presets.needBase(rt, before);
+  const isInline =
+    before === undefined && presetOrName !== undefined && base.name === Presets.DEFAULT;
+  const name = base.name;
+  const job = base.job !== undefined;
+  let options = defined(
+    before === undefined || job ? asked : { ...goingOn(rt, before), ...defined(asked) },
+  );
+  let inline: Presets.Inline = code;
+  if (isInline) {
+    const json = thread?.data ?? (yield* Presets.dataFor(base, asked.data, false));
+    const data = yield* Presets.decodeData(base, thread?.id ?? "", json);
+    const made = yield* inlined(base, options, data);
+    options = made.options;
+    inline = { ...code, ...made.inline };
+  }
+  const plain = isInline ? yield* Presets.resolve(rt, undefined) : base;
+  const tools = options.tools ?? [];
+  if (tools.length > 0) {
+    const own = inline.tools;
+    inline = {
+      ...inline,
+      tools: own === undefined ? () => tools : (data) => [...own(data), ...tools],
+    };
+  }
+  if (options.result !== undefined) {
+    const { result } = options;
+    inline = {
+      ...inline,
+      result: yield* Effect.try({
+        try: () => Schemas.resultCodecOf(result, "The dispatch's result"),
+        catch: (error) =>
+          new InvalidDispatch({
+            reason: "invalid_result",
+            preset: name,
+            issues: error instanceof Error ? error.message : String(error),
+          }),
+      }),
+    };
+  }
+  if (options.check !== undefined) {
+    inline = { ...inline, check: options.check };
+  }
+  const access = yield* runAccessOf(name, options.access);
+  if (asked.raiseAccess === false) {
+    // What the thread goes on with, then what the dispatch asks for itself.
+    const raised =
+      (before === undefined ? undefined : Presets.goesOnRaised(base, before)) ??
+      Presets.raisedOver(base, { ...asked, access: Events.runAccessOf(asked.access) });
+    if (raised !== undefined) {
+      return yield* new InvalidDispatch({
+        reason: "access_raised",
+        preset: name,
+        issues: `${raised} This caller may lower a preset's access, not raise it (raiseAccess).`,
+      });
+    }
+  }
+  const skills = yield* Presets.skillsOf(rt, name, options.skills ?? []);
+  const times = yield* timesOf(name, options);
+  const overlay = {
+    ...(options.instructions === undefined || options.instructions.trim() === ""
+      ? {}
+      : { instructions: options.instructions.trim() }),
+    ...(access === undefined ? {} : { access }),
+    ...(asChild || (before?.asChild === true && !job) ? { asChild: true } : {}),
+    ...(options.onInterrupted === undefined ? {} : { onInterrupted: options.onInterrupted }),
+    ...(options.reportProblems === undefined ? {} : { reportProblems: options.reportProblems }),
+    ...(options.resultRetries === undefined
+      ? {}
+      : { resultRetries: Math.max(0, Math.floor(options.resultRetries)) }),
+    ...(inline.result === undefined ? {} : { result: { ...inline.result.jsonSchema } }),
+    ...(skills.length === 0 ? {} : { skills }),
+  };
+  const spec = Presets.effective(
+    plain,
+    { ...overlay, ...(ceiling === undefined ? {} : { ceiling }) },
+    inline,
+  );
+  const refused = job ? modelOnly(options, cause === undefined) : undefined;
   if (refused !== undefined) {
     return yield* new InvalidDispatch({
-      reason: "not_an_agent",
-      agent: agent.name,
+      reason: "is_a_job",
+      preset: name,
       issues: `it takes no ${refused}`,
     });
   }
@@ -743,134 +1092,134 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     // What another process changed of the providers is there before one is looked for.
     yield* rt.providers.sync;
   }
-  const { models, options: modelOptions } = job
-    ? { models: [], options: undefined }
-    : yield* Agents.modelsFor(
-        rt.harnesses,
-        rt.catalog,
-        agent,
-        { model: options.model, options: options.options, models: options.models },
-        rt.config.models,
-        (name) => Lineups.get(rt.store, name),
-      );
-  const mode = yield* modeOf(agent.name, options.mode, modelOptions, options.options);
-  const servers = Agents.mcpServersProblem(options.mcpServers ?? []);
+  const models = job ? [] : yield* Presets.modelsFor(rt, spec, options.model, before?.models);
+  if (options.mode?.trim() === "") {
+    return yield* new InvalidDispatch({
+      reason: "invalid_mode",
+      preset: name,
+      issues: "a mode has a name.",
+    });
+  }
+  const servers = Presets.mcpServersProblem(options.mcpServers ?? []);
   if (servers !== undefined) {
     return yield* new InvalidDispatch({
       reason: "invalid_mcp_servers",
-      agent: agent.name,
+      preset: name,
       issues: servers,
     });
   }
   const permissions =
-    ceiling?.permissions === "ask" ? "ask" : (options.permissions ?? agent.permissions);
+    ceiling?.permissions === "ask" ? "ask" : (options.permissions ?? spec.permissions);
   if (!job) {
-    yield* Agents.checkAccess(rt.harnesses, agent, models, permissions);
+    yield* Presets.checkAccess(rt.harnesses, spec, models, permissions);
   }
-  const tools = options.tools ?? [];
-  if (tools.length > 0) {
-    const problem = Tool.problemOf(tools);
+  if (spec.data === undefined) {
+    const problem = Tool.problemOf(spec.tools(undefined));
     if (problem !== undefined) {
-      return yield* new InvalidDispatch({
-        reason: "invalid_tools",
-        agent: agent.name,
-        issues: problem,
-      });
-    }
-    const own = agent.data === undefined ? agent.tools(undefined) : [];
-    const clash = tools.find((tool) => own.some((each) => each.name === tool.name));
-    if (clash !== undefined) {
-      return yield* new InvalidDispatch({
-        reason: "invalid_tools",
-        agent: agent.name,
-        issues: `the agent has a tool named ${clash.name} already.`,
-      });
-    }
-    if (!rt.local.isWorker()) {
-      return yield* new InvalidDispatch({ reason: "tools_need_worker", agent: agent.name });
+      return yield* new InvalidDispatch({ reason: "invalid_tools", preset: name, issues: problem });
     }
   }
-  if ([options.budget, agent.budget].some((each) => each !== undefined && !isBudget(each))) {
+  const parts = codeOf(inline, tools);
+  if (parts !== undefined && !rt.local.isWorker()) {
+    return yield* new InvalidDispatch({ reason: "tools_need_worker", preset: name });
+  }
+  if ([options.budget, spec.budget].some((each) => each !== undefined && !isBudget(each))) {
     return yield* new InvalidDispatch({
       reason: "invalid_budget",
-      agent: agent.name,
+      preset: name,
       issues: "a budget is { cost?, tokens? }: US dollars and tokens, each more than 0.",
     });
   }
-  const times = yield* timesOf(agent.name, options);
-  const attachments = yield* attachmentsOf(rt, agent.name, options.attachments);
-  const runData = yield* Agents.runDataFor(agent, options.runData);
+  const attachments = yield* attachmentsOf(rt, name, options.attachments);
+  const runData = yield* Presets.runDataFor(spec, options.runData);
   const workspace = options.workspace;
   if (workspace !== undefined && !Workspace.isChoice(workspace)) {
-    return yield* new InvalidDispatch({ reason: "invalid_workspace", agent: agent.name });
+    return yield* new InvalidDispatch({ reason: "invalid_workspace", preset: name });
   }
   if (workspace !== undefined && typeof workspace === "object" && "worktree" in workspace) {
     const record = yield* rt.store.workspaces.get(workspace.worktree);
     if (Option.isNone(record)) {
       return yield* new InvalidDispatch({
         reason: "invalid_workspace",
-        agent: agent.name,
+        preset: name,
         issues: `there is no worktree ${workspace.worktree}.`,
       });
     }
   }
-  const badRef = refProblem(agent.name, options.ref, workspace);
+  const badRef = refProblem(name, options.ref, workspace);
   if (badRef !== undefined) {
     return yield* badRef;
   }
-  for (const [name, given] of Object.entries(options.toolkits ?? {})) {
-    const kit = rt.toolkits.get(name);
-    const problem =
-      kit === undefined
-        ? `there is no toolkit ${name}; toolkits: ${[...rt.toolkits.keys()].join(", ")}.`
-        : !isJson(given)
-          ? `toolkit ${name}'s options for a dispatch are JSON: a function goes on the agent.`
-          : given === false
-            ? undefined
-            : kit.check(given === true ? {} : given, {
-                agent: agent.name,
-                agents: new Set(rt.agents.keys()),
-                access: (name_) => {
-                  const named = rt.agents.get(name_);
-                  return named === undefined ? undefined : accessOf(named, named.permissions);
-                },
-              });
-    if (problem !== undefined) {
-      return yield* new InvalidDispatch({
-        reason: "invalid_toolkits",
-        agent: agent.name,
-        issues: problem,
-      });
-    }
+  const notJson = Object.entries(options.toolkits ?? {}).find(([, kit]) => !isJson(kit));
+  const badKits =
+    notJson === undefined
+      ? Presets.toolkitsProblem(rt.toolkits, rt.presets, spec, {
+          ...options.toolkits,
+          ...inline.toolkits,
+        })
+      : `toolkit ${notJson[0]}'s options for a dispatch are JSON: a function goes on a preset.`;
+  if (badKits !== undefined) {
+    return yield* new InvalidDispatch({
+      reason: "invalid_toolkits",
+      preset: name,
+      issues: badKits,
+    });
   }
   return {
     id: Events.makeRunId(),
-    agent,
-    access: runAccess,
-    tools,
-    options,
+    spec,
+    options: { ...options, ...(skills.length === 0 ? {} : { skills }) },
+    recorded: {
+      ...Struct.omit(overlay, ["instructions", "reportProblems"]),
+      ...(name === Presets.DEFAULT ? {} : job ? { job: name } : { preset: name }),
+      ...(runData === undefined ? {} : { runData }),
+      ...times,
+      ...parts,
+    },
+    inline: Object.keys(inline).length === 0 ? undefined : inline,
     models,
-    modelOptions: Models.settingsOf(modelOptions),
-    mode,
     permissions,
     attachments,
-    runData,
     actor: options.actor ?? rt.config.actor,
     project: options.project ?? rt.config.project,
-    turnTimeout: times.turnTimeout,
-    idleTimeout: times.idleTimeout,
-    maxPause: times.maxPause,
     ceiling,
   } satisfies Plan;
 });
 
+/** What of a dispatch's code its run cannot do without, by name; `undefined` for none. */
+const codeOf = (
+  inline: Presets.Inline,
+  tools: ReadonlyArray<Tool.Tool>,
+): Pick<Store.Run, "code" | "tools"> | undefined => {
+  const code = [
+    ...(inline.check === undefined ? [] : ["check"]),
+    // A preset's own, beside the ones the dispatch gave.
+    ...(inline.tools === undefined || tools.length > 0 ? [] : ["tools"]),
+    ...Object.keys(inline.toolkits ?? {}),
+  ];
+  return code.length === 0 && tools.length === 0
+    ? undefined
+    : {
+        ...(tools.length === 0 ? {} : { tools: tools.map(({ name }) => name) }),
+        ...(code.length === 0 ? {} : { code }),
+      };
+};
+
+/** The id of a thread's own worktree: the one it has, else the one it would be given. */
+export const worktreeOf = (reads: Pick<Store.Reads, "workspaces">, thread: Store.Thread) =>
+  Effect.map(
+    reads.workspaces.list({ thread: thread.id }),
+    ([own]) => own?.id ?? Workspace.idOf(thread.id),
+  );
+
 /** What is wrong with a ref, by itself or for where its run works; none where nothing is. */
 export const refProblem = (
-  agent: string,
+  preset: string,
   ref: string | undefined,
   workspace: Workspace.Choice | Events.WorkspaceChoice | undefined,
 ): InvalidDispatch | undefined => {
-  const invalid = (issues: string) => new InvalidDispatch({ reason: "invalid_ref", agent, issues });
+  const invalid = (issues: string) =>
+    new InvalidDispatch({ reason: "invalid_ref", preset, issues });
   if (ref === undefined) {
     return undefined;
   }
@@ -890,7 +1239,7 @@ export const write = Effect.fnUntraced(function* (
   plan: Plan,
   extra: Extra = {},
 ): Effect.fn.Return<Dispatched, DispatchError | Store.StoreError | Store.ThreadKeyTaken> {
-  const { agent, options, id, actor, project, attachments, models, permissions } = plan;
+  const { spec, options, id, actor, project, attachments, models, permissions } = plan;
   const workspace = options.workspace;
   const ref = options.ref;
   const origin = extra.origin ?? { kind: "caller", actor };
@@ -900,26 +1249,16 @@ export const write = Effect.fnUntraced(function* (
   let thread: Store.Thread | undefined;
   if (options.thread !== undefined) {
     thread = yield* threadIn(tx, options.thread);
-    if (thread.agent !== agent.name) {
-      return yield* new InvalidDispatch({
-        reason: "wrong_agent",
-        agent: agent.name,
-        thread: thread.id,
-        issues: thread.agent,
-      });
-    }
     if (options.project !== undefined && thread.project !== options.project) {
       return yield* new InvalidDispatch({
         reason: "wrong_project",
-        agent: agent.name,
+        preset: spec.name,
         thread: thread.id,
         issues: `it is in ${thread.project}, not ${options.project}`,
       });
     }
   } else if (options.key !== undefined) {
-    thread = Option.getOrUndefined(
-      yield* tx.threads.byKey({ project, agent: agent.name, key: options.key }),
-    );
+    thread = Option.getOrUndefined(yield* tx.threads.byKey({ project, key: options.key }));
   }
   // A thread whose files are being put back takes no message until they are.
   if (thread !== undefined && (yield* Steers.isRollingBack(tx, thread.id))) {
@@ -929,7 +1268,6 @@ export const write = Effect.fnUntraced(function* (
   if (options.idempotencyKey !== undefined) {
     const [prior] = yield* tx.runs.list({
       project: inProject,
-      agent: agent.name,
       ...(thread === undefined ? {} : { thread: thread.id }),
       idempotencyKey: options.idempotencyKey,
       order: "desc",
@@ -939,7 +1277,7 @@ export const write = Effect.fnUntraced(function* (
       return { run: prior, created: false } satisfies Dispatched;
     }
   }
-  const data = yield* Agents.dataFor(agent, options.data, thread !== undefined);
+  const data = yield* Presets.dataFor(spec, options.data, thread !== undefined);
   const threadId = thread?.id ?? Events.makeThreadId();
   if (thread === undefined) {
     yield* tx.append(Events.threadStream(threadId), [
@@ -947,7 +1285,6 @@ export const write = Effect.fnUntraced(function* (
         type: "thread.created",
         thread: threadId,
         project: inProject,
-        agent: agent.name,
         ...(options.key === undefined ? {} : { key: options.key }),
         title: options.title ?? History.titleOf(options.message),
         ...(data === undefined ? {} : { data }),
@@ -969,11 +1306,11 @@ export const write = Effect.fnUntraced(function* (
       yield* cancelIn(tx, old, { by: actor, reason: "superseded", supersededBy: id });
     }
   }
-  // A ref is for a worktree: the dispatch's, the thread's, or the agent's own (a function of
+  // A ref is for a worktree: the dispatch's, the thread's, or the preset's own (a function of
   // the data is checked when the run starts).
-  const fixed = typeof agent.workspace === "function" ? undefined : (agent.workspace ?? "current");
+  const fixed = typeof spec.workspace === "function" ? undefined : (spec.workspace ?? "current");
   const choice = workspace ?? (thread?.workspace === undefined ? fixed : "worktree");
-  const badRef = refProblem(agent.name, ref, choice);
+  const badRef = refProblem(spec.name, ref, choice);
   if (badRef !== undefined) {
     return yield* badRef;
   }
@@ -986,14 +1323,13 @@ export const write = Effect.fnUntraced(function* (
   const previousRun = thread?.lastRun;
   // A run another led to is under the budget of its tree's root.
   const isRoot = !("rootRun" in origin) || origin.rootRun === undefined;
-  const budget = isRoot ? Budget.lower(agent.budget, options.budget) : undefined;
+  const budget = isRoot ? Budget.lower(spec.budget, options.budget) : undefined;
   yield* tx.append(Events.runStream(id), [
     Events.encode({
       type: "run.started",
       run: id,
       thread: threadId,
       project: inProject,
-      agent: agent.name,
       ...(previousRun === undefined ? {} : { previousRun }),
       origin,
       input: extra.input ?? {
@@ -1001,7 +1337,7 @@ export const write = Effect.fnUntraced(function* (
         text: options.message,
         ...(attachments.length === 0 ? {} : { attachments }),
       },
-      models: models.map(Models.entryOf),
+      models: models.map(Models.selectionOf),
       permissions,
       ...(options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
       ...(options.supersede === undefined ? {} : { supersede: options.supersede }),
@@ -1009,9 +1345,9 @@ export const write = Effect.fnUntraced(function* (
       ...(options.restrictCwd === true ? { restrictCwd: true } : {}),
       ...(workspace === undefined ? {} : { workspace: Workspace.recorded(workspace) }),
       ...(runRef === undefined ? {} : { ref: runRef }),
-      ...(plan.turnTimeout === undefined ? {} : { turnTimeout: plan.turnTimeout }),
-      ...(plan.idleTimeout === undefined ? {} : { idleTimeout: plan.idleTimeout }),
-      ...(plan.maxPause === undefined ? {} : { maxPause: plan.maxPause }),
+      ...plan.recorded,
+      ...(options.reportProblems === undefined ? {} : { reportProblems: options.reportProblems }),
+      ...(options.freshContext === true ? { freshContext: true } : {}),
       ...(options.toolkits === undefined ? {} : { toolkits: options.toolkits }),
       ...(extra.limits === undefined ? {} : { limits: extra.limits }),
       ...(budget === undefined ? {} : { budget }),
@@ -1025,16 +1361,12 @@ export const write = Effect.fnUntraced(function* (
       ...(options.context === undefined || options.context.trim() === ""
         ? {}
         : { context: options.context.trim() }),
-      ...(plan.runData === undefined ? {} : { runData: plan.runData }),
-      ...(plan.mode === undefined ? {} : { mode: plan.mode }),
-      ...(plan.modelOptions === undefined ? {} : { modelOptions: plan.modelOptions }),
+      ...(options.mode === undefined ? {} : { mode: options.mode }),
       ...(options.mcpServers === undefined || options.mcpServers.length === 0
         ? {}
         : { mcpServers: options.mcpServers }),
       ...(options.checkpoints === undefined ? {} : { checkpoints: options.checkpoints }),
-      ...(plan.access === undefined ? {} : { access: plan.access }),
       ...(plan.ceiling === undefined ? {} : { ceiling: plan.ceiling }),
-      ...(plan.tools.length === 0 ? {} : { tools: plan.tools.map((tool) => tool.name) }),
     }),
   ]);
   const run = yield* tx.runs.get(id);
@@ -1052,7 +1384,7 @@ export const write = Effect.fnUntraced(function* (
         Effect.fail(
           new InvalidDispatch({
             reason: "invalid_notify",
-            agent: agent.name,
+            preset: spec.name,
             issues: error.issues ?? error.message,
           }),
         ),
@@ -1064,7 +1396,8 @@ export const write = Effect.fnUntraced(function* (
 
 /**
  * Writes a run that goes on as `last`, the last of its thread, did: with its models, its access
- * and all else its dispatch gave, so that it is in the same session.
+ * and all else its dispatch gave, so that it is in the same session. What of that is code is the
+ * caller's to give it (`Runtime.inline`), in the process that has it.
  */
 export const goOn = Effect.fnUntraced(function* (
   tx: Store.Tx,
@@ -1073,8 +1406,6 @@ export const goOn = Effect.fnUntraced(function* (
     readonly id: string;
     readonly origin: Events.Origin;
     readonly input: Events.TurnInput;
-    /** The names of the tools it has of `last`'s dispatch. */
-    readonly tools: ReadonlyArray<string>;
   },
 ) {
   yield* tx.append(Events.runStream(next.id), [
@@ -1083,36 +1414,54 @@ export const goOn = Effect.fnUntraced(function* (
       run: next.id,
       thread: last.thread,
       project: last.project,
-      agent: last.agent,
       previousRun: last.id,
       origin: next.origin,
       input: next.input,
       ...Steers.settingsOf(last),
       ...(last.ref === undefined ? {} : { ref: last.ref }),
       ...(last.limits === undefined ? {} : { limits: last.limits }),
-      ...(next.tools.length === 0 ? {} : { tools: next.tools }),
+      ...(last.tools === undefined ? {} : { tools: last.tools }),
+      ...(last.code === undefined ? {} : { code: last.code }),
     }),
   ]);
 });
 
+/**
+ * Has the code a dispatch gave its run here before the worker can take the run, and lets go of it
+ * when no run was written for it (`wrote`).
+ */
+export const withCode =
+  <A>(rt: Runtime, plan: Plan, wrote: (written: A) => boolean) =>
+  <E, R>(written: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+    Effect.suspend(() => {
+      if (plan.inline === undefined || !rt.local.isWorker()) {
+        return written;
+      }
+      rt.inline.set(plan.id, plan.inline);
+      return written.pipe(
+        Effect.tap((value) =>
+          Effect.sync(() => {
+            if (!wrote(value)) {
+              rt.inline.delete(plan.id);
+            }
+          }),
+        ),
+        Effect.onError(() => Effect.sync(() => rt.inline.delete(plan.id))),
+      );
+    });
+
 /** Writes a dispatch: the thread (found or new), and its run, queued. */
 export const dispatch = Effect.fn("Nest.dispatch")(function* (
   rt: Runtime,
-  agentOrName: Agent.Any | string | undefined,
+  presetOrName: Preset.Any | string | undefined,
   options: DispatchOptions,
 ): Effect.fn.Return<Dispatched, DispatchError> {
-  const plan = yield* prepare(rt, agentOrName, options);
-  // The run's own tools are here before the worker can take it.
-  if (plan.tools.length > 0) {
-    rt.dispatchTools.set(plan.id, plan.tools);
-  }
+  const plan = yield* prepare(rt, presetOrName, options);
   const dispatched = yield* rt.store
     .transaction((tx) => write(tx, plan))
-    .pipe(Effect.onError(() => Effect.sync(() => rt.dispatchTools.delete(plan.id))));
-  if (dispatched.run.id !== plan.id) {
-    rt.dispatchTools.delete(plan.id);
-  }
-  return dispatched;
+    .pipe(withCode(rt, plan, ({ run }) => run.id === plan.id));
+  const result = plan.inline?.result;
+  return result === undefined ? dispatched : { ...dispatched, result };
 });
 
 /** The kind of the outbox row that asks the worker to compact a thread's context. */
@@ -1166,13 +1515,13 @@ export const heldBack = Effect.fnUntraced(function* (
     return true;
   }
   const paths = new Set(holds.flatMap((hold) => (hold.path === undefined ? [] : [hold.path])));
-  const named = rt.agents.get(run.agent);
+  const spec = Presets.of(rt, run);
   const thread = Option.getOrUndefined(yield* tx.threads.get(run.thread));
-  if (paths.size === 0 || named === undefined || thread === undefined) {
+  if (paths.size === 0 || spec === undefined || thread === undefined) {
     return false;
   }
-  const place = yield* Agents.placeOf(
-    Agents.effective(named, run),
+  const place = yield* Presets.placeOf(
+    spec,
     { root: rt.config.root, path: Context.get(rt.services, Path.Path) },
     thread,
     run,
@@ -1239,7 +1588,7 @@ export const interrupt = Effect.fn("Nest.interrupt")(function* (
 ) {
   const by = options.actor ?? rt.config.actor;
   const known = yield* rt.store.runs.get(id);
-  if (Option.isSome(known) && rt.agents.get(known.value.agent)?.job !== undefined) {
+  if (Option.isSome(known) && known.value.job !== undefined) {
     // A job has no turn.
     return false;
   }
@@ -1324,15 +1673,15 @@ export const steer = Effect.fnUntraced(function* (
   text: string,
   options: SteerOptions = {},
 ): Effect.fn.Return<Steered, DispatchError> {
-  if (rt.agents.get(run.agent)?.job !== undefined) {
+  if (run.job !== undefined) {
     return yield* new InvalidDispatch({
-      reason: "not_an_agent",
-      agent: run.agent,
+      reason: "is_a_job",
+      preset: run.job,
       thread: run.thread,
       issues: "it has no turn to steer",
     });
   }
-  const attachments = yield* attachmentsOf(rt, run.agent, options.attachments);
+  const attachments = yield* attachmentsOf(rt, run.preset, options.attachments);
   const steer = yield* Steers.ask(rt.store, run, {
     input: { kind: "steer", text, ...(attachments.length === 0 ? {} : { attachments }) },
     by: options.actor ?? rt.config.actor,
@@ -1354,7 +1703,7 @@ export const steer = Effect.fnUntraced(function* (
   if (steer.status === "failed") {
     return yield* new InvalidDispatch({
       reason: "invalid_toolkits",
-      agent: run.agent,
+      preset: Presets.labelOf(run),
       thread: run.thread,
       ...(steer.detail === undefined ? {} : { issues: steer.detail }),
     });
@@ -1363,7 +1712,6 @@ export const steer = Effect.fnUntraced(function* (
 });
 
 const decodeAnswer = Schema.decodeUnknownEffect(Harness.RequestAnswer);
-const decodeQuestions = Schema.decodeUnknownOption(Harness.QuestionRequest);
 
 /** What is wrong with the answers to a question request, if anything. */
 const answersProblem = (

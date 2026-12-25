@@ -9,7 +9,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import type * as Events from "@nest/core/Events";
 import { HarnessError } from "@nest/core/Harness";
 import type { SubagentUpdated } from "@nest/core/Harness";
@@ -18,7 +18,7 @@ import type * as Storage from "@nest/core/Storage";
 import { memory } from "@nest/core/storage/memory";
 import * as Tool from "@nest/core/Tool";
 import * as Schema from "effect/Schema";
-import { createNest, defineAgent } from "@nest/core";
+import { createNest, definePreset } from "@nest/core";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scripted, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedTurn } from "../src/testing.ts";
@@ -28,9 +28,9 @@ const readDiff = Tool.make("read_diff", {
   input: Schema.Struct({}),
   run: () => Effect.succeed("diff"),
 });
-const reviewer = Agent.make({
+const reviewer = Preset.make({
   name: "reviewer",
-  subagents: true,
+  access: { subagents: true },
   tools: [readDiff],
   result: Schema.Struct({ findings: Schema.Int }),
 });
@@ -67,9 +67,9 @@ const open = (storage: Storage.Storage, script: Script) =>
   Effect.map(
     Layer.build(
       layer({
-        agents: [reviewer],
-        harnesses: { a: scriptedEffect(script).harness },
-        models: ["a/one"],
+        presets: [reviewer],
+        providers: { a: scriptedEffect(script).harness },
+        model: { provider: "a", model: "one" },
         storage,
       }),
     ),
@@ -155,7 +155,7 @@ describe("subagents", () => {
       const nest = yield* open(storage, (turn) =>
         Effect.as(turn.callTool("submit_result", { findings: 2 }), "Done."),
       );
-      const run = yield* Effect.flatMap(nest.run(id), Effect.fromOption);
+      const run = yield* Effect.flatMap(nest.runs.handle(id), Effect.fromOption);
       yield* run.await;
       const events = yield* nest.export({ run: id });
       assert.deepStrictEqual(toldOf(events, "s1").slice(2), [stopped]);
@@ -223,7 +223,7 @@ describe("subagents of a turn that ends", () => {
 });
 
 describe("an agent's subagents", () => {
-  it.live("are off unless asked for, and have the agent's own tools only", () =>
+  it.live("are off unless asked for, and have the preset's own tools only", () =>
     Effect.gen(function* () {
       const a = scriptedEffect((turn) =>
         Effect.as(turn.callTool("submit_result", { findings: 0 }), "Done."),
@@ -231,23 +231,23 @@ describe("an agent's subagents", () => {
       const spec = { tools: [readDiff], result: Schema.Struct({ findings: Schema.Int }) };
       const context = yield* Layer.build(
         layer({
-          agents: [
-            Agent.make({ name: "unsaid", ...spec }),
-            Agent.make({ name: "never", subagents: false, ...spec }),
-            Agent.make({
+          presets: [
+            Preset.make({ name: "unsaid", ...spec }),
+            Preset.make({ name: "never", access: { subagents: false }, ...spec }),
+            Preset.make({
               name: "given",
-              subagents: true,
-              toolkits: { orchestration: { agents: ["unsaid"] } },
+              access: { subagents: true },
+              toolkits: { delegation: { preset: "unsaid" } },
               ...spec,
             }),
           ],
-          harnesses: { a: a.harness },
-          models: ["a/one"],
+          providers: { a: a.harness },
+          model: { provider: "a", model: "one" },
         }),
       );
       const nest = Context.get(context, Nest.Nest);
-      for (const agent of ["unsaid", "never", "given"]) {
-        yield* Effect.flatMap(nest.dispatch(agent, { message: "go" }), (run) => run.await);
+      for (const preset of ["unsaid", "never", "given"]) {
+        yield* Effect.flatMap(nest.dispatch(preset, { message: "go" }), (run) => run.await);
       }
       assert.deepStrictEqual(
         a.opened.map(({ subagents }) => subagents),
@@ -260,9 +260,9 @@ describe("an agent's subagents", () => {
   it("a harness without them runs the agent, and the run says so", async () => {
     const harness = scripted(async () => "Done.", { subagents: false });
     const nest = await createNest({
-      agents: [defineAgent({ name: "lead", subagents: true })],
-      harnesses: { a: harness.harness },
-      models: ["a/one"],
+      presets: [definePreset({ name: "lead", access: { subagents: true } })],
+      providers: { a: harness.harness },
+      model: { provider: "a", model: "one" },
     });
     try {
       const run = await nest.dispatch("lead", { message: "go" });

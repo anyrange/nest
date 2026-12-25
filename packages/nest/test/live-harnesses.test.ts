@@ -1,4 +1,4 @@
-// The harnesses changed while Nest runs: added, replaced and removed, between runs, during one, and
+// The providers changed while Nest runs: added, replaced and removed, between runs, during one, and
 // with runs waiting that name one that is gone; and what the catalog and the plan usage say after.
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as Access from "@nest/core/Access";
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import { NestError } from "@nest/core/adapter";
 import * as Harness from "@nest/core/Harness";
 import type { Discovery, PlanUsage } from "@nest/core/Harness";
@@ -74,9 +74,12 @@ const counted = (name: string, options: ScriptedOptions & { readonly script?: Sc
 };
 
 const open = (options: Nest.Options) =>
-  Effect.map(Layer.build(layer({ agents: [echo], maxPause: 60_000, ...options })), (context) =>
+  Effect.map(Layer.build(layer({ presets: [echo], maxPause: 60_000, ...options })), (context) =>
     Context.get(context, NestService),
   );
+
+/** The default model of a provider. */
+const on = (provider: string) => ({ provider, model: "default" });
 
 /** Waits for a harness to stop: a run settles a moment before it lets go of its harnesses. */
 const stopped = ({ counts }: ReturnType<typeof counted>) =>
@@ -96,7 +99,7 @@ const attemptsOf = (nest: NestService["Service"], id: string) =>
   Effect.map(Effect.flip(ended(nest, id)), (error) => {
     assert.strictEqual(error._tag, "ModelsExhausted");
     return error._tag === "ModelsExhausted"
-      ? error.attempts.map(({ model, kind }) => [model, kind])
+      ? error.attempts.map(({ model, kind }) => [model.provider, kind])
       : [];
   });
 
@@ -104,7 +107,7 @@ describe("names and order", () => {
   it.live("a harness is added after those given and before the built-in ones", () =>
     Effect.gen(function* () {
       const nest = yield* open({
-        harnesses: withBuiltins({ a: counted("a").harness, antigravity: false, pi: false }),
+        providers: withBuiltins({ a: counted("a").harness, antigravity: false, pi: false }),
       });
       assert.deepStrictEqual(yield* nest.harnesses.names, ["a", "claude", "codex"]);
       yield* nest.harnesses.set("b", counted("b").harness);
@@ -121,20 +124,20 @@ describe("names and order", () => {
 
   it.live("a bad name, a value that is not a harness and an unknown name are refused", () =>
     Effect.gen(function* () {
-      const nest = yield* open({ harnesses: { a: counted("a").harness } });
+      const nest = yield* open({ providers: { a: counted("a").harness } });
       const bad = yield* Effect.flip(nest.harnesses.set("a/b", counted("b").harness));
-      assert.strictEqual(bad.reason, "bad_harness_name");
+      assert.strictEqual(bad.reason, "bad_provider_name");
       const none = yield* Effect.flip(nest.harnesses.set("b", {} as Harness.Definition));
-      assert.strictEqual(none.reason, "not_a_harness");
+      assert.strictEqual(none.reason, "not_a_provider");
       const unknown = yield* Effect.flip(nest.harnesses.remove("b"));
-      assert.strictEqual(unknown._tag, "UnknownHarness");
+      assert.strictEqual(unknown._tag, "UnknownProvider");
       assert.deepStrictEqual(yield* nest.harnesses.names, ["a"]);
     }).pipe(Effect.scoped),
   );
 
   it("is a Promise in the plain API", async () => {
     const nest = await createNest({
-      harnesses: { claude: false, codex: false, antigravity: false, pi: false },
+      providers: { claude: false, codex: false, antigravity: false, pi: false },
     });
     try {
       assert.deepStrictEqual(await nest.harnesses.names(), []);
@@ -143,7 +146,7 @@ describe("names and order", () => {
       assert.strictEqual(settled.status === "succeeded" ? settled.text : settled.status, "hello");
       await nest.harnesses.remove("s");
       const error: unknown = await nest.harnesses.remove("s").catch((error_: unknown) => error_);
-      assert.strictEqual(error instanceof NestError ? error.tag : "", "UnknownHarness");
+      assert.strictEqual(error instanceof NestError ? error.tag : "", "UnknownProvider");
     } finally {
       await nest.close();
     }
@@ -163,7 +166,10 @@ describe("a harness in use", () => {
           ),
       });
       const next = counted("new");
-      const nest = yield* open({ harnesses: { h: old.harness }, models: ["h"] });
+      const nest = yield* open({
+        providers: { h: old.harness },
+        model: { provider: "h", model: "default" },
+      });
       const first = yield* nest.dispatch("echo", { message: "one", key: "k" });
       yield* Deferred.await(started);
       yield* nest.harnesses.set("h", next.harness);
@@ -197,7 +203,13 @@ describe("a harness in use", () => {
           ),
       });
       const b = counted("b");
-      const nest = yield* open({ harnesses: { a: a.harness, b: b.harness }, models: ["a", "b"] });
+      const nest = yield* open({
+        providers: { a: a.harness, b: b.harness },
+        model: [
+          { provider: "a", model: "default" },
+          { provider: "b", model: "default" },
+        ],
+      });
       const run = yield* nest.dispatch("echo", { message: "one" });
       yield* Deferred.await(started);
       yield* nest.harnesses.remove("a");
@@ -214,29 +226,35 @@ describe("a harness in use", () => {
   it.live("a message on another model or effort goes on in the session open on the thread", () =>
     Effect.gen(function* () {
       const nest = yield* open({
-        harnesses: { h: acp({ command: process.execPath, args: [FAKE_ACP], label: "fake" }) },
-        models: ["h/opus"],
+        providers: { h: acp({ command: process.execPath, args: [FAKE_ACP], label: "fake" }) },
+        model: { provider: "h", model: "opus" },
       });
       const said = (run: { readonly await: Effect.Effect<{ readonly text: string }, unknown> }) =>
         Effect.map(run.await, ({ text }) => JSON.parse(text) as Record<string, unknown>);
-      const first = yield* nest.dispatch("echo", { message: "one", options: { effort: "high" } });
+      const first = yield* nest.dispatch("echo", {
+        message: "one",
+        model: { provider: "h", model: "opus", options: { effort: "high" } },
+      });
       assert.deepInclude(yield* said(first), { model: "opus", effort: "high" });
       const thread = first.thread;
       const lower = yield* nest.dispatch("echo", {
         thread,
         message: "two",
-        options: { effort: "low" },
+        model: { provider: "h", model: "opus", options: { effort: "low" } },
       });
       assert.deepInclude(yield* said(lower), { model: "opus", effort: "low" });
       const other = yield* nest.dispatch("echo", {
         thread,
         message: "three",
-        model: "h/sonnet",
-        options: { effort: "low" },
+        model: { provider: "h", model: "sonnet", options: { effort: "low" } },
       });
       assert.deepInclude(yield* said(other), { model: "sonnet" });
       // No effort, after one: the model's own is not known, so the session is opened again.
-      const plain = yield* nest.dispatch("echo", { thread, message: "four", model: "h/opus" });
+      const plain = yield* nest.dispatch("echo", {
+        thread,
+        message: "four",
+        model: { provider: "h", model: "opus" },
+      });
       yield* plain.await;
       const attempts = yield* Effect.forEach([first, lower, other, plain], (run) =>
         Effect.map(nest.runs.events(run.id), (events) =>
@@ -274,9 +292,12 @@ describe("a harness in use", () => {
           args: ["-c", 'echo $$ >> "$0"; exec "$1" "$2"', started, process.execPath, FAKE_ACP],
         });
         const nest = yield* open({
-          agents: [echo, Agent.make({ name: "lead", instructions: "Lead.", subagents: true })],
-          harnesses: { h: agent },
-          models: ["h"],
+          presets: [
+            echo,
+            Preset.make({ name: "lead", instructions: "Lead.", access: { subagents: true } }),
+          ],
+          providers: { h: agent },
+          model: { provider: "h", model: "default" },
         });
         const plain = yield* nest.dispatch("echo", { message: "wait" });
         const lead = yield* nest.dispatch("lead", { message: "wait" });
@@ -305,7 +326,11 @@ describe("a harness in use", () => {
 
   it.live("what a run says of subagents is of the harness it started on", () =>
     Effect.gen(function* () {
-      const lead = Agent.make({ name: "lead", instructions: "Lead.", subagents: true });
+      const lead = Preset.make({
+        name: "lead",
+        instructions: "Lead.",
+        access: { subagents: true },
+      });
       for (const change of ["replaced", "removed"] as const) {
         const started = yield* Deferred.make<void>();
         const gate = yield* Deferred.make<void>();
@@ -319,9 +344,12 @@ describe("a harness in use", () => {
             ),
         });
         const nest = yield* open({
-          agents: [lead],
-          harnesses: { a: first.harness, b: counted("b", { subagents: false }).harness },
-          models: ["a", "b"],
+          presets: [lead],
+          providers: { a: first.harness, b: counted("b", { subagents: false }).harness },
+          model: [
+            { provider: "a", model: "default" },
+            { provider: "b", model: "default" },
+          ],
         });
         const run = yield* nest.dispatch("lead", { message: "one" });
         yield* Deferred.await(started);
@@ -345,7 +373,10 @@ describe("a harness in use", () => {
     Effect.gen(function* () {
       const old = counted("old");
       const next = counted("new");
-      const nest = yield* open({ harnesses: { h: old.harness }, models: ["h"] });
+      const nest = yield* open({
+        providers: { h: old.harness },
+        model: { provider: "h", model: "default" },
+      });
       yield* ended(nest, (yield* nest.dispatch("echo", { message: "one", key: "k" })).id);
       assert.strictEqual(old.counts.stopped, 0);
       yield* nest.harnesses.set("h", next.harness);
@@ -363,15 +394,15 @@ describe("a harness in use", () => {
     Effect.gen(function* () {
       const unused = counted("unused");
       const used = counted("used");
-      const nest = yield* open({ harnesses: { unused: unused.harness, h: used.harness } });
+      const nest = yield* open({ providers: { unused: unused.harness, h: used.harness } });
       yield* nest.harnesses.remove("unused");
       assert.deepStrictEqual(unused.counts, { started: 0, stopped: 0, asked: 0 });
-      yield* ended(nest, (yield* nest.dispatch({ message: "x", model: "h" })).id);
+      yield* ended(nest, (yield* nest.dispatch({ message: "x", model: on("h") })).id);
       yield* nest.harnesses.remove("h");
       yield* stopped(used);
       assert.deepStrictEqual([used.counts.started, used.counts.stopped], [1, 1]);
       yield* nest.harnesses.set("h", used.harness);
-      const again = yield* nest.dispatch({ message: "x", model: "h" });
+      const again = yield* nest.dispatch({ message: "x", model: on("h") });
       assert.strictEqual((yield* ended(nest, again.id)).text, "used");
       assert.deepStrictEqual([used.counts.started, used.counts.stopped], [2, 1]);
     }).pipe(Effect.scoped),
@@ -407,9 +438,9 @@ describe("a thread whose harness's name is now another's", () => {
     );
     return { harness, resumes, prompts: inner.prompts };
   };
-  const say = (nest: NestService["Service"], message: string, model = "h") =>
+  const say = (nest: NestService["Service"], message: string, provider = "h") =>
     Effect.gen(function* () {
-      const run = yield* nest.dispatch("echo", { message, key: "k", model });
+      const run = yield* nest.dispatch("echo", { message, key: "k", model: on(provider) });
       const { text } = yield* ended(nest, run.id);
       const events = (yield* nest.runs.events(run.id)).map(({ event }) => event);
       return {
@@ -425,7 +456,7 @@ describe("a thread whose harness's name is now another's", () => {
       const old = named("old", "fail");
       const next = named("next", "fail");
       const nest = yield* open({
-        harnesses: { h: old.harness, other: counted("other").harness },
+        providers: { h: old.harness, other: counted("other").harness },
       });
       yield* say(nest, "one");
       yield* say(nest, "two", "other");
@@ -454,7 +485,7 @@ describe("a thread whose harness's name is now another's", () => {
   it.live("is told it whole by one that is set after the name was removed", () =>
     Effect.gen(function* () {
       const next = named("next", "take");
-      const nest = yield* open({ harnesses: { h: named("old", "fail").harness } });
+      const nest = yield* open({ providers: { h: named("old", "fail").harness } });
       yield* say(nest, "one");
       yield* nest.harnesses.remove("h");
       yield* nest.harnesses.set("h", next.harness);
@@ -468,13 +499,13 @@ describe("a thread whose harness's name is now another's", () => {
       const database = fresh();
       yield* Effect.gen(function* () {
         const nest = yield* open({
-          harnesses: { h: named("old", "fail").harness },
+          providers: { h: named("old", "fail").harness },
           storage: sqlite(database),
         });
         yield* say(nest, "one");
       }).pipe(Effect.scoped);
       const next = named("next", "new");
-      const nest = yield* open({ harnesses: { h: next.harness }, storage: sqlite(database) });
+      const nest = yield* open({ providers: { h: next.harness }, storage: sqlite(database) });
       assert.deepStrictEqual(yield* say(nest, "two"), {
         text: "next answered",
         resumed: [false],
@@ -494,12 +525,18 @@ describe("a run that names a harness that is gone", () => {
         script: () => Effect.as(Deferred.await(gate), "held"),
       });
       const nest = yield* open({
-        harnesses: { held: held.harness, gone: counted("gone").harness, b: counted("b").harness },
+        providers: { held: held.harness, gone: counted("gone").harness, b: counted("b").harness },
         maxConcurrentRuns: 1,
       });
-      const first = yield* nest.dispatch("echo", { message: "x", model: "held" });
-      const over = yield* nest.dispatch("echo", { message: "x", models: ["gone/m", "b"] });
-      const fails = yield* nest.dispatch("echo", { message: "x", model: "gone" });
+      const first = yield* nest.dispatch("echo", { message: "x", model: on("held") });
+      const over = yield* nest.dispatch("echo", {
+        message: "x",
+        model: [
+          { provider: "gone", model: "m" },
+          { provider: "b", model: "default" },
+        ],
+      });
+      const fails = yield* nest.dispatch("echo", { message: "x", model: on("gone") });
       yield* nest.harnesses.remove("gone");
       yield* Deferred.succeed(gate, undefined);
       yield* ended(nest, first.id);
@@ -507,13 +544,18 @@ describe("a run that names a harness that is gone", () => {
       const skipped = (yield* nest.runs.events(over.id)).find(
         ({ event }) => event.type === "attempt.skipped",
       );
-      assert.deepInclude(skipped?.event, { model: "gone/m", kind: "unknown_harness" });
-      assert.deepStrictEqual(yield* attemptsOf(nest, fails.id), [["gone", "unknown_harness"]]);
+      assert.deepInclude(skipped?.event, {
+        model: { provider: "gone", model: "m" },
+        kind: "unknown_provider",
+      });
+      assert.deepStrictEqual(yield* attemptsOf(nest, fails.id), [["gone", "unknown_provider"]]);
       // A dispatch that names it now is refused at once.
-      const refused = yield* Effect.flip(nest.dispatch("echo", { message: "x", model: "gone" }));
+      const refused = yield* Effect.flip(
+        nest.dispatch("echo", { message: "x", model: on("gone") }),
+      );
       assert.strictEqual(
         refused._tag === "InvalidDispatch" ? refused.reason : refused._tag,
-        "unknown_harness",
+        "unknown_provider",
       );
     }).pipe(Effect.scoped),
   );
@@ -531,13 +573,16 @@ describe("a run that names a harness that is gone", () => {
             }),
           ),
       });
-      const nest = yield* open({ harnesses: { l: limited.harness }, models: ["l"] });
+      const nest = yield* open({
+        providers: { l: limited.harness },
+        model: { provider: "l", model: "default" },
+      });
       const run = yield* nest.dispatch("echo", { message: "x" });
       yield* until(stateOf(nest, run.id), (state) => state === "paused");
       yield* nest.harnesses.remove("l");
       // Nothing held it: a paused run has no session.
       yield* stopped(limited);
-      assert.deepStrictEqual(yield* attemptsOf(nest, run.id), [["l", "unknown_harness"]]);
+      assert.deepStrictEqual(yield* attemptsOf(nest, run.id), [["l", "unknown_provider"]]);
     }).pipe(Effect.scoped),
   );
 
@@ -554,12 +599,18 @@ describe("a run that names a harness that is gone", () => {
       });
       const [over, ends] = yield* Effect.gen(function* () {
         const nest = yield* open({
-          harnesses: { a: hanging.harness, b: counted("b").harness },
+          providers: { a: hanging.harness, b: counted("b").harness },
           storage: sqlite(database),
         });
         const runs = [
-          yield* nest.dispatch("echo", { message: "x", models: ["a", "b"] }),
-          yield* nest.dispatch("echo", { message: "x", model: "a" }),
+          yield* nest.dispatch("echo", {
+            message: "x",
+            model: [
+              { provider: "a", model: "default" },
+              { provider: "b", model: "default" },
+            ],
+          }),
+          yield* nest.dispatch("echo", { message: "x", model: on("a") }),
         ] as const;
         yield* until(
           Effect.sync(() => begun.count),
@@ -568,11 +619,11 @@ describe("a run that names a harness that is gone", () => {
         return runs;
       }).pipe(Effect.scoped);
       const nest = yield* open({
-        harnesses: { b: counted("b").harness },
+        providers: { b: counted("b").harness },
         storage: sqlite(database),
       });
       assert.strictEqual((yield* ended(nest, over.id)).text, "b");
-      assert.deepStrictEqual(yield* attemptsOf(nest, ends.id), [["a", "unknown_harness"]]);
+      assert.deepStrictEqual(yield* attemptsOf(nest, ends.id), [["a", "unknown_provider"]]);
       // Not a defect, and not left open.
       assert.strictEqual(yield* stateOf(nest, ends.id), "failed");
     }).pipe(Effect.scoped),
@@ -583,12 +634,12 @@ describe("a run that names a harness that is gone", () => {
       const database = fresh();
       const here = counted("the client's", { discovery: listing("m") });
       const worker = yield* open({
-        harnesses: { h: counted("the worker's").harness },
+        providers: { h: counted("the worker's").harness },
         storage: sqlite(database),
         role: "worker",
       });
       const client = yield* open({
-        harnesses: { h: here.harness, extra: here.harness },
+        providers: { h: here.harness, extra: here.harness },
         storage: sqlite(database),
         role: "client",
       });
@@ -598,21 +649,24 @@ describe("a run that names a harness that is gone", () => {
         (yield* client.catalog()).map(({ name }) => name),
         ["h", "extra"],
       );
-      const shared = yield* client.dispatch("echo", { message: "x", model: "h" });
+      const shared = yield* client.dispatch("echo", { message: "x", model: on("h") });
       assert.strictEqual((yield* ended(client, shared.id)).text, "the worker's");
-      const extra = yield* client.dispatch("echo", { message: "x", model: "extra" });
-      assert.deepStrictEqual(yield* attemptsOf(client, extra.id), [["extra", "unknown_harness"]]);
+      const extra = yield* client.dispatch("echo", { message: "x", model: on("extra") });
+      assert.deepStrictEqual(yield* attemptsOf(client, extra.id), [["extra", "unknown_provider"]]);
       yield* worker.harnesses.set("extra", counted("added").harness);
-      const now = yield* client.dispatch("echo", { message: "x", model: "extra" });
+      const now = yield* client.dispatch("echo", { message: "x", model: on("extra") });
       assert.strictEqual((yield* ended(client, now.id)).text, "added");
     }).pipe(Effect.scoped),
   );
 
   it.live("a schedule whose harness was removed is tried again, not disabled", () =>
     Effect.gen(function* () {
-      const nest = yield* open({ harnesses: { h: counted("h").harness }, models: ["h"] });
+      const nest = yield* open({
+        providers: { h: counted("h").harness },
+        model: { provider: "h", model: "default" },
+      });
       yield* nest.harnesses.remove("h");
-      yield* nest.schedules.create({ agent: "echo", message: "tick", at: new Date() });
+      yield* nest.schedules.create({ preset: "echo", message: "tick", at: new Date() });
       yield* Effect.sleep("200 millis");
       assert.isTrue((yield* nest.schedules.list())[0]?.enabled);
       yield* nest.harnesses.set("h", counted("h").harness);
@@ -627,7 +681,7 @@ describe("the catalog and the plan usage after a change", () => {
       const kept = counted("kept", { discovery: listing("k") });
       const old = counted("old", { discovery: listing("old-model") });
       const next = counted("new", { discovery: listing("new-model") });
-      const nest = yield* open({ harnesses: { h: old.harness, kept: kept.harness } });
+      const nest = yield* open({ providers: { h: old.harness, kept: kept.harness } });
       const modelsOf = Effect.map(nest.catalog(), (entries) =>
         entries.map(({ name, models }) => [name, models.map(({ id }) => id)]),
       );
@@ -641,7 +695,9 @@ describe("the catalog and the plan usage after a change", () => {
         ["kept", ["k"]],
       ]);
       // A dispatch is checked against what it says now.
-      const refused = yield* Effect.flip(nest.dispatch({ message: "x", model: "h/old-model" }));
+      const refused = yield* Effect.flip(
+        nest.dispatch({ message: "x", model: { provider: "h", model: "old-model" } }),
+      );
       assert.strictEqual(
         refused._tag === "InvalidDispatch" ? refused.reason : refused._tag,
         "unknown_model",
@@ -669,7 +725,7 @@ describe("the catalog and the plan usage after a change", () => {
           }),
         ),
       );
-      const nest = yield* open({ harnesses: { h: slow } });
+      const nest = yield* open({ providers: { h: slow } });
       const listed = yield* Effect.forkScoped(nest.catalog());
       yield* Deferred.await(asked);
       yield* nest.harnesses.set("h", counted("new", { discovery: listing("new-model") }).harness);
@@ -687,7 +743,7 @@ describe("the catalog and the plan usage after a change", () => {
         windows: [{ id: "five_hour", usedPercent }],
       });
       const nest = yield* open({
-        harnesses: { h: counted("a", { planUsage: usage(10) }).harness },
+        providers: { h: counted("a", { planUsage: usage(10) }).harness },
       });
       assert.deepStrictEqual(yield* nest.planUsage("h"), usage(10));
       yield* nest.harnesses.set("h", counted("b", { planUsage: usage(90) }).harness);
@@ -705,13 +761,12 @@ describe("the catalog and the plan usage after a change", () => {
             ? Access.held("tools")
             : Access.notHeld("it cannot give up its shell."),
       });
-      const reader = Agent.make({
+      const reader = Preset.make({
         name: "reader",
         instructions: "Read.",
-        shell: false,
-        enforce: "best",
+        access: { shell: false, enforce: "best" },
       });
-      const nest = yield* open({ agents: [reader], harnesses: {} });
+      const nest = yield* open({ presets: [reader], providers: {} });
       yield* nest.harnesses.set("claude-work", counted("claude", shellless(true)).harness);
       yield* nest.harnesses.set("codex-work", counted("codex", shellless(false)).harness);
       const rows = (yield* nest.catalog()).map(({ name, access }) => [
@@ -722,9 +777,9 @@ describe("the catalog and the plan usage after a change", () => {
         ["claude-work", false],
         ["codex-work", true],
       ]);
-      const noticesOf = (model: string) =>
+      const noticesOf = (provider: string) =>
         Effect.gen(function* () {
-          const run = yield* nest.dispatch("reader", { message: "x", model });
+          const run = yield* nest.dispatch("reader", { message: "x", model: on(provider) });
           yield* ended(nest, run.id);
           return (yield* nest.runs.events(run.id))
             .filter(({ event }) => event.type === "session.updated")
@@ -737,7 +792,7 @@ describe("the catalog and the plan usage after a change", () => {
       const refused = yield* Effect.flip(
         nest.dispatch("reader", {
           message: "x",
-          model: "codex-work",
+          model: on("codex-work"),
           access: { enforce: "strict" },
         }),
       );

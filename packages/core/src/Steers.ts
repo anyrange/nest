@@ -147,9 +147,12 @@ export const isRollingBack = (tx: Store.Tx, thread: string) =>
 export const isWorktree = (choice: Workspace.Choice | Events.WorkspaceChoice) =>
   choice === "worktree" || (typeof choice === "object" && !("path" in choice));
 
-/** What a run that goes on from another has of it: all its dispatch gave but its ref and tools. */
+/** What a run that goes on from another has of it: all its dispatch gave but its ref and code. */
 export const settingsOf = (run: Store.Run) =>
   Struct.pick(run, [
+    "preset",
+    "job",
+    "asChild",
     "models",
     "permissions",
     "cwd",
@@ -164,7 +167,11 @@ export const settingsOf = (run: Store.Run) =>
     "context",
     "runData",
     "mode",
-    "modelOptions",
+    "result",
+    "resultRetries",
+    "onInterrupted",
+    "skills",
+    "reportProblems",
     "mcpServers",
     "checkpoints",
     "access",
@@ -173,10 +180,10 @@ export const settingsOf = (run: Store.Run) =>
 
 /**
  * Writes a run that says `steer` as its thread's next message, held to all that `run` was: its
- * models with their settings, mode, access, approvals, toolkits, instructions, context, data,
+ * preset, models, mode, access, approvals, toolkits, instructions, context, data,
  * MCP servers, workspace, time limits, ceiling and (for a caused run) its tree, its limits and whether
  * its parent is told of its end. It is made
- * from the run as the store has it, so any process can write it, whatever agents and harnesses it
+ * from the run as the store has it, so any process can write it, whatever presets and providers it
  * has.
  */
 const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, steer: Store.Steer) {
@@ -193,7 +200,6 @@ const writeRun = Effect.fnUntraced(function* (tx: Store.Tx, run: Store.Run, stee
       run: id,
       thread: run.thread,
       project: run.project,
-      agent: run.agent,
       ...(thread?.lastRun === undefined ? {} : { previousRun: thread.lastRun }),
       origin: caused
         ? run.origin
@@ -314,7 +320,7 @@ type Reads = Store.Store["Service"];
  * Records a steer, or finds the one its key names. One for a run no worker is working (or whose
  * cancel was asked for already: this came after it) is queued at once, in the same transaction.
  */
-const request = <E>(store: Reads, runId: string, agent: string, ask: Ask<E>) =>
+const request = <E>(store: Reads, runId: string, ask: Ask<E>) =>
   store.transaction((tx) =>
     Effect.gen(function* () {
       if (ask.guard !== undefined) {
@@ -367,7 +373,7 @@ const request = <E>(store: Reads, runId: string, agent: string, ask: Ask<E>) =>
       if (full !== undefined) {
         return yield* new InvalidDispatch({
           reason: "invalid_toolkits",
-          agent,
+          ...(run.preset === undefined ? {} : { preset: run.preset }),
           thread: run.thread,
           issues: full,
         });
@@ -427,7 +433,7 @@ export const ask = Effect.fn("Nest.steer")(function* <E = never>(
   run: Store.Run,
   given: Ask<E>,
 ) {
-  const asked = yield* Store.keyNotTaken(request(store, run.id, run.agent, given));
+  const asked = yield* Store.keyNotTaken(request(store, run.id, given));
   // Recorded: a store error that may pass does not cut the wait short.
   return yield* Store.retryTransient(Store.keyNotTaken(awaitSettled(store, asked)));
 });

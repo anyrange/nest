@@ -57,16 +57,15 @@ export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
   }
 }
 
-/** A thread's key is taken: another thread of the agent in the project, not deleted, has it. */
+/** A thread's key is taken: another thread of the project, not deleted, has it. */
 export class ThreadKeyTaken extends Schema.TaggedError<ThreadKeyTaken>()("ThreadKeyTaken", {
   project: Schema.String,
-  agent: Schema.String,
   key: Schema.String,
   /** The thread that has it. */
   thread: Schema.String,
 }) {
   override get message(): string {
-    return `The key "${this.key}" names thread ${this.thread} of ${this.agent} in ${this.project} already.`;
+    return `The key "${this.key}" names thread ${this.thread} in ${this.project} already.`;
   }
 }
 
@@ -151,7 +150,7 @@ export type Checkpoint = typeof Checkpoint.Type;
 export const Thread = Schema.Struct({
   id: Schema.String,
   project: Schema.String,
-  agent: Schema.String,
+  /** Unique in the project among threads not deleted. */
   key: Schema.optional(Schema.String),
   title: Schema.String,
   /** The creation data, as JSON. */
@@ -172,7 +171,7 @@ export const Thread = Schema.Struct({
       thread: Schema.String,
       run: Schema.optional(Schema.String),
       /** The harness's own copy of the session, for the first run to go on in, and whose it is. */
-      session: Schema.optional(Schema.Struct({ model: Schema.String, id: Schema.String })),
+      session: Schema.optional(Schema.Struct({ model: Models.ModelSelection, id: Schema.String })),
     }),
   ),
   /** The tokens in the context window after its last turn, as far as told, and its size. */
@@ -197,7 +196,11 @@ export const Run = Schema.Struct({
   gseq: Schema.Int,
   thread: Schema.String,
   project: Schema.String,
-  agent: Schema.String,
+  /** The preset, or the job, it was dispatched with, by its name in Nest; neither for one without. */
+  preset: Schema.optional(Schema.String),
+  job: Schema.optional(Schema.String),
+  /** For a child that runs as its parent's preset does, without its instructions, result and check. */
+  asChild: Schema.optional(Schema.Boolean),
   state: Events.RunState,
   previousRun: Schema.optional(Schema.String),
   origin: Events.Origin,
@@ -206,7 +209,8 @@ export const Run = Schema.Struct({
   rootRun: Schema.String,
   depth: Schema.Int,
   input: Events.TurnInput,
-  models: Schema.Array(Models.EntrySchema),
+  /** The models it is tried on, in order; none for a job. */
+  models: Schema.Array(Models.ModelSelection),
   permissions: Schema.Literals(["auto", "ask"]),
   idempotencyKey: Schema.optional(Schema.String),
   supersede: Schema.optional(Schema.String),
@@ -218,7 +222,7 @@ export const Run = Schema.Struct({
   turnTimeout: Schema.optional(Schema.Number),
   idleTimeout: Schema.optional(Schema.Number),
   maxPause: Schema.optional(Schema.Number),
-  /** The toolkits its dispatch switched on or off, over its agent's. */
+  /** The toolkits its dispatch switched on or off, over its preset's. */
   toolkits: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   /** For a child: the limits of its tree. */
   limits: Schema.optional(Events.TreeLimits),
@@ -226,7 +230,7 @@ export const Run = Schema.Struct({
   budget: Schema.optional(Events.Budget),
   /** For a child started with `notify`: its end starts a run on its parent's thread. */
   notify: Schema.optional(Schema.Boolean),
-  /** Instructions its dispatch gave, after its agent's own. */
+  /** Instructions its dispatch gave, after its preset's own. */
   instructions: Schema.optional(Schema.String),
   /** What its instructions do to the harness's own system prompt, when its dispatch said. */
   instructionsMode: Schema.optional(Schema.Literals(["append", "replace"])),
@@ -236,23 +240,32 @@ export const Run = Schema.Struct({
   runData: Schema.optional(Schema.Unknown),
   /** The mode its dispatch asked for, as the harness names its modes. */
   mode: Schema.optional(Schema.String),
-  /** The model's settings its dispatch gave, by their `id`, beside the effort. */
-  modelOptions: Schema.optional(Schema.Record(Schema.String, Models.OptionValue)),
-  /** The MCP servers its dispatch gave, over its agent's. */
+  /** The MCP servers its dispatch gave, over its preset's. */
   mcpServers: Schema.optional(Schema.Array(Harness.McpServerConfig)),
   /** Whether its workspace's files are kept before and after it, when its dispatch said. */
   checkpoints: Schema.optional(Schema.Boolean),
-  /** The access its dispatch asked for, over its agent's. */
+  /** The access its dispatch asked for, over its preset's. */
   access: Schema.optional(Events.RunAccess),
+  /** The result its dispatch asked for, as JSON Schema. */
+  result: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  resultRetries: Schema.optional(Schema.Int),
+  onInterrupted: Schema.optional(Schema.Literals(["resume", "report"])),
+  /** The skills its dispatch gave, beside its preset's. */
+  skills: Schema.optional(Schema.Array(Events.Skill)),
+  reportProblems: Schema.optional(Schema.Boolean),
+  /** It began a new session, told nothing of the runs before it. */
+  freshContext: Schema.optional(Schema.Boolean),
   /** For a run another run caused: the most it may do. */
   ceiling: Schema.optional(Events.Ceiling),
   /** The names of the tools its dispatch gave, in the dispatching process. */
   tools: Schema.optional(Schema.Array(Schema.String)),
+  /** The rest of what its dispatch gave that is code, by name (`check`), in the same process. */
+  code: Schema.optional(Schema.Array(Schema.String)),
   /** What its next turn takes, once it resumed with an input of its own (`run.resumed`). */
   resumeInput: Schema.optional(Events.TurnInput),
   attempts: Schema.Int,
-  /** The model that answered, or the one trying, and its session. */
-  model: Schema.optional(Schema.String),
+  /** The model that answered, or the one trying, with its settings, and its session. */
+  model: Schema.optional(Models.ModelSelection),
   session: Schema.optional(Schema.String),
   settings: Schema.optional(Events.SessionSettings),
   text: Schema.optional(Schema.String),
@@ -283,10 +296,10 @@ export const Run = Schema.Struct({
   ),
   usage: Schema.optional(Events.UsageTotals),
   /**
-   * What each model used, by its ref, failed attempts and all, whatever state the run is in: `usage`
+   * What each model used, failed attempts and all, whatever state the run is in: `usage`
    * is only what a run that succeeded says of itself. None in a run from before Nest kept it.
    */
-  usageByModel: Schema.optional(Schema.Record(Schema.String, Events.UsageTotals)),
+  usageByModel: Schema.optional(Schema.Array(Events.ModelUsage)),
   /** The thread's context window as it left it, once it has ended: where a rollback goes back to. */
   contextUsed: Schema.optional(Schema.Number),
   contextSize: Schema.optional(Schema.Number),
@@ -482,7 +495,9 @@ export const Schedule = Schema.Struct({
   /** What a person calls it. Not unique. */
   name: Schema.optional(Schema.String),
   project: Schema.String,
-  agent: Schema.String,
+  /** The preset, or the job, its runs are dispatched with; neither for one without. */
+  preset: Schema.optional(Schema.String),
+  job: Schema.optional(Schema.String),
   /** The thread it continues, by id or by key; neither starts a new thread each time. */
   thread: Schema.optional(Schema.String),
   threadKey: Schema.optional(Schema.String),
@@ -549,25 +564,21 @@ export const Schedule = Schema.Struct({
   ceiling: Schema.optional(Events.Ceiling),
   /** For one an agent made: the tree its runs fire in, and its limits. */
   tree: Schema.optional(Events.Tree),
-  /** For one an agent made on its own agent's thread: the owner run's toolkits. */
-  toolkits: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
-  /** The access and approvals its runs are dispatched with, over the agent's. */
+  /** The access and approvals its runs are dispatched with, over the preset's. */
   access: Schema.optional(Events.RunAccess),
   permissions: Schema.optional(Access.Permissions),
-  /** What its runs are dispatched with, over the agent's: as a dispatch's. */
-  model: Schema.optional(Schema.String),
-  options: Schema.optional(Models.OptionsSchema),
-  models: Schema.optional(Models.ListSchema),
+  /** What its runs are dispatched with, over the preset's: as a dispatch's. */
+  model: Schema.optional(Models.Choice),
   instructions: Schema.optional(Schema.String),
   workspace: Schema.optional(Events.WorkspaceChoice),
   ref: Schema.optional(Schema.String),
   /** How long each run may take in all, in milliseconds, from when it starts to work. */
   timeout: Schema.optional(Schema.Number),
   /**
-   * For one an agent made that stands on its own (its toolkit's `scope: "project"`): the agent,
+   * For one an agent made that stands on its own (its toolkit's `scope: "project"`): the thread
    * and the run it made it in. It outlives that run, unlike one with an `ownerRun`.
    */
-  madeBy: Schema.optional(Schema.Struct({ agent: Schema.String, run: Schema.String })),
+  madeBy: Schema.optional(Schema.Struct({ thread: Schema.String, run: Schema.String })),
   /** How many times it fired (skipped times and triggers by hand are not counted). */
   executions: Schema.optional(Schema.Int),
   /** When an execution last started (epoch milliseconds), and its run. */
@@ -663,7 +674,6 @@ export const WorkspaceRecord = Schema.Struct({
   /** The thread it was made for. Other threads may continue in it. */
   thread: Schema.String,
   project: Schema.String,
-  agent: Schema.String,
   kind: Schema.String,
   /** The directory its agent works in. */
   path: Schema.String,
@@ -677,7 +687,7 @@ export type WorkspaceRecord = typeof WorkspaceRecord.Type;
 
 /** A model, or every model of an account, is not tried until `until`, after a usage limit. */
 export const Cooldown = Schema.Struct({
-  /** The model's ref, or `harness/*` for a limit of the account the harness is signed in with. */
+  /** `provider/model`, or `provider/*` for a limit of the account it is signed in with. */
   model: Schema.String,
   until: Schema.Number,
   reason: Schema.optional(Schema.String),
@@ -705,7 +715,6 @@ export type WorkerLease = typeof WorkerLease.Type;
 
 export interface ThreadFilter {
   readonly project?: string;
-  readonly agent?: string;
   /** Only archived threads (`true`), or only the others (`false`); both when absent. */
   readonly archived?: boolean;
   /** Deleted threads are left out unless this is `true`. */
@@ -715,7 +724,8 @@ export interface ThreadFilter {
 
 export interface RunFilter {
   readonly project?: string;
-  readonly agent?: string;
+  readonly preset?: string;
+  readonly job?: string;
   readonly thread?: string;
   readonly parentRun?: string;
   readonly rootRun?: string;
@@ -797,7 +807,6 @@ export interface ThreadReads {
   /** The thread of a key, among threads not deleted. */
   readonly byKey: (key: {
     readonly project: string;
-    readonly agent: string;
     readonly key: string;
   }) => Read<Option.Option<Thread>>;
   /** Most recently updated first. */
@@ -1170,7 +1179,7 @@ export interface Ops {
   readonly head: () => number;
 
   readonly thread: (id: string) => Thread | undefined;
-  readonly threadByKey: (project: string, agent: string, key: string) => Thread | undefined;
+  readonly threadByKey: (project: string, key: string) => Thread | undefined;
   readonly threads: (filter: ThreadFilter) => ReadonlyArray<Thread>;
   readonly putThread: (thread: Thread) => void;
   readonly run: (id: string) => Run | undefined;
@@ -1466,7 +1475,6 @@ const failureOf = (problem: Projection.Problem): Failure =>
     : new Failure("invalid", "the thread's key is taken", {
         taken: new ThreadKeyTaken({
           project: problem.project,
-          agent: problem.agent,
           key: problem.key,
           thread: problem.thread,
         }),
@@ -1483,8 +1491,8 @@ const readsOver = (
   return {
     threads: {
       get: (id) => sync("threads.get", () => Option.fromUndefinedOr(ops().thread(id))),
-      byKey: ({ project, agent, key }) =>
-        sync("threads.byKey", () => Option.fromUndefinedOr(ops().threadByKey(project, agent, key))),
+      byKey: ({ project, key }) =>
+        sync("threads.byKey", () => Option.fromUndefinedOr(ops().threadByKey(project, key))),
       list: (filter = {}) => sync("threads.list", () => ops().threads(filter)),
     },
     runs: {
@@ -2163,7 +2171,8 @@ const limited = <A>(rows: Array<A>, limit: number | undefined) =>
 
 const matchesRun = (run: Run, filter: RunFilter) =>
   (filter.project === undefined || run.project === filter.project) &&
-  (filter.agent === undefined || run.agent === filter.agent) &&
+  (filter.preset === undefined || run.preset === filter.preset) &&
+  (filter.job === undefined || run.job === filter.job) &&
   (filter.thread === undefined || run.thread === filter.thread) &&
   (filter.parentRun === undefined || run.parentRun === filter.parentRun) &&
   (filter.rootRun === undefined || run.rootRun === filter.rootRun) &&
@@ -2296,13 +2305,10 @@ const makeMemoryDriver = (): Driver => {
       head: () => allEvents().at(-1)?.gseq ?? 0,
 
       thread: (id) => view(threads).get(id),
-      threadByKey: (project, agent, key) =>
+      threadByKey: (project, key) =>
         [...view(threads).values()].find(
           (thread) =>
-            thread.project === project &&
-            thread.agent === agent &&
-            thread.key === key &&
-            thread.deletedAt === undefined,
+            thread.project === project && thread.key === key && thread.deletedAt === undefined,
         ),
       threads: (filter) =>
         limited(
@@ -2312,7 +2318,6 @@ const makeMemoryDriver = (): Driver => {
           ).filter(
             (thread) =>
               (filter.project === undefined || thread.project === filter.project) &&
-              (filter.agent === undefined || thread.agent === filter.agent) &&
               (filter.archived === undefined || thread.archived === filter.archived) &&
               (filter.deleted === true || thread.deletedAt === undefined),
           ),

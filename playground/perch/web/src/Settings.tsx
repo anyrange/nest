@@ -36,7 +36,7 @@ import {
 import { machine } from "./lib/persist.ts";
 import { Login } from "./Login.tsx";
 import { Machines } from "./Machines.tsx";
-import { HarnessIcon } from "./ModelPicker.tsx";
+import { ProviderLogo } from "./ModelPicker.tsx";
 import { ProjectIcon } from "./Picker.tsx";
 import { MenuButton } from "./ui.tsx";
 
@@ -48,7 +48,7 @@ interface Section {
   readonly words: string;
 }
 
-const GROUPS = ["", "Agents", "Code", "More"];
+const GROUPS = ["", "Models", "Code", "More"];
 
 const SECTIONS: readonly [Section, ...ReadonlyArray<Section>] = [
   {
@@ -57,7 +57,7 @@ const SECTIONS: readonly [Section, ...ReadonlyArray<Section>] = [
     icon: Bot,
     group: 0,
     words:
-      "models harness claude codex antigravity pi acp agent registry add sign in account version update default model reasoning effort new thread",
+      "models providers claude codex antigravity pi acp agent registry add sign in account version update default model reasoning effort new thread",
   },
   {
     id: "permissions",
@@ -84,7 +84,7 @@ const SECTIONS: readonly [Section, ...ReadonlyArray<Section>] = [
   { id: "about", label: "About", icon: Info, group: 3, words: "data store sqlite" },
 ];
 
-/** The sections that show nothing of the harnesses. */
+/** The sections that show nothing of the providers. */
 const CATALOG_FREE = new Set(["projects", "machines", "about"]);
 
 const NUMBERS: Record<string, string> = {
@@ -96,7 +96,7 @@ const NUMBERS: Record<string, string> = {
   thirty: "30",
 };
 
-/** A usage window's id as words, where its harness gives no label: `five_hour` is "5-hour". */
+/** A usage window's id as words, where its provider gives no label: `five_hour` is "5-hour". */
 const windowLabel = (id: string) => {
   const words = id.split(/[_-]/).map((word) => NUMBERS[word] ?? word);
   const [count, unit, ...rest] = words;
@@ -198,7 +198,7 @@ const Permissions = () => {
       key={entry.name}
       head={
         <>
-          <HarnessIcon harness={entry.name} />
+          <ProviderLogo id={entry.name} />
           <b>{entry.label}</b>
         </>
       }
@@ -267,7 +267,7 @@ const UsageCard = ({
     <Card
       head={
         <>
-          <HarnessIcon harness={entry.name} />
+          <ProviderLogo id={entry.name} />
           <b>{entry.label}</b>
         </>
       }
@@ -385,7 +385,7 @@ export const Settings = ({ section: open }: { readonly section: string }) => {
     void refreshCatalog(true)
       .then(() => {
         setChecks((was) => was + 1);
-        toast("Checked every harness again");
+        toast("Checked every provider again");
       })
       .catch(fail);
   const search = useRef<HTMLInputElement>(null);

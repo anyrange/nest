@@ -1,5 +1,5 @@
 // A thread mentioned in another: its transcript, as a Markdown file that goes with the message.
-// Perch's agent reads the threads of its own project, and a read-only run none: the transcript is
+// A model reads the threads of its own project, and in a read-only run none: the transcript is
 // for those, and for the threads of other projects.
 import { api } from "./api.ts";
 

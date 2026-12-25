@@ -13,7 +13,7 @@ import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import type * as Events from "@nest/core/Events";
 import { define, failureDetail, HarnessError, MAX_DETAIL } from "@nest/core/Harness";
 import type { McpServerConfig, RequestAnswer, SessionEvent } from "@nest/core/Harness";
@@ -215,9 +215,9 @@ describe("a session's settings", () => {
       options,
     );
 
-  it.live("a mode: the agent's, then a dispatch's, set in the open session", () => {
+  it.live("a mode: the preset's, then a dispatch's, set in the open session", () => {
     const harness = telling({ modes: ["plan", "default"] });
-    const planner = Agent.make({ name: "planner", instructions: "Plan.", mode: "plan" });
+    const planner = Preset.make({ name: "planner", instructions: "Plan.", mode: "plan" });
     return Effect.gen(function* () {
       const nest = yield* Nest.Nest;
       const first = yield* answered(nest, "planner", { message: "one" });
@@ -252,7 +252,7 @@ describe("a session's settings", () => {
 
   it.live("a model's other settings, and what the instructions do", () => {
     const harness = telling();
-    const replacing = Agent.make({
+    const replacing = Preset.make({
       name: "replacing",
       instructions: "Only this.",
       instructionsMode: "replace",
@@ -261,7 +261,7 @@ describe("a session's settings", () => {
       const nest = yield* Nest.Nest;
       yield* answered(nest, "replacing", {
         message: "one",
-        options: { fastMode: true, effort: "high" },
+        model: { provider: "s", model: "default", options: { fastMode: true, effort: "high" } },
       });
       const opened = harness.opened[0];
       assert.strictEqual(opened?.instructionsMode, "replace");
@@ -272,7 +272,7 @@ describe("a session's settings", () => {
 
   it.live("a message's context goes with it alone, in the same session", () => {
     const harness = telling();
-    const informed = Agent.make({
+    const informed = Preset.make({
       name: "informed",
       instructions: "Read.",
       context: "Repo: nest.",
@@ -284,7 +284,7 @@ describe("a session's settings", () => {
         context: "File: a.ts",
       });
       const told = JSON.parse(first.text).prompt as string;
-      // Nest's, the agent's and the message's, in that order.
+      // Nest's, the preset's and the message's, in that order.
       assert.match(
         told,
         /<context>\n[^<]*\n\nNest-wide\.\s+Repo: nest\.\s+File: a\.ts\n<\/context>/,
@@ -303,9 +303,9 @@ describe("a session's settings", () => {
     }).pipe(withNest(harness, { context: "Nest-wide." }, [informed]));
   });
 
-  it.live("an agent's context may come of its thread's data", () => {
+  it.live("a preset's context may come of its thread's data", () => {
     const harness = telling();
-    const placed = Agent.make({
+    const placed = Preset.make({
       name: "placed",
       data: Schema.Struct({ project: Schema.String }),
       context: (data) => `Project: ${data.project}.`,
@@ -319,10 +319,10 @@ describe("a session's settings", () => {
     }).pipe(withNest(harness, {}, [placed]));
   });
 
-  it.live("the host's MCP servers: Nest's, the agent's and the dispatch's, by name", () => {
+  it.live("the host's MCP servers: Nest's, the preset's and the dispatch's, by name", () => {
     const harness = telling({ externalMcp: true });
     const docs: McpServerConfig = { name: "docs", transport: "http", url: "https://docs.example" };
-    const linked = Agent.make({
+    const linked = Preset.make({
       name: "linked",
       instructions: "Look it up.",
       mcpServers: [{ name: "search", transport: "stdio", command: "search-mcp" }, docs],
@@ -334,7 +334,7 @@ describe("a session's settings", () => {
         mcpServers: [{ name: "docs", transport: "http", url: "https://other.example" }],
       });
       const servers = harness.opened[0]?.mcpServers ?? [];
-      // The dispatch's `docs` takes the place of the agent's.
+      // The dispatch's `docs` takes the place of the preset's.
       assert.sameDeepMembers(
         servers.map((server) => [
           server.name,
@@ -560,7 +560,7 @@ describe("run.interrupt()", () => {
 
   it.live("an agent with a typed result it had not given ends without one", () => {
     const harness = scriptedEffect(working);
-    const typed = Agent.make({
+    const typed = Preset.make({
       name: "typed",
       instructions: "Answer.",
       result: Schema.Struct({ answer: Schema.String }),
@@ -783,7 +783,7 @@ describe("why an attempt failed", () => {
         .map(({ event }) => event)
         .filter((event) => event.type === "attempt.failed");
       assert.deepInclude(failed[0], {
-        model: "f",
+        model: { provider: "f", model: "default" },
         error: {
           kind: "provider",
           reason: "exited",
@@ -792,14 +792,18 @@ describe("why an attempt failed", () => {
           detail: "segfault",
         },
       });
-      assert.deepInclude(failed[1], { model: "stuck" });
+      assert.deepInclude(failed[1], { model: { provider: "stuck", model: "default" } });
       assert.deepInclude(failed[1]?.["error"], { kind: "timeout", reason: "no_answer" });
     }).pipe(
       Effect.provide(
         layer({
-          agents: [echo],
-          harnesses: { f: failing.harness, stuck, s: answering.harness },
-          models: ["f", "stuck", "s"],
+          presets: [echo],
+          providers: { f: failing.harness, stuck, s: answering.harness },
+          model: [
+            { provider: "f", model: "default" },
+            { provider: "stuck", model: "default" },
+            { provider: "s", model: "default" },
+          ],
           openTimeout: "200 millis",
         }),
       ),

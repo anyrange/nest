@@ -14,19 +14,24 @@ import type {
   DispatchOptions,
   MachineKindInfo,
   Nest,
+  ResultOf,
+  ResultSchema,
   Run,
+  SendOptions,
   Settled,
   ProviderKind,
 } from "./adapter.ts";
-import type * as Agent from "./Agent.ts";
+import type * as Preset from "./Preset.ts";
 import type { Environment } from "./Environment.ts";
 import {
   attemptsOf,
+  dispatchCalls,
   fieldOf,
   iterate,
   NestError,
   plainCalls,
   REASONS,
+  sendWith,
   tagOf,
   thrownBy,
   toNestError,
@@ -57,12 +62,32 @@ export interface ConnectOptions {
   readonly fetch?: typeof globalThis.fetch;
 }
 
-/** What a dispatch to a remote takes: what `nest.dispatch` does, but tools, which are code. */
-export type RemoteDispatchOptions<I = unknown, E = unknown> = Omit<DispatchOptions<I, E>, "tools">;
+/** What a dispatch to a remote takes: what `nest.dispatch` does, but `tools` and `check`, which are code. */
+export type RemoteDispatchOptions<
+  I = unknown,
+  E = unknown,
+  R extends ResultSchema | undefined = ResultSchema | undefined,
+> = Omit<DispatchOptions<I, E, R>, "check" | "tools">;
+
+/** What a remote's `dispatch` gives (a run, once it is queued) and its `run` (what it came to). */
+interface RemoteDispatch<Kind extends "dispatch" | "run"> {
+  <A, D, I, E, const R extends ResultSchema | undefined = undefined>(
+    preset: Preset.Preset<A, D, I, E>,
+    options: RemoteDispatchOptions<I, E, R>,
+  ): Promise<Given<Kind, ResultOf<R, A>>>;
+  <const R extends ResultSchema | undefined = undefined>(
+    preset: string | undefined,
+    options: RemoteDispatchOptions<unknown, unknown, R>,
+  ): Promise<Given<Kind, ResultOf<R, unknown>>>;
+  <const R extends ResultSchema | undefined = undefined>(
+    options: RemoteDispatchOptions<unknown, unknown, R>,
+  ): Promise<Given<Kind, ResultOf<R>>>;
+}
+type Given<Kind, A> = Kind extends "run" ? Settled<A> : Run<A>;
 
 /**
  * A Nest somewhere else, with the calls of a `Nest`. What it lacks belongs to where that Nest runs:
- * its harnesses are given there, and its tokens made there. An error of its own is
+ * its providers are given there, and its tokens made there. An error of its own is
  * a `NestError` with the same `tag` and `reason`; one of the way there has the tag `RemoteError`,
  * and the reason `unreachable`, `machine_unreachable`, `unauthorized`, `wrong_environment`,
  * `incompatible` or `history_lost`.
@@ -72,30 +97,36 @@ export type RemoteDispatchOptions<I = unknown, E = unknown> = Omit<DispatchOptio
  */
 export interface RemoteNest extends Omit<
   Nest,
-  | "agents"
   | "dispatch"
   | "environment"
   | "fetch"
   | "harnesses"
   | "machines"
+  | "presets"
   | "providers"
+  | "run"
+  | "threads"
   | "tokens"
   | typeof Symbol.asyncDispose
 > {
   /** Which Nest it is: keep `id`, to give as `connectNest({ environment })` the next time. */
   readonly environment: Environment;
-  /** Its agents' names, as it connected. */
-  readonly agents: ReadonlyArray<string>;
+  /** The names of its presets and jobs, as it connected. */
+  readonly presets: ReadonlyArray<string>;
   /**
-   * Sends an agent a message, by its name or its value. With the value of an agent the remote has
-   * too, the result is typed, and checked against its schema here.
+   * Sends a message, as a Nest's own `dispatch` does. A preset given by its value is the one of its
+   * name there: the result is typed, and checked against its schema here.
    */
-  dispatch<A, D, I, E>(
-    agent: Agent.Agent<A, D, I, E>,
-    options: RemoteDispatchOptions<I, E>,
-  ): Promise<Run<A>>;
-  dispatch(agent: string, options: RemoteDispatchOptions): Promise<Run>;
-  dispatch(options: RemoteDispatchOptions): Promise<Run>;
+  readonly dispatch: RemoteDispatch<"dispatch">;
+  /** `dispatch`, waited for: what the run came to. */
+  readonly run: RemoteDispatch<"run">;
+  readonly threads: Omit<Nest["threads"], "send"> & {
+    /** Sends a thread its next message: a dispatch on it. `output` is typed where `result` says of what. */
+    send<const R extends ResultSchema | undefined = undefined>(
+      id: string,
+      options: Omit<SendOptions<R>, "check" | "tools">,
+    ): Promise<Run<ResultOf<R, unknown>>>;
+  };
   readonly harnesses: {
     /** Their names, in order. */
     names(): Promise<ReadonlyArray<string>>;
@@ -152,8 +183,10 @@ export const found = async <A>(machine: string, read: Promise<A | undefined>): P
 
 /** What a run that did not succeed came to, from its record. */
 const settledOf = (run: Store.Run): Settled<never> => {
+  const whose = { run: run.id, thread: run.thread };
   if (run.state === "cancelled") {
     return {
+      ...whose,
       status: "cancelled",
       by: run.cancelledBy,
       reason: run.cancelReason,
@@ -161,12 +194,13 @@ const settledOf = (run: Store.Run): Settled<never> => {
     };
   }
   if (run.state !== "failed") {
-    return { status: "interrupted" };
+    return { ...whose, status: "interrupted" };
   }
   const { error } = run;
   const tag = tagOf(error) ?? "HarnessError";
   const message = fieldOf(error, "message") ?? "The run failed.";
   return {
+    ...whose,
     status: "failed",
     reason: REASONS[tag] ?? "harness",
     message,
@@ -219,7 +253,8 @@ export const connectNest = async (options: ConnectOptions): Promise<RemoteNest> 
 
   const plainRun = <A>(of: Remote.Run<A>): Run<A> => ({
     id: of.id,
-    agent: of.agent,
+    ...(of.preset === undefined ? {} : { preset: of.preset }),
+    ...(of.job === undefined ? {} : { job: of.job }),
     project: of.project,
     thread: of.thread,
     wait: (waitOptions = {}) =>
@@ -247,25 +282,20 @@ export const connectNest = async (options: ConnectOptions): Promise<RemoteNest> 
   });
 
   const dispatch = async (
-    first: Agent.Any | string | RemoteDispatchOptions,
-    second?: RemoteDispatchOptions,
+    first: Preset.Any | string | undefined | DispatchOptions,
+    second?: DispatchOptions,
   ): Promise<Run> => {
-    const [agent, { signal, ...rest }]: readonly [
-      Agent.Any | string | undefined,
-      RemoteDispatchOptions,
-    ] =
-      typeof first === "string" || !("message" in first)
-        ? [first, second ?? { message: "" }]
-        : [undefined, first];
+    const [preset, { signal, check, ...rest }] = Remote.argumentsOf<DispatchOptions>(first, second);
     signal?.throwIfAborted();
+    if (check !== undefined) {
+      throw plainError(Remote.notSent("check"));
+    }
     const started = await run(
-      agent === undefined
-        ? service.dispatch(rest)
-        : typeof agent === "string"
-          ? service.dispatch(agent, rest)
-          : service.dispatch(agent, rest),
+      preset === undefined || typeof preset === "string"
+        ? service.dispatch(preset, rest)
+        : service.dispatch(preset, rest),
     );
-    const plain = plainRun(started);
+    const plain = plainRun<unknown>(started);
     if (signal !== undefined) {
       // Sent until it is known to have come: the caller has nothing left to ask it by.
       const onAbort = () => void run(Remote.untilReached(started.cancel())).catch(() => {});
@@ -304,12 +334,16 @@ export const connectNest = async (options: ConnectOptions): Promise<RemoteNest> 
     },
     environment: service.environment,
     project: service.project,
-    agents: service.agents,
-    dispatch: dispatch as RemoteNest["dispatch"],
-    run: async (id) => {
-      const found = await run(service.run(id));
-      return Option.isSome(found) ? plainRun(found.value) : undefined;
+    presets: service.presets,
+    ...dispatchCalls(dispatch),
+    runs: {
+      ...shared.runs,
+      handle: async (id) => {
+        const read = await run(service.runs.handle(id));
+        return Option.isSome(read) ? plainRun(read.value) : undefined;
+      },
     },
+    threads: { ...shared.threads, send: sendWith(dispatch) },
     harnesses: { names: () => run(service.harnesses.names) },
     fetch: async (path, init = {}) => {
       const target = path.startsWith("/") ? new URL(`.${path}`, app) : new URL(path, base);

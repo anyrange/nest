@@ -13,8 +13,8 @@ const here = import.meta.dirname;
 const SCRIPTS = [
   "provider-acp/src/mcp-bridge.js",
   "provider-pi/src/pi-extension.js",
-  "machine-ssh/src/machine-find-node.sh",
-  "machine-ssh/src/machine-up.js",
+  "remote/src/machine-find-node.sh",
+  "remote/src/machine-up.js",
 ];
 
 export const bundle = async (into: string): Promise<void> => {

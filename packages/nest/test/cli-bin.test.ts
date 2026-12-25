@@ -82,8 +82,8 @@ describe.concurrent("cli with no config", { timeout: 60_000 }, () => {
     );
     assert.strictEqual((await nest("model", "get")).trim(), "pi/anthropic/claude-haiku");
     assert.match(await nest("catalog"), /^saved default: pi\/anthropic\/claude-haiku$/m);
-    const ran = JSON.parse(await nest("run", "hello", "--json")) as { model: string };
-    assert.strictEqual(ran.model, "pi/anthropic/claude-haiku");
+    const ran = JSON.parse(await nest("run", "hello", "--json")) as { model: unknown };
+    assert.deepStrictEqual(ran.model, { provider: "pi", model: "anthropic/claude-haiku" });
     await nest("model", "clear");
     assert.strictEqual((await nest("model", "get", "--json")).trim(), "null");
   });

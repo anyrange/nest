@@ -1,8 +1,8 @@
 # Project
 
-An agent that labels an issue report, sets its priority and finds the issue it duplicates in
-`issues.json`, through its `search_issues` tool. Its result is typed (`agents/triage/agent.ts`).
-It runs on Claude Code, then Codex when Claude is out of quota or signed out, then Pi; the
+The file convention, run by the CLI. The preset `triage` (`presets/triage/`: `instructions.md` and
+`preset.ts`) labels an issue report, sets its priority and finds the issue it duplicates in
+`issues.json`, through its `search_issues` tool. Its result is typed. It runs on Claude Code, then Codex when Claude is out of quota or signed out, then Pi; the
 config also has OpenCode as an example of any ACP agent.
 
 Sign in to Claude Code (`claude`) first. From the repository root:
@@ -34,7 +34,7 @@ node packages/nest/bin/nest.js run triage --root examples/project --model codex/
 node packages/nest/bin/nest.js run triage --root examples/project --model pi/openrouter/anthropic/claude-haiku-4.5 "..."
 ```
 
-The agent has a typed result, so every turn must end in `submit_result`: a follow-up that only
+The preset has a typed result, so every turn must end in `submit_result`: a follow-up that only
 asks a question ("which issue did you say?") can end `NoResult`, because the agent will not
 submit a result it already gave.
 
@@ -74,8 +74,8 @@ node packages/nest/bin/nest.js workspace rm --root examples/project <id>
 
 `app.ts` serves `POST /triage/:key` (waits for the result) and `POST /triage/:key/async`
 (answers 202 with the run's and the thread's ids), one thread per key. Nest's own routes are
-served beside them: `POST /agents/triage/dispatch`, `POST /agents/triage/runs`, `GET /runs/:id`,
-and the event feed at `GET /events`.
+served beside them: `POST /dispatch` and `POST /runs`, which take `"preset": "triage"`,
+`GET /runs/:id`, and the event feed at `GET /events`.
 
 ```sh
 NEST_TOKEN=dev node packages/nest/bin/nest.js serve --root examples/project --port 4317

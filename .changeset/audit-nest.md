@@ -10,7 +10,7 @@ Changed:
 
 - `nest run` refuses `--worktree` with `--workspace`, and `nest machine add` `--directory` without `--ssh`, where one was ignored.
 - `nest provider set --unset` takes the names of the flags (`arg`, `account-home`, `sign-in-method`, `model-order`).
-- `nest.config.ts`, `app.ts` or an `agent.ts` without a default export is an error, where it was taken as not there.
+- `nest.config.ts`, `app.ts` or a `preset.ts` without a default export is an error, where it was taken as not there.
 - `resolve` of a `providerRegistry` is also given the commands in use, so that it keeps the versions they are of.
 
 Fixed:

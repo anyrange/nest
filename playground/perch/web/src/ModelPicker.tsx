@@ -5,43 +5,42 @@ import type { ModelProvider } from "@/components/nestcn/model-picker";
 import { ProviderIcon } from "@/components/nestcn/provider-icon";
 import { iconOf } from "@/lib/providers-page";
 
-import { modelsOf } from "./lib/model.ts";
+import type { ModelSelection } from "nest";
+
+import { effortOf, keyOf, modelsOf, selectionOf } from "./lib/model.ts";
 import { toggleFavorite, useStore } from "./lib/store.ts";
 
-const NONE: ReadonlyArray<string> = [];
+const NONE: ReadonlyArray<ModelSelection> = [];
 
-/** A harness's icon: its own where it came from the registry, else the one of its kind. */
-export const HarnessIcon = ({ harness }: { readonly harness: string }) => {
-  const provider = useStore((state) => state.providers?.providers.find(({ id }) => id === harness));
-  return (
-    <ProviderIcon {...iconOf(provider ?? { id: harness })} style={{ width: 16, height: 16 }} />
-  );
+/** A provider's icon: its own where it came from the registry, else the one of its kind. */
+export const ProviderLogo = ({ id }: { readonly id: string }) => {
+  const provider = useStore((state) => state.providers?.providers.find((each) => each.id === id));
+  return <ProviderIcon {...iconOf(provider ?? { id })} style={{ width: 16, height: 16 }} />;
 };
 
-/** The composer's model button: the harness's icon, the model, its reasoning. */
+/** The composer's model button: the provider's icon, the model, its reasoning. */
 export const ModelPicker = ({
   model,
-  effort,
   onPick,
 }: {
-  readonly model: string | undefined;
-  readonly effort: string | undefined;
-  readonly onPick: (model: string, effort: string | undefined) => void;
+  readonly model: ModelSelection | undefined;
+  readonly onPick: (model: ModelSelection) => void;
 }) => {
   const catalog = useStore((state) => state.catalog);
   const favorites = useStore((state) => state.providers?.favorites ?? NONE);
   const saved = useStore((state) => state.providers?.providers);
   const models = modelsOf(catalog);
+  const chosen = model === undefined ? undefined : keyOf(model);
   const providers = (catalog ?? []).map((entry): ModelProvider => ({
     id: entry.name,
     name: entry.label,
-    icon: <HarnessIcon harness={entry.name} />,
+    icon: <ProviderLogo id={entry.name} />,
     color: saved?.find(({ id }) => id === entry.name)?.color,
     unavailable: entry.available ? undefined : "Not available",
     models: models
-      .filter((each) => each.harness === entry.name && (!each.hidden || each.id === model))
+      .filter((each) => each.provider === entry.name && (!each.hidden || keyOf(each) === chosen))
       .map((each) => ({
-        id: each.id,
+        id: keyOf(each),
         name: each.label,
         efforts: each.efforts,
         defaultEffort: each.defaultEffort,
@@ -50,9 +49,13 @@ export const ModelPicker = ({
   return (
     <Picker
       providers={providers}
-      value={model === undefined ? undefined : { model, effort }}
-      onValueChange={(pick) => onPick(pick.model, pick.effort)}
-      favorites={favorites}
+      value={
+        model === undefined || chosen === undefined
+          ? undefined
+          : { model: chosen, effort: effortOf(model) }
+      }
+      onValueChange={(pick) => onPick(selectionOf(pick.model, pick.effort, model))}
+      favorites={favorites.map(keyOf)}
       onFavoriteChange={toggleFavorite}
       disabled={catalog === undefined}
       title="Model and reasoning"

@@ -11,7 +11,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as Nest from "nest/effect";
 import { projectLayer, scriptedEffect } from "nest/testing";
 
-import triage from "../agents/triage/agent.ts";
+import triage from "../presets/triage/preset.ts";
 import app from "../app.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -44,7 +44,9 @@ describe("project example", () => {
       assert.match(harness.opened[0]?.instructions ?? "", /submit_result/);
     }).pipe(
       Effect.provide(
-        projectLayer(ROOT, { config: { harnesses: { s: harness.harness }, models: ["s"] } }),
+        projectLayer(ROOT, {
+          config: { providers: { s: harness.harness }, model: { provider: "s", model: "default" } },
+        }),
       ),
     );
   });
@@ -80,7 +82,9 @@ describe("project example", () => {
       });
     }).pipe(
       Effect.provide(
-        projectLayer(ROOT, { config: { harnesses: { s: harness.harness }, models: ["s"] } }),
+        projectLayer(ROOT, {
+          config: { providers: { s: harness.harness }, model: { provider: "s", model: "default" } },
+        }),
       ),
       Effect.ensuring(
         Effect.sync(() => {
@@ -132,7 +136,9 @@ describe("project example", () => {
     }).pipe(
       Effect.scoped,
       Effect.provide(
-        projectLayer(ROOT, { config: { harnesses: { s: harness.harness }, models: ["s"] } }),
+        projectLayer(ROOT, {
+          config: { providers: { s: harness.harness }, model: { provider: "s", model: "default" } },
+        }),
       ),
     );
   });

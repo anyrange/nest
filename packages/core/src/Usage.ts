@@ -1,4 +1,4 @@
-// What the runs used, summed: by model, harness, agent, project, thread or day. It is read from the
+// What the runs used, summed: by model, provider, preset, project, thread or day. It is read from the
 // runs themselves, each of which has what every model it tried used (`Run.usageByModel`). A price
 // set for a model makes its cost, where its harness tells none or tells another.
 import * as Clock from "effect/Clock";
@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { InvalidOptions } from "./Errors.ts";
+import * as Models from "./Models.ts";
 import type { Runtime } from "./Runtime.ts";
 import * as Settings from "./Settings.ts";
 import { Price, PRICES, sumOf } from "./UsageReport.ts";
@@ -22,7 +23,7 @@ export interface PlainTotalsOptions {
   /** Runs dispatched before this ISO 8601 time. */
   readonly until?: string | undefined;
   readonly project?: string | undefined;
-  readonly agent?: string | undefined;
+  readonly preset?: string | undefined;
   readonly thread?: string | undefined;
   /** A run and all the runs it led to. */
   readonly rootRun?: string | undefined;
@@ -82,7 +83,7 @@ export const totals = Effect.fn("Nest.usage.totals")(function* (
   const dayOf = yield* dayIn(options.timeZone);
   const runs = yield* rt.store.runs.list({
     ...(options.project === undefined ? {} : { project: options.project }),
-    ...(options.agent === undefined ? {} : { agent: options.agent }),
+    ...(options.preset === undefined ? {} : { preset: options.preset }),
     ...(options.thread === undefined ? {} : { thread: options.thread }),
     ...(options.rootRun === undefined ? {} : { rootRun: options.rootRun }),
     ...(since === undefined || Number.isNaN(new Date(since).getTime())
@@ -97,29 +98,40 @@ export const totals = Effect.fn("Nest.usage.totals")(function* (
   );
 });
 
-/** The prices set, by model ref. */
+/** A model a price is of: whatever its settings, it costs the same. */
+export interface Priced {
+  readonly provider: string;
+  readonly model: string;
+}
+
+/** The prices set, each with its model. */
 export const prices = (rt: Pick<Runtime, "store">) =>
-  Effect.map(Settings.all(rt.store, PRICES, Price), (all): Readonly<Record<string, Price>> =>
-    Object.fromEntries(all),
+  Effect.map(Settings.all(rt.store, PRICES, Price), (all): ReadonlyArray<Priced & Price> =>
+    [...all].flatMap(([key, price]) => {
+      const priced = Models.parse(key);
+      return priced === undefined
+        ? []
+        : [{ provider: priced.provider, model: priced.model, ...price }];
+    }),
   );
 
 const decodePrice = Schema.decodeUnknownEffect(Price);
 
 export const setPrice = Effect.fn("Nest.usage.setPrice")(function* (
   rt: Pick<Runtime, "store">,
-  model: string,
+  model: Priced,
   price: Price,
 ) {
-  if (!/^[^/]+\/.+/.test(model)) {
-    return yield* invalid("model", `"${model}" is not a model: use harness/model.`);
+  if (model.provider === "" || model.provider.includes("/") || model.model === "") {
+    return yield* invalid("model", "a price is of a model: { provider, model }.");
   }
   const checked = yield* decodePrice(price).pipe(
     Effect.mapError(() =>
       invalid("price", "a price is dollars for a million tokens, 0 or more: { input, output }."),
     ),
   );
-  yield* rt.store.transaction((tx) => tx.settings.set(PRICES + model, checked));
+  yield* rt.store.transaction((tx) => tx.settings.set(PRICES + Models.keyOf(model), checked));
 });
 
-export const clearPrice = (rt: Pick<Runtime, "store">, model: string) =>
-  rt.store.transaction((tx) => tx.settings.clear(PRICES + model));
+export const clearPrice = (rt: Pick<Runtime, "store">, model: Priced) =>
+  rt.store.transaction((tx) => tx.settings.clear(PRICES + Models.keyOf(model)));

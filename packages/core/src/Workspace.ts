@@ -239,16 +239,16 @@ export const recorded = (choice: Choice): Events.WorkspaceChoice => {
   };
 };
 
-/** A worktree record's id for an agent's thread: readable, and safe as a directory and branch name. */
-export const idOf = (agent: string, thread: string): string => {
+/** The id of a worktree of a thread's own: readable, and safe as a directory and branch name. */
+export const idOf = (thread: string): string => {
   const slug = thread
     .toLowerCase()
     .replace(/^thr_/, "")
     .replaceAll(/[^a-z0-9]+/g, "-")
     .replaceAll(/^-+|-+$/g, "")
     .slice(0, 12);
-  const hash = createHash("sha256").update(`${agent}\u0000${thread}`).digest("hex");
-  return `${agent}-${slug === "" ? "t" : slug}-${hash.slice(0, 8)}`;
+  const hash = createHash("sha256").update(thread).digest("hex");
+  return `thread-${slug === "" ? "t" : slug}-${hash.slice(0, 8)}`;
 };
 
 // --- commands ----------------------------------------------------------------------------------

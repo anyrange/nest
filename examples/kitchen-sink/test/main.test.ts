@@ -1,4 +1,4 @@
-// The kitchen sink on a scripted harness: the commands that start agents, and `threads`, with no
+// The kitchen sink on a scripted harness: the commands that start runs, and `threads`, with no
 // login, no network and no Effect.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -15,7 +15,7 @@ import type { Turn } from "nest/testing";
 import { answerOf, ask, edit, research, start, threads, writeBrief } from "../main.ts";
 import type { Io } from "../main.ts";
 
-/** One script for every agent, by what its instructions say. */
+/** One script for every preset, by what its instructions say. */
 const script = async (turn: Turn) => {
   if (turn.instructions.includes("team's notes")) {
     const found = await turn.callTool("search_notes", { query: "sync workspaces" });
@@ -24,14 +24,13 @@ const script = async (turn: Turn) => {
     await turn.callTool("submit_result", { answer: "Every five minutes.", sources: ids });
     return "It syncs.";
   }
-  if (turn.instructions.includes("researcher thread")) {
+  if (turn.instructions.includes("Hand each to a researcher")) {
     if (turn.prompt.includes("What is Lantern?")) {
-      const runs: Array<string> = [];
-      for (const part of ["How does it store data?", "How does it sync?"]) {
-        const started = await turn.callTool("start_thread", { agent: "researcher", message: part });
-        runs.push((JSON.parse(started.text) as { run: string }).run);
+      for (const task of ["How does it store data?", "How does it sync?"]) {
+        const started = await turn.callTool("delegate", { task });
+        // It answers with a result, so it waits for what it starts.
+        assert.deepInclude(JSON.parse(started.text), { mode: "wait" });
       }
-      await turn.callTool("wait_children", { runs });
       return "Waiting for the researchers.";
     }
     // The run resumes with its children's outcomes as the next turn's message.
@@ -47,7 +46,11 @@ const script = async (turn: Turn) => {
 };
 
 const nestOf = (harness = scripted(script)) =>
-  start({ storage: memory(), harnesses: { s: harness.harness }, models: ["s"] });
+  start({
+    storage: memory(),
+    providers: { s: harness.harness },
+    model: { provider: "s", model: "default" },
+  });
 
 const recorder = (answer: Io["answer"] = async () => ({ outcome: "reject" })) => {
   const io = { out: "", notes: [] as Array<string> };

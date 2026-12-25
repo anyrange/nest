@@ -60,7 +60,7 @@ const using = async (
   body: (nest: Nest) => Promise<void>,
 ) => {
   const nest = await createNest({
-    harnesses: { claude: false, codex: false, pi: false, antigravity: harness },
+    providers: { claude: false, codex: false, pi: false, antigravity: harness },
   });
   try {
     await body(nest);
@@ -91,7 +91,9 @@ describe("antigravity()", () => {
       const [entry] = await nest.catalog();
       assert.deepInclude(entry, { auth: "signed_out", version: "1.6.3" });
       assert.strictEqual(entry?.unavailable?.reason, "signed_out");
-      const settled = await (await nest.dispatch({ message: "Hi", model: "antigravity" })).wait();
+      const settled = await (
+        await nest.dispatch({ message: "Hi", model: { provider: "antigravity", model: "default" } })
+      ).wait();
       assert.strictEqual(settled.status, "failed");
       assert.deepStrictEqual(agy.runs(), []);
     });
@@ -118,7 +120,9 @@ describe("antigravity()", () => {
 
       const [entry] = await nest.catalog();
       assert.strictEqual(entry?.auth, "signed_in");
-      const settled = await (await nest.dispatch({ message: "Hi", model: "antigravity" })).wait();
+      const settled = await (
+        await nest.dispatch({ message: "Hi", model: { provider: "antigravity", model: "default" } })
+      ).wait();
       assert.strictEqual(settled.status, "succeeded");
       const last = JSON.parse(agy.runs().at(-1) ?? "{}") as { args: Array<string>; env: object };
       assert.deepStrictEqual(last, {

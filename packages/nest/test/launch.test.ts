@@ -46,7 +46,7 @@ const using = async (
   body: (nest: Nest) => Promise<void>,
 ) => {
   const nest = await createNest({
-    harnesses: { claude: false, codex: false, antigravity: false, pi: false, ...harnesses },
+    providers: { claude: false, codex: false, antigravity: false, pi: false, ...harnesses },
   });
   try {
     await body(nest);
@@ -110,7 +110,11 @@ describe.skipIf(process.platform === "win32")("claude({ launchArgs })", () => {
     await using({ claude: launched }, async (nest) => {
       assert.isTrue((await nest.catalog())[0]?.available);
       assert.isTrue(linesOf(said).some((line) => line.includes("--chrome --plugin-dir=/a b")));
-      const run = await nest.dispatch({ message: "Hi", model: "claude", access: "read" });
+      const run = await nest.dispatch({
+        message: "Hi",
+        model: { provider: "claude", model: "default" },
+        access: "read",
+      });
       await run.wait();
       const session = linesOf(said).find((line) => line.includes("--replay-user-messages"));
       assert.include(session, "--chrome");
@@ -126,7 +130,9 @@ describe.skipIf(process.platform === "win32")("claude({ launchArgs })", () => {
     });
     await using({ claude: harness }, async (nest) => {
       assert.match((await nest.catalog())[0]?.unavailable?.message ?? "", /--resume/);
-      const settled = await (await nest.dispatch({ message: "Hi", model: "claude" })).wait();
+      const settled = await (
+        await nest.dispatch({ message: "Hi", model: { provider: "claude", model: "default" } })
+      ).wait();
       assert.strictEqual(settled.status, "failed");
     });
   });
@@ -155,7 +161,9 @@ describe.skipIf(process.platform === "win32")("codex({ launchArgs, accountHomeDi
     });
     const command = adapter(join(folder(), "said"));
     await using({ codex: codex({ launchArgs, env, command }) }, async (nest) => {
-      const settled = await (await nest.dispatch({ message: "Hi", model: "codex" })).wait();
+      const settled = await (
+        await nest.dispatch({ message: "Hi", model: { provider: "codex", model: "default" } })
+      ).wait();
       assert.strictEqual(settled.status, "succeeded");
       assert.deepInclude(argsSeen(), ["app-server", "-c", "own=1", ...launchArgs]);
     });
@@ -181,7 +189,10 @@ describe.skipIf(process.platform === "win32")("codex({ launchArgs, accountHomeDi
     vi.stubEnv("CODEX_PATH", undefined);
     const command = adapter(join(folder(), "said"));
     await using({ codex: codex({ launchArgs: ["-c", "a=b"], command }) }, async (nest) => {
-      const run = await nest.dispatch({ message: "Hi", model: "codex" });
+      const run = await nest.dispatch({
+        message: "Hi",
+        model: { provider: "codex", model: "default" },
+      });
       assert.match(JSON.stringify(await run.wait()), /only where `codex` is on PATH/);
     });
   });
@@ -197,7 +208,9 @@ describe.skipIf(process.platform === "win32")("codex({ launchArgs, accountHomeDi
     const env = { CODEX_PATH: fixture("fake-codex.ts") };
     const harness = codex({ homeDir, accountHomeDir, env, command: adapter(said) });
     await using({ codex: harness }, async (nest) => {
-      await (await nest.dispatch({ message: "Hi", model: "codex" })).wait();
+      await (
+        await nest.dispatch({ message: "Hi", model: { provider: "codex", model: "default" } })
+      ).wait();
       assert.deepStrictEqual(linesOf(said), [accountHomeDir, homeDir]);
       assert.strictEqual(
         readlinkSync(join(accountHomeDir, "config.toml")),

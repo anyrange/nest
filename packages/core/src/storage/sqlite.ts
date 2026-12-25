@@ -24,13 +24,14 @@ import * as Events from "../Events.ts";
 import { frozen } from "../frozen.ts";
 import * as Storage from "../Storage.ts";
 import * as Store from "../Store.ts";
+import * as ModelFirst from "./modelFirst.ts";
 
 export interface Options extends Store.Options {
   /** The database file, from the working directory when relative. Made with its directory. */
   readonly filename: string;
 }
 
-const MIGRATIONS: ReadonlyArray<string> = [
+const MIGRATIONS: ReadonlyArray<string | ((rows: ModelFirst.Rows) => void)> = [
   `
   CREATE TABLE events (
     gseq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -257,6 +258,8 @@ const MIGRATIONS: ReadonlyArray<string> = [
   CREATE INDEX signals_name ON signals (project, name, seq);
   CREATE INDEX signals_at ON signals (at);
   `,
+  // 8: models as selections, presets and jobs in the place of agents, and keys of the project.
+  ModelFirst.migrate,
 ];
 
 /** The schema version this Nest writes; a store at a later one is refused. */
@@ -462,7 +465,8 @@ const oneOf = (column: string, values: ReadonlyArray<string> | undefined) =>
 const runWhere = (filter: Store.RunFilter) =>
   where([
     eq("project", filter.project),
-    eq("agent", filter.agent),
+    eq("preset", filter.preset),
+    eq("job", filter.job),
     eq("thread_id", filter.thread),
     eq("parent_run", filter.parentRun),
     eq("root_run", filter.rootRun),
@@ -549,19 +553,17 @@ const opsOf = (c: Connection): Store.Ops => ({
   head: () => readNumber(c.get("SELECT MAX(gseq) AS value FROM events")).value ?? 0,
 
   thread: (id) => threadDocs.one(c.get("SELECT doc FROM threads WHERE id = ?", id)),
-  threadByKey: (project, agent, key) =>
+  threadByKey: (project, key) =>
     threadDocs.one(
       c.get(
-        "SELECT doc FROM threads WHERE project = ? AND agent = ? AND key = ? AND deleted_at IS NULL",
+        "SELECT doc FROM threads WHERE project = ? AND key = ? AND deleted_at IS NULL",
         project,
-        agent,
         key,
       ),
     ),
   threads: (filter) => {
     const clauses = where([
       eq("project", filter.project),
-      eq("agent", filter.agent),
       filter.archived === undefined ? undefined : ["archived = ?", [filter.archived ? 1 : 0]],
       filter.deleted === true ? undefined : ["deleted_at IS NULL", []],
     ]);
@@ -577,7 +579,6 @@ const opsOf = (c: Connection): Store.Ops => ({
     upsert(c, "threads", {
       id: thread.id,
       project: thread.project,
-      agent: thread.agent,
       key: thread.key,
       archived: thread.archived ? 1 : 0,
       deleted_at: thread.deletedAt,
@@ -617,7 +618,8 @@ const opsOf = (c: Connection): Store.Ops => ({
       id: run.id,
       thread_id: run.thread,
       project: run.project,
-      agent: run.agent,
+      preset: run.preset,
+      job: run.job,
       state: run.state,
       parent_run: run.parentRun,
       root_run: run.rootRun,
@@ -809,7 +811,6 @@ const opsOf = (c: Connection): Store.Ops => ({
     upsert(c, "schedules", {
       id: schedule.id,
       project: schedule.project,
-      agent: schedule.agent,
       thread_id: schedule.thread,
       enabled: schedule.enabled ? 1 : 0,
       next_run_at: schedule.nextRunAt,
@@ -1086,7 +1087,11 @@ const migrate = Effect.fnUntraced(function* (c: Connection, filename: string, bu
           });
         }
         for (const migration of MIGRATIONS.slice(version)) {
-          c.db.exec(migration);
+          if (typeof migration === "string") {
+            c.db.exec(migration);
+          } else {
+            migration(c);
+          }
         }
         c.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
         c.db.exec("COMMIT");

@@ -1,7 +1,7 @@
-// Perch's backend on the demo harness, driven as the window drives it: its own routes under /api
+// Perch's backend on the demo provider, driven as the window drives it: its own routes under /api
 // and Nest's under /nest, over HTTP on loopback. No login and no network.
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -11,17 +11,25 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 
+import * as Schema from "effect/Schema";
+import { createNest, definePreset } from "nest";
+import { sqlite } from "nest/storage/sqlite";
 import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
 
 import { openPerch } from "../server/app.ts";
 import type { Perch } from "../server/app.ts";
 import { bundle, ENTRY } from "../server/bundle.ts";
+import { demoHarness } from "../server/demo.ts";
 import { gitInfo, searchFiles } from "../server/git.ts";
 import { cloneUrl } from "../server/projects.ts";
 import { serveStatic } from "../server/static.ts";
-import { cloneName } from "../shared/api.ts";
+import { cloneName, PRESET, ThreadData } from "../shared/api.ts";
 
 const run = promisify(execFile);
+
+const SWIFT = { provider: "demo", model: "swift" } as const;
+/** None of the machine's own: a test needs no sign-in. */
+const NO_PROVIDERS = { claude: false, codex: false, antigravity: false, pi: false } as const;
 
 let dir: string;
 let repo: string;
@@ -36,6 +44,7 @@ interface Started {
 }
 interface ThreadRow {
   readonly id: string;
+  readonly title: string;
   readonly origin: { readonly kind: string; readonly parentThread?: string };
   readonly workspace?: { readonly kind: string; readonly path: string };
 }
@@ -66,7 +75,7 @@ const call = async <T = Record<string, never>>(
 
 /** Waits for a run to end: `GET /runs/:id` answers 202 until it has. */
 const settled = async (id: string, answer?: Decision): Promise<number> => {
-  // Under the suite's load a run of the demo harness can take seconds; the test allows 30.
+  // Under the suite's load a run of the demo provider can take seconds; the test allows 30.
   const deadline = Date.now() + 25_000;
   while (Date.now() < deadline) {
     const { status } = await call(`/nest/runs/${id}`);
@@ -100,15 +109,16 @@ const firstProject = async () => {
 };
 
 const dispatch = (message: string, project: string, extra: Record<string, unknown> = {}) =>
-  call<Started>("/nest/agents/coder/runs", {
+  call<Started>("/nest/runs", {
     body: {
+      preset: PRESET,
       message,
       project,
       data: { project, root: repo, workspace: "local" },
-      model: "demo/swift",
+      model: SWIFT,
       access: "workspace",
       permissions: "auto",
-      toolkits: { orchestration: false },
+      toolkits: { delegation: false },
       ...extra,
     },
   });
@@ -146,7 +156,7 @@ beforeAll(async () => {
   ]);
   perch = await openPerch({
     dataDir: NodePath.join(dir, "data"),
-    harnesses: { claude: false, codex: false, antigravity: false, pi: false },
+    providers: NO_PROVIDERS,
     providerRegistry: registry,
     token: "secret",
   });
@@ -159,14 +169,12 @@ afterAll(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-// The demo harness streams its answers a word at a time, so a run with tools takes seconds.
+// The demo provider streams its answers a word at a time, so a run with tools takes seconds.
 describe("Perch's backend", { timeout: 20_000 }, () => {
   it("answers only with its token", async () => {
     assert.strictEqual((await call("/api/boot", { token: null })).status, 401);
     assert.strictEqual((await call("/nest/threads", { token: "wrong" })).status, 401);
-    const boot = await call<{ agent: string }>("/api/boot");
-    assert.strictEqual(boot.status, 200);
-    assert.strictEqual(boot.json.agent, "coder");
+    assert.strictEqual((await call("/api/boot")).status, 200);
   });
 
   it("answers 400 to an address that is none, and goes on", async () => {
@@ -216,7 +224,7 @@ describe("Perch's backend", { timeout: 20_000 }, () => {
     assert.isTrue(settling.json.archived);
   });
 
-  it("lists the demo harness in Nest's catalog", async () => {
+  it("lists the demo provider in Nest's catalog", async () => {
     const catalog =
       await call<
         ReadonlyArray<{ name: string; available: boolean; models: ReadonlyArray<{ id: string }> }>
@@ -232,7 +240,7 @@ describe("Perch's backend", { timeout: 20_000 }, () => {
   it("sets providers up as Settings does, with the page Nest answers with", async () => {
     interface Page {
       readonly providers: ReadonlyArray<{ id: string; enabled: boolean; from?: { agent: string } }>;
-      readonly favorites: ReadonlyArray<string>;
+      readonly favorites: ReadonlyArray<typeof SWIFT>;
     }
     const change = (body: unknown) => call<Page>("/nest/providers-page", { body });
     const names = async () =>
@@ -254,8 +262,8 @@ describe("Perch's backend", { timeout: 20_000 }, () => {
     const removed = await change({ type: "remove", id: "goose" });
     assert.isUndefined(removed.json.providers.find(({ id }) => id === "goose"));
 
-    const starred = await change({ type: "favorites", models: ["demo/swift"] });
-    assert.deepEqual(starred.json.favorites, ["demo/swift"]);
+    const starred = await change({ type: "favorites", models: [SWIFT] });
+    assert.deepEqual(starred.json.favorites, [SWIFT]);
     assert.strictEqual((await call("/nest/providers-page", { token: null })).status, 401);
   });
 
@@ -290,6 +298,30 @@ describe("Perch's backend", { timeout: 20_000 }, () => {
         thread.origin.kind === "agent" && thread.origin.parentThread === started.json.thread,
     );
     assert.strictEqual(children.length, 2);
+    // What the window calls them by: their titles, and the model each one's run has.
+    assert.sameMembers(
+      children.map(({ title }) => title),
+      ["Part 1 of 2", "Part 2 of 2"],
+    );
+    const runs = await call<ReadonlyArray<{ thread: string; model: typeof SWIFT }>>(
+      `/nest/runs?parentRun=${started.json.run}`,
+    );
+    assert.sameMembers(
+      runs.json.map(({ thread }) => thread),
+      children.map(({ id }) => id),
+    );
+    assert.deepEqual(
+      runs.json.map(({ model }) => model),
+      [SWIFT, SWIFT],
+    );
+    // Its message is its parent's, which the transcript says.
+    const timeline = await call<{ runs: ReadonlyArray<{ origin: ThreadRow["origin"] }> }>(
+      `/nest/threads/${children[0]?.id}/timeline`,
+    );
+    assert.deepInclude(timeline.json.runs[0]?.origin, {
+      kind: "agent",
+      parentThread: started.json.thread,
+    });
   });
 
   it("keeps a worktree thread's edits out of the checkout", async () => {
@@ -311,6 +343,73 @@ describe("Perch's backend", { timeout: 20_000 }, () => {
       `/api/projects/${project}/files?q=perch&path=${encodeURIComponent(workspace?.path ?? "")}`,
     );
     assert.deepEqual(files.json.files, ["PERCH.md"]);
+  });
+});
+
+describe("a thread of an older Perch", { timeout: 20_000 }, () => {
+  // Its runs name `coder`, the preset every thread had: Nest's migration keeps the name.
+  it("opens, and goes on with the next message", async () => {
+    const dataDir = NodePath.join(dir, "older");
+    await mkdir(dataDir);
+    const data = { project: "app", root: repo, workspace: "local" } as const;
+    const older = await createNest({
+      storage: sqlite(NodePath.join(dataDir, "nest.db")),
+      providers: { ...NO_PROVIDERS, demo: demoHarness().harness },
+      presets: [
+        definePreset({
+          name: "coder",
+          data: Schema.toStandardSchemaV1(ThreadData),
+          workspace: ({ root }) => ({ path: root }),
+        }),
+      ],
+    });
+    const before = await older.dispatch("coder", {
+      message: "Before",
+      project: "app",
+      data,
+      model: SWIFT,
+    });
+    await before.wait();
+    const { thread } = before;
+    await older.close();
+
+    const now = await openPerch({ dataDir, providers: NO_PROVIDERS, token: "secret" });
+    const here = await listen(now);
+    try {
+      const ask = async (path: string, body?: unknown) => {
+        const response = await fetch(`${here.base}/nest${path}`, {
+          headers: { authorization: "Bearer secret", "content-type": "application/json" },
+          ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
+        });
+        return { status: response.status, json: await response.json() };
+      };
+      const next = await ask("/runs", {
+        preset: PRESET,
+        thread,
+        message: "After",
+        model: SWIFT,
+        access: "workspace",
+      });
+      assert.strictEqual(next.status, 202);
+      const { run: id } = next.json as Started;
+      while ((await ask(`/runs/${id}`)).status === 202) {
+        await sleep(50);
+      }
+      const timeline = (await ask(`/threads/${thread}/timeline`)).json as {
+        runs: ReadonlyArray<{ prompt: string; preset: string; state: string }>;
+      };
+      assert.deepEqual(
+        timeline.runs.map(({ prompt, preset, state }) => [prompt, preset, state]),
+        [
+          ["Before", "coder", "succeeded"],
+          ["After", PRESET, "succeeded"],
+        ],
+      );
+    } finally {
+      here.server.closeAllConnections();
+      here.server.close();
+      await now.close();
+    }
   });
 });
 
@@ -362,12 +461,10 @@ describe("adding a project", () => {
 });
 
 describe("another machine", { timeout: 60_000 }, () => {
-  const none = { claude: false, codex: false, antigravity: false, pi: false } as const;
-
   it("is worked on through this one, with the same routes and this one's token", async () => {
     const near = await openPerch({
       dataDir: NodePath.join(dir, "near"),
-      harnesses: none,
+      providers: NO_PROVIDERS,
       token: "near-token",
       machineKinds: {
         ssh: {
@@ -415,14 +512,15 @@ describe("another machine", { timeout: 60_000 }, () => {
       assert.strictEqual(catalog.status, 200);
 
       // A run there, and the feed of it, as the transcript reads them.
-      const started = await ask(`${at}/nest/agents/coder/runs`, "near-token", {
+      const started = await ask(`${at}/nest/runs`, "near-token", {
+        preset: PRESET,
         message: "/run",
         project: project.id,
         data: { project: project.id, root: project.path, workspace: "local" },
-        model: "demo/swift",
+        model: SWIFT,
         access: "workspace",
         permissions: "auto",
-        toolkits: { orchestration: false },
+        toolkits: { delegation: false },
       });
       const { run: id, thread } = (await started.json()) as Started;
       assert.strictEqual(await settled(id), 200);
@@ -505,9 +603,8 @@ describe("a project's git", () => {
     await git(at, "commit", "-q", "-am", "three");
     await git(at, "merge", "-q", "refs/heads/side").catch(() => {});
     await rm(NodePath.join(at, "gone.ts"));
-    for (let index = 0; index < 60; index++) {
-      await git(at, "branch", `b${index}`);
-    }
+    const many = Array.from({ length: 60 }, (_, index) => `HEAD:refs/heads/b${index}`);
+    await git(at, "fetch", "-q", ".", ...many);
 
     process.env["GIT_DIR"] = NodePath.join(repo, ".git");
     try {
@@ -521,7 +618,7 @@ describe("a project's git", () => {
   });
 });
 
-describe("the demo harness", { timeout: 20_000 }, () => {
+describe("the demo provider", { timeout: 20_000 }, () => {
   it("takes every steer of a turn", async () => {
     const started = await dispatch("Take these /slow", await firstProject());
     const { run: id } = started.json;

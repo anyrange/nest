@@ -1,130 +1,124 @@
-// A model is `harness/model`: the harness's name in the config, then the model as that harness
-// names it, such as `claude/claude-sonnet-5-5` or `pi/openai-codex/gpt-5.5`. A harness's name alone runs
-// its own default model. An agent has an ordered list of them, and failover walks it.
+// A model is a selection: the provider that runs it (a name in Nest's `providers`), the model as
+// that provider names it, and its settings, such as
+// `{ provider: "claude", model: "claude-sonnet-5-5", options: { effort: "high" } }`. A run has an
+// ordered list of them, and failover walks it.
 import * as Context from "effect/Context";
-import * as Effect from "effect/Effect";
+import type * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import type { HarnessError } from "./Harness.ts";
 import { FailureKind } from "./Harness.ts";
 
-export class InvalidModel extends Schema.TaggedError<InvalidModel>()("InvalidModel", {
-  ref: Schema.String,
-}) {
-  override get message(): string {
-    return `"${this.ref}" is not a model: use harness/model.`;
-  }
-}
-
-/**
- * How hard the model works, as its harness names the levels: `low`, `medium`, `high`, `xhigh`,
- * `max` on Claude Code; `minimal` to `xhigh` on Codex; Pi's thinking levels.
- */
-export type Effort = "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | (string & {});
-
-/** A model of a list: `harness/model`, or that with an effort. */
-export type Entry = string | { readonly model: string; readonly effort?: Effort | undefined };
+const Name = Schema.String.check(Schema.isMinLength(1));
 
 /** The value of a model's setting: a choice's `id`, on or off, or a number. */
 export const OptionValue = Schema.Union([Schema.String, Schema.Boolean, Schema.Finite]);
 export type OptionValue = typeof OptionValue.Type;
 
-/**
- * A model's settings, as a dispatch gives them beside `model`: the ones the catalog lists for it.
- * The common ones have a name of their own, and `extra` has any other by the `id` the catalog
- * gives it.
- */
-export interface Options {
-  readonly effort?: Effort | undefined;
-  /** The mode its session works in, as its harness names its modes (`plan`). */
-  readonly mode?: string | undefined;
-  /** Faster answers from the same model, where its harness sells them. */
-  readonly fastMode?: boolean | undefined;
-  /** The provider's service tier, as it names it (`flex`, `priority`). */
-  readonly serviceTier?: string | undefined;
-  /** Whether the model thinks before it answers, where that is on or off. */
-  readonly thinking?: boolean | undefined;
-  readonly extra?: Readonly<Record<string, OptionValue>> | undefined;
+/** A model's settings by the `id` the catalog gives each: `{ effort: "high", fastMode: true }`. */
+export const Options = Schema.Record(Schema.String, OptionValue);
+export type Options = typeof Options.Type;
+
+/** What `model` is for the provider's own default, whichever that is when the run starts. */
+export const DEFAULT = "default";
+
+/** A model to run on, as every dispatch, record, event and list of the catalog has it. */
+export const ModelSelection = Schema.Struct({
+  /** The provider, by its name in Nest: `claude`, `codex`, or a name of the host's. */
+  provider: Name,
+  /** The model as its provider names it, or `default` for the provider's own. */
+  model: Name,
+  /** Its settings. One left out is the model's own default, as the catalog has it. */
+  options: Schema.optional(Options),
+});
+export type ModelSelection = typeof ModelSelection.Type;
+
+/** What a dispatch, a preset or Nest runs on: a model, a failover list, or a saved list by name. */
+export const Choice = Schema.Union([
+  ModelSelection,
+  Schema.Array(ModelSelection),
+  Schema.Struct({ list: Name }),
+]);
+export type Choice = typeof Choice.Type;
+
+export const isSavedList = (choice: Choice): choice is { readonly list: string } =>
+  "list" in choice;
+
+/** The models a choice names itself, in order. */
+export const listOf = (
+  choice: Exclude<Choice, { readonly list: string }>,
+): ReadonlyArray<ModelSelection> => ("provider" in choice ? [choice] : choice);
+
+/** A selection as failover and a session take it. */
+export interface ModelRef {
+  readonly provider: string;
+  /** `undefined` for the provider's own default. */
+  readonly model: string | undefined;
+  readonly options: Options | undefined;
 }
 
-/** `Options`, as a request or a log has them. */
-export const OptionsSchema = Schema.Struct({
-  effort: Schema.optional(Schema.String),
-  mode: Schema.optional(Schema.String),
-  fastMode: Schema.optional(Schema.Boolean),
-  serviceTier: Schema.optional(Schema.String),
-  thinking: Schema.optional(Schema.Boolean),
-  extra: Schema.optional(Schema.Record(Schema.String, OptionValue)),
+export const refOf = ({ provider, model, options }: ModelSelection): ModelRef => ({
+  provider,
+  model: model === DEFAULT ? undefined : model,
+  options: options === undefined || Object.keys(options).length === 0 ? undefined : options,
 });
 
-/**
- * The settings of `options` that have an `id` of their own, by it, as a session is given them:
- * all but the effort, which goes with the model, and the mode, which is the session's.
- */
-export const settingsOf = (
-  options: Options | undefined,
-): Readonly<Record<string, OptionValue>> | undefined => {
+/** The selection a ref is of, to record it. */
+export const selectionOf = ({ provider, model, options }: ModelRef): ModelSelection => ({
+  provider,
+  model: model ?? DEFAULT,
+  ...(options === undefined ? {} : { options }),
+});
+
+/** A model without its settings. */
+export const withoutOptions = ({ provider, model }: ModelSelection): ModelSelection => ({
+  provider,
+  model,
+});
+
+/** One text for a provider's model: what cooldowns and sums are kept by, and a message names. */
+export const keyOf = ({ provider, model }: Pick<ModelRef, "provider" | "model">): string =>
+  model === undefined || model === DEFAULT ? provider : `${provider}/${model}`;
+
+/** Whether two selections are of the same model, whatever their settings. */
+export const sameModel = (
+  a: Pick<ModelRef, "provider" | "model">,
+  b: Pick<ModelRef, "provider" | "model">,
+): boolean => keyOf(a) === keyOf(b);
+
+const isText = (value: OptionValue | undefined): value is string => typeof value === "string";
+
+/** The effort among a model's settings, which a harness is given with the model. */
+export const effortOf = (options: Options | undefined): string | undefined => {
+  const effort = options?.["effort"];
+  return isText(effort) ? effort : undefined;
+};
+
+/** A model's settings but for its effort, as a session is given them; `undefined` for none. */
+export const settingsOf = (options: Options | undefined): Options | undefined => {
   if (options === undefined) {
     return undefined;
   }
-  const settings = {
-    ...options.extra,
-    ...(options.fastMode === undefined ? {} : { fastMode: options.fastMode }),
-    ...(options.serviceTier === undefined ? {} : { serviceTier: options.serviceTier }),
-    ...(options.thinking === undefined ? {} : { thinking: options.thinking }),
-  };
-  return Object.keys(settings).length === 0 ? undefined : settings;
+  const { effort: _effort, ...rest } = options;
+  return Object.keys(rest).length === 0 ? undefined : rest;
 };
 
-/** An entry as a run's log keeps it. */
-export const EntrySchema = Schema.Union([
-  Schema.String,
-  Schema.Struct({ model: Schema.String, effort: Schema.optional(Schema.String) }),
-]);
-
-/** A failover list, tried in order, or the name of one that is saved (`Nest.models`). */
-export type List = ReadonlyArray<Entry> | string;
-
-/** `List`, as a request or a schedule has it. */
-export const ListSchema = Schema.Union([
-  Schema.String.check(Schema.isMinLength(1)),
-  Schema.Array(EntrySchema),
-]);
-
-export interface ModelRef {
-  /** `harness/model`: what failover, cooling and the logs name it by. */
-  readonly ref: string;
-  readonly harness: string;
-  readonly model: string | undefined;
-  readonly effort: string | undefined;
-}
-
-/** An entry's `harness/model`, without its effort. */
-export const refOf = (entry: Entry): string => (typeof entry === "string" ? entry : entry.model);
-
-/** The harness a ref names: what is before its `/`, or all of it. */
-export const harnessOf = (ref: string): string => ref.split("/", 1)[0] ?? ref;
-
-export const parse = (entry: Entry): Effect.Effect<ModelRef, InvalidModel> => {
-  const ref = refOf(entry);
-  const effort = typeof entry === "string" ? undefined : entry.effort;
-  const slash = ref.indexOf("/");
-  if (ref.trim() === "" || slash === 0) {
-    return Effect.fail(new InvalidModel({ ref }));
+/**
+ * What is typed for a model where a person types one (the CLI's `--model`): `provider/model`, or a
+ * provider's name alone for its default. `undefined` for anything else. No API takes it.
+ */
+export const parse = (text: string): ModelSelection | undefined => {
+  const slash = text.indexOf("/");
+  if (text.trim() === "" || slash === 0 || slash === text.length - 1) {
+    return undefined;
   }
-  return Effect.succeed(
-    slash === -1
-      ? { ref, harness: ref, model: undefined, effort }
-      : { ref, harness: ref.slice(0, slash), model: ref.slice(slash + 1) || undefined, effort },
-  );
+  return slash === -1
+    ? { provider: text, model: DEFAULT }
+    : { provider: text.slice(0, slash), model: text.slice(slash + 1) };
 };
 
-/** The entry a model ref came from, to record it. */
-export const entryOf = (model: ModelRef): Entry =>
-  model.effort === undefined ? model.ref : { model: model.ref, effort: model.effort };
-
-/** What a limit of the whole account cools: every model of the harness signed in with it. */
-export const accountRef = (harness: string): string => `${harness}/*`;
+/** What a limit of the whole account cools: every model of the provider signed in with it. */
+export const accountKey = (provider: string): string => `${provider}/*`;
 
 /**
  * Whether a plan's window is the whole account's (`five_hour`, `seven_day`, `monthly`), rather
@@ -188,13 +182,13 @@ export const findNamed = <A>(
 };
 
 export const Attempt = Schema.Struct({
-  model: Schema.String,
+  model: ModelSelection,
   /**
    * The failure's kind; `cooling` for a model skipped after a usage limit, `access` for one whose
-   * harness cannot hold the run's access, `unknown_harness` for one whose harness Nest does not
+   * provider cannot hold the run's access, `unknown_provider` for one whose provider Nest does not
    * have (it was removed since the dispatch, or the worker was never given it).
    */
-  kind: Schema.Union([FailureKind, Schema.Literals(["cooling", "access", "unknown_harness"])]),
+  kind: Schema.Union([FailureKind, Schema.Literals(["cooling", "access", "unknown_provider"])]),
   /** The failure's message, which is built from its fields alone. */
   reason: Schema.String,
   /** Until when a model that hit its usage limit is passed over, as an ISO 8601 time. */
@@ -210,7 +204,7 @@ export class ModelsExhausted extends Schema.TaggedError<ModelsExhausted>()("Mode
 }) {
   override get message(): string {
     return `No model could answer:\n${this.attempts
-      .map(({ model, kind, reason }) => `  ${model}: ${kind}: ${reason}`)
+      .map(({ model, kind, reason }) => `  ${keyOf(model)}: ${kind}: ${reason}`)
       .join("\n")}`;
   }
 }

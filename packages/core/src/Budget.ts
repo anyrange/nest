@@ -10,7 +10,7 @@ import * as Settings from "./Settings.ts";
 import type * as Store from "./Store.ts";
 import { Price, PRICES, sumOf } from "./UsageReport.ts";
 
-/** The lower of two budgets, each limit apart: a dispatch lowers its agent's, and never raises it. */
+/** The lower of two budgets, each limit apart: a dispatch lowers its preset's, and never raises it. */
 export const lower = (
   one: Events.Budget | undefined,
   other: Events.Budget | undefined,

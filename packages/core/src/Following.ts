@@ -7,7 +7,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as Commands from "./Commands.ts";
-import * as Delegation from "./Delegation.ts";
 import { FollowError, SignalError } from "./Errors.ts";
 import { withCauses } from "./errorText.ts";
 import * as Budget from "./Budget.ts";
@@ -209,9 +208,11 @@ const wordsOf = Effect.fnUntraced(function* (reads: Store.Reads | Store.Tx, foll
     if (run === undefined) {
       came.push(`- run ${id} is gone`);
     } else if (Events.isSettled(run.state)) {
-      came.push(quoted(History.outcomeLine(Commands.outcomeOf(run))));
+      came.push(
+        quoted((yield* Commands.outcomesOf(reads, [run])).map(History.outcomeLine).join("\n")),
+      );
     } else {
-      waits.push(`run ${id} of ${run.agent} (${run.state})`);
+      waits.push(`run ${id} (${run.state})`);
     }
   }
   for (const id of follow.threads) {
@@ -227,7 +228,7 @@ const wordsOf = Effect.fnUntraced(function* (reads: Store.Reads | Store.Tx, foll
       came.push(`- ${name} has had no run`);
     } else if (Events.isSettled(last.state)) {
       came.push(
-        `- ${name}, its last run:\n  ${quoted(History.outcomeLine(Commands.outcomeOf(last)))}`,
+        `- ${name}, its last run:\n  ${quoted((yield* Commands.outcomesOf(reads, [last])).map(History.outcomeLine).join("\n"))}`,
       );
     } else {
       waits.push(name);
@@ -283,24 +284,14 @@ export const tell = (rt: Runtime, item: Store.OutboxItem) =>
       ownerRun === undefined
         ? undefined
         : Option.getOrUndefined(yield* rt.store.runs.get(ownerRun));
-    const last =
-      thread.lastRun === undefined
-        ? undefined
-        : Option.getOrUndefined(yield* rt.store.runs.get(thread.lastRun));
     const plan = yield* Effect.result(
       Commands.prepare(
         rt,
-        thread.agent,
-        {
-          thread: thread.id,
-          message: "",
-          actor: Commands.SYSTEM,
-          ...(last === undefined || last.models.length === 0 ? {} : { models: last.models }),
-          ...(ceiling === undefined
-            ? {}
-            : Delegation.causedOptions(rt, thread.agent, ceiling, owner ?? { agent: "" })),
-        },
+        undefined,
+        { thread: thread.id, message: "", actor: Commands.SYSTEM },
         ceiling,
+        false,
+        owner?.thread === thread.id ? Commands.keptFor(rt, owner) : {},
       ),
     );
     if (plan._tag === "Failure") {
@@ -308,11 +299,7 @@ export const tell = (rt: Runtime, item: Store.OutboxItem) =>
         ? drop(withCauses(plan.failure))
         : Effect.fail(plan.failure);
     }
-    const prepared: Commands.Plan =
-      last?.modelOptions === undefined
-        ? plan.success
-        : { ...plan.success, modelOptions: last.modelOptions };
-    return yield* Store.keyNotTaken(
+    const came = yield* Store.keyNotTaken(
       rt.store.transaction((tx) =>
         Effect.gen(function* () {
           yield* Store.holdsWorker(tx, rt.local.owner);
@@ -338,7 +325,7 @@ export const tell = (rt: Runtime, item: Store.OutboxItem) =>
             }
           }
           const text = (yield* Effect.forEach(met, (each) => wordsOf(tx, each))).join("\n\n");
-          const { run } = yield* Commands.write(tx, prepared, {
+          const { run } = yield* Commands.write(tx, plan.success, {
             origin: {
               kind: "follow",
               follow: first.id,
@@ -354,8 +341,9 @@ export const tell = (rt: Runtime, item: Store.OutboxItem) =>
               yield* Follows.dropRow(tx, `${Follows.TELL}:${each.id}`);
             }
           }
-          return "done" as const;
+          return "written" as const;
         }),
       ),
-    );
+    ).pipe(Commands.withCode(rt, plan.success, (each) => each === "written"));
+    return came === "busy" ? came : ("done" as const);
   });

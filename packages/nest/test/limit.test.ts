@@ -12,7 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import { HarnessError } from "@nest/core/Harness";
 import type * as Nest from "@nest/core/Nest";
 import { Nest as NestService } from "@nest/core/Nest";
@@ -22,14 +22,18 @@ import { layer, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedTurn } from "../src/testing.ts";
 import { faulty, echo, inTime, lastLine, until } from "./helpers.ts";
 
-const reporter = Agent.make({ name: "reporter", instructions: "Report.", onInterrupted: "report" });
-const lead = Agent.make({
+const reporter = Preset.make({
+  name: "reporter",
+  instructions: "Report.",
+  onInterrupted: "report",
+});
+const lead = Preset.make({
   name: "lead",
-  instructions: "ROLE:lead",
-  toolkits: { orchestration: { agents: ["echo", "lead"] } },
+  instructions: "Lead.",
+  toolkits: { delegation: true },
 });
 
-const isChildren = (prompt: string) => prompt.includes("The runs you waited for");
+const isChildren = (prompt: string) => prompt.includes("What you waited for");
 
 /** Runs a script, with how many turns were in progress at once, and the messages in order. */
 const watched = (script: Script) => {
@@ -56,9 +60,9 @@ const open = (script: Script, options: Nest.Options = {}) => {
   return Effect.map(
     Layer.build(
       layer({
-        agents: [echo, reporter, lead],
-        harnesses: { s: harness },
-        models: ["s"],
+        presets: [echo, reporter, lead],
+        providers: { s: harness },
+        model: { provider: "s", model: "default" },
         maxPause: 60_000,
         ...options,
       }),
@@ -73,17 +77,13 @@ const ended = (run: Nest.Run) =>
 const untilState = (run: Nest.Run, state: string) =>
   until(run.status, (now) => now.state === state);
 
-/** Starts a thread of `agent` for each message, and arms a wait on them. */
-const fanOut = (turn: ScriptedTurn, agent: string, messages: ReadonlyArray<string>) =>
+/** Delegates each task, and waits for them all. */
+const fanOut = (turn: ScriptedTurn, tasks: ReadonlyArray<string>) =>
   Effect.gen(function* () {
-    const runs: Array<string> = [];
-    for (const message of messages) {
-      const started = yield* turn.callTool("start_thread", { agent, message });
+    for (const task of tasks) {
+      const started = yield* turn.callTool("delegate", { task, mode: "wait" });
       assert.isFalse(started.isError, started.text);
-      runs.push((started.structured as { readonly run: string }).run);
     }
-    const armed = yield* turn.callTool("wait_children", { runs });
-    assert.isFalse(armed.isError, armed.text);
     return "Waiting.";
   });
 
@@ -128,15 +128,15 @@ describe("maxConcurrentRuns", () => {
     Effect.gen(function* () {
       const { nest, seen } = yield* open(
         (turn) => {
-          if (!turn.instructions.includes("ROLE:lead")) {
-            return Effect.succeed(`did ${lastLine(turn.prompt)}`);
-          }
           if (isChildren(turn.prompt)) {
             return Effect.succeed("all in");
           }
-          return lastLine(turn.prompt) === "top"
-            ? fanOut(turn, "lead", ["mid-1", "mid-2"])
-            : fanOut(turn, "echo", ["leaf-1", "leaf-2"]);
+          const task = lastLine(turn.prompt);
+          return task === "top"
+            ? fanOut(turn, ["mid-1", "mid-2"])
+            : task.startsWith("mid")
+              ? fanOut(turn, ["leaf-1", "leaf-2"])
+              : Effect.succeed(`did ${task}`);
         },
         { maxConcurrentRuns: 1 },
       );
@@ -171,14 +171,20 @@ describe("maxConcurrentRuns", () => {
               ? Effect.as(Deferred.await(gate), "long")
               : Effect.succeed(message);
           }),
-        { maxConcurrentRuns: 1, storage: faults.storage, models: ["s/a"] },
+        { maxConcurrentRuns: 1, storage: faults.storage, model: { provider: "s", model: "a" } },
       );
       const paused = yield* nest.dispatch("echo", { message: "limited" });
       yield* untilState(paused, "paused");
       // Paused, it holds no place: another model's run takes it.
-      const long = yield* nest.dispatch("echo", { message: "long", model: "s/b" });
+      const long = yield* nest.dispatch("echo", {
+        message: "long",
+        model: { provider: "s", model: "b" },
+      });
       yield* untilState(long, "running");
-      const queued = yield* nest.dispatch("echo", { message: "queued", model: "s/b" });
+      const queued = yield* nest.dispatch("echo", {
+        message: "queued",
+        model: { provider: "s", model: "b" },
+      });
       const until = Date.parse((yield* paused.status).pausedUntil ?? "");
       yield* Effect.sleep(Math.max(0, until - Date.now()) + 100);
       // Its reset has passed: it waits for a place as it is, and the worker does not spin.
@@ -219,7 +225,7 @@ describe("maxConcurrentRuns", () => {
         maxConcurrentRuns: 1,
       });
       const [one, two, three] = yield* Effect.forEach(ids, (id) =>
-        Effect.map(nest.run(id), Option.getOrThrow),
+        Effect.map(nest.runs.handle(id), Option.getOrThrow),
       );
       if (one === undefined || two === undefined || three === undefined) {
         return assert.fail("the runs are gone");
@@ -251,7 +257,10 @@ describe("maxConcurrentRuns", () => {
         {
           turnTimeout: Number.POSITIVE_INFINITY,
           cooldownMillis: Number.POSITIVE_INFINITY,
-          models: ["s/a", "s/b"],
+          model: [
+            { provider: "s", model: "a" },
+            { provider: "s", model: "b" },
+          ],
         },
       );
       for (const turnTimeout of [undefined, 1e300]) {
@@ -260,7 +269,7 @@ describe("maxConcurrentRuns", () => {
           ...(turnTimeout === undefined ? {} : { turnTimeout }),
         });
         yield* ended(run);
-        assert.strictEqual((yield* run.status).model, "s/b");
+        assert.deepStrictEqual((yield* run.status).model, { provider: "s", model: "b" });
       }
       assert.isAbove(prompts.length, 0);
       assert.notInclude(prompts.join("\n"), "for this message");

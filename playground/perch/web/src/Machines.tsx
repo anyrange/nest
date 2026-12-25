@@ -337,8 +337,8 @@ export const Machines = () => {
       {ssh === undefined ? null : (
         <Card title="Add a machine">
           <p className="machine-about">
-            Any machine you can reach with ssh. Perch installs its server there, and your projects,
-            threads and agents on it stay on it.
+            Any machine you can reach with ssh. Perch installs its server there, and your projects
+            and threads on it stay on it.
           </p>
           <AddMachine kind={ssh} />
         </Card>

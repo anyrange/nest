@@ -1,20 +1,21 @@
 # Projects and CLI
 
 The `nest` CLI runs in any directory, with no config: Claude Code, Codex, Antigravity and Pi are built in,
-and `nest run "message"` sends the message to Nest's own agent on the first harness that is
-installed and signed in. `@anyrange/nest/project` loads what a directory adds (agents, skills, a config,
-routes) into Nest's options; every part of it is optional.
+and `nest run "message"` sends the message to the first provider that is installed and signed in, or to
+the `--model` you name. `@anyrange/nest/project` loads what a directory adds (presets, jobs, skills, a
+config, routes) into Nest's options; every part of it is optional.
 
 ## Project layout (`@anyrange/nest/project`)
 
 ```text
 my-bot/
 ├── nest.config.ts                  # Optional: default-exports defineConfig(...)
-├── agents/
+├── presets/
 │   └── <name>/
-│       ├── instructions.md         # Required (unless agent.ts sets instructions)
-│       ├── agent.ts                # Optional: default-exports defineAgent/Agent.make
-│       └── skills/<skill>/SKILL.md # Optional: the agent's own skills
+│       ├── instructions.md         # Its instructions
+│       ├── preset.ts               # Default-exports definePreset/Preset.make: tools, a result, a model
+│       └── skills/<skill>/SKILL.md # Optional: the preset's own skills
+├── jobs/<name>.ts                  # Optional: default-exports defineJob/Job.make
 ├── skills/<skill>/SKILL.md         # Optional: shared skills, by name
 ├── app.ts                          # Optional: default-exports an effect/http route Layer
 └── .nest/nest.db                   # The store (SQLite), made on first use
@@ -26,19 +27,18 @@ import { acp } from "@anyrange/nest/acp";
 import { defineConfig } from "@anyrange/nest/project";
 
 export default defineConfig({
-  harnesses: { opencode: acp({ command: "opencode", args: ["acp"] }), codex: false },
-  models: ["claude/claude-sonnet-5-5"],
+  providers: { opencode: acp({ command: "opencode", args: ["acp"] }), codex: false },
+  model: { provider: "claude", model: "claude-sonnet-5-5" },
 });
 ```
 
-- `defineConfig` takes every `createNest` option except `agents` and `cwd` (the project's
-  directory). Without `nest.config.ts` a project has no options: the built-in harnesses, Nest's
-  own agent beside any in `agents/`, and the saved default model (`nest model set`), or else that of
-  the first available harness.
-- Each folder under `agents/` is an agent named after the folder (`[a-z0-9_-]+`).
-- A [job](../guide/jobs.md) (`export default defineJob({ ... })`) needs no `instructions.md`.
-- `instructions.md` replaces any `instructions` in `agent.ts`. A folder with only
-  `instructions.md` is an agent with no tools and a string result.
+- `defineConfig` takes every `createNest` option except `presets`, `jobs` and `cwd` (the project's
+  directory). Without `nest.config.ts` a project has no options: the built-in providers, and the saved
+  default model (`nest model set`), or else that of the first available provider.
+- Each folder under `presets/` is a [preset](../guide/presets.md) named after the folder
+  (`[a-z0-9_-]+`), with `instructions.md`, `preset.ts` or both. `instructions.md` replaces any
+  `instructions` in `preset.ts`.
+- Each file under `jobs/` is a [job](../guide/jobs.md) named after the file (`export default defineJob({ ... })`).
 - `storage` defaults to `sqlite("<root>/.nest/nest.db")`, so every command on the project shares
   one store. Add `.nest/` to `.gitignore`.
 - Load a project from code:
@@ -69,39 +69,41 @@ Run `nest <command> --help` for every option. Every command takes `--root <dir>`
 Send a message and print the answer:
 
 ```sh
-nest run [options] [agent] <message...>
+nest run [options] [preset] <message...>
 ```
 
-The first word is the agent when it names one of the project's agents and is not the whole
-message; otherwise the message goes to Nest's own agent. `--agent <name>` says it outright.
+The first word is the preset (or job) when it names one of the project's and is not the whole
+message; otherwise all of it is the message. `--preset <name>` says it outright.
 
-| Flag                   | Description                                                                       |
-| ---------------------- | --------------------------------------------------------------------------------- |
-| `--thread <id>`        | Go on with this thread, by its id. Default: a new one                             |
-| `--key <key>`          | Go on with the agent's thread of this key, or start one with it                   |
-| `--project <name>`     | The project a new thread is in                                                    |
-| `--title <text>`       | The title of a new thread. Default: the message                                   |
-| `--agent <name>`       | The agent. Default: the first word, if it names one, else Nest's own              |
-| `--model <m>`          | A model (`harness/model`, from `nest catalog`); repeat for a failover list        |
-| `--effort <e>`         | The model's effort, one the catalog lists for it                                  |
-| `--instructions <t>`   | Instructions for this run, after the agent's                                      |
-| `--access <level>`     | `none`, `read`, `workspace` or `full`, in place of the agent's                    |
-| `--no-shell`           | Take the harness's own shell away; its file tools stay                            |
-| `--no-network`         | Take the network away from the harness's own tools                                |
-| `--enforce <how>`      | `strict` refuses a harness that cannot hold the access; `best` runs with a notice |
-| `--permissions <how>`  | `auto` answers by the access; `ask` waits for `nest answer`                       |
-| `--workspace <w>`      | `current` (the root), `worktree` (a worktree of the thread's own), or a directory |
-| `--worktree <id>`      | Work in this worktree, by its id (`nest workspace ls`)                            |
-| `--ref <ref>`          | The commit, branch or tag the run's worktree is put at                            |
-| `--cwd <dir>`          | Where the agent works, from its workspace                                         |
-| `--data <json>`        | The creation data of a new thread, as JSON                                        |
-| `--run-data <json>`    | This run's own data, as JSON                                                      |
-| `--attach <path\|url>` | A file or URL the message refers to; repeat for more                              |
-| `--supersede <key>`    | Cancel the thread's unfinished runs sent with this key                            |
-| `--json`               | Print the whole run as JSON                                                       |
+| Flag                   | Description                                                                        |
+| ---------------------- | ---------------------------------------------------------------------------------- |
+| `--model <m>`          | A model, `provider/model` or `provider/model@effort`; repeat for a failover list   |
+| `--effort <e>`         | The effort of the `--model` given, one the catalog lists for it                    |
+| `--preset <name>`      | The preset or job. Default: the first word, if it names one, else none             |
+| `--thread <id>`        | Go on with this thread, by its id. Default: a new one                              |
+| `--key <key>`          | Go on with the project's thread of this key, or start one with it                  |
+| `--project <name>`     | The project a new thread is in                                                     |
+| `--title <text>`       | The title of a new thread. Default: the message                                    |
+| `--instructions <t>`   | Instructions for this run, after the preset's                                      |
+| `--access <level>`     | `none`, `read` (the default), `workspace` or `full`, in place of the preset's      |
+| `--no-shell`           | Take the agent's own shell away; its file tools stay                               |
+| `--no-network`         | Take the network away from the agent's own tools                                   |
+| `--enforce <how>`      | `strict` refuses a provider that cannot hold the access; `best` runs with a notice |
+| `--permissions <how>`  | `auto` answers by the access; `ask` waits for `nest answer`                        |
+| `--workspace <w>`      | `current` (the root), `worktree` (a worktree of the thread's own), or a directory  |
+| `--worktree <id>`      | Work in this worktree, by its id (`nest workspace ls`)                             |
+| `--ref <ref>`          | The commit, branch or tag the run's worktree is put at                             |
+| `--cwd <dir>`          | Where the agent works, from its workspace                                          |
+| `--data <json>`        | The creation data of a new thread, as JSON                                         |
+| `--run-data <json>`    | This run's own data, as JSON                                                       |
+| `--attach <path\|url>` | A file or URL the message refers to; repeat for more                               |
+| `--supersede <key>`    | Cancel the thread's unfinished runs sent with this key                             |
+| `--json`               | Print the whole run as JSON                                                        |
 
+- `--model` is for a person to type: the model's id, its label, an alias, or words that pick out one
+  (`claude/opus-5.5`). In code a model is always [a selection](../guide/models.md).
 - What the run does goes to stderr, with the thread's and the run's ids first; the answer goes to
-  stdout (JSON for a typed agent, its text otherwise), so it pipes:
+  stdout (JSON for a typed result, its text otherwise), so it pipes:
   ```sh
   nest run triage --key issue-42 "CLI crashes on missing --root" | jq .labels
   ```
@@ -109,7 +111,7 @@ message; otherwise the message goes to Nest's own agent. `--agent <name>` says i
 
 ### `nest catalog`
 
-What this machine can run: each harness, available or why not (not installed, signed out, did
+What this machine can run: each provider, available or why not (not installed, signed out, did
 not answer), its version, sign-in, default model, its models with their efforts, and which
 accesses it holds.
 
@@ -127,7 +129,7 @@ codex (Codex)  unavailable: Codex is not installed: there is no `codex` on PATH 
 ```
 
 `--json` prints the entries as `nest.catalog()` returns them, with the whole access table.
-Answers are kept for five minutes; `--refresh` asks each harness again.
+Answers are kept for five minutes; `--refresh` asks each provider again.
 
 ### `nest model`
 
@@ -135,24 +137,24 @@ The [saved default](../guide/models.md#the-saved-default): the model a run goes 
 one. It is in the project's store.
 
 ```sh
-nest model set <harness/model> [--effort <effort>]
+nest model set <provider/model[@effort]>
 nest model get [--json]
 nest model clear
 ```
 
-Models the config or an agent names go before it; `set` says so when the config has some.
+Models the config or a preset names go before it; `set` says so when the config has some.
 
 ### `nest models`, `nest limits` and `nest usage`
 
 ```sh
-nest models set <name> <harness/model[@effort]>...
+nest models set <name> <provider/model[@effort]>...
 nest models list [--json]
 nest models clear <name>
-nest limits [--clear <harness | harness/model | all>] [--json]
-nest usage [--by model|harness|agent|project|thread|day] [--since "7 days"] [--json]
+nest limits [--clear <provider | provider/model | all>] [--json]
+nest usage [--by model|provider|preset|project|thread|day] [--since "7 days"] [--json]
 ```
 
-The [saved lists of models](../guide/models.md#saved-lists) by name; how much of each harness's plan is used,
+The [saved lists of models](../guide/models.md#saved-lists) by name; how much of each provider's plan is used,
 with the models [passed over](../guide/models.md#rate-limit-cooldowns-and-pausing) after a limit
 (`--clear` ends that); and [what the runs used](../guide/models.md#usage-tracking).
 
@@ -168,7 +170,7 @@ nest provider add-agent <agent>
 nest provider order <name>...
 ```
 
-The [providers](../guide/harnesses.md#providers-a-person-sets-up) kept in the project's store. The settings are
+The [providers](../guide/providers.md#providers-a-person-sets-up) kept in the project's store. The settings are
 `--label`, `--command`, `--arg` (repeat), `--home`, `--env NAME=value` (repeat), `--secret
 NAME=env:VARIABLE` (repeat: a variable of Nest's environment, or a reference of the config's
 `secrets`), `--color <#rrggbb>`, `--model-order <model>` (repeat, first to last),
@@ -182,7 +184,7 @@ nest provider add opencode --kind acp --command opencode --arg=acp
 ```
 
 `install` puts its program on this machine, or updates it; `agents` prints those of the
-[registry](../guide/harnesses.md#installing-and-updating), and `add-agent` adds one by its id there.
+[registry](../guide/providers.md#installing-and-updating), and `add-agent` adds one by its id there.
 
 ### `nest token`
 
@@ -232,7 +234,7 @@ nest serve [--port 3000] [--host 127.0.0.1] [--root .] [--token <token> | --no-a
 - `--no-auth` takes requests with no token, on a loopback `--host` only; it refuses any other.
 - `--allowed-host` adds a `Host` requests may name, beside the loopback ones and `--host`;
   `--allowed-origin` lets a browser page at that origin call it (none by default);
-  `--raise-access` lets a dispatch ask for more access than its agent's own;
+  `--raise-access` lets a dispatch ask for more access than its preset's own;
   `--manage` lets requests [set up providers and sign them in](http.md#providers-and-sign-ins).
 
 See [http.md](http.md#who-may-call-them).
@@ -251,14 +253,14 @@ See [mcp.md](mcp.md).
 ### `nest thread`
 
 ```sh
-nest thread ls [--agent <name>] [--project <name>] [--archived] [--json]
+nest thread ls [--project <name>] [--archived] [--json]
 nest thread show [--json] <thread>
 nest thread archive <thread>
 nest thread unarchive <thread>
 nest thread rm [--force] <thread>
 ```
 
-`thread ls` prints one thread a line: its id, agent and key, status, runs, when it last changed,
+`thread ls` prints one thread a line: its id, key, status, runs, when it last changed,
 and title. `thread show` prints each run (id, state, model, ref) with its message (`>`), its answer
 (`<`), the requests it waits on (`?`, with their ids) and the problems it reported (`!`).
 `thread rm` refuses while the thread has runs that have not ended, or its worktree has
@@ -320,10 +322,10 @@ worker (`nest serve`, or any process that is the worker) fires them.
 
 ```sh
 nest schedule ls [--project <p>] [--thread <id>] [--json]   # with when each is next, and how it last went
-nest schedule add [agent] <message...> --every "1 day" [--thread <id> | --key <key>] [--project <p>]
-nest schedule add [agent] <message...> --at 2026-12-24T09:00:00Z
+nest schedule add [preset] <message...> --every "1 day" [--thread <id> | --key <key>] [--project <p>]
+nest schedule add [preset] <message...> --at 2026-12-24T09:00:00Z
 nest schedule add upstream-sync "Follow the sync skill" --name "Nightly sync" \
-  --cron "0 3 * * *" --timezone Asia/Almaty --workspace worktree --model claude/claude-opus-5-5 --effort high \
+  --cron "0 3 * * *" --timezone Asia/Almaty --workspace worktree --model claude/claude-opus-5-5@high \
   --overlap skip --timeout "1 hour" --retries 2 --suspend-after 3 --notify <thread> --notify-on failure
 nest schedule update <id> --cron "0 4 * * *" [--message <m>] [--clear timeout]
 nest schedule pause|resume|trigger <id>

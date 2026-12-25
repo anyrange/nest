@@ -24,7 +24,11 @@ let server: Server;
 let store: typeof Store;
 let actions: typeof Actions;
 
-const settings = { model: "demo/swift", access: "auto", plan: false } as const;
+const settings = {
+  model: { provider: "demo", model: "swift" },
+  access: "auto",
+  plan: false,
+} as const;
 
 const until = async (what: string, holds: () => boolean) => {
   const deadline = Date.now() + 15_000;
@@ -38,7 +42,7 @@ beforeAll(async () => {
   dir = await mkdtemp(NodePath.join(tmpdir(), "perch-window-"));
   perch = await openPerch({
     dataDir: NodePath.join(dir, "data"),
-    harnesses: { claude: false, codex: false, antigravity: false, pi: false },
+    providers: { claude: false, codex: false, antigravity: false, pi: false },
     providerRegistry: false,
     token: "secret",
   });
@@ -92,7 +96,7 @@ describe("the window's store", { timeout: 30_000 }, () => {
     assert.isDefined(project);
     const data = { project: project.id, root: project.path, workspace: "local" } as const;
     between = async (path) => {
-      if (path.endsWith("/coder/runs")) {
+      if (path === "/nest/runs") {
         between = undefined;
         throw new Error("lost");
       }
@@ -146,9 +150,9 @@ describe("the window's store", { timeout: 30_000 }, () => {
   it("saves every star of a few quick ones", async () => {
     await until("the providers", () => store.getState().providers !== undefined);
     between = (path) => (path === "/nest/providers-page" ? sleep(50) : undefined);
-    const models = ["demo/swift", "demo/steady", "demo/other"];
-    for (const model of models) {
-      store.toggleFavorite(model);
+    const models = ["swift", "steady", "other"].map((model) => ({ provider: "demo", model }));
+    for (const { model } of models) {
+      store.toggleFavorite(`demo/${model}`);
       await sleep(20);
     }
     const saved = async () => (await perch.nest.providers.page()).favorites;

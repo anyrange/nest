@@ -15,7 +15,7 @@ const environment: EnvironmentDetails = {
   id: "env_1",
   protocol: PROTOCOL,
   project: "p",
-  agents: [],
+  presets: [],
   role: "worker",
   head: 0,
 };

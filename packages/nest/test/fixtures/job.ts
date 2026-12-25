@@ -3,7 +3,7 @@
 // the run's id once the step has begun. The test then runs the same job in its own process.
 import { appendFileSync } from "node:fs";
 
-import { createNest, defineAgent, defineJob } from "../../src/index.ts";
+import { createNest, definePreset, defineJob } from "../../src/index.ts";
 import { sqlite } from "../../src/storage/sqlite.ts";
 import { scripted } from "../../src/testing.ts";
 
@@ -15,7 +15,7 @@ export const produce = (log: string, begun: (run: string) => void = () => {}) =>
   return defineJob({
     name: "produce",
     run: async (job) => {
-      const { text } = await job.agent("write", writer, { message: job.message });
+      const { text } = await job.delegate("write", writer, { message: job.message });
       const voice = await job.step("voice", () => {
         did("voice");
         return `${text}.wav`;
@@ -32,19 +32,20 @@ export const produce = (log: string, begun: (run: string) => void = () => {}) =>
   });
 };
 
-export const writer = defineAgent({ name: "writer", instructions: "Write." });
+export const writer = definePreset({ name: "writer", instructions: "Write." });
 
 /** Nest with the job on a SQLite file: what both processes run. */
 export const nestOf = (database: string, job: ReturnType<typeof produce>, log: string) =>
   createNest({
-    harnesses: {
+    providers: {
       s: scripted(async () => {
         appendFileSync(log, "write\n");
         return "script";
       }).harness,
     },
-    models: ["s"],
-    agents: [writer, job],
+    model: { provider: "s", model: "default" },
+    presets: [writer],
+    jobs: [job],
     storage: sqlite(database),
     lease: 1000,
   });

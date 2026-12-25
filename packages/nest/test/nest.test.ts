@@ -1,26 +1,28 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import * as Errors from "@nest/core/Errors";
 import * as Events from "@nest/core/Events";
 import { build, HarnessError, isAllowed } from "@nest/core/Harness";
+import type * as Models from "@nest/core/Models";
 import * as Nest from "@nest/core/Nest";
 import * as Project from "../src/project/index.ts";
 import { scriptedEffect } from "../src/testing.ts";
 import type { Script } from "../src/testing.ts";
-import issue, { comments } from "./fixtures/project/agents/issue/agent.ts";
-import typed from "./fixtures/project/agents/typed/agent.ts";
+import issue, { comments } from "./fixtures/project/presets/issue/preset.ts";
+import typed from "./fixtures/project/presets/typed/preset.ts";
 import {
   ADD_TOOLS,
   PROJECT,
@@ -80,10 +82,12 @@ const script: Script = (turn) =>
     return `unknown command: ${command}`;
   });
 
+const scripted: Models.ModelSelection = { provider: "s", model: "default" };
+
 const config = (
-  harnesses: NonNullable<Project.Config["harnesses"]>,
-  models: Array<string>,
-): Project.Config => ({ harnesses, models });
+  providers: NonNullable<Project.Config["providers"]>,
+  model: NonNullable<Project.Config["model"]> = scripted,
+): Project.Config => ({ providers, model });
 
 const withNest =
   (options: Project.Config, database?: string) =>
@@ -108,65 +112,155 @@ const storedOf = (run: Nest.Run) => Nest.Nest.use((nest) => nest.export({ run: r
 const typesOf = (events: ReadonlyArray<Events.Stored>, prefix: string) =>
   events.flatMap(({ event }) => (event.type.startsWith(prefix) ? [event.type] : []));
 
+const byName = (loaded: ReadonlyArray<Preset.Any>) =>
+  new Map(loaded.map((preset) => [preset.name, Preset.specOf(preset)]));
+
 const load = (root: string) =>
-  Project.loadAgents(root).pipe(
-    Effect.map((agents) => new Map(agents.map((agent) => [agent.name, Agent.specOf(agent)]))),
-    Effect.provide(NodeServices.layer),
-  );
+  Project.loadPresets(root).pipe(Effect.map(byName), Effect.provide(NodeServices.layer));
+
+const loadJobs = (root: string) =>
+  Project.loadJobs(root).pipe(Effect.map(byName), Effect.provide(NodeServices.layer));
+
+/** A project's directory with these files. */
+const projectOf = (files: Record<string, string>) => {
+  const root = mkdtempSync(join(tmpdir(), "nest-"));
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), content);
+  }
+  return root;
+};
+
+const entry = (name: string) =>
+  JSON.stringify(new URL(`../src/${name}.ts`, import.meta.url).pathname);
 
 describe("loading a project", () => {
-  it.effect("finds agents by directory, with instructions and agent.ts", () =>
+  it.effect("finds presets by directory, with instructions and preset.ts", () =>
     Effect.gen(function* () {
-      const agents = yield* load(PROJECT);
-      assert.deepStrictEqual([...agents.keys()], ["echo", "issue", "typed", "writer"]);
-      assert.strictEqual(agents.get("echo")?.instructions, "Echo what you are told.");
-      assert.strictEqual(agents.get("echo")?.access, "read");
-      // agent.ts's default export is the agent the app imports, named by its directory: the same
-      // agent to dispatch.
-      const loaded = agents.get("typed");
+      const presets = yield* load(PROJECT);
+      assert.deepStrictEqual([...presets.keys()], ["echo", "issue", "typed", "writer"]);
+      assert.strictEqual(presets.get("echo")?.instructions, "Echo what you are told.");
+      assert.strictEqual(presets.get("echo")?.access, "read");
+      // preset.ts's default export is the preset the app imports, named by its directory: the
+      // same one to dispatch.
+      const loaded = presets.get("typed");
       assert.isDefined(loaded);
-      assert.strictEqual(Agent.identityOf(loaded), Agent.identityOf(typed));
+      assert.strictEqual(Preset.identityOf(loaded), Preset.identityOf(typed));
       assert.strictEqual(
-        agents.get("typed")?.instructions,
+        presets.get("typed")?.instructions,
         "# Typed\n\nLook things up and answer with a count.",
       );
     }),
   );
 
-  it.effect("refuses an agent without instructions or a bad agent.ts; needs no config", () =>
+  it.live("takes a preset that is only its instructions, or only its preset.ts", () =>
     Effect.gen(function* () {
-      const dir = mkdtempSync(join(tmpdir(), "nest-"));
-      mkdirSync(join(dir, "agents", "lost"), { recursive: true });
-      assert.match(
-        (yield* Effect.flip(load(dir))).message,
-        /agents\/lost\/ has no instructions.md/,
-      );
-      writeFileSync(join(dir, "agents", "lost", "instructions.md"), "Hi");
-      writeFileSync(join(dir, "agents", "lost", "agent.ts"), "export default 42;\n");
-      assert.match((yield* Effect.flip(load(dir))).message, /must export default defineAgent/);
-      rmSync(join(dir, "agents"), { recursive: true });
-      // No nest.config.ts: Nest's own agent, on the harnesses it has built in.
+      const root = projectOf({
+        "presets/README.md": "A file beside the presets is none.",
+        "presets/coded/preset.ts": `import { definePreset } from ${entry("index")};\nexport default definePreset({ instructions: "From the code.", access: "workspace" });\n`,
+        "presets/written/instructions.md": "From the file.\n",
+      });
+      const presets = yield* load(root);
+      assert.deepStrictEqual([...presets.keys()], ["coded", "written"]);
+      assert.deepInclude(presets.get("coded"), {
+        instructions: "From the code.",
+        access: "workspace",
+      });
+      assert.strictEqual(presets.get("written")?.instructions, "From the file.");
+      const harness = scriptedEffect((turn) => Effect.succeed(turn.instructions));
+      const texts = yield* Effect.forEach(["coded", "written"], (name) =>
+        Effect.map(Nest.run(name, { message: "go" }), ({ text }) => text),
+      ).pipe(Effect.provide(projectLayer({ root, config: config({ s: harness.harness }) })));
+      assert.deepStrictEqual(texts, ["From the code.", "From the file."]);
+    }),
+  );
+
+  it.effect("refuses a preset with neither file, a bad preset.ts or a bad name", () =>
+    Effect.gen(function* () {
+      const refused = (files: Record<string, string>) => Effect.flip(load(projectOf(files)));
+      const empty = yield* refused({ "presets/lost/notes.md": "Hi" });
+      assert.deepInclude(empty, { reason: "empty_preset", file: "presets/lost" });
+      assert.match(empty.message, /presets\/lost has neither instructions\.md nor preset\.ts/);
+      const bad = yield* refused({
+        "presets/lost/instructions.md": "Hi",
+        "presets/lost/preset.ts": "export default 42;\n",
+      });
+      assert.deepInclude(bad, { reason: "bad_preset", file: "presets/lost/preset.ts" });
+      assert.match(bad.message, /must export default definePreset/);
+      // A job is a file of `jobs/`.
+      const job = yield* refused({
+        "presets/nightly/preset.ts": `import { defineJob } from ${entry("index")};\nexport default defineJob({ run: async () => 42 });\n`,
+      });
+      assert.strictEqual(job._tag === "ProjectError" ? job.reason : "", "bad_preset");
+      const named = yield* refused({ "presets/Lost One/instructions.md": "Hi" });
+      assert.deepInclude(named, { reason: "bad_name", file: "presets/Lost One" });
+      const broken = yield* refused({ "presets/lost/preset.ts": "throw new Error('no');\n" });
+      assert.deepInclude(broken, { reason: "unloadable", file: "presets/lost/preset.ts" });
+    }),
+  );
+
+  it.effect("needs no presets, jobs or config", () =>
+    Effect.gen(function* () {
       const names = yield* Effect.provide(
-        Nest.Nest.useSync((nest) => [...nest.agents.keys()]),
-        projectLayer({ root: dir }),
+        Nest.Nest.useSync((nest) => [...nest.presets.keys()]),
+        projectLayer({ root: projectOf({}) }),
       );
-      assert.deepStrictEqual(names, ["default"]);
+      assert.deepStrictEqual(names, []);
     }),
   );
 
-  it.effect("takes a job, which has no instructions, by its directory's name", () =>
+  it.live("takes each file of jobs/ as a job by its name, which a message runs", () =>
     Effect.gen(function* () {
-      const dir = mkdtempSync(join(tmpdir(), "nest-"));
-      mkdirSync(join(dir, "agents", "nightly"), { recursive: true });
-      writeFileSync(
-        join(dir, "agents", "nightly", "agent.ts"),
-        `import { defineJob } from ${JSON.stringify(new URL("../src/index.ts", import.meta.url).pathname)};\nexport default defineJob({ run: async () => 42 });\n`,
-      );
-      assert.isDefined((yield* load(dir)).get("nightly")?.job);
+      const root = projectOf({
+        "jobs/nightly.ts": `import { defineJob } from ${entry("index")};\nexport default defineJob({ run: async () => 42 });\n`,
+        "jobs/nightly.test.ts": "throw new Error('a test is no job');\n",
+        "jobs/notes.md": "None either.",
+      });
+      const jobs = yield* loadJobs(root);
+      assert.deepStrictEqual([...jobs.keys()], ["nightly"]);
+      assert.isDefined(jobs.get("nightly")?.job);
+      const [output, run] = yield* Effect.gen(function* () {
+        const nest = yield* Nest.Nest;
+        const dispatched = yield* nest.dispatch("nightly", { message: "go" });
+        const result = yield* dispatched.await;
+        return [result.output, Option.getOrThrow(yield* nest.runs.read(dispatched.id))] as const;
+      }).pipe(Effect.provide(projectLayer({ root, config: config({}) })));
+      assert.strictEqual(output, 42);
+      assert.strictEqual(run.job, "nightly");
+      assert.notProperty(run, "preset");
     }),
   );
 
-  it.live("gives an agent its own skills and the shared ones it names", () =>
+  it.effect("refuses a file of jobs/ that is no job, or has a bad name", () =>
+    Effect.gen(function* () {
+      const refused = (files: Record<string, string>) => Effect.flip(loadJobs(projectOf(files)));
+      for (const source of [
+        "export const run = 1;\n",
+        `import { definePreset } from ${entry("index")};\nexport default definePreset({ instructions: "Hi" });\n`,
+      ]) {
+        const bad = yield* refused({ "jobs/nightly.ts": source });
+        assert.deepInclude(bad, { reason: "bad_job", file: "jobs/nightly.ts" });
+        assert.match(bad.message, /must export default defineJob/);
+      }
+      const named = yield* refused({ "jobs/Nightly.ts": "export default 1;\n" });
+      assert.deepInclude(named, { reason: "bad_name", file: "jobs/Nightly.ts" });
+    }),
+  );
+
+  it.live("refuses a preset and a job with one name", () =>
+    Effect.gen(function* () {
+      const root = projectOf({
+        "presets/nightly/instructions.md": "Hi",
+        "jobs/nightly.ts": `import { defineJob } from ${entry("index")};\nexport default defineJob({ run: async () => 42 });\n`,
+      });
+      const error = yield* Effect.flip(
+        Effect.scoped(Layer.build(projectLayer({ root, config: config({}) }))),
+      );
+      assert.match(String(error), /nightly/);
+    }),
+  );
+
+  it.live("gives a preset its own skills and the shared ones it names", () =>
     Effect.gen(function* () {
       const dir = mkdtempSync(join(tmpdir(), "nest-"));
       const skill = (folder: string, description: string) => {
@@ -177,31 +271,31 @@ describe("loading a project", () => {
       skill(join(dir, "skills", "unused"), "Not named.");
       // Over several lines, as YAML folds them, a paragraph more, and a file beside the folders.
       skill(
-        join(dir, "agents", "review", "skills", "run-checks"),
+        join(dir, "presets", "review", "skills", "run-checks"),
         "\n  Runs the checks,\n  all of them.\n\n  Before a commit.",
       );
-      writeFileSync(join(dir, "agents", "review", "skills", "README.md"), "Our skills.");
+      writeFileSync(join(dir, "presets", "review", "skills", "README.md"), "Our skills.");
       // Not quite YAML, for its colon, and in wide use.
-      skill(join(dir, "agents", "review", "skills", "ship"), "Use when: it is done.");
-      writeFileSync(join(dir, "agents", "review", "instructions.md"), "Review.");
+      skill(join(dir, "presets", "review", "skills", "ship"), "Use when: it is done.");
+      writeFileSync(join(dir, "presets", "review", "instructions.md"), "Review.");
       writeFileSync(
-        join(dir, "agents", "review", "agent.ts"),
-        `import { Agent } from ${JSON.stringify(new URL("../src/effect.ts", import.meta.url).pathname)};\nexport default Agent.make({ skills: ["unslop"] });\n`,
+        join(dir, "presets", "review", "preset.ts"),
+        `import { Preset } from ${entry("effect")};\nexport default Preset.make({ skills: ["unslop"] });\n`,
       );
-      const agents = yield* load(dir);
-      assert.deepStrictEqual(agents.get("review")?.skills, [
+      const presets = yield* load(dir);
+      assert.deepStrictEqual(presets.get("review")?.skills, [
         join(dir, "skills", "unslop"),
-        join(dir, "agents", "review", "skills"),
+        join(dir, "presets", "review", "skills"),
       ]);
       // Nest resolves them when it starts: a directory of skills is each skill in it.
       const harness = scriptedEffect((turn) => Effect.succeed(turn.instructions));
       const result = yield* Nest.run("review", { key: thread(), message: "go" }).pipe(
-        Effect.provide(projectLayer({ root: dir, config: config({ s: harness.harness }, ["s"]) })),
+        Effect.provide(projectLayer({ root: dir, config: config({ s: harness.harness }) })),
       );
       assert.include(result.text, `- unslop: Plain words. (${join(dir, "skills", "unslop")})`);
       assert.include(
         result.text,
-        `- run-checks: Runs the checks, all of them.\nBefore a commit. (${join(dir, "agents", "review", "skills", "run-checks")})`,
+        `- run-checks: Runs the checks, all of them.\nBefore a commit. (${join(dir, "presets", "review", "skills", "run-checks")})`,
       );
       assert.include(result.text, "- ship: Use when: it is done. (");
       assert.notInclude(result.text, "unused");
@@ -239,14 +333,23 @@ describe("dispatch", () => {
         message: "echo hello",
       });
       assert.match(run.id, /^run_/);
-      assert.strictEqual(Option.getOrUndefined(yield* nest.run(run.id))?.thread, run.thread);
-      assert.deepStrictEqual(yield* run.await, { output: "hello", text: "hello", model: "s/one" });
+      assert.strictEqual(
+        Option.getOrUndefined(yield* nest.runs.handle(run.id))?.thread,
+        run.thread,
+      );
+      assert.deepStrictEqual(yield* run.await, {
+        output: "hello",
+        text: "hello",
+        model: { provider: "s", model: "one" },
+        run: run.id,
+        thread: run.thread,
+      });
       assert.strictEqual(harness.opened[0]?.instructions, "Echo what you are told.");
       assert.strictEqual(harness.opened[0]?.model, "one");
       const unknown = yield* Effect.flip(nest.dispatch("nobody", { message: "x" }));
-      assert.instanceOf(unknown, Errors.UnknownAgent);
-      assert.match(unknown.message, /no agent "nobody"/);
-    }).pipe(withNest(config({ s: harness.harness }, ["s/one"])));
+      assert.instanceOf(unknown, Errors.UnknownPreset);
+      assert.match(unknown.message, /no preset or job "nobody"/);
+    }).pipe(withNest(config({ s: harness.harness }, { provider: "s", model: "one" })));
   });
 
   it.live("a typed result comes through submit_result, and tools see their thread", () => {
@@ -263,7 +366,7 @@ describe("dispatch", () => {
       assert.strictEqual(result.text, `Submitted for ${run.thread}.`);
       assert.match(harness.opened[0]?.instructions ?? "", /call the `submit_result` tool/);
       assert.isDefined(harness.opened[0]?.tools);
-    }).pipe(withNest(config({ s: harness.harness }, ["s"])));
+    }).pipe(withNest(config({ s: harness.harness })));
   });
 
   it.live("an invalid result is corrected in the same turn", () =>
@@ -274,7 +377,7 @@ describe("dispatch", () => {
       });
       assert.deepStrictEqual(output, { answer: "fixed", count: 2 });
       assert.strictEqual(text, "Fixed it.");
-    }).pipe(withNest(config({ s: scriptedEffect(script).harness }, ["s"]))),
+    }).pipe(withNest(config({ s: scriptedEffect(script).harness }))),
   );
 
   it.live("a missing result is asked for once, then fails", () => {
@@ -284,20 +387,24 @@ describe("dispatch", () => {
       const late = yield* Nest.run(typed, {
         key: thread(),
         message: "typed-late",
-        models: ["s"],
+        model: { provider: "s", model: "default" },
       });
       assert.deepStrictEqual(late.output, { answer: "late", count: 0 });
       assert.strictEqual(harness.prompts.length, 2);
 
       const never = yield* Effect.flip(
-        Nest.run(typed, { key: thread(), message: "typed", models: ["stubborn"] }),
+        Nest.run(typed, {
+          key: thread(),
+          message: "typed",
+          model: { provider: "stubborn", model: "default" },
+        }),
       );
       assert.instanceOf(never, Errors.NoResult);
       assert.match(never.message, /even when reminded: it did not call submit_result\.$/);
       assert.strictEqual(never._tag === "NoResult" ? never.reason : "", "not_submitted");
       assert.strictEqual(stubborn.prompts.length, 2);
       assert.match(stubborn.prompts[1] ?? "", /without calling the `submit_result` tool/);
-    }).pipe(withNest(config({ s: harness.harness, stubborn: stubborn.harness }, ["s"])));
+    }).pipe(withNest(config({ s: harness.harness, stubborn: stubborn.harness })));
   });
 
   it.live("a harness with native structured output gets the schema, not submit_result", () => {
@@ -322,7 +429,7 @@ describe("dispatch", () => {
       // The model after "t/" reaches the harness as it was written.
       assert.strictEqual(native.opened[0]?.model, "any:model");
       assert.notMatch(native.opened[0]?.instructions ?? "", /submit_result/);
-    }).pipe(withNest(config({ t: native.harness }, ["t/any:model"])));
+    }).pipe(withNest(config({ t: native.harness }, { provider: "t", model: "any:model" })));
   });
 
   it.live("messages on one thread run one at a time, others alongside", () => {
@@ -355,7 +462,7 @@ describe("dispatch", () => {
       // "other" runs alongside "first"; "second" waits for "first" to end.
       assert.isBelow(log.indexOf("end other"), log.indexOf("end first"));
       assert.deepStrictEqual(log.slice(-3), ["end first", "start second", "end second"]);
-    }).pipe(withNest(config({ s: harness.harness }, ["s"])));
+    }).pipe(withNest(config({ s: harness.harness })));
   });
 
   it.live("a failed message does not block the next one", () =>
@@ -369,23 +476,20 @@ describe("dispatch", () => {
       assert.strictEqual((yield* next.await).text, "fine");
     }).pipe(
       withNest(
-        config(
-          {
-            s: scriptedEffect((turn) =>
-              turn.prompt.endsWith("boom")
-                ? Effect.fail(
-                    new HarnessError({
-                      kind: "provider",
-                      harness: "s",
-                      reason: "failed",
-                      cause: new Error("boom"),
-                    }),
-                  )
-                : Effect.succeed("fine"),
-            ).harness,
-          },
-          ["s"],
-        ),
+        config({
+          s: scriptedEffect((turn) =>
+            turn.prompt.endsWith("boom")
+              ? Effect.fail(
+                  new HarnessError({
+                    kind: "provider",
+                    harness: "s",
+                    reason: "failed",
+                    cause: new Error("boom"),
+                  }),
+                )
+              : Effect.succeed("fine"),
+          ).harness,
+        }),
       ),
     ),
   );
@@ -411,18 +515,25 @@ describe("dispatch", () => {
       const run = yield* nest.dispatch("echo", {
         key: id,
         message: "echo two",
-        models: ["out/x", "backup/y"],
+        model: [
+          { provider: "out", model: "x" },
+          { provider: "backup", model: "y" },
+        ],
       });
       const second = yield* run.await;
-      assert.strictEqual(second.model, "backup/y");
+      assert.deepStrictEqual(second.model, { provider: "backup", model: "y" });
+      const modelOf = (event: Events.Fields) => {
+        const { provider, model } = event["model"] as Models.ModelSelection;
+        return `${provider}/${model}`;
+      };
       const errorOf = (event: Events.Fields) => event["error"] as { kind: string; message: string };
       assert.deepStrictEqual(
         (yield* storedOf(run)).flatMap(({ event }) =>
           event.type === "attempt.started"
-            ? [`${event.type} ${String(event["model"])} ${String(event["preamble"])}`]
+            ? [`${event.type} ${modelOf(event)} ${String(event["preamble"])}`]
             : event.type === "attempt.failed"
               ? [
-                  `${event.type} ${String(event["model"])} ${errorOf(event).kind}: ${errorOf(event).message}`,
+                  `${event.type} ${modelOf(event)} ${errorOf(event).kind}: ${errorOf(event).message}`,
                 ]
               : [],
         ),
@@ -443,15 +554,19 @@ describe("dispatch", () => {
       yield* Nest.run("echo", {
         key: id,
         message: "echo three",
-        models: ["out/x", "backup/y"],
+        model: [
+          { provider: "out", model: "x" },
+          { provider: "backup", model: "y" },
+        ],
       });
       assert.strictEqual(out.prompts.length, 1);
       assert.strictEqual(withoutTimeLimit(backup.prompts[1] ?? ""), "echo three");
     }).pipe(
       withNest(
-        config({ main: scriptedEffect(script).harness, out: out.harness, backup: backup.harness }, [
-          "main/a",
-        ]),
+        config(
+          { main: scriptedEffect(script).harness, out: out.harness, backup: backup.harness },
+          { provider: "main", model: "a" },
+        ),
       ),
     );
   });
@@ -463,17 +578,17 @@ describe("dispatch", () => {
     const forgetful = scriptedEffect(script, { resume: false });
     return Effect.gen(function* () {
       yield* Nest.run("echo", { key: id, message: "echo one" }).pipe(
-        withNest(config({ s: resumable.harness }, ["s"]), directory),
+        withNest(config({ s: resumable.harness }), directory),
       );
       // The same harness still has the session: it is resumed.
       yield* Nest.run("echo", { key: id, message: "echo two" }).pipe(
-        withNest(config({ s: resumable.harness }, ["s"]), directory),
+        withNest(config({ s: resumable.harness }), directory),
       );
       assert.strictEqual(resumable.opened[1]?.resume, "scripted-1");
       assert.strictEqual(withoutTimeLimit(resumable.prompts[1] ?? ""), "echo two");
       // A harness that cannot resume hears the thread instead.
       yield* Nest.run("echo", { key: id, message: "echo three" }).pipe(
-        withNest(config({ s: forgetful.harness }, ["s"]), directory),
+        withNest(config({ s: forgetful.harness }), directory),
       );
       assert.match(
         forgetful.prompts[0] ?? "",
@@ -496,7 +611,10 @@ describe("dispatch", () => {
       assert.strictEqual(backup.prompts.length, 0);
     }).pipe(
       withNest(
-        config({ s: scriptedEffect(script).harness, backup: backup.harness }, ["s", "backup"]),
+        config({ s: scriptedEffect(script).harness, backup: backup.harness }, [
+          scripted,
+          { provider: "backup", model: "default" },
+        ]),
       ),
     );
   });
@@ -507,19 +625,26 @@ describe("dispatch", () => {
       const result = yield* Nest.run("echo", {
         key: thread(),
         message: "wait",
-        models: ["s", "backup"],
+        model: [
+          { provider: "s", model: "default" },
+          { provider: "backup", model: "default" },
+        ],
         turnTimeout: "50 millis",
       });
-      assert.strictEqual(result.model, "backup");
+      assert.deepStrictEqual(result.model, { provider: "backup", model: "default" });
       // With no other model, the run fails with the timeout.
       const error = yield* Effect.flip(
-        Nest.run("echo", { key: thread(), message: "wait", models: ["s"] }),
+        Nest.run("echo", {
+          key: thread(),
+          message: "wait",
+          model: { provider: "s", model: "default" },
+        }),
       );
       assert.match(error.message, /s: timeout: s: the turn took longer than 50ms, and was stopped/);
     }).pipe(
       withNest({
-        harnesses: { s: scriptedEffect(script).harness, backup: backup.harness },
-        models: ["s"],
+        providers: { s: scriptedEffect(script).harness, backup: backup.harness },
+        model: { provider: "s", model: "default" },
         turnTimeout: 50,
       }),
     );
@@ -535,7 +660,10 @@ describe("dispatch", () => {
       assert.strictEqual(backup.prompts.length, 0);
     }).pipe(
       withNest(
-        config({ s: scriptedEffect(script).harness, backup: backup.harness }, ["s", "backup"]),
+        config({ s: scriptedEffect(script).harness, backup: backup.harness }, [
+          scripted,
+          { provider: "backup", model: "default" },
+        ]),
       ),
     );
   });
@@ -607,7 +735,7 @@ describe("dispatch", () => {
       const stored = (yield* storedOf(run)).map(({ event }) => event.type);
       assert.notInclude(stored, "message.delta");
       assert.include(stored, "message.completed");
-    }).pipe(withNest(config({ s: harness.harness }, ["s"])));
+    }).pipe(withNest(config({ s: harness.harness })));
   });
 
   it.live("permissions: Nest's tools always, the rest by access", () => {
@@ -633,7 +761,7 @@ describe("dispatch", () => {
       yield* Effect.ignore(Nest.run(typed, { key: thread(), message: "x" }));
       // Read access is an allowlist: what is not a read or a search is refused.
       assert.deepStrictEqual(answers, [true, true, true, false, false, false, false, true]);
-    }).pipe(withNest(config({ s: harness.harness }, ["s"])));
+    }).pipe(withNest(config({ s: harness.harness })));
   });
 
   describe("approvals", () => {
@@ -661,7 +789,7 @@ describe("dispatch", () => {
           : `${decision.outcome}: ${decision.reason}`;
       }),
     );
-    const withAsking = withNest(config({ s: asking.harness }, ["s"]));
+    const withAsking = withNest(config({ s: asking.harness }));
 
     it.live("a request waits for its answer, which the turn goes on with", () =>
       Effect.gen(function* () {
@@ -777,14 +905,14 @@ describe("dispatch", () => {
           permissions: "ask",
         });
         assert.strictEqual(own.output.answer, "allow_once");
-        // The echo agent has read access: an edit is refused at once.
+        // The echo preset has read access: an edit is refused at once.
         const refused = yield* Nest.run("echo", { key: thread(), message: "edit" });
         assert.strictEqual(refused.text, "reject: The agent has read access.");
       }).pipe(withAsking),
     );
   });
 
-  it.live("creation data is recorded once and binds the agent's tools", () => {
+  it.live("creation data is recorded once and binds the preset's tools", () => {
     const harness = scriptedEffect(script);
     const id = thread();
     return Effect.gen(function* () {
@@ -819,7 +947,7 @@ describe("dispatch", () => {
         nest.dispatch("echo", { key: thread(), message: "x", data: { a: 1 } }),
       );
       assert.match(unwanted.message, /takes no creation data/);
-    }).pipe(withNest(config({ s: harness.harness }, ["s"])));
+    }).pipe(withNest(config({ s: harness.harness })));
   });
 });
 

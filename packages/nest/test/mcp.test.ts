@@ -39,7 +39,7 @@ const harness = scriptedEffect((turn) =>
 
 const nest = projectLayer({
   root: PROJECT,
-  config: { harnesses: { s: harness.harness }, models: ["s"] },
+  config: { providers: { s: harness.harness }, model: { provider: "s", model: "default" } },
 });
 
 /** `/mcp` with the token `secret`, on a loopback port, for the test's scope. */
@@ -68,7 +68,7 @@ describe("Nest's MCP server", () => {
         url: yield* serve,
         headers: { authorization: "Bearer secret" },
       });
-      const started = yield* client.callTool("start_thread", { agent: "echo", message: "first" });
+      const started = yield* client.callTool("start_thread", { preset: "echo", message: "first" });
       const { run } = Schema.decodeUnknownSync(Schema.Struct({ run: Schema.String }))(
         started.structured,
       );
@@ -88,7 +88,7 @@ describe("Nest's MCP server", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("over HTTP: list agents, start, wait, read, send and cancel", () =>
+  it.live("over HTTP: list presets, start, wait, read, send and cancel", () =>
     Effect.gen(function* () {
       const url = yield* serve;
       const client = yield* mcpClient({
@@ -101,8 +101,8 @@ describe("Nest's MCP server", () => {
       assert.deepStrictEqual(
         tools.map((tool) => tool.name),
         [
-          "list_agents",
-          "list_harnesses",
+          "list_presets",
+          "list_providers",
           "start_thread",
           "send_message",
           "steer_run",
@@ -130,18 +130,23 @@ describe("Nest's MCP server", () => {
       // Clients refuse a tool whose input schema is not an object, even one without inputs.
       assert.deepStrictEqual(tools[0]?.inputSchema, { type: "object", properties: {} });
 
-      const agents = (yield* client.callTool("list_agents", {})).structured as {
-        agents: Array<{ name: string; result: Record<string, unknown> | null }>;
+      const { presets } = (yield* client.callTool("list_presets", {})).structured as {
+        presets: ReadonlyArray<typeof McpServer.PresetInfo.Type>;
       };
       assert.deepStrictEqual(
-        agents.agents.map((agent) => agent.name),
-        ["echo", "issue", "typed", "writer", "default"],
+        presets.map(({ name, job }) => [name, job]),
+        [
+          ["echo", false],
+          ["issue", false],
+          ["typed", false],
+          ["writer", false],
+        ],
       );
-      assert.strictEqual(agents.agents[2]?.result?.["type"], "object");
+      assert.strictEqual(presets[2]?.result?.["type"], "object");
 
       // Start returns at once; a second start with the idempotency key is the same run.
       const key = crypto.randomUUID();
-      const start = { agent: "typed", message: "typed", idempotencyKey: crypto.randomUUID() };
+      const start = { preset: "typed", message: "typed", idempotencyKey: crypto.randomUUID() };
       const started = (yield* client.callTool("start_thread", { ...start, key, title: "Typed" }))
         .structured as {
         run: string;
@@ -154,19 +159,20 @@ describe("Nest's MCP server", () => {
         ((yield* client.callTool("start_thread", start)).structured as { run: string }).run,
         started.run,
       );
-      // A key is the agent's own: another agent's thread with it is another thread.
-      const other = (yield* client.callTool("start_thread", { agent: "echo", message: "x", key }))
-        .structured as { thread: string };
-      assert.notStrictEqual(other.thread, started.thread);
+      // A key is unique in its project, whatever preset runs: it is the same thread.
+      const other = (yield* client.callTool("start_thread", { preset: "echo", message: "x", key }))
+        .structured as { run: string; thread: string };
+      yield* client.callTool("wait_run", { run: other.run, timeoutSeconds: 10 });
+      assert.strictEqual(other.thread, started.thread);
 
       const waited = yield* client.callTool("wait_run", { run: started.run, timeoutSeconds: 10 });
       assert.isFalse(waited.isError);
       assert.deepInclude(waited.structured as object, {
         run: started.run,
-        agent: "typed",
+        preset: "typed",
         state: "succeeded",
         done: true,
-        model: "s",
+        model: { provider: "s", model: "default" },
         output: { answer: "from mcp", count: 7 },
       });
 
@@ -186,26 +192,27 @@ describe("Nest's MCP server", () => {
         ],
       );
 
-      // The harnesses, and a thread of Nest's own agent, on a model and effort named.
-      const harnesses = (yield* client.callTool("list_harnesses", {})).structured as {
-        harnesses: Array<{ name: string; available: boolean }>;
+      // The providers, and a thread of no preset, on a model named.
+      const { providers } = (yield* client.callTool("list_providers", {})).structured as {
+        providers: Array<{ name: string; available: boolean }>;
       };
       assert.deepStrictEqual(
-        harnesses.harnesses.map(({ name, available }) => [name, available]),
+        providers.map(({ name, available }) => [name, available]),
         [["s", true]],
       );
       const own = (yield* client.callTool("start_thread", {
         message: "own",
-        model: "s",
+        model: { provider: "s", model: "default" },
         instructions: "Be brief.",
       })).structured as { run: string };
       const ownRun = (yield* client.callTool("wait_run", { run: own.run, timeoutSeconds: 10 }))
-        .structured as { agent: string; state: string };
-      assert.deepInclude(ownRun, { agent: "default", state: "succeeded" });
+        .structured as { state: string };
+      assert.deepInclude(ownRun, { state: "succeeded" });
+      assert.notProperty(ownRun, "preset");
 
       // A problem the agent reported is in the run's status.
       const reported = (yield* client.callTool("start_thread", {
-        agent: "echo",
+        preset: "echo",
         message: "problem",
       })).structured as { run: string };
       const problems = (yield* client.callTool("wait_run", {
@@ -227,16 +234,11 @@ describe("Nest's MCP server", () => {
       });
 
       // Threads: listed, and read with their runs and transcript.
-      const listed = (yield* client.callTool("list_threads", { agent: "typed" })).structured as {
+      const listed = (yield* client.callTool("list_threads", {})).structured as {
         threads: Array<{ id: string; key?: string; title: string; status: string; runs: number }>;
       };
-      assert.deepInclude(listed.threads[0], {
-        id: started.thread,
-        key,
-        title: "Typed",
-        status: "idle",
-        runs: 2,
-      });
+      const thread = listed.threads.find(({ id }) => id === started.thread);
+      assert.deepInclude(thread, { key, title: "Typed", status: "idle", runs: 3 });
       const detail = (yield* client.callTool("read_thread", {
         thread: started.thread,
       })).structured as {
@@ -245,7 +247,7 @@ describe("Nest's MCP server", () => {
       };
       assert.deepStrictEqual(
         detail.runs.map(({ state }) => state),
-        ["succeeded", "succeeded"],
+        ["succeeded", "succeeded", "succeeded"],
       );
       assert.deepStrictEqual(detail.transcript[0], {
         ...detail.transcript[0],
@@ -265,7 +267,7 @@ describe("Nest's MCP server", () => {
         thread: started.thread,
         types: ["run.succeeded"],
       })).structured as { events: Array<{ gseq: number; run?: string }> };
-      assert.strictEqual(listedEvents.events.length, 2);
+      assert.strictEqual(listedEvents.events.length, 3);
       const paged = (yield* client.callTool("list_events", {
         thread: started.thread,
         types: ["run.succeeded"],
@@ -274,7 +276,7 @@ describe("Nest's MCP server", () => {
       assert.deepStrictEqual(paged.events, listedEvents.events.slice(1));
 
       // A run still going comes back not done; cancelling it stops it.
-      const waiting = (yield* client.callTool("start_thread", { agent: "echo", message: "wait" }))
+      const waiting = (yield* client.callTool("start_thread", { preset: "echo", message: "wait" }))
         .structured as { run: string };
       const notYet = yield* client.callTool("wait_run", { run: waiting.run, timeoutSeconds: 0.1 });
       assert.deepInclude(notYet.structured as object, { state: "running", done: false });
@@ -282,9 +284,9 @@ describe("Nest's MCP server", () => {
       assert.deepInclude(cancelled.structured as object, { state: "cancelled", done: true });
 
       // Errors are told back as tool errors.
-      const unknown = yield* client.callTool("start_thread", { agent: "nobody", message: "x" });
+      const unknown = yield* client.callTool("start_thread", { preset: "nobody", message: "x" });
       assert.isTrue(unknown.isError);
-      assert.match(unknown.text, /no agent "nobody"/);
+      assert.match(unknown.text, /no preset or job "nobody"/);
       assert.isTrue((yield* client.callTool("wait_run", { run: "run_nope" })).isError);
       assert.match((yield* client.callTool("wait_run", { run: 1 })).text, /does not match/);
     }).pipe(Effect.scoped),
@@ -298,7 +300,7 @@ describe("Nest's MCP server", () => {
         headers: { authorization: "Bearer secret" },
       });
       const started = (yield* client.callTool("start_thread", {
-        agent: "echo",
+        preset: "echo",
         message: "edit",
         permissions: "ask",
       })).structured as { run: string };
@@ -388,13 +390,13 @@ describe("Nest's MCP server", () => {
           jsonrpc: "2.0",
           id: 2,
           method: "tools/call",
-          params: { name: "list_agents", arguments: {} },
+          params: { name: "list_presets", arguments: {} },
         },
         {
           jsonrpc: "2.0",
           id: 3,
           method: "tools/call",
-          params: { name: "start_thread", arguments: { agent: "echo", message: "hello" } },
+          params: { name: "start_thread", arguments: { preset: "echo", message: "hello" } },
         },
       ];
       const written: Array<string> = [];
@@ -425,7 +427,7 @@ describe("Nest's MCP server", () => {
         [1, 2, 3],
       );
       assert.strictEqual(answers[0]?.result.serverInfo.name, "nest");
-      assert.strictEqual(answers[1]?.result.structuredContent.agents.length, 5);
+      assert.strictEqual(answers[1]?.result.structuredContent.presets.length, 4);
       assert.match(answers[2]?.result.structuredContent.run, /^run_/);
     }),
   );

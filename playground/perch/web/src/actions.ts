@@ -214,9 +214,8 @@ export const startThread = async (
   attachments: ReadonlyArray<{ id: string }>,
 ) => {
   const arrive = whenReady();
-  const agent = getState().boot?.agent ?? "coder";
   const accepted = await sendOnce([message, data, settings, attachments], (key) =>
-    api.newThread(message, data, settings, attachments, agent, key),
+    api.newThread(message, data, settings, attachments, key),
   );
   // The new thread's composer starts on what it was sent with, not on the last model used.
   save(`settings.thread.${accepted.thread}`, settings);
@@ -245,7 +244,6 @@ export const sendMessage = async (
   settings: SendSettings,
   attachments: ReadonlyArray<{ id: string }>,
 ) => {
-  const agent = getState().boot?.agent ?? "coder";
   const key = crypto.randomUUID();
   const change = (update: (list: ReadonlyArray<Outgoing>) => ReadonlyArray<Outgoing>) =>
     setState((current) => ({
@@ -258,7 +256,7 @@ export const sendMessage = async (
   ]);
   try {
     const { run } = await sendOnce([thread, message, settings, attachments], (sent) =>
-      api.send(thread, message, settings, attachments, agent, sent),
+      api.send(thread, message, settings, attachments, sent),
     );
     // The feed may have brought the run before the answer came.
     const isThere = getState().timelines[thread]?.runs.some((each) => each.run === run) === true;

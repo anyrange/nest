@@ -1,7 +1,7 @@
 // Most of what Nest does, from the plain API, behind one small CLI. Every command is a function
 // below that takes the Nest, so that a test can run it on a scripted harness.
 //
-//   node main.ts models                          the harnesses here, their models and efforts
+//   node main.ts models                          the providers here, their models and efforts
 //   node main.ts ask "Does Lantern sync?"        a tool, a typed result, the reply as it streams
 //   node main.ts ask --key k1 "And how often?"   the same thread again, by a key of yours
 //   node main.ts research "What is Lantern?"     a lead that starts researchers and waits for them
@@ -24,27 +24,32 @@ import type { Nest, NestOptions, RequestAnswer, RequestInfo, Run, Settled } from
 import { sqlite } from "nest/storage/sqlite";
 import { z } from "zod";
 
-import { briefIn, editor, lead, researcher } from "./agents.ts";
+import { briefIn, editor, lead, researcher } from "./presets.ts";
 
 const STORE = fileURLToPath(new URL(".nest/", import.meta.url));
 
 const brief = briefIn(`${STORE}briefs`);
 
-/** The Nest: three agents and a job, a SQLite store, and an order to try the harnesses in. */
+/** The Nest: three presets and a job, a SQLite store, and an order to try the providers in. */
 export const start = (options: NestOptions = {}) => {
   mkdirSync(STORE, { recursive: true });
   return createNest({
-    agents: [researcher, lead, editor, brief],
+    presets: [researcher, lead, editor],
+    jobs: [brief],
     storage: sqlite(`${STORE}nest.db`),
     // When Claude Code is out of quota, signed out or missing, the run goes on in Codex, then
     // Antigravity, then Pi.
-    models: ["claude", "codex", "antigravity", "pi"],
+    model: ["claude", "codex", "antigravity", "pi"].map((provider) => ({
+      provider,
+      model: "default",
+    })),
     ...options,
   });
 };
 
-const model = process.env["NEST_MODEL"];
-const chosen = model === undefined ? {} : { model };
+/** `NEST_MODEL`, as `provider/model`: the model to run on instead. */
+const [, provider, model] = /^([^/]+)\/(.+)$/.exec(process.env["NEST_MODEL"] ?? "") ?? [];
+const chosen = provider === undefined || model === undefined ? {} : { model: { provider, model } };
 
 /** Where a command writes: the terminal, or a test's buffer. */
 export interface Io {
@@ -116,7 +121,7 @@ export const research = async (nest: Nest, io: Io, question: string) => {
   const run = await nest.dispatch(lead, { message: question, ...chosen });
   const settled = await follow(run, io);
   for (const child of await nest.runs.children(run.id)) {
-    io.note(`  child ${child.id} (${child.agent}): ${child.state}`);
+    io.note(`  child ${child.id} (${child.preset ?? "default"}): ${child.state}`);
   }
   if (settled.status === "succeeded") {
     io.out(`${settled.output.summary}\n`);
@@ -162,7 +167,7 @@ export const edit = async (
 /** `threads`: the store's threads, most recently changed first. */
 export const threads = async (nest: Nest, io: Io) => {
   for (const thread of await nest.threads.list({ limit: 20 })) {
-    io.out(`${thread.id}  ${thread.agent.padEnd(10)}  ${thread.title ?? ""}\n`);
+    io.out(`${thread.id}  ${thread.status.padEnd(10)}  ${thread.title}\n`);
   }
 };
 

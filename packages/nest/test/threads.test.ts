@@ -12,7 +12,7 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import type * as Events from "@nest/core/Events";
 import * as Nest from "@nest/core/Nest";
 import * as Storage from "@nest/core/Storage";
@@ -37,9 +37,9 @@ import {
 /** A repository with one commit, of `app.txt`. */
 const withApp = () => repository({ "app.txt": "v0\n" });
 
-/** An agent that works in `repo`, with a checkpoint before and after each run. */
+/** A preset that works in `repo`, with a checkpoint before and after each run. */
 const keeperOf = (repo: string) =>
-  Agent.make({
+  Preset.make({
     name: "keeper",
     instructions: "Write.",
     workspace: { path: repo },
@@ -273,11 +273,11 @@ describe("threads.compact", () => {
     }).pipe(
       Effect.provide(
         layer({
-          agents: [echo],
-          harnesses: {
+          presets: [echo],
+          providers: {
             pi: pi({ command: process.execPath, args: [FAKE_PI], env: { FAKE_PI_DIR: directory } }),
           },
-          models: ["pi"],
+          model: { provider: "pi", model: "default" },
         }),
       ),
     );
@@ -373,7 +373,7 @@ describe("threads.rollback", () => {
   it.live("without checkpoints, the conversation goes back and the files stay", () => {
     const repo = withApp();
     const harness = writing();
-    const plain = Agent.make({ name: "plain", instructions: "Write.", workspace: { path: repo } });
+    const plain = Preset.make({ name: "plain", instructions: "Write.", workspace: { path: repo } });
     return Effect.gen(function* () {
       const nest = yield* Nest.Nest;
       const first = yield* answered(nest, "plain", { message: "v1" });
@@ -387,6 +387,11 @@ describe("threads.rollback", () => {
         diff.files.map(({ path }) => path),
         ["app.txt"],
       );
+      // The next message goes on as the runs taken back were set up.
+      const next = yield* nest.dispatch({ thread: first.thread, message: "v2" });
+      yield* next.await;
+      assert.strictEqual(Option.getOrThrow(yield* nest.runs.read(next.id)).preset, "plain");
+      assert.strictEqual(readFileSync(join(repo, "app.txt"), "utf8"), "v2\n");
     }).pipe(withNest(harness, {}, [plain]));
   });
 });
@@ -490,7 +495,7 @@ describe("workspaces.diff", () => {
           return "Changed.";
         }),
       );
-      const worker = Agent.make({
+      const worker = Preset.make({
         name: "worker",
         instructions: "Change it.",
         workspace: Workspace.worktree({ repository: repo }),

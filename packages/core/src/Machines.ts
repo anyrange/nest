@@ -173,7 +173,7 @@ const url: MachineKind = {
 
 /**
  * What the kind `ssh` asks for: here, as `nest` has it built in and loads its code when it is first
- * used. `nest/ssh` makes it.
+ * used. `nest/remote/ssh` makes it.
  */
 export const SSH_FORM: Pick<MachineKind, "label" | "fields" | "check"> = {
   label: "SSH",

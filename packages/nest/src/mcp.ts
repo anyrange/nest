@@ -1,4 +1,4 @@
-// `nest/mcp`: Nest as an MCP server, so another agent can list agents, start threads, wait for
+// `nest/mcp`: Nest as an MCP server, so another agent can list the models, start threads, wait for
 // runs, answer permission requests, cancel runs and read threads. Both shapes from one module:
 // `handler` and `serveStdio` take a plain Nest; `route`, `routes`, `stdio` and `toolSet` are the
 // Effect ones, on the `Nest` service.
@@ -8,7 +8,7 @@ import { internalsOf, runOn } from "@nest/core/adapter";
 import type { Nest } from "@nest/core/adapter";
 import * as McpServer from "./McpServer.ts";
 
-export { AgentInfo, MCP, route, routes, RunStatus, stdio, TOKEN, toolSet } from "./McpServer.ts";
+export { MCP, PresetInfo, route, routes, RunStatus, stdio, TOKEN, toolSet } from "./McpServer.ts";
 
 /**
  * Nest's MCP tools over Streamable HTTP, as a Web handler to mount at `/mcp` in any server. It
@@ -22,7 +22,7 @@ export const handler = (
     readonly token: string;
     readonly allowedHosts?: ReadonlyArray<string> | "all";
     readonly allowedOrigins?: ReadonlyArray<string>;
-    /** Whether start_thread and schedule_run may raise an agent's access. Default `false`. */
+    /** Whether start_thread and schedule_run may raise a preset's access. Default `false`. */
     readonly raiseAccess?: boolean;
   },
 ): ((request: Request) => Promise<Response>) => {

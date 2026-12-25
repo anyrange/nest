@@ -6,7 +6,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 
 import * as Nest from "nest/effect";
 
-import triage from "./agents/triage/agent.ts";
+import triage from "./presets/triage/preset.ts";
 import { github } from "./channels/github.ts";
 
 const Report = Schema.Struct({ report: Schema.String.check(Schema.isMinLength(1)) });

@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 
-import { Agent, Tool } from "nest/effect";
+import { Preset, Tool } from "nest/effect";
 import * as GitHub from "nest/github";
 
 import { commentOnIssue } from "../../tools/comment.ts";
@@ -50,7 +50,7 @@ const searchIssues = Tool.make("search_issues", {
     }),
 });
 
-export default Agent.make({
+export default Preset.make({
   description: "Labels an issue report and finds its duplicate",
   // A thread a GitHub delivery started is about one issue; one from the CLI is not.
   data: Schema.UndefinedOr(GitHub.IssueRef),
