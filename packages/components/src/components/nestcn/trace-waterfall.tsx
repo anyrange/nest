@@ -294,6 +294,23 @@ export function TraceWaterfall<S extends Span>({
     select(rows[index]);
   };
 
+  // Where two of the clock's figures would lie on each other the first is said, and of a shortened
+  // wait and a tick the wait.
+  const wide = room === 0 ? 480 : room;
+  const middleOf = (gap: { readonly from: number; readonly to: number }) =>
+    (axis.at(gap.from) + axis.at(gap.to)) / 2;
+  const waits: Array<(typeof axis.breaks)[number]> = [];
+  for (const gap of axis.breaks) {
+    const before = waits.at(-1);
+    if (before === undefined || (middleOf(gap) - middleOf(before)) * wide >= 52) {
+      waits.push(gap);
+    }
+  }
+  const ticks = axis.ticks.filter(
+    ({ ms, since }) =>
+      !waits.some((gap) => Math.abs(axis.at(ms) - middleOf(gap)) * wide < (since === 0 ? 32 : 46)),
+  );
+
   const rowAt = (place: number) => rows[shown[place] ?? -1];
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) {
@@ -428,7 +445,7 @@ export function TraceWaterfall<S extends Span>({
           >
             <span className="self-center truncate pl-1.5">{plural(rows.length, "span")}</span>
             <div ref={clock} className="relative mr-1.5 tabular-nums">
-              {axis.ticks.map(({ ms, since, resumed }) => (
+              {ticks.map(({ ms, since, resumed }) => (
                 <span
                   key={ms}
                   className={cn(
@@ -440,11 +457,11 @@ export function TraceWaterfall<S extends Span>({
                   {since === 0 ? "0" : `${resumed ? "+" : ""}${formatNs(since * 1e6)}`}
                 </span>
               ))}
-              {axis.breaks.map((gap) => (
+              {waits.map((gap) => (
                 <span
                   key={gap.from}
                   className="absolute top-1 -translate-x-1/2 rounded bg-[color-mix(in_oklab,var(--foreground)_8%,var(--background))] px-1 py-0.5 whitespace-nowrap text-foreground"
-                  style={{ left: percent((axis.at(gap.from) + axis.at(gap.to)) / 2) }}
+                  style={{ left: percent(middleOf(gap)) }}
                 >
                   {lengthOf(gap.from, gap.to)}
                 </span>

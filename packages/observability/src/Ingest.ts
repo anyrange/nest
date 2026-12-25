@@ -127,7 +127,22 @@ const hasError = (record: TelemetryRecord): boolean =>
 const traceOf = (record: TelemetryRecord): string | undefined =>
   record.signal === "metric" ? undefined : record.traceId;
 
-const entryOf = (record: TelemetryRecord): Entry => {
+/**
+ * A request a server took, by its method and its route, as OpenTelemetry names it: some name it by
+ * the method alone, as the route is not known when it begins.
+ */
+const named = (record: TelemetryRecord): TelemetryRecord => {
+  if (record.signal !== "span" || record.kind !== "server" || !/^[A-Z]+$/.test(record.name)) {
+    return record;
+  }
+  const route = record.attributes["http.route"];
+  return typeof route === "string" && route !== ""
+    ? { ...record, name: `${record.name} ${route}` }
+    : record;
+};
+
+const entryOf = (given: TelemetryRecord): Entry => {
+  const record = named(given);
   const columns = columnsOf(record.attributes, record.resource);
   switch (record.signal) {
     case "span": {

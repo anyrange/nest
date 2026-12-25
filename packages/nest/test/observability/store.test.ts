@@ -150,6 +150,33 @@ const contract = (name: string, open: Open) =>
     );
 
     it.live(
+      "lists the issues of a project, a thread or a run by the spans and logs they are on",
+      () =>
+        Effect.gen(function* () {
+          const store = yield* open();
+          const of = (project: string, run: string) => ({
+            attributes: { "nest.project": project, "nest.run.id": run },
+          });
+          yield* insert(
+            store,
+            boom(1, of("shop", "run_a")),
+            boom(2, of("blog", "run_b")),
+            log(3, "The disk is full", { severity: 17, ...of("blog", "run_c") }),
+          );
+          const typesOf = (filter: Filter) =>
+            Effect.map(store.issues(filter), ({ items }) => items.map(({ message }) => message));
+          assert.strictEqual((yield* typesOf({})).length, 2);
+          assert.deepStrictEqual(yield* typesOf({ project: "shop" }), ["no user 2"]);
+          assert.sameMembers(
+            [...(yield* typesOf({ project: "blog" }))],
+            ["The disk is full", "no user 2"],
+          );
+          assert.deepStrictEqual(yield* typesOf({ run: "run_c" }), ["The disk is full"]);
+          assert.deepStrictEqual(yield* typesOf({ project: "shop", run: "run_c" }), []);
+        }),
+    );
+
+    it.live(
       "reopens an issue seen after it was resolved, not one seen before, nor an ignored one",
       () =>
         Effect.gen(function* () {

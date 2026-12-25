@@ -1211,6 +1211,19 @@ const metricsPage = (c: Connection, filter: Filter): Schemas.MetricPage => {
     : { items };
 };
 
+/** An issue is of every run, thread and project it was seen in: its spans and its logs say which. */
+const seenIn = (
+  column: "run" | "thread" | "project",
+  value: string | undefined,
+): Clause | undefined =>
+  value === undefined
+    ? undefined
+    : [
+        `(EXISTS (SELECT 1 FROM spans s WHERE s.issue = issues.id AND s.${column} = ?)
+          OR EXISTS (SELECT 1 FROM logs l WHERE l.issue = issues.id AND l.${column} = ?))`,
+        [value, value],
+      ];
+
 const issuesPage = (c: Connection, filter: Filter): Schemas.IssuePage => {
   const limit = limitOf(filter);
   const clauses = where([
@@ -1218,6 +1231,9 @@ const issuesPage = (c: Connection, filter: Filter): Schemas.IssuePage => {
     eq("id", filter.issue),
     eq("service", filter.service),
     eq("status", filter.state),
+    seenIn("run", filter.run),
+    seenIn("thread", filter.thread),
+    seenIn("project", filter.project),
     ...containing("type || ' ' || message", filter.q),
     after(filter.cursor, ["last_ns", "id"]),
   ]);

@@ -548,6 +548,12 @@ export interface PlainOptions {
    */
   readonly manage?: boolean | undefined;
   /**
+   * Whether `/console/` has a page that reads the telemetry this Nest keeps (`observability()`).
+   * The page itself needs no token; what it reads needs one, which it asks for. A request from
+   * this server's own origin is then taken as one from `allowedOrigins`. Default `false`.
+   */
+  readonly ui?: boolean | undefined;
+  /**
    * How often `GET /events` sends a comment (`: keepalive`) to keep a quiet connection open
    * through proxies, in milliseconds. Default 15,000; 0 sends none.
    */
@@ -741,6 +747,16 @@ export interface Allowances {
 }
 
 /**
+ * Whether a request comes of a page this server gave itself: a browser names the origin with the
+ * page's own scripts and with what it changes. Whether the server answers to that `Host` is checked
+ * before.
+ */
+const isOwn = (request: HttpServerRequest.HttpServerRequest, origin: string): boolean => {
+  const host = hostOf(request);
+  return host !== undefined && /^https?:\/\/(.+)$/i.exec(origin)?.[1]?.toLowerCase() === host;
+};
+
+/**
  * Why a request is refused, as its response, or `undefined` to let it through. `Host` and
  * `Origin` first (a browser's request goes no further), then the token, then the body's type.
  * `routes` checks all of it; an app's own routes may take `Host` and `Origin` only (`boundary`),
@@ -756,7 +772,11 @@ const refusal = (
     return refuse(403, "This host is not allowed: give it in allowedHosts (--allowed-host).");
   }
   const origin = request.headers["origin"];
-  if (origin !== undefined && !(options.allowedOrigins ?? []).includes(origin)) {
+  if (
+    origin !== undefined &&
+    !(options.allowedOrigins ?? []).includes(origin) &&
+    !(options.ui === true && isOwn(request, origin))
+  ) {
     return refuse(403, "Requests from this origin are refused: give it in allowedOrigins.");
   }
   if (checks === "boundary") {
@@ -2305,13 +2325,23 @@ export const routes = (options: Options = {}) => {
     Effect.map(
       Effect.serviceOption(Telemetry),
       Option.match({
-        onNone: () => Layer.empty,
-        onSome: ({ ingestRoutes, routes: reading }) =>
+        onNone: () =>
+          options.ui === true
+            ? Layer.effectDiscard(
+                Effect.logWarning(
+                  "Nest: there is no console, as this Nest keeps no telemetry (observability).",
+                ),
+              )
+            : Layer.empty,
+        onSome: ({ ingestRoutes, page, routes: reading }) =>
           Layer.mergeAll(
             ingestRoutes.pipe(
               Layer.provide(guard(options, "all", { rawBody: true, access: "ingest" })),
             ),
             reading.pipe(Layer.provide([endedOnRevoke(options), guard(options)])),
+            options.ui === true
+              ? page.pipe(Layer.provide(guard(options, "boundary")))
+              : Layer.empty,
           ),
       }),
     ),

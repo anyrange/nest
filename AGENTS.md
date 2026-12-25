@@ -35,6 +35,12 @@ A Vite+ workspace (pnpm). Run commands from the root.
   Grafana, in Docker) that Nest sends its telemetry to, with scenarios to fill it (`main.ts`) and a
   check of what arrived (`check.ts`). Run both after a change to a span, a metric or `nest/otlp`:
   what a trace reads like is seen there and in no test.
+  `apps/console` (`@nest/console`) is the page that reads a Nest's telemetry: a static site (Vite,
+  React, nestcn's source by the alias `@`) that `nest serve --observability --ui` serves at
+  `/console/`. It asks that Nest's `/telemetry` routes alone, through
+  `@nest/observability/connect`, and runs under a policy that allows no other host and no inline
+  script. What is seen is in the address. `packages/nest`'s build builds it and copies it in. `pnpm --filter @nest/console dev:nest` serves made-up
+  telemetry to work on it with.
 - Three examples, each a workspace package that depends on `nest`, with tests on a scripted
   harness: `examples/minimal` is one `nest.run` from one file, with nothing named;
   `examples/kitchen-sink` is the plain API end to end (presets, a tool and a typed result, threads by

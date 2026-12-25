@@ -30,8 +30,8 @@ const METRICS = Duration.seconds(30);
 const MAX_DEPTH = 8;
 const MAX_ERRORS = 4;
 
-/** The routes of telemetry, wherever they are mounted. */
-const OWN = /\/(?:otlp\/v1\/(?:traces|logs|metrics)|telemetry(?:\/[^?#]*)?)(?:[?#]|$)/;
+/** The routes of telemetry and of the page that reads it, wherever they are mounted. */
+const OWN = /\/(?:otlp\/v1\/(?:traces|logs|metrics)|(?:telemetry|console)(?:\/[^?#]*)?)(?:[?#]|$)/;
 
 type JsonAttributes = { readonly [key: string]: Schema.Json };
 
@@ -140,7 +140,10 @@ const inheriting = (attributes: Attributes, span: Tracer.AnySpan | undefined): A
 const exceptionOf = (error: Error): Attributes => ({
   "exception.type": error.name,
   "exception.message": error.message,
-  ...(error.stack === undefined ? {} : { "exception.stacktrace": error.stack }),
+  // One that is its heading alone tells of no place.
+  ...(error.stack === undefined || error.stack.trim() === `${error.name}: ${error.message}`
+    ? {}
+    : { "exception.stacktrace": error.stack }),
 });
 
 /** The failures of a cause; none for one that was only interrupted. */

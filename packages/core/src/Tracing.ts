@@ -321,10 +321,19 @@ export class Failed extends Schema.TaggedError<Failed>()("nest/Tracing/Failed", 
   /** The span's `error.type`. */
   kind: Schema.String,
   message: Schema.String,
-}) {}
+}) {
+  /** What it goes by where errors are told apart: what failed, not that Nest told of it. */
+  override get name(): string {
+    return this.kind;
+  }
+}
+
+/** With no stack: it is made where it was heard of, which says nothing of where it went wrong. */
+const failed = (kind: string, message: string): Failed =>
+  Object.assign(new Failed({ kind, message }), { stack: "" });
 
 const TOOL_ERROR = "tool_error";
-const toolFailed = (tool: string) => new Failed({ kind: TOOL_ERROR, message: `${tool} failed` });
+const toolFailed = (tool: string) => failed(TOOL_ERROR, `${tool} failed`);
 
 const spanOf = (
   tracer: Tracer.Tracer,
@@ -391,7 +400,10 @@ export const turnSpans = (
     const clock = yield* Clock.Clock;
     const tracer = yield* Tracer.Tracer;
     const { attributes, capture } = yield* Subject;
-    const tools = new Map<string, { readonly span: Tracer.Span; input: unknown }>();
+    const tools = new Map<
+      string,
+      { readonly span: Tracer.Span; readonly tool: string; input: unknown }
+    >();
     const agents = new Map<string, Tracer.Span>();
     const workflows = new Map<string, OpenWorkflow>();
     let usage: Partial<typeof Harness.Usage.Type> = {};
@@ -405,7 +417,7 @@ export const turnSpans = (
     const endTool = (
       item: string,
       at: bigint,
-      last: { readonly output?: unknown; readonly failed?: string | undefined },
+      last: { readonly output?: unknown; readonly failed?: boolean },
     ) => {
       const open = tools.get(item);
       if (open === undefined) {
@@ -418,7 +430,7 @@ export const turnSpans = (
       })) {
         open.span.attribute(key, value);
       }
-      end(open.span, at, last.failed === undefined ? undefined : toolFailed(last.failed));
+      end(open.span, at, last.failed === true ? toolFailed(open.tool) : undefined);
     };
 
     /** A workflow's phases and agents, all told once it has ended, with the times it gave. */
@@ -450,7 +462,7 @@ export const turnSpans = (
             span,
             until,
             agent.state === "failed"
-              ? new Failed({ kind: "workflow_agent", message: agent.error ?? "failed" })
+              ? failed("workflow_agent", agent.error ?? "failed")
               : undefined,
           );
         }
@@ -478,7 +490,7 @@ export const turnSpans = (
         whole,
         at,
         workflow.state === "failed"
-          ? new Failed({ kind: "workflow", message: workflow.error ?? `${name} failed` })
+          ? failed("workflow", workflow.error ?? `${name} failed`)
           : undefined,
       );
     };
@@ -495,7 +507,7 @@ export const turnSpans = (
             "gen_ai.tool.name": tool,
             "gen_ai.tool.call.id": event.item,
           });
-          tools.set(event.item, { span, input: event.input });
+          tools.set(event.item, { span, tool, input: event.input });
           return;
         }
         case "tool.updated": {
@@ -508,7 +520,7 @@ export const turnSpans = (
         case "tool.completed":
           return endTool(event.item, at, {
             output: event.output,
-            ...(event.status === "failed" ? { failed: event.tool ?? event.kind } : {}),
+            failed: event.status === "failed",
           });
         case "subagent.updated": {
           const open = agents.get(event.agent);
@@ -529,7 +541,7 @@ export const turnSpans = (
               open,
               at,
               event.stopReason === "error"
-                ? new Failed({ kind: "subagent", message: event.error ?? "failed" })
+                ? failed("subagent", event.error ?? "failed")
                 : undefined,
             );
           }

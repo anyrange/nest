@@ -132,10 +132,19 @@ const Section = ({
   </Fold>
 );
 
-const Fact = ({ label, children }: { readonly label: string; readonly children: ReactNode }) => (
+const Fact = ({
+  label,
+  whole = false,
+  children,
+}: {
+  readonly label: string;
+  /** Goes on in a second line rather than be cut off. */
+  readonly whole?: boolean;
+  readonly children: ReactNode;
+}) => (
   <div className="flex min-w-0 flex-col gap-0.5">
     <dt className="text-xs text-muted-foreground">{label}</dt>
-    <dd className="min-w-0 truncate tabular-nums" title={text(children)}>
+    <dd className={cn("min-w-0 tabular-nums", !whole && "truncate")} title={text(children)}>
       {children}
     </dd>
   </div>
@@ -225,11 +234,11 @@ export function SpanDetails({
         {span.durationNs === undefined ? null : (
           <Fact label="Duration">{formatNs(span.durationNs)}</Fact>
         )}
-        <Fact label="Started">
+        <Fact label="Started" whole>
           <time dateTime={new Date(toEpochMs(span.startNs)).toISOString()}>
             {formatClock(span.startNs)}
           </time>
-          {traceStartNs === undefined ? null : (
+          {traceStartNs === undefined || traceStartNs === span.startNs ? null : (
             <span className="text-muted-foreground">
               {" "}
               +{formatNs(msBetween(traceStartNs, span.startNs) * 1e6)}

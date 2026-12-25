@@ -125,16 +125,20 @@ export const connect = Effect.fnUntraced(function* (
   lines = process;
 
   return {
-    request: Effect.fn("JsonRpc.request")(function* (method, params) {
-      const id = ++next;
-      const waiting = yield* Deferred.make<unknown, RpcError>();
-      pending.set(String(id), waiting);
-      return yield* process.send({ jsonrpc: "2.0", id, method, params }).pipe(
-        // One that still waits when the process goes, or is stopped, fails with why.
-        Effect.andThen(Effect.raceFirst(Deferred.await(waiting), process.closed)),
-        Effect.ensuring(Effect.sync(() => pending.delete(String(id)))),
-      );
-    }),
+    request: (method, params) =>
+      Effect.gen(function* () {
+        const id = ++next;
+        const waiting = yield* Deferred.make<unknown, RpcError>();
+        pending.set(String(id), waiting);
+        return yield* process.send({ jsonrpc: "2.0", id, method, params }).pipe(
+          // One that still waits when the process goes, or is stopped, fails with why.
+          Effect.andThen(Effect.raceFirst(Deferred.await(waiting), process.closed)),
+          Effect.ensuring(Effect.sync(() => pending.delete(String(id)))),
+        );
+      }).pipe(
+        // Each says what was asked: a row of a trace that is only a request says nothing.
+        Effect.withSpan(`JsonRpc ${method}`, { attributes: { "rpc.method": method } }),
+      ),
     notify: (method, params) => process.send({ jsonrpc: "2.0", method, params }),
     closed: process.closed,
     isClosed: process.isClosed,

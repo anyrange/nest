@@ -90,6 +90,26 @@ for await (const event of telemetry.live({ status: "error" }, { signal })) {
 }
 ```
 
+### See it
+
+`nest serve --ui` keeps telemetry as `--observability` does, and has a page to read it on at `/console/`:
+what models and tools did and cost, traces, issues, logs, metrics, a live tail and a map of what calls
+what. It prints the address with the token in it, which the page takes out at once and keeps for that
+tab. In code it is an option of the routes:
+
+```ts
+const nest = await createNest({
+  observability: observability(),
+  http: { token, ui: true },
+});
+// nest.fetch answers GET /console/
+```
+
+The page is static, and is served to anyone who reaches the server: what it reads needs a token, for
+which `read` is enough, and `use` to resolve an issue (`nest token add console --access read`). It
+loads nothing from any other host. Behind a proxy that changes `Host`, name the page's origin in
+`allowedOrigins`.
+
 ### Its limits
 
 - It is for one team's services, not for a fleet: one SQLite file, read in the process that serves.

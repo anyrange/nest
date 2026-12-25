@@ -93,7 +93,11 @@ const Action = ({
     aria-label={label}
     title={label}
     disabled={busy}
-    onClick={onClick}
+    onClick={(event) => {
+      // The button goes with the status it changes: the keyboard stays on the row.
+      event.currentTarget.closest("li")?.querySelector<HTMLElement>("a, button")?.focus();
+      onClick();
+    }}
     className="grid size-7 place-items-center rounded-md text-muted-foreground outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70 disabled:opacity-50 pointer-coarse:size-10 [&_svg]:size-3.5"
   >
     {children}
@@ -140,6 +144,8 @@ export function IssuesList<I extends Issue>({
     empty?: ReactNode;
   }) {
   const now = useNow(true, 30_000);
+  // Of what serves nobody by name, that nobody is known to be affected says nothing.
+  const known = issues.some(({ users }) => users > 0);
   return (
     <div
       data-slot="issues-list"
@@ -195,13 +201,20 @@ export function IssuesList<I extends Issue>({
                 {issue.trend === undefined ? null : (
                   <Trend points={issue.trend} className="hidden shrink-0 @2xl:flex" />
                 )}
-                <span className="hidden shrink-0 grid-cols-[4rem_4rem_6.5rem] @2xl:grid">
+                <span
+                  className={cn(
+                    "hidden shrink-0 @2xl:grid",
+                    known ? "grid-cols-[4rem_4rem_6.5rem]" : "grid-cols-[4rem_6.5rem]",
+                  )}
+                >
                   <Figure label={issue.count === 1 ? "event" : "events"}>
                     {issue.count.toLocaleString()}
                   </Figure>
-                  <Figure label={issue.users === 1 ? "user" : "users"}>
-                    {issue.users.toLocaleString()}
-                  </Figure>
+                  {known ? (
+                    <Figure label={issue.users === 1 ? "user" : "users"}>
+                      {issue.users.toLocaleString()}
+                    </Figure>
+                  ) : null}
                   <Figure label={`since ${first}`}>{last}</Figure>
                 </span>
                 {/* The same in a line, where there is no room for columns. */}
@@ -210,13 +223,18 @@ export function IssuesList<I extends Issue>({
                     <Trend points={issue.trend} className="h-4 w-14" />
                   )}
                   <span>{plural(issue.count, "event")}</span>
-                  <span>{plural(issue.users, "user")}</span>
+                  {known ? <span>{plural(issue.users, "user")}</span> : null}
                   <span>
                     {last}, since {first}
                   </span>
                 </span>
               </RowLink>
-              <span className="flex shrink-0 justify-end pt-1.5 @2xl:w-14 @2xl:pt-0">
+              <span
+                className={cn(
+                  "flex shrink-0 justify-end pt-1.5 @2xl:pt-0",
+                  [onResolve, onReopen, onIgnore].some((act) => act !== undefined) && "@2xl:w-14",
+                )}
+              >
                 {settled ? (
                   onReopen === undefined ? null : (
                     <Action label="Reopen" busy={busy} onClick={() => onReopen(issue)}>

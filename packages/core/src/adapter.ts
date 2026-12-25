@@ -1230,6 +1230,7 @@ export const httpOptionsOf = (options: HttpOptions = {}): Http.Options => ({
   allowedOrigins: options.allowedOrigins,
   raiseAccess: options.raiseAccess,
   manage: options.manage,
+  ui: options.ui,
   sseHeartbeatMillis: options.sseHeartbeatMillis,
 });
 

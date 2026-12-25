@@ -267,6 +267,8 @@ export const make = (store: TelemetryStore["Service"], ingest: Ingest.Ingest): T
           ...Times,
           state: Schema.optionalKey(Schemas.IssueStatus),
           service: about("The service it is of."),
+          project: about("A project it was seen in."),
+          run: about("A run it was seen in, by its id."),
           q: about("Words in its type or message."),
           issue: about("One issue, by its id."),
           ...Page,
