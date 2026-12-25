@@ -1,5 +1,27 @@
 # @anyrange/nest
 
+## 0.19.0
+
+### Minor Changes
+
+- 8c30013: Nest counts what it does, as OpenTelemetry metrics: how long turns and tools take, tokens and cost by model, runs by how they ended, failovers, and what runs wait for. They are there for any exporter of Effect's metrics, with no tracer needed.
+
+  `otlp()` from `@anyrange/nest/otlp` sends a Nest's traces, metrics and logs to an OpenTelemetry collector, or anything that takes OTLP over HTTP: `createNest({ observability: otlp({ url }) })`. With nothing said it goes by the `OTEL_*` environment variables, and `nest serve`, `nest run` and `nest mcp` do too where those name an endpoint. `observability` takes a list: a store and an exporter are told the same spans.
+
+  A span of a turn is `chat <model>` and one of a tool `execute_tool <tool>`, `gen_ai.usage.input_tokens` has the cached tokens in it whichever way a harness counts, and those are `gen_ai.usage.cache_read.input_tokens`. A harness that asks for leave from a runtime of its own has that wait in its run's trace.
+
+- 2aa57a3: `opentelemetry()` from `@anyrange/nest/opentelemetry` puts a Nest in the OpenTelemetry its host has already: `createNest({ observability: opentelemetry() })` uses the tracer and the meter that are registered, or a `tracer` and a `meter` you give it. A run is beneath the span that is active where it is dispatched, and what a tool or a job's step does, instrumented libraries included, is beneath its span. `@opentelemetry/api` is an optional peer that nothing else loads.
+- d0fab78: A Nest can keep its telemetry itself: `createNest({ observability: observability() })` from `@anyrange/nest/observability`, or `nest serve --observability`. It keeps the traces, logs and metrics of its runs and of the host's Effects in a SQLite file beside the store's, takes in what any OpenTelemetry exporter sends to `/otlp` (JSON or protobuf), takes credentials out of all of it, and puts errors together as issues. Agents and MCP clients read it with the toolkit `observability`; code reads it over `/telemetry` with `connectTelemetry()` from `@anyrange/nest/observability/remote`, in Node or a browser: spans, logs, metrics, issues, latency, outliers, a service map, usage by model, scores and a live tail. Nothing of it loads in a Nest without the option.
+
+  A client's token may have the access `ingest`, which sends telemetry and opens nothing else. `nest.tokens.caller` gives `undefined` for one.
+
+  In tests, a tool a `scripted()` harness calls is in its run's trace.
+
+- a666555: `issues` of the telemetry a Nest keeps takes a `project`, a `thread` and a `run`. A request is kept by its method and its route (`GET /runs/:id`), a tool that failed is an issue by the tool's name, and a call of an ACP agent is a span by its method.
+- 7e83a77: Runs are OpenTelemetry traces. A run, the runs it hands work to, its attempts, turns, tool calls, waits, job steps and Claude workflows are spans on the `Tracer` in context, named and described by the `gen_ai` conventions, and one trace through waits, restarts and other machines. A run records the span it came of as `run.trace`, HTTP routes go on with a request's `traceparent`, and clients send theirs. `captureContent` (`none`, `redacted`, `full`; default `none`) says whether spans hold messages and what tools were given and answered.
+
+  The spans `Nest.run` and `Nest.attempt` are `nest.run` and `nest.attempt` now, and `Tool.<name>` and `Toolkit.<name>` are `execute_tool` with `gen_ai.tool.name`.
+
 ## 0.18.0
 
 ### Minor Changes
