@@ -388,6 +388,18 @@ describe("acp harness", () => {
         }).pipe(Effect.scoped),
       );
 
+      it.effect("a first prompt the agent refuses leaves the instructions to the next one", () =>
+        Effect.gen(function* () {
+          const session = yield* (yield* fake({ systemPrompt: false })).open(sessionOptions());
+          const refused = yield* Effect.flip(reply(session, "fail:rate_limit"));
+          assert.strictEqual(refused.kind, "usage_limit");
+          const next = json((yield* reply(session, "two")).text);
+          const last = json((yield* reply(session, "three")).text);
+          assert.strictEqual(next["prompts"][1], "Be brief.\n\n---\n\ntwo");
+          assert.strictEqual(last["prompts"][2], "three");
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("gives the Claude adapter an id it does not list, and tells what it runs", () =>
         Effect.gen(function* () {
           const harness = yield* fakeClaude;
