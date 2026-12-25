@@ -141,11 +141,15 @@ const pathOf = (edge: ServiceEdge, places: ReadonlyMap<string, Place>) => {
     return "";
   }
   if (to.column <= from.column) {
-    // Back to one before it: out of the bottom of one and into the bottom of the other.
-    const [sx, tx] = [from.x + NODE.width / 2, to.x + NODE.width / 2];
-    const [sy, ty] = [from.y + NODE.height / 2, to.y + NODE.height / 2];
-    const dip = Math.max(sy, ty) + 10;
-    return `M${sx} ${sy}C${sx} ${dip} ${tx} ${dip} ${tx} ${ty}`;
+    // Back to one before it: out of the side it is called from and into the one it calls from.
+    const [sx, tx] = [from.x, to.x + NODE.width];
+    if (to.column < from.column) {
+      const half = (sx - tx) / 2;
+      return `M${sx} ${from.y}C${sx - half} ${from.y} ${tx + half} ${to.y} ${tx} ${to.y}`;
+    }
+    // Beside each other: round the right of both.
+    const out = tx + NODE.column - NODE.width;
+    return `M${tx} ${from.y}C${out} ${from.y} ${out} ${to.y} ${tx} ${to.y}`;
   }
   const bend = (NODE.column - NODE.width) / 2;
   let y = from.y;
@@ -279,7 +283,7 @@ export function ServiceMap({
                   {node.label}
                 </span>
                 <span className="flex gap-2 truncate text-xs text-muted-foreground tabular-nums">
-                  <span>{formatTokens(node.calls)} calls</span>
+                  <span>{node.calls === 1 ? "1 call" : `${formatTokens(node.calls)} calls`}</span>
                   {failing(node) ? (
                     <span className="text-destructive">{share(node)} failed</span>
                   ) : (

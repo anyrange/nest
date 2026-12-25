@@ -80,6 +80,8 @@ export function LogExplorer<L extends Log>({
     empty?: ReactNode;
   }) {
   const now = useNow(true, 60_000);
+  // Where some are of another day, the times of all take the same room.
+  const days = logs.some(({ timeNs }) => formatDay(timeNs, now) !== undefined);
   const links = hrefOfTrace !== undefined || onOpenTrace !== undefined;
   return (
     <div data-slot="log-explorer" className={cn("@container min-w-0", className)} {...props}>
@@ -131,7 +133,10 @@ export function LogExplorer<L extends Log>({
                   <FoldChevron className="size-3" />
                   <time
                     dateTime={new Date(toEpochMs(log.timeNs)).toISOString()}
-                    className="shrink-0 font-mono text-xs text-muted-foreground"
+                    className={cn(
+                      "shrink-0 font-mono text-xs text-muted-foreground",
+                      days && "@lg:min-w-[19ch] @lg:text-right",
+                    )}
                   >
                     {day === undefined ? null : `${day} `}
                     {formatClock(log.timeNs)}

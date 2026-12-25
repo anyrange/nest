@@ -135,6 +135,9 @@ export function SpanExplorer<S extends Span>({
   );
   const labelOf = (key: string) => facets.find((facet) => facet.key === key)?.label ?? key;
   const narrows = onFilter !== undefined && facets.length > 0;
+  const counted = spans.some(
+    ({ inputTokens, outputTokens }) => inputTokens !== undefined || outputTokens !== undefined,
+  );
   const costs = spans.some(({ cost }) => cost !== undefined);
   return (
     <div
@@ -214,9 +217,11 @@ export function SpanExplorer<S extends Span>({
                 <th className="py-1.5 pl-3 font-normal">Span</th>
                 <th className="hidden w-36 py-1.5 pl-4 font-normal @2xl:table-cell">Service</th>
                 <th className="w-20 py-1.5 pl-4 text-right font-normal">Duration</th>
-                <th className="hidden w-20 py-1.5 pl-4 text-right font-normal @2xl:table-cell">
-                  Tokens
-                </th>
+                {counted ? (
+                  <th className="hidden w-20 py-1.5 pl-4 text-right font-normal @2xl:table-cell">
+                    Tokens
+                  </th>
+                ) : null}
                 {costs ? (
                   <th className="hidden w-18 py-1.5 pl-4 text-right font-normal @2xl:table-cell">
                     Cost
@@ -298,9 +303,11 @@ export function SpanExplorer<S extends Span>({
                         formatNs(span.durationNs)
                       )}
                     </td>
-                    <td className={cn(numeric, "hidden text-muted-foreground @2xl:table-cell")}>
-                      {tokens === undefined ? null : formatTokens(tokens)}
-                    </td>
+                    {counted ? (
+                      <td className={cn(numeric, "hidden text-muted-foreground @2xl:table-cell")}>
+                        {tokens === undefined ? null : formatTokens(tokens)}
+                      </td>
+                    ) : null}
                     {costs ? (
                       <td className={cn(numeric, "hidden text-muted-foreground @2xl:table-cell")}>
                         {span.cost === undefined ? null : formatCost(span.cost)}
