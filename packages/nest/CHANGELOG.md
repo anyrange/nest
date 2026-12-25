@@ -1,5 +1,15 @@
 # @anyrange/nest
 
+## 0.20.0
+
+### Minor Changes
+
+- 1de6f00: The catalog says which effort each Claude model runs at when you name none (`default` of its `effort` setting), as it does for Codex: `nest catalog` prints it, and a model picker can show it. It is asked of the installed Claude Code, without a model turn.
+
+### Patch Changes
+
+- 8e80094: An ACP session whose first prompt the agent refuses (a usage limit, a sign-in) sends its instructions and context with the next prompt, instead of losing them.
+
 ## 0.19.0
 
 ### Minor Changes
