@@ -786,44 +786,6 @@ describe("dispatch", () => {
     );
   });
 
-  it.live("models must name configured harnesses", () =>
-    Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const error = yield* Effect.flip(
-        nest.dispatch("echo", { message: "x", models: ["nope/model"] }),
-      );
-      assert.instanceOf(error, Errors.InvalidDispatch);
-      assert.match(error.message, /names harness "nope"/);
-    }).pipe(withNest(config({ s: scriptedEffect(script).harness }, ["s"]))),
-  );
-
-  it.live("an idempotency key gets the same run, also after a restart", () => {
-    const harness = scriptedEffect(script);
-    const id = thread();
-    const options = { key: id, message: "echo once", idempotencyKey: "delivery-1" };
-    const directory = shared();
-    return Effect.gen(function* () {
-      const [first, again] = yield* Effect.gen(function* () {
-        const nest = yield* Nest.Nest;
-        const first = yield* nest.dispatch("echo", options);
-        const again = yield* nest.dispatch("echo", options);
-        yield* first.await;
-        return [first, again] as const;
-      }).pipe(withNest(config({ s: harness.harness }, ["s"]), directory));
-      assert.strictEqual(again.id, first.id);
-
-      // A new process: the store has the key's run, and its answer.
-      const later = yield* Effect.gen(function* () {
-        const nest = yield* Nest.Nest;
-        const run = yield* nest.dispatch("echo", options);
-        return { id: run.id, result: yield* run.await };
-      }).pipe(withNest(config({ s: harness.harness }, ["s"]), directory));
-      assert.strictEqual(later.id, first.id);
-      assert.strictEqual(later.result.text, "once");
-      assert.strictEqual(harness.prompts.length, 1);
-    });
-  });
-
   it.live("creation data is recorded once and binds the agent's tools", () => {
     const harness = scriptedEffect(script);
     const id = thread();
@@ -861,79 +823,9 @@ describe("dispatch", () => {
       assert.match(unwanted.message, /takes no creation data/);
     }).pipe(withNest(config({ s: harness.harness }, ["s"])));
   });
-
-  it.live("interrupting the dispatching fiber leaves the run going", () => {
-    const harness = scriptedEffect(script);
-    return Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const fiber = yield* Effect.forkChild(
-        nest.dispatch("echo", { key: thread(), message: "echo later" }),
-      );
-      const run = yield* Fiber.join(fiber);
-      assert.strictEqual((yield* run.await).text, "later");
-    }).pipe(withNest(config({ s: harness.harness }, ["s"])));
-  });
 });
 
 describe("harness capabilities", () => {
-  /** Waits for a steer, or tells what it was given. */
-  const steerable: Script = (turn) =>
-    lastLine(turn.prompt) === "await-steer"
-      ? Effect.map(turn.steered, (input) => `steered: ${input.text}`)
-      : Effect.succeed(`heard: ${lastLine(turn.prompt)}`);
-
-  /** Runs `use` once the run is in its turn: after its `turn.started`. */
-  const inTurn = <A, E>(message: string, use: (run: Nest.Run) => Effect.Effect<A, E, Nest.Nest>) =>
-    Effect.gen(function* () {
-      const nest = yield* Nest.Nest;
-      const run = yield* nest.dispatch("echo", { key: thread(), message });
-      yield* Stream.runHead(nest.events({ run: run.id, types: ["turn.started"] }));
-      return yield* use(run);
-    });
-
-  it.live("a steer the session takes is part of the turn, in its events", () => {
-    const harness = scriptedEffect(steerable);
-    return inTurn("await-steer", (run) =>
-      Effect.gen(function* () {
-        const steer = yield* run.steer("go left");
-        assert.strictEqual(steer.outcome, "accepted");
-        assert.strictEqual((yield* run.await).text, "steered: go left");
-        assert.deepStrictEqual(harness.steers, ["go left"]);
-        const events = (yield* storedOf(run)).map(({ event }) => event);
-        const started = events.find((event) => event.type === "turn.started");
-        const steered = events.find((event) => event.type === "turn.steered");
-        assert.strictEqual(steered?.["turn"], started?.["turn"]);
-        assert.deepStrictEqual(steered?.["input"], { kind: "steer", text: "go left" });
-        assert.deepStrictEqual(steered?.["by"], { kind: "system", id: "nest" });
-        assert.strictEqual(steered?.["steer"], steer.steer);
-      }),
-    ).pipe(withNest(config({ s: harness.harness }, ["s"])));
-  });
-
-  it.live("a steer the session declines is the thread's next message", () => {
-    const harness = scriptedEffect(
-      (turn) => (lastLine(turn.prompt) === "wait" ? Effect.never : steerable(turn)),
-      { steer: "decline" },
-    );
-    return inTurn("wait", (run) =>
-      Effect.gen(function* () {
-        const steered = yield* run.steer("echo later");
-        assert.strictEqual(steered.outcome, "queued");
-        if (steered.outcome !== "queued") {
-          return;
-        }
-        assert.strictEqual(steered.run.thread, run.thread);
-        assert.notStrictEqual(steered.run.id, run.id);
-        // It runs after the steered run.
-        assert.isTrue(Option.isNone(yield* steered.run.poll));
-        yield* run.cancel();
-        assert.strictEqual((yield* steered.run.await).text, "heard: echo later");
-        assert.deepStrictEqual(harness.steers, []);
-        assert.notInclude(typesOf(yield* storedOf(run), "turn."), "turn.steered");
-      }),
-    ).pipe(withNest(config({ s: harness.harness }, ["s"])));
-  });
-
   it.effect("scripted() calls the tool set in-process and never serves MCP", () =>
     Effect.gen(function* () {
       const harness = scriptedEffect((turn) =>

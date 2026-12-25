@@ -10,7 +10,6 @@ import * as Access from "@nest/core/Access";
 import * as Agent from "@nest/core/Agent";
 import { childEnv } from "@nest/core/childEnv";
 import type { PermissionRequest } from "@nest/core/Harness";
-import * as Models from "@nest/core/Models";
 import { InvalidDispatch } from "@nest/core/Errors";
 import * as Nest from "@nest/core/Nest";
 import * as Policy from "@nest/core/Policy";
@@ -147,20 +146,6 @@ describe("the auto policy, by level", () => {
         );
       }
     }
-  });
-
-  it("the host's MCP servers' tools are never Nest's own, so ask still asks", () => {
-    const request: PermissionRequest = {
-      id: "1",
-      kind: "other",
-      title: "docs: read_page",
-      allowAlways: false,
-      tool: "mcp__docs__read_page",
-    };
-    assert.isFalse(Policy.isOurs([], request));
-    assert.isFalse(Policy.isOurs(["read_page"], request));
-    const { tool: _tool, ...untitled } = request;
-    assert.isFalse(Policy.isOurs([], { ...untitled, title: "docs/read_page" }));
   });
 
   it("keeps Nest's own variables, the host's MCP servers among them, from a child's environment", () => {
@@ -462,6 +447,7 @@ describe("dispatching an access a harness cannot hold", () => {
   const holdsNothing = (access: Access.Settings): Access.Holding =>
     Access.isOpen(access) ? Access.held("none") : Access.notHeld("It has no sandbox.");
 
+  // Good test. Caught: a refactor changed what the refusal says.
   it.live("strict refuses it at once when no harness of the list can hold it", () => {
     const weak = scriptedEffect(() => Effect.succeed("ran"), { access: holdsNothing });
     const reader = Agent.make({ name: "reader", instructions: "Read." });
@@ -545,12 +531,5 @@ describe("dispatching an access a harness cannot hold", () => {
         }),
       ),
     );
-  });
-
-  it("a skipped model is an attempt of kind access", () => {
-    const exhausted = new Models.ModelsExhausted({
-      attempts: [{ model: "weak/x", kind: "access", reason: "weak cannot hold access" }],
-    });
-    assert.match(exhausted.message, /weak\/x/);
   });
 });

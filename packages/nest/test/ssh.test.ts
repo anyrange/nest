@@ -184,6 +184,7 @@ describe("a machine reached over SSH", () => {
     assert.strictEqual(seen?.state, "succeeded");
   }, 90_000);
 
+  // Good test. Caught: a dead connection was never let go.
   it("is brought up again when its server ended, with its history", async () => {
     const { main, stop } = await account();
     const nest = await main();
@@ -232,6 +233,7 @@ describe("a machine reached over SSH", () => {
     assert.deepInclude(await (await still.fetch("/api/about")).json(), { version: "2" });
   }, 120_000);
 
+  // Good test. Caught: CI: two setups at once ran each other's half-written script (013e681).
   it("is started once, whoever asks", async () => {
     const { main, base } = await account();
     const [one, two] = await Promise.all([main(), main()]);

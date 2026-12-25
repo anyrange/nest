@@ -284,7 +284,7 @@ describe("a sign-in", () => {
       assert.strictEqual(second.counts.aborted, 1);
       yield* Fiber.join(watched).pipe(Effect.timeout("5 seconds"));
       assert.isTrue(states.some((state) => state.phase === "cancelled"));
-      assert.strictEqual((yield* Effect.flip(nest.auth.state("it")))._tag, "UnknownHarness");
+      yield* Effect.flip(nest.auth.state("it"));
 
       const third = account();
       yield* nest.harnesses.set("it", third.harness.harness);

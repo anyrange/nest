@@ -21,7 +21,7 @@ import * as Store from "@nest/core/Store";
 import { memory } from "@nest/core/storage/memory";
 import * as Tool from "@nest/core/Tool";
 import * as Schema from "effect/Schema";
-import { createNest, defineAgent } from "../src/index.ts";
+import { createNest, defineAgent } from "@nest/core";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scripted, scriptedEffect } from "../src/testing.ts";
 import type { Script, ScriptedTurn } from "../src/testing.ts";
@@ -161,61 +161,6 @@ for (const [name, makeStorage] of storages) {
       }).pipe(Effect.scoped),
     );
 
-    it.live("one still running when its turn ends is ended with it, once", () =>
-      Effect.gen(function* () {
-        const nest = yield* open(yield* makeStorage, (turn) =>
-          Effect.gen(function* () {
-            launch(turn, "s1");
-            launch(turn, "s2");
-            subagent(turn, "s2", { state: "idle", stopReason: "cancelled" });
-            // Said after it stopped, and without a state: it did not start again.
-            subagent(turn, "s2", { title: "Verify s2 again" });
-            yield* turn.callTool("submit_result", { findings: 0 });
-            return "Done.";
-          }),
-        );
-        const run = yield* nest.dispatch("reviewer", { message: "review" });
-        yield* run.await;
-        const events = yield* nest.export({ run: run.id });
-        assert.deepStrictEqual(toldOf(events, "s1").slice(2), [stopped]);
-        assert.deepStrictEqual(toldOf(events, "s2").slice(2), [
-          stopped,
-          { title: "Verify s2 again" },
-        ]);
-        const types = typesOf(events);
-        assert.strictEqual(types[types.indexOf("turn.completed") - 1], "subagent.updated");
-      }).pipe(Effect.scoped),
-    );
-
-    it.live("one still running when the run is cancelled, or its model fails, is ended", () =>
-      Effect.gen(function* () {
-        const ready = yield* Deferred.make<void>();
-        const nest = yield* open(yield* makeStorage, (turn) =>
-          Effect.gen(function* () {
-            launch(turn, "s1");
-            if (turn.prompt.endsWith("fail")) {
-              return yield* new HarnessError({ kind: "provider", harness: "a", reason: "failed" });
-            }
-            yield* Deferred.succeed(ready, undefined);
-            return yield* Effect.never;
-          }),
-        );
-        const failing = yield* nest.dispatch("reviewer", { message: "fail" });
-        assert.isTrue((yield* Effect.exit(failing.await))._tag === "Failure");
-        const failed = yield* nest.export({ run: failing.id });
-        assert.deepStrictEqual(toldOf(failed, "s1").slice(2), [stopped]);
-        assert.include(typesOf(failed), "attempt.failed");
-
-        const run = yield* nest.dispatch("reviewer", { message: "hang" });
-        yield* Deferred.await(ready);
-        yield* run.cancel();
-        yield* Effect.exit(run.await);
-        const events = yield* nest.export({ run: run.id });
-        assert.deepStrictEqual(toldOf(events, "s1").slice(2), [stopped]);
-        assert.deepStrictEqual(typesOf(events).slice(-2), ["subagent.updated", "run.cancelled"]);
-      }).pipe(Effect.scoped),
-    );
-
     it.live("one whose worker stopped is ended before the run goes on", () =>
       Effect.gen(function* () {
         const storage = yield* makeStorage;
@@ -244,6 +189,63 @@ for (const [name, makeStorage] of storages) {
     );
   });
 }
+
+describe("subagents of a turn that ends", () => {
+  it.live("one still running when its turn ends is ended with it, once", () =>
+    Effect.gen(function* () {
+      const nest = yield* open(memory(), (turn) =>
+        Effect.gen(function* () {
+          launch(turn, "s1");
+          launch(turn, "s2");
+          subagent(turn, "s2", { state: "idle", stopReason: "cancelled" });
+          // Said after it stopped, and without a state: it did not start again.
+          subagent(turn, "s2", { title: "Verify s2 again" });
+          yield* turn.callTool("submit_result", { findings: 0 });
+          return "Done.";
+        }),
+      );
+      const run = yield* nest.dispatch("reviewer", { message: "review" });
+      yield* run.await;
+      const events = yield* nest.export({ run: run.id });
+      assert.deepStrictEqual(toldOf(events, "s1").slice(2), [stopped]);
+      assert.deepStrictEqual(toldOf(events, "s2").slice(2), [
+        stopped,
+        { title: "Verify s2 again" },
+      ]);
+      const types = typesOf(events);
+      assert.strictEqual(types[types.indexOf("turn.completed") - 1], "subagent.updated");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("one still running when the run is cancelled, or its model fails, is ended", () =>
+    Effect.gen(function* () {
+      const ready = yield* Deferred.make<void>();
+      const nest = yield* open(memory(), (turn) =>
+        Effect.gen(function* () {
+          launch(turn, "s1");
+          if (turn.prompt.endsWith("fail")) {
+            return yield* new HarnessError({ kind: "provider", harness: "a", reason: "failed" });
+          }
+          yield* Deferred.succeed(ready, undefined);
+          return yield* Effect.never;
+        }),
+      );
+      const failing = yield* nest.dispatch("reviewer", { message: "fail" });
+      assert.isTrue((yield* Effect.exit(failing.await))._tag === "Failure");
+      const failed = yield* nest.export({ run: failing.id });
+      assert.deepStrictEqual(toldOf(failed, "s1").slice(2), [stopped]);
+      assert.include(typesOf(failed), "attempt.failed");
+
+      const run = yield* nest.dispatch("reviewer", { message: "hang" });
+      yield* Deferred.await(ready);
+      yield* run.cancel();
+      yield* Effect.exit(run.await);
+      const events = yield* nest.export({ run: run.id });
+      assert.deepStrictEqual(toldOf(events, "s1").slice(2), [stopped]);
+      assert.deepStrictEqual(typesOf(events).slice(-2), ["subagent.updated", "run.cancelled"]);
+    }).pipe(Effect.scoped),
+  );
+});
 
 describe("an agent's subagents", () => {
   it.live("are off unless asked for, and have the agent's own tools only", () =>

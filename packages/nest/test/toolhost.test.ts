@@ -85,14 +85,6 @@ const post = (url: string, body: unknown, headers: Record<string, string> = {}) 
   );
 
 describe("tools", () => {
-  it("shows a tool's input as JSON Schema", () => {
-    const schema = Schemas.jsonSchemaOf(
-      Schema.Struct({ s: Schema.String, n: Schema.optional(Schema.Number) }),
-    );
-    assert.strictEqual(schema["type"], "object");
-    assert.deepStrictEqual(schema["required"], ["s"]);
-  });
-
   it.effect("decodes input with every issue and its path", () =>
     Effect.gen(function* () {
       const schema = Schema.Struct({

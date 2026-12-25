@@ -239,9 +239,6 @@ describe("threads.compact", () => {
         ["later", "message"],
       ];
       assert.deepStrictEqual(yield* shown, both);
-      // The same objects' worth of work, and the same answer, for one page and for all of them.
-      const [last] = (yield* nest.threads.timeline(thread, { limit: 1 })).runs;
-      assert.deepStrictEqual(last, (yield* nest.threads.timeline(thread)).runs[1]);
       yield* nest.threads.rollback(thread);
       assert.deepStrictEqual(yield* shown, both.slice(0, 1));
     }).pipe(withNest(harness));

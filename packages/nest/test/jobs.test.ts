@@ -226,6 +226,7 @@ describe("a job's run", () => {
     }).pipe(Effect.scoped),
   );
 
+  // Good test. Caught: a wait nobody observed kept its children's place.
   it.live("starts agents at once and waits for them all, with one place for every run", () =>
     Effect.gen(function* () {
       const fan = Job.make({

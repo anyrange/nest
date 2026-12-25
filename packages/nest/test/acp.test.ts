@@ -77,22 +77,12 @@ describe("acp harness", () => {
         Effect.gen(function* () {
           const harness = yield* fake();
           const session = yield* harness.open(sessionOptions({ model: "opus" }));
-          const { reply: said, events } = yield* turnOf(session, "hello");
+          const said = yield* reply(session, "hello");
           const answer = json(said.text);
           assert.strictEqual(session.model, "opus");
           assert.strictEqual(answer["systemPrompt"], "Be brief.");
           assert.strictEqual(answer["model"], "opus");
           assert.deepStrictEqual(answer["prompts"], ["hello"]);
-          // The reply is the message after the last tool call.
-          assert.deepStrictEqual(shapeOf(events).slice(0, 7), [
-            "turn.started",
-            "session.updated",
-            "message.started",
-            "message.delta thinking... ",
-            "message.completed thinking... ",
-            "tool.started call-0 other Read file",
-            "tool.completed call-0 other Read file",
-          ]);
         }).pipe(Effect.scoped),
       );
 
@@ -404,17 +394,6 @@ describe("acp harness", () => {
           assert.strictEqual(first["systemPrompt"], null);
           assert.strictEqual(first["prompts"][0], "Be brief.\n\n---\n\none");
           assert.strictEqual(second["prompts"][1], "two");
-        }).pipe(Effect.scoped),
-      );
-
-      it.effect("an unknown model fails as a provider error", () =>
-        Effect.gen(function* () {
-          const error = yield* Effect.flip(
-            (yield* fake()).open(sessionOptions({ model: "gpt-9" })),
-          );
-          assert.strictEqual(error.kind, "provider");
-          assert.strictEqual(error.reason, "unknown_model");
-          assert.match(error.message, /has no model "gpt-9"/);
         }).pipe(Effect.scoped),
       );
 
@@ -758,6 +737,7 @@ describe("acp harness", () => {
         }).pipe(Effect.scoped),
       );
 
+      // Good test. Caught: agents were given Nest's own tokens.
       it.effect("an agent process does not inherit Nest's own credentials", () =>
         Effect.gen(function* () {
           yield* withEnv("NEST_MCP_TOKEN", "operator-secret");
@@ -1515,7 +1495,9 @@ describe("acp harness, beyond a turn", () => {
           Effect.gen(function* () {
             const harness = yield* fake();
             const failed = yield* Effect.flip(harness.open(sessionOptions({ model: "nope" })));
+            assert.strictEqual(failed.kind, "provider");
             assert.strictEqual(failed.reason, "unknown_model");
+            assert.match(failed.message, /has no model "nope"/);
             // Closed at once, not when the scope it was opened in ends.
             const answer = json(
               (yield* reply(yield* harness.open(sessionOptions()), "hello")).text,

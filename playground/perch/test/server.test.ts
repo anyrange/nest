@@ -446,6 +446,7 @@ describe("another machine", { timeout: 60_000 }, () => {
     }
   });
 
+  // Good test. Caught: the bundle needed packages a bare machine lacks.
   it("gets this backend as files a bare Node runs", async () => {
     const files = NodePath.join(dir, "bundle");
     await bundle(files);

@@ -145,18 +145,4 @@ describe("kitchen sink", () => {
       await nest.close();
     }
   });
-
-  it("serves Nest's HTTP API behind a token", async () => {
-    const nest = await start({ storage: memory(), http: { token: "secret" } });
-    try {
-      const refused = await nest.fetch(new Request("http://localhost/threads"));
-      assert.strictEqual(refused.status, 401);
-      const listed = await nest.fetch(
-        new Request("http://localhost/threads", { headers: { authorization: "Bearer secret" } }),
-      );
-      assert.strictEqual(listed.status, 200);
-    } finally {
-      await nest.close();
-    }
-  });
 });

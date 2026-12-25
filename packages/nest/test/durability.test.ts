@@ -277,6 +277,7 @@ describe("the outbox: a row whose work fails is tried again, then parked", () =>
       }).pipe(Effect.scoped),
   );
 
+  // Good test. Caught: the last failure was not counted.
   it.live("a row that keeps failing is parked, and its run fails with why", () =>
     Effect.gen(function* () {
       const faults = faulty(memory());
