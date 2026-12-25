@@ -16,7 +16,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import * as Harness from "@nest/core/Harness";
 import * as Job from "@nest/core/Job";
 import type * as Nest from "@nest/core/Nest";
@@ -31,10 +31,10 @@ import type { Faulty } from "./helpers.ts";
 
 type Service = Nest.Nest["Service"];
 
-const lead = Agent.make({
+const lead = Preset.make({
   name: "lead",
   instructions: "ROLE:lead",
-  toolkits: { orchestration: { agents: ["echo"], maxRuns: 2 } },
+  toolkits: { delegation: { preset: "echo", maxRuns: 2 } },
 });
 
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-steer-")), "nest.db");
@@ -73,10 +73,15 @@ const answering = (
 };
 
 const nestOn = (harness: Harness.Definition, options: Partial<Nest.Options> = {}) =>
-  layer({ agents: [echo, lead], harnesses: { s: harness }, models: ["s"], ...options });
+  layer({
+    presets: [echo, lead],
+    providers: { s: harness },
+    model: { provider: "s", model: "default" },
+    ...options,
+  });
 
 /** A run by its id, as `nest` sees it. */
-const runOf = (nest: Service, id: string) => Effect.map(nest.run(id), Option.getOrThrow);
+const runOf = (nest: Service, id: string) => Effect.map(nest.runs.handle(id), Option.getOrThrow);
 
 /** A run of `echo` in its turn, which holds until the test lets it go. */
 const inTurn = (nest: Service, options: Partial<Nest.DispatchOptions> = {}) =>
@@ -138,9 +143,9 @@ describe("a steer from another process", () => {
       const worker = yield* open(
         nestOn(harness.harness, { storage: sqlite(database), role: "worker" }),
       );
-      // A client needs none of the agents or harnesses the run has.
+      // A client needs none of the presets or providers the run has.
       const client = () =>
-        open(layer({ harnesses: {}, storage: sqlite(database), role: "client" }));
+        open(layer({ providers: {}, storage: sqlite(database), role: "client" }));
       const one = yield* client();
       const run = yield* inTurn(worker);
       const by = { kind: "user", id: "ann" } as const;
@@ -176,7 +181,7 @@ describe("a steer from another process", () => {
 
   it.live("declined, is queued once however many ask, held to all the run was", () =>
     Effect.gen(function* () {
-      const reporting = Agent.make({
+      const reporting = Preset.make({
         name: "echo",
         instructions: "Echo.",
         runData: Schema.Struct({ batch: Schema.Int }),
@@ -186,15 +191,15 @@ describe("a steer from another process", () => {
       const harness = scriptedEffect(holding(release), { steer: "decline" });
       const worker = yield* open(
         layer({
-          agents: [reporting],
-          harnesses: { s: harness.harness, other: scriptedEffect(() => Effect.die("no")).harness },
-          models: ["other"],
+          presets: [reporting],
+          providers: { s: harness.harness, other: scriptedEffect(() => Effect.die("no")).harness },
+          model: { provider: "other", model: "default" },
           storage: sqlite(database),
           role: "worker",
         }),
       );
       const run = yield* inTurn(worker, {
-        model: "s/small",
+        model: { provider: "s", model: "small" },
         access: { level: "read", network: false },
         permissions: "ask",
         instructions: "Only this run's.",
@@ -206,7 +211,7 @@ describe("a steer from another process", () => {
         runData: { batch: 7 },
       });
       const clients = yield* Effect.forEach([1, 2, 3], () =>
-        open(layer({ harnesses: {}, storage: sqlite(database), role: "client" })),
+        open(layer({ providers: {}, storage: sqlite(database), role: "client" })),
       );
       const outcomes = yield* Effect.forEach(
         clients,
@@ -242,7 +247,7 @@ describe("a steer from another process", () => {
       const next = Option.getOrThrow(yield* worker.runs.read(queued[0] ?? ""));
       assert.deepStrictEqual(held(next), held(first));
       assert.deepStrictEqual(next.runData, { batch: 7 });
-      assert.deepStrictEqual(next.models, ["s/small"]);
+      assert.deepStrictEqual(next.models, [{ provider: "s", model: "small" }]);
       assert.deepStrictEqual(next.input, { kind: "message", text: "later" });
       assert.deepStrictEqual(yield* statusesOf(worker, run.id), ["queued: declined"]);
       yield* Deferred.succeed(release, undefined);
@@ -603,9 +608,7 @@ describe("a steer that cannot be queued", () => {
       const harness = answering(
         (turn) =>
           turn.instructions.includes("ROLE:lead")
-            ? turn
-                .callTool("start_thread", { agent: "echo", message: "hold" })
-                .pipe(Effect.as("ok"))
+            ? turn.callTool("delegate", { task: "hold" }).pipe(Effect.as("ok"))
             : holding(release)(turn),
         () => Effect.succeed("declined"),
       );
@@ -676,24 +679,27 @@ describe("a steer that is not to be queued", () => {
 
 // --- from an agent ---------------------------------------------------------------------------------
 
-/** An agent that starts what the test tells it to: its turns are held, and given to the test. */
-const boss = Agent.make({
+/** An agent that hands out what the test tells it to: its turns are held, and given to the test. */
+const boss = Preset.make({
   name: "boss",
   instructions: "ROLE:boss",
   access: "full",
-  toolkits: { orchestration: { agents: ["echo", "crew"] } },
+  toolkits: { delegation: { preset: "echo", reach: "project" } },
 });
 const crew = Job.make({
   name: "crew",
-  run: (job) => Effect.map(job.agent("one", echo, { message: "hold" }), ({ text }) => text),
+  run: (job) => Effect.map(job.delegate("one", echo, { message: "hold" }), ({ text }) => text),
 });
+
+/** A job at work itself. */
+const clerk = Job.make({ name: "clerk", run: (job) => job.step("file", Effect.never) });
 
 const decodeRun = Schema.decodeUnknownSync(
   Schema.Struct({ run: Schema.String, thread: Schema.String }),
 );
 
 /** The boss's turn in progress on a Nest whose `echo` holds until `release`. */
-const bossOn = (answer: Harness.SteerAnswer = "accepted") =>
+const bossOn = (answer: Harness.SteerAnswer = "accepted", preset: Preset.Any = boss) =>
   Effect.gen(function* () {
     const release = yield* Deferred.make<void>();
     const turns: Array<ScriptedTurn> = [];
@@ -707,7 +713,9 @@ const bossOn = (answer: Harness.SteerAnswer = "accepted") =>
           : holding(release)(turn),
       () => Effect.succeed(answer),
     );
-    const nest = yield* open(nestOn(harness.harness, { agents: [echo, boss, crew] }));
+    const nest = yield* open(
+      nestOn(harness.harness, { presets: [echo, preset], jobs: [crew, clerk] }),
+    );
     const lead = (thread?: string, given: Partial<Nest.DispatchOptions> = {}) =>
       Effect.gen(function* () {
         const before = turns.length;
@@ -722,57 +730,47 @@ const bossOn = (answer: Harness.SteerAnswer = "accepted") =>
         );
         return { run, call: turn!.callTool };
       });
-    const start = (
-      call: ScriptedTurn["callTool"],
-      agent: string,
-      extra: { readonly notify?: boolean } = {},
-    ) =>
+    const start = (call: ScriptedTurn["callTool"]) =>
       Effect.gen(function* () {
-        const started = yield* call("start_thread", { agent, message: "hold", ...extra });
-        const child = decodeRun(started.structured);
-        if (agent === "echo") {
-          yield* inTime(Stream.runHead(nest.events({ run: child.run, types: ["turn.started"] })));
-        }
+        const child = decodeRun((yield* call("delegate", { task: "hold" })).structured);
+        yield* inTime(Stream.runHead(nest.events({ run: child.run, types: ["turn.started"] })));
         return child;
       });
-    return { nest, harness, release, lead, start };
+    /** Steers what works on a thread. */
+    const steer = (call: ScriptedTurn["callTool"], thread: string, message = "now") =>
+      inTime(call("thread_send", { thread, message, mode: "steer" }));
+    return { nest, harness, release, lead, start, steer };
   });
 
-describe("steer_run, for an agent inside a run", () => {
+describe("thread_send with mode steer, for an agent inside a run", () => {
   it.live("reaches its child's turn, says who speaks, and is once for a repeated call", () =>
     Effect.gen(function* () {
-      const { nest, harness, lead, start } = yield* bossOn();
+      const { nest, harness, lead, start, steer } = yield* bossOn();
       const { run, call } = yield* lead();
-      const child = yield* start(call, "echo");
-      const input = { run: child.run, message: "stop, do B" };
-      const steered = yield* inTime(call("steer_run", input));
+      const child = yield* start(call);
+      const steered = yield* steer(call, child.thread, "stop, do B");
       assert.isFalse(steered.isError, steered.text);
-      assert.deepInclude(steered.structured, { outcome: "accepted" });
-      assert.deepStrictEqual((yield* call("steer_run", input)).structured, steered.structured);
+      assert.deepInclude(steered.structured, { outcome: "accepted", run: child.run });
+      const again = yield* steer(call, child.thread, "stop, do B");
+      assert.deepStrictEqual(again.structured, steered.structured);
       assert.deepStrictEqual(harness.asked, [
         "[The agent boss sent this message while you work, not the user.]\n\nstop, do B",
       ]);
       const [kept] = yield* steersOf(nest, child.run);
       assert.deepStrictEqual(kept?.by, { kind: "agent", id: run.id, label: "boss" });
       assert.deepStrictEqual(kept?.input, { kind: "steer", text: "stop, do B" });
-      // Its own key names one message, whatever the words, and is not the host's of that name.
-      const keyed = { run: child.run, message: "one", idempotencyKey: "k" };
-      yield* call("steer_run", keyed);
-      yield* call("steer_run", { ...keyed, message: "two" });
-      yield* (yield* runOf(nest, child.run)).steer("host's", { idempotencyKey: "k" });
-      assert.strictEqual(harness.asked.length, 3);
-      assert.strictEqual(harness.asked[2], "host's");
+      yield* steer(call, child.thread, "and C");
+      assert.strictEqual(harness.asked.length, 2);
     }).pipe(Effect.scoped, quick({})),
   );
 
   it.live("what no turn takes is never queued, and the same words may be tried again", () =>
     Effect.gen(function* () {
-      const { nest, harness, lead, start } = yield* bossOn("declined");
+      const { nest, harness, lead, start, steer } = yield* bossOn("declined");
       const { call } = yield* lead();
-      const child = yield* start(call, "echo");
-      const input = { run: child.run, message: "now" };
+      const child = yield* start(call);
       for (const tries of [1, 2]) {
-        const dropped = yield* inTime(call("steer_run", input));
+        const dropped = yield* steer(call, child.thread);
         assert.deepInclude(dropped.structured, { outcome: "not_taken", reason: "declined" });
         assert.strictEqual(harness.asked.length, tries);
       }
@@ -780,50 +778,57 @@ describe("steer_run, for an agent inside a run", () => {
     }).pipe(Effect.scoped, quick({})),
   );
 
-  it.live("reaches the agents of a job it started; the job itself has no turn", () =>
+  it.live("reaches what a job handed out; the job itself has no turn", () =>
     Effect.gen(function* () {
-      const { nest, lead, start } = yield* bossOn();
+      const { nest, lead, steer } = yield* bossOn();
       const { call } = yield* lead();
-      const job = yield* start(call, "crew");
-      const refused = yield* call("steer_run", { run: job.run, message: "now" });
-      assert.match(refused.text, /^Refused: crew is a job, which has no turn to steer/);
-      const [inner] = yield* until(nest.runs.children(job.run), (runs) => runs.length > 0);
-      const id = inner?.id ?? "";
-      yield* inTime(Stream.runHead(nest.events({ run: id, types: ["turn.started"] })));
-      const steered = yield* inTime(call("steer_run", { run: id, message: "now" }));
+      const job = yield* nest.dispatch("crew", { message: "go" });
+      const [inner] = yield* until(nest.runs.children(job.id), (runs) => runs.length > 0);
+      yield* inTime(Stream.runHead(nest.events({ run: inner?.id ?? "", types: ["turn.started"] })));
+      const work = yield* nest.dispatch("clerk", { message: "go" });
+      yield* inTime(Stream.runHead(nest.events({ run: work.id, types: ["step.started"] })));
+      const refused = yield* steer(call, work.thread);
+      assert.match(refused.text, /^Refused: clerk is a job, which has no turn to steer/);
+      const steered = yield* steer(call, inner?.thread ?? "");
       assert.deepInclude(steered.structured, { outcome: "accepted" });
     }).pipe(Effect.scoped, quick({})),
   );
 
-  it.live("refuses a run it did not start, and one that may do more than it", () =>
+  it.live("refuses a run it does not reach, and one that may do more than it", () =>
     Effect.gen(function* () {
-      const { nest, harness, lead, start } = yield* bossOn();
+      const near = Preset.make({
+        name: "boss",
+        instructions: "ROLE:boss",
+        access: "full",
+        toolkits: { delegation: { preset: "echo" } },
+      });
+      const { nest, harness, lead, start, steer } = yield* bossOn("accepted", near);
       const other = yield* inTurn(nest);
       const first = yield* lead();
-      const child = yield* start(first.call, "echo");
-      const outside = yield* first.call("steer_run", { run: other.id, message: "now" });
+      const child = yield* start(first.call);
+      const outside = yield* steer(first.call, other.thread);
       assert.match(outside.text, /is outside what you started/);
       // The user is on the child's thread, with servers the child was not given.
-      yield* first.call("cancel_run", { run: child.run });
+      yield* first.call("thread_cancel", { thread: child.thread });
       const taken = yield* inTurn(nest, {
         thread: child.thread,
         mcpServers: [{ name: "x", transport: "stdio", command: "true" }],
       });
-      const given = yield* first.call("steer_run", { run: taken.id, message: "now" });
+      const given = yield* steer(first.call, child.thread);
       assert.match(given.text, /^Refused: Run \S+ was dispatched with more: MCP servers/);
       yield* taken.cancel();
-      const again = yield* start(first.call, "echo");
+      const again = yield* start(first.call);
       yield* first.run.cancel();
       // The cancel took the child with it, so the next run's reach is tried on a new one of the user's.
       const full = yield* inTurn(nest, { thread: again.thread, access: "full" });
       const lower = yield* lead(first.run.thread, { access: "read" });
-      const above = yield* lower.call("steer_run", { run: full.id, message: "now" });
+      const above = yield* steer(lower.call, again.thread);
       assert.match(above.text, /has access full.*above your own \(read/);
       yield* lower.run.cancel();
       const asking = yield* lead(first.run.thread, { permissions: "ask" });
       yield* full.cancel();
-      const auto = yield* inTurn(nest, { thread: again.thread });
-      const looser = yield* asking.call("steer_run", { run: auto.id, message: "now" });
+      yield* inTurn(nest, { thread: again.thread });
+      const looser = yield* steer(asking.call, again.thread);
       assert.match(looser.text, /answers its own approvals/);
       assert.deepStrictEqual(harness.asked, []);
     }).pipe(Effect.scoped, quick({})),
@@ -835,7 +840,7 @@ describe("a steer of a child its parent is told of", () => {
     Effect.gen(function* () {
       const { nest, release, lead, start } = yield* bossOn("declined");
       const { run, call } = yield* lead();
-      const child = yield* start(call, "echo", { notify: true });
+      const child = yield* start(call);
       const steered = yield* inTime((yield* runOf(nest, child.run)).steer("later"));
       assert.strictEqual(steered.outcome, "queued");
       yield* Deferred.succeed(release, undefined);

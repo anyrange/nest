@@ -13,8 +13,8 @@ import * as Store from "./Store.ts";
 const isHarnessError = Schema.is(HarnessError);
 
 /** A model passed over: it, or its account, still cools. */
-const skippedOf = ({ ref }: Models.ModelRef, until: number): Models.Attempt => ({
-  model: ref,
+const skippedOf = (model: Models.ModelRef, until: number): Models.Attempt => ({
+  model: Models.selectionOf(model),
   kind: "cooling",
   reason: "skipped after a usage limit",
   until: new Date(until).toISOString(),
@@ -32,7 +32,10 @@ const make = (cooldownMillis: number) =>
       Effect.orElseSucceed(() => new Map<string, number>()),
       Effect.map(
         (until) => (model: Models.ModelRef) =>
-          Math.max(until.get(model.ref) ?? 0, until.get(Models.accountRef(model.harness)) ?? 0),
+          Math.max(
+            until.get(Models.keyOf(model)) ?? 0,
+            until.get(Models.accountKey(model.provider)) ?? 0,
+          ),
       ),
     );
     const cool = (cooldown: Store.Cooldown) =>
@@ -60,11 +63,11 @@ const make = (cooldownMillis: number) =>
         .filter((model) => !order.includes(model))
         .map((model) => skippedOf(model, coolingUntil(model)))
         .toArray();
-      /** The harnesses whose account hit its limit in this run: their other models wait too. */
+      /** The providers whose account hit its limit in this run: their other models wait too. */
       const spent = new Map<string, number>();
 
       for (const model of order) {
-        const spentUntil = spent.get(model.harness);
+        const spentUntil = spent.get(model.provider);
         if (spentUntil !== undefined) {
           attempts.push(skippedOf(model, spentUntil));
           continue;
@@ -84,17 +87,17 @@ const make = (cooldownMillis: number) =>
           until = Models.coolUntil(at, error.resetsAt, cooldownMillis);
           const account = window !== undefined && Models.isAccountWindow(window);
           if (account) {
-            spent.set(model.harness, until);
+            spent.set(model.provider, until);
           }
           yield* cool({
-            model: account ? Models.accountRef(model.harness) : model.ref,
+            model: account ? Models.accountKey(model.provider) : Models.keyOf(model),
             until,
             reason: error.message,
             ...(window === undefined ? {} : { window }),
           });
         }
         attempts.push({
-          model: model.ref,
+          model: Models.selectionOf(model),
           kind: error.kind,
           reason: error.message,
           ...(until === undefined ? {} : { until: new Date(until).toISOString() }),

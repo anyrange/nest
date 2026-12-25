@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { Agent, Tool } from "../../../../../src/effect.ts";
+import { Preset, Tool } from "../../../../../src/effect.ts";
 
 const lookup = Tool.make("lookup", {
   description: "Looks a word up",
@@ -13,7 +13,7 @@ const lookup = Tool.make("lookup", {
     }),
 });
 
-export default Agent.make({
+export default Preset.make({
   description: "Answers with a typed result",
   tools: [lookup],
   result: Schema.Struct({ answer: Schema.String, count: Schema.Int }),

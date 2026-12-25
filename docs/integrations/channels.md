@@ -42,7 +42,7 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Nest from "@anyrange/nest/effect";
 import * as GitHub from "@anyrange/nest/github";
-import triage from "../agents/triage/agent.ts";
+import triage from "../presets/triage/preset.ts";
 
 export const github = GitHub.webhook("/channels/github", {
   secret: Config.Redacted("GITHUB_WEBHOOK_SECRET"),

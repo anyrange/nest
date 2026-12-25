@@ -10,29 +10,30 @@ A Vite+ workspace (pnpm). Run commands from the root.
 - `packages/nest` is the one published package: the entries users import (`nest`, `nest/effect`,
   `nest/core`, `nest/core/effect`, `nest/remote`, `nest/acp`, `nest/pi`, `nest/storage/memory`,
   `nest/storage/sqlite`, `nest/github`, `nest/mcp`, `nest/project`, `nest/testing`,
-  `nest/schemas`, `nest/ssh`, mapped in its `package.json`) and what composes the rest: the built-in
-  harnesses (`src/Builtins.ts`), the CLI (`src/cli.ts`, `src/bin.ts`), the MCP server, the project
-  convention and the testing harness. An entry whose code is in another package re-exports it.
+  `nest/schemas`, `nest/remote/ssh`, mapped in its `package.json`) and what composes the rest: the
+  built-in providers (`src/Builtins.ts`), the CLI (`src/cli.ts`, `src/bin.ts`), the MCP server, the
+  project convention and the testing harness. An entry whose code is in another package re-exports it.
   The tests are in its `test/`.
 - The rest of the implementation is in private packages, `@nest/<directory>`, each with its own
   `src/`:
-  - `core`: the contracts and the runtime (`Harness`, `Agent`, `Job`, `Tool`, `Models`, `Store`,
+  - `core`: the contracts and the runtime (`Harness`, `Preset`, `Job`, `Tool`, `Models`, `Store`,
     `Events`, `Workspace`, `ToolHost`, `Nest` with the modules it is split into, `Http`), both
     stores (`storage/memory.ts`, `storage/sqlite.ts`), the JSON-lines child process harnesses
     share (`JsonLines`), and both entries (`index.ts` with `adapter.ts`, and `effect.ts`). It
     depends on no other package here. `docs/internals/design.md` lists its modules.
   - `provider-acp` and `provider-pi`: the harnesses, named as t3code names its own.
   - `channel-github`: the GitHub webhook channel.
-  - `machine-ssh`: other machines reached over SSH, with the two scripts it runs there.
+  - `remote`: other machines reached over SSH (`Ssh.ts`), with the two scripts it runs there.
 - A private package exports its modules by path, with no barrel beyond `index.ts`:
   `import * as Harness from "@nest/core/Harness"`. It lists the packages it imports in its
   `package.json`; pnpm links nothing else, so a harness cannot reach the CLI.
 - Three examples, each a workspace package that depends on `nest`, with tests on a scripted
-  harness: `examples/minimal` is one message from one file, with nothing named;
-  `examples/kitchen-sink` is the plain API end to end (a tool and a typed result, threads by key,
-  child runs, a worktree with approvals, the catalog, a SQLite store, HTTP on Node's server);
-  `examples/project` is the file convention run by the CLI, in Effect, with HTTP routes and a
-  GitHub channel. Keep it to these three: a feature goes into the one it fits.
+  harness: `examples/minimal` is one `nest.run` from one file, with nothing named;
+  `examples/kitchen-sink` is the plain API end to end (presets, a tool and a typed result, threads by
+  key, delegation, a worktree with approvals, the catalog, a SQLite store, HTTP on Node's server);
+  `examples/project` is the file convention (`presets/`, `jobs/`, `skills/`) run by the CLI, in
+  Effect, with HTTP routes and a GitHub channel. Keep it to these three: a feature goes into the one
+  it fits.
 - `playground/perch` is a desktop app on one Nest (Electron, React): projects and threads, a streamed
   transcript, approvals and questions, child threads, worktrees, every harness behind one
   composer. It is the stress test of Nest as a product's engine; its `FINDINGS.md` records
@@ -61,7 +62,7 @@ Run `pnpm sync:repos` once. It puts four checkouts under `.repos/`, which is git
 
 - `effect`, at the installed version. Read `.repos/effect/LLMS.md` before writing Effect code.
 - `t3code` (`main`), the product Nest should be able to sit under: look at how it does a thing
-  (a provider, a session, its orchestration tools) before inventing one.
+  (a provider, a session, its tools for child threads) before inventing one.
 - `sandcastle` (`main`): one `run()` over a coding agent in a worktree or a container. Its
   `README.md` and `src/` are the comparison for a small API.
 - `ai` (`main`), the AI SDK: `packages/harness` (`HarnessAgent`) and `packages/harness-*` are the
@@ -115,10 +116,15 @@ anything in `.repos/`.
   is complete for Effect users. A subpath that offers both shapes (`nest/github`, `nest/mcp`,
   `nest/remote`, `nest/testing`) exports both from one module.
 - Nest works with nothing said: `createNest()` and `layer()` from `nest` and `nest/effect` have
-  Claude Code, Codex, Antigravity and Pi built in, by those names, and a dispatch needs no agent and no model.
-  An option overrides a default; it is never needed to start.
+  Claude Code, Codex, Antigravity and Pi built in, by those names, and a dispatch needs no preset and
+  no model. An option overrides a default; it is never needed to start.
+- The words: a model is `{ provider, model, options? }` everywhere (code, HTTP, MCP, events, the
+  store), never a `provider/model` text but in the CLI's `--model`; a thread belongs to a project
+  and to no preset; a run records what it runs on. A preset is run options under a name, and a job
+  a run whose work is the host's code: whatever a preset may say, a dispatch may too. "Provider" is
+  what a user names, "harness" the contract that implements one, "agent" the model at work.
 - The core is headless: no config file, folder convention, CLI or harness. `nest` and
-  `nest/effect` add the built-in harnesses as definitions whose packages load the first time one
+  `nest/effect` add the built-in providers as definitions whose packages load the first time one
   is built (`Builtins.ts`, by dynamic `import()`), so importing them loads modules of
   `packages/core` and `Builtins.ts` alone: no harness package, `node:sqlite`, `JsonLines` or
   project loader, and a Nest that runs on none of the built-ins never loads one. `nest/core` and

@@ -7,9 +7,9 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { z } from "zod";
 
-import { Agent, dispatch, Tool } from "@nest/core/effect";
+import { dispatch, Preset, Tool } from "@nest/core/effect";
 import * as Schemas from "@nest/core/Schemas";
-import { createNest, defineAgent, defineTool } from "@nest/core";
+import { createNest, definePreset, defineTool } from "@nest/core";
 import { layer, scripted, scriptedEffect } from "../src/testing.ts";
 import { lastLine } from "./plain.ts";
 
@@ -56,7 +56,7 @@ describe("the JSON Schema an agent is shown", () => {
       assert.throws(() => Tool.make("list", { description: "L.", input, run }), refused);
     }
     assert.throws(
-      () => defineAgent({ name: "lister", instructions: "L.", result: z.array(z.string()) }),
+      () => definePreset({ name: "lister", instructions: "L.", result: z.array(z.string()) }),
       /result: an agent writes it as an object/,
     );
   });
@@ -68,7 +68,7 @@ describe("schemas across the entries", () => {
       const Count = Schema.toStandardSchemaV1(
         Schema.Struct({ at: Schema.Date, count: Schema.Int }),
       );
-      const counter = defineAgent({
+      const counter = definePreset({
         name: "counter",
         instructions: "Count.",
         result: Count,
@@ -93,9 +93,9 @@ describe("schemas across the entries", () => {
         return "Counted.";
       });
       const nest = await createNest({
-        harnesses: { s: harness.harness },
-        models: ["s"],
-        agents: [counter],
+        providers: { s: harness.harness },
+        model: { provider: "s", model: "default" },
+        presets: [counter],
       });
       try {
         const settled = await (
@@ -121,7 +121,7 @@ describe("schemas across the entries", () => {
       input: z.object({ tag: z.string() }),
       run: ({ tag }) => Effect.succeed(`tagged ${tag}`),
     });
-    const labeler = Agent.make({
+    const labeler = Preset.make({
       name: "labeler",
       instructions: "Label it.",
       result: Labels,
@@ -146,7 +146,11 @@ describe("schemas across the entries", () => {
       assert.deepStrictEqual(output, { labels: ["bug"] });
     }).pipe(
       Effect.provide(
-        layer({ harnesses: { s: harness.harness }, models: ["s"], agents: [labeler] }),
+        layer({
+          providers: { s: harness.harness },
+          model: { provider: "s", model: "default" },
+          presets: [labeler],
+        }),
       ),
     );
   });

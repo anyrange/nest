@@ -1,9 +1,9 @@
-// The agents. Each shows a different side of an agent: a tool and a typed result, child runs, a
-// worktree with approvals, a job in code.
+// The presets, each a set of run options with a name: a tool and a typed result, child runs, a
+// worktree with approvals; and a job, whose work is code.
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { defineAgent, defineJob, defineTool, worktree } from "nest";
+import { definePreset, defineJob, defineTool, worktree } from "nest";
 import { z } from "zod";
 
 /** The team's notes on Lantern, a made-up product: what the researcher searches. */
@@ -30,8 +30,8 @@ export const searchNotes = defineTool({
   },
 });
 
-/** An agent with a tool and a typed result: the run ends in `{ answer, sources }`, checked. */
-export const researcher = defineAgent({
+/** A tool and a typed result: the run ends in `{ answer, sources }`, checked. */
+export const researcher = definePreset({
   name: "researcher",
   description: "Answers one question about Lantern from the team's notes",
   instructions:
@@ -45,25 +45,25 @@ export const researcher = defineAgent({
 });
 
 /**
- * An agent that hands work to other agents: with the orchestration toolkit it starts researcher
- * threads, waits for them (its run suspends and holds no process meanwhile), and merges what they
- * found.
+ * An agent that hands work to others: with the delegation toolkit it gives each part to a thread of
+ * its own, which runs as the researcher does, waits for them (its run holds no process meanwhile),
+ * and merges what they found.
  */
-export const lead = defineAgent({
+export const lead = definePreset({
   name: "lead",
   description: "Splits a question in parts, hands each to a researcher, and merges the answers",
   instructions:
-    "Split the question into at most three parts. Start a researcher thread for each with start_thread, wait for all of them with wait_children, then merge their answers into one. Only the researchers can read the notes: never search files yourself.",
+    "Split the question into at most three parts. Hand each to a researcher with `delegate` and end your turn; when their answers come, merge them into one. Only the researchers can read the notes: never search files yourself.",
   access: "read",
-  toolkits: { orchestration: { agents: ["researcher"], maxChildren: 3 } },
+  toolkits: { delegation: { preset: "researcher", maxChildren: 3 } },
   result: z.object({ summary: z.string(), parts: z.number().int().min(1) }),
 });
 
 /**
- * An agent that edits files: in a git worktree of its thread's own, so your checkout is untouched,
- * and with `permissions: "ask"`, so each edit or command its harness wants waits for your answer.
+ * One that edits files: in a git worktree of its thread's own, so your checkout is untouched,
+ * and with `permissions: "ask"`, so each edit or command it wants waits for your answer.
  */
-export const editor = defineAgent({
+export const editor = definePreset({
   name: "editor",
   description: "Makes a small change to the repository, in a worktree of its own",
   instructions:
@@ -83,7 +83,7 @@ export const briefIn = (folder: string) =>
     name: "brief",
     description: "Researches a question, and keeps the answer in a file if you say so",
     run: async (job) => {
-      const { output } = await job.agent("research", researcher, { message: job.message });
+      const { output } = await job.delegate("research", researcher, { message: job.message });
       const review = await job.ask("review", {
         questions: [
           {

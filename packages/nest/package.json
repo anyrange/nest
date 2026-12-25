@@ -32,7 +32,7 @@
     "./testing": "./src/testing.ts",
     "./schemas": "./src/schemas.ts",
     "./remote": "./src/remote.ts",
-    "./ssh": "./src/ssh.ts"
+    "./remote/ssh": "./src/remote/ssh.ts"
   },
   "publishConfig": {
     "bin": {
@@ -95,9 +95,9 @@
         "types": "./dist/remote.d.ts",
         "default": "./dist/remote.js"
       },
-      "./ssh": {
-        "types": "./dist/ssh.d.ts",
-        "default": "./dist/ssh.js"
+      "./remote/ssh": {
+        "types": "./dist/remote/ssh.d.ts",
+        "default": "./dist/remote/ssh.js"
       }
     },
     "access": "public",
@@ -119,9 +119,9 @@
     "@effect/vitest": "catalog:",
     "@nest/channel-github": "workspace:*",
     "@nest/core": "workspace:*",
-    "@nest/machine-ssh": "workspace:*",
     "@nest/provider-acp": "workspace:*",
     "@nest/provider-pi": "workspace:*",
+    "@nest/remote": "workspace:*",
     "@types/node": "catalog:",
     "effect": "catalog:",
     "typescript": "catalog:",

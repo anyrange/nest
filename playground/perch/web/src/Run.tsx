@@ -2,6 +2,7 @@
 // with `applyEvent`) to nestcn's components, which know nothing of Nest. An item an event did not
 // touch is the same object as before, so what draws one is memoized by it: a delta renders one.
 import { Decision, PermissionRequest, QuestionAnswer, QuestionRequest } from "nest/schemas";
+import type { ModelSelection } from "nest";
 import type {
   RequestAnswer,
   TimelineItem,
@@ -39,6 +40,8 @@ import { ToolCall } from "@/components/nestcn/tool-call";
 import { Working } from "@/components/nestcn/working";
 import { countLines, diffTexts } from "@/lib/patch";
 import { cn } from "@/lib/utils";
+
+import { keyOf } from "./lib/model.ts";
 import { WorkflowView } from "./Workflow.tsx";
 
 const isPermission = Schema.is(PermissionRequest);
@@ -57,14 +60,14 @@ interface RunContext {
   readonly live: boolean;
   /** Where the agent works: paths under it are written from it. */
   readonly root: string | undefined;
-  readonly modelName: (id: string) => string;
+  readonly modelName: (model: ModelSelection) => string;
   readonly handlers: RunHandlers;
 }
 
 const RunContext = createContext<RunContext>({
   live: false,
   root: undefined,
-  modelName: (id) => id,
+  modelName: ({ model }) => model,
   handlers: {},
 });
 
@@ -93,21 +96,15 @@ const VERBS: Readonly<Record<string, string>> = {
 
 /** Nest's own tools, as what the agent did with them. */
 const NEST_TOOLS: Readonly<Record<string, string>> = {
-  start_thread: "Started a thread",
-  list_agents: "Looked at the agents it can start",
-  list_threads: "Listed the threads",
-  read_thread: "Read a thread",
-  send_message: "Sent a message to a thread",
-  wait_children: "Waited for its threads",
-  wait_run: "Waited for a run",
-  read_run: "Checked a run",
-  steer_run: "Steered a run",
-  cancel_run: "Stopped a run",
-  answer_request: "Answered a request",
-  list_harnesses: "Looked at the models",
+  capabilities: "Looked at the models",
+  delegate: "Started a thread",
+  thread_read: "Read a thread",
+  thread_send: "Sent a message to a thread",
+  thread_cancel: "Stopped a thread",
+  pending_request: "Looked at what a thread asks",
 };
 
-/** The title a harness gave a call, with Nest's tools (`mcp__nest__start_thread`) in words. */
+/** The title a provider gave a call, with Nest's tools (`mcp__nest__delegate`) in words. */
 const titleOf = (title: string): string => {
   const name = /^(?:mcp__nest__|nest[:_.]\s*)([a-z_]+)/.exec(title)?.[1];
   return name === undefined ? title : (NEST_TOOLS[name] ?? name.replaceAll("_", " "));
@@ -116,7 +113,7 @@ const titleOf = (title: string): string => {
 const under = (root: string | undefined, path: string | undefined): string | undefined =>
   root !== undefined && path?.startsWith(`${root}/`) === true ? path.slice(root.length + 1) : path;
 
-/** What a call was done to, from what its harness said of it. */
+/** What a call was done to, from what its provider said of it. */
 const targetOf = (tool: TimelineToolCall, root?: string): string | undefined => {
   switch (tool.kind) {
     case "execute":
@@ -178,7 +175,7 @@ function ToolBody({ tool }: { readonly tool: TimelineToolCall }): ReactNode {
 const Tool = memo(function Tool({ tool }: { readonly tool: TimelineToolCall }) {
   const { root } = useContext(RunContext);
   const target = targetOf(tool, root);
-  // A call with nothing to name keeps the title its harness gave it.
+  // A call with nothing to name keeps the title its provider gave it.
   const verb = target === undefined ? undefined : VERBS[tool.kind];
   const changed = tool.diffs?.map((diff) => countLines(diffTexts(diff.oldText, diff.newText)));
   const empty =
@@ -435,8 +432,8 @@ const Item = memo(function Item({
       return (
         <ModelSwitch
           handoff
-          from={last === undefined ? undefined : { id: last, name: modelName(last) }}
-          to={{ id: model, name: modelName(model) }}
+          from={last === undefined ? undefined : { id: keyOf(last), name: modelName(last) }}
+          to={{ id: keyOf(model), name: modelName(model) }}
         />
       );
     }
@@ -454,7 +451,7 @@ const Item = memo(function Item({
 const LIVE: Readonly<Record<string, string>> = {
   queued: "Queued",
   running: "Working",
-  waiting_children: "Waiting for its agents",
+  waiting_children: "Waiting for its threads",
   waiting: "Waiting",
   paused: "Waiting for the limit to reset",
 };
@@ -496,7 +493,7 @@ function RunItems({
 
 /**
  * The model or the effort changed since the run before, unless a handoff already says so. An
- * effort only one of them has is not a change: its harness may not have said it.
+ * effort only one of them has is not a change: its provider may not have said it.
  */
 function Switched({
   run,
@@ -505,26 +502,26 @@ function Switched({
 }: {
   readonly run: TimelineRun;
   readonly previous: TimelineRun | undefined;
-  readonly modelName: (id: string) => string;
+  readonly modelName: (model: ModelSelection) => string;
 }) {
   if (
     previous?.model === undefined ||
     run.model === undefined ||
     run.items.some((item) => item.kind === "handoff") ||
-    (previous.model === run.model &&
+    (keyOf(previous.model) === keyOf(run.model) &&
       (previous.effort ?? run.effort) === (run.effort ?? previous.effort))
   ) {
     return null;
   }
   return (
     <ModelSwitch
-      from={{ id: previous.model, name: modelName(previous.model), effort: previous.effort }}
-      to={{ id: run.model, name: modelName(run.model), effort: run.effort }}
+      from={{ id: keyOf(previous.model), name: modelName(previous.model), effort: previous.effort }}
+      to={{ id: keyOf(run.model), name: modelName(run.model), effort: run.effort }}
     />
   );
 }
 
-/** What a run used: a harness gives the total, or only its parts. */
+/** What a run used: a provider gives the total, or only its parts. */
 const tokensOf = ({ usage }: TimelineRun): number | undefined =>
   usage?.totalTokens ??
   (usage?.outputTokens === undefined ? undefined : (usage.inputTokens ?? 0) + usage.outputTokens);
@@ -551,8 +548,7 @@ export function Run({
   previous: TimelineRun | undefined;
   /** Where the agent works: paths under it are written from it. */
   root: string | undefined;
-  /** What a model is called, by its id. */
-  modelName: (id: string) => string;
+  modelName: (model: ModelSelection) => string;
   /** The message that asked for it. */
   message: ReactNode;
   /** In place of what a run in progress says it is doing, such as "Queued after the last one". */
@@ -568,7 +564,7 @@ export function Run({
   const ended = ENDED[run.state];
   const asked = run.items.some((item) => item.kind === "request" && item.request.status === "open");
   const error = errorText(run.error);
-  const model = run.model ?? run.agent;
+  const { model } = run;
   return (
     <article
       data-slot="run"
@@ -595,7 +591,7 @@ export function Run({
       {ended === undefined ? null : <TimelineDivider>{ended}</TimelineDivider>}
       {working === undefined ? (
         <RunFooter
-          model={{ id: model, name: modelName(model) }}
+          model={model === undefined ? undefined : { id: keyOf(model), name: modelName(model) }}
           effort={run.effort}
           durationMs={lasted(run.createdAt, run.completedAt)}
           tokens={tokensOf(run)}

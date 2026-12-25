@@ -1,7 +1,7 @@
-// The built-in toolkits: `orchestration` (the agents, threads and runs: start, message, steer,
-// wait, read, answer, cancel) and `schedules`. One set of handlers serves both callers: a client
-// outside any run (an MCP client) reaches everything, as Nest's own API does; an agent inside a
-// run reaches only what its thread started, by the rules in `Delegation`.
+// The built-in toolkits: `delegation` (the threads and runs) and `schedules`. An agent inside a run
+// hands tasks to threads of its own, and reaches only what its thread started, by the rules in
+// `Delegation`; a client outside any run (an MCP client) has tools of its own, which reach
+// everything, as Nest's API does.
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -10,7 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
 import * as Access from "./Access.ts";
-import * as Agents from "./Agents.ts";
+import * as Presets from "./Presets.ts";
 import * as Catalog from "./Catalog.ts";
 import * as Commands from "./Commands.ts";
 import * as Delegation from "./Delegation.ts";
@@ -34,8 +34,10 @@ import * as Toolkit from "./Toolkit.ts";
 
 const JsonObject = Schema.Record(Schema.String, Schema.Unknown);
 
-export const AgentInfo = Schema.Struct({
+export const PresetInfo = Schema.Struct({
   name: Schema.String,
+  /** Whether it is a job: code of the host's, which runs no model. */
+  job: Schema.Boolean,
   description: Schema.NullOr(Schema.String),
   /** The JSON Schema of its typed result; `null` when its result is its last message. */
   result: Schema.NullOr(JsonObject),
@@ -45,27 +47,37 @@ export const AgentInfo = Schema.Struct({
   workspace: Schema.String,
 });
 
-const ModelChoice = Schema.Struct({
-  /** What `model` takes: `harness/model`. */
+/** A model an agent may choose, as `target` takes it, with the settings it has. */
+const ModelInfo = Schema.Struct({
+  provider: Schema.String,
   model: Schema.String,
   label: Schema.String,
-  efforts: Schema.Array(Schema.String),
+  /** Each setting by the id `options` takes, with its values and its default. */
+  options: Schema.optional(
+    Schema.Record(
+      Schema.String,
+      Schema.Struct({
+        values: Schema.optional(Schema.Array(Schema.String)),
+        default: Schema.optional(Models.OptionValue),
+      }),
+    ),
+  ),
 });
 
-/** A machine an agent may start agents on. */
-const MachineChoice = Schema.Struct({
+/** A machine an agent may start children on. */
+const MachineInfo = Schema.Struct({
   /** What `machine` takes. */
   machine: Schema.String,
-  /** Those of the agents it may start that the machine has. */
-  agents: Schema.Array(Schema.String),
-  models: Schema.optional(Schema.Array(ModelChoice)),
+  models: Schema.optional(Schema.Array(ModelInfo)),
   /** Why it cannot be reached now. */
   problem: Schema.optional(Schema.String),
 });
 
 export const RunStatus = Schema.Struct({
   run: Schema.String,
-  agent: Schema.String,
+  /** What it was dispatched with, where it was a preset or a job. */
+  preset: Schema.optional(Schema.String),
+  job: Schema.optional(Schema.String),
   project: Schema.String,
   thread: Schema.String,
   /** What it was given: its message, or why it runs. */
@@ -75,8 +87,8 @@ export const RunStatus = Schema.Struct({
   done: Schema.Boolean,
   /** The run that started it, for a child. */
   parentRun: Schema.optional(Schema.String),
-  model: Schema.optional(Schema.String),
-  /** The typed result as JSON, for an agent with one. */
+  model: Schema.optional(Models.ModelSelection),
+  /** The typed result as JSON, for a run that owes one. */
   output: Schema.optional(Schema.Unknown),
   /** The agent's final message. */
   text: Schema.optional(Schema.String),
@@ -110,42 +122,37 @@ export type RunStatus = typeof RunStatus.Type;
 
 const Started = Schema.Struct({
   run: Schema.String,
-  agent: Schema.String,
-  project: Schema.String,
   thread: Schema.String,
+  project: Schema.String,
+  preset: Schema.optional(Schema.String),
+  job: Schema.optional(Schema.String),
   state: Events.RunState,
 });
+
+const Transcript = Schema.Array(
+  Schema.Struct({
+    run: Schema.String,
+    message: Schema.String,
+    state: Events.RunState,
+    text: Schema.optional(Schema.String),
+    output: Schema.optional(Schema.Unknown),
+    model: Schema.optional(Models.ModelSelection),
+    at: Schema.String,
+  }),
+);
 
 const ThreadRead = Schema.Struct({
   thread: Store.Thread,
   runs: Schema.Array(RunStatus),
-  transcript: Schema.Array(
-    Schema.Struct({
-      run: Schema.String,
-      message: Schema.String,
-      state: Events.RunState,
-      text: Schema.optional(Schema.String),
-      output: Schema.optional(Schema.Unknown),
-      model: Schema.optional(Schema.String),
-      at: Schema.String,
-    }),
-  ),
-});
-
-const Waited = Schema.Struct({
-  /** `done`: the wait is met, and `settled` has the runs. `waiting`: end your turn. */
-  status: Schema.Literals(["done", "waiting"]),
-  wait: Schema.optional(Schema.String),
-  settled: Schema.Array(Events.ChildOutcome),
-  running: Schema.Array(Schema.String),
-  note: Schema.optional(Schema.String),
+  transcript: Transcript,
 });
 
 const NonEmpty = Schema.String.check(Schema.isMinLength(1));
 const Attachments = Schema.Array(Harness.Attachment);
 
 const MAX_WAIT_SECONDS = 600;
-const MAX_WAIT_CHILDREN_SECONDS = 7 * 24 * 60 * 60;
+
+const labelsOf = ({ preset, job }: Store.Run) => definedOf({ preset, job });
 
 const statusOf = (
   info: Store.Run,
@@ -153,7 +160,7 @@ const statusOf = (
   pending: ReadonlyArray<Store.Request> = [],
 ): RunStatus => ({
   run: info.id,
-  agent: info.agent,
+  ...labelsOf(info),
   project: info.project,
   thread: info.thread,
   input: info.input,
@@ -186,9 +193,9 @@ const statusOf = (
 
 const startedOf = (run: Store.Run) => ({
   run: run.id,
-  agent: run.agent,
-  project: run.project,
   thread: run.thread,
+  project: run.project,
+  ...labelsOf(run),
   state: run.state,
 });
 
@@ -197,28 +204,15 @@ const startedOf = (run: Store.Run) => ({
 type Rt = Runtime;
 
 const MAY_NOT_RAISE =
-  "This client may lower an agent's access, not raise it (the server's raiseAccess).";
+  "This client may lower a preset's access, not raise it (the server's raiseAccess).";
 
-/**
- * Refuses a client that may not raise access (`/mcp` over HTTP, by default) asking for more
- * than the agent's own: what `POST /dispatch` refuses.
- */
-const checkRaise = (
-  rt: Rt,
-  scope: Toolkit.CallerScope,
-  agent: string,
-  access: Events.RunAccess | undefined,
-  permissions: Harness.Permissions | undefined,
-) => {
-  if (scope.kind !== "client" || scope.raiseAccess !== false) {
-    return Effect.void;
-  }
-  const named = rt.agents.get(agent);
-  const raised = named === undefined ? undefined : Agents.raisedBy(named, { access, permissions });
+/** Refuses a client that may not raise access a steer of a run that has more than its preset. */
+const checkSteer = (rt: Rt, scope: Toolkit.CallerScope, run: Store.Run) => {
+  const raised = mayRaise(scope) ? undefined : Presets.goesOnRaised(Presets.baseOf(rt, run), run);
   return raised === undefined ? Effect.void : Effect.fail(`Refused: ${raised} ${MAY_NOT_RAISE}`);
 };
 
-/** Whether a caller may have an agent do more than its own access: every client not told it may not. */
+/** Whether a caller may have a run do more than its preset: every client not told it may not. */
 const mayRaise = (scope: Toolkit.CallerScope) =>
   scope.kind === "client" && scope.raiseAccess !== false;
 
@@ -273,8 +267,7 @@ const threadOf = (rt: Rt, call: Toolkit.Call, id: string, hint = "") =>
     return found;
   });
 
-const workspaceOf = (agent: { readonly workspace: unknown }): string => {
-  const workspace = agent.workspace;
+const workspaceOf = ({ workspace }: { readonly workspace: unknown }): string => {
   return workspace === undefined
     ? "current"
     : typeof workspace === "function"
@@ -292,165 +285,462 @@ const PENDING_POLL = Duration.millis(200);
 const isDepthLeft = (scope: Toolkit.CallerScope) =>
   scope.kind === "client" || scope.depth < scope.limits.maxDepth;
 
-// --- orchestration -------------------------------------------------------------------------------
+// --- delegation ----------------------------------------------------------------------------------
 
-const ORCHESTRATION_INSTRUCTIONS = (scope: Toolkit.AgentCaller, options: unknown) => {
-  const orchestration = Delegation.orchestrationOf(options);
-  const agents = [...orchestration.agents.keys()];
+const instructionsFor = (scope: Toolkit.AgentCaller, given: unknown) => {
+  const options = Delegation.delegationOf(given);
   const reads =
-    orchestration.message === "project"
-      ? " You can also read any thread of your project with list_threads and read_thread, and message those of the agents above, whoever started them: send_message for a thread's next message, steer_run for a run that works now."
-      : orchestration.read === "project"
-        ? " You can also read any thread of your project with list_threads and read_thread, when you need what it says."
-        : "";
-  const chooses = [
-    ...(Delegation.choosesModels(orchestration)
-      ? [
-          "When a model is asked for, or suits the work better than your own, give it as `model` (and `effort`): list_agents has those you may choose.",
-        ]
-      : []),
-    ...(orchestration.worktrees
-      ? [
-          "Give an agent that edits files while others do `worktree: true`: a git worktree of its own at the commit you are at, without your uncommitted changes. Tell it to commit its work: its outcome names its branch and commits, for you to merge.",
-        ]
-      : []),
-    ...(Delegation.reachesMachines(orchestration)
-      ? [
-          "You can start an agent on another machine with `machine`: list_agents has those you reach, and which agents each has. It works on that machine's files, not on yours, and is waited for, messaged, steered and cancelled as any other.",
-        ]
-      : []),
-  ];
-  if (scope.depth >= scope.limits.maxDepth || agents.length === 0) {
-    return `You have Nest's orchestration tools to read the runs and threads you started, to steer them (steer_run) and to cancel them. You cannot start more: this run is as deep as its tree goes.${reads}`;
+    options.reach === "project"
+      ? " thread_read and thread_send reach every thread of your project, whoever started it."
+      : "";
+  if (scope.depth >= scope.limits.maxDepth) {
+    return `This run is as deep as its tree of runs goes, so you cannot delegate further.${reads}`;
   }
   return [
-    `You can hand work to other agents with Nest's orchestration tools: ${agents.join(", ")}.`,
-    "start_thread starts one on a new thread and returns at once with its run; send_message gives a thread you started its next message.",
-    "steer_run adds a message to a run that is working now, to correct or redirect it; send_message is heard only after that run ends.",
-    "To use what they answer, call wait_children with their runs and then end your turn: Nest stops this turn, and your next turn starts with their outcomes as its message. Do not poll. While you wait you hear nothing, so where you must stay free to steer them or to be spoken to, and your answer is your last message, start them with notify instead.",
-    "To be told once something is over that you did not start with notify, or that you did not start at all (a run, a thread, a signal of the application), call notify_when and end your turn.",
-    ...chooses,
-    `Each run you start counts against your limits: at most ${orchestration.maxChildren} children, ${scope.limits.maxRuns} runs in the whole tree, ${scope.limits.maxDepth} levels deep.${reads}`,
+    "You can hand work to other agents: `delegate` starts a task on a thread of its own and returns at once.",
+    'You are not kept waiting: with mode "async" (the default where your answer is a message), end your turn or go on with something else, and a new turn of yours starts when what you started ends or asks something. With mode "wait", end your turn: your next one starts with the outcomes of all you wait for. Never poll or sleep.',
+    "`thread_send` gives a thread its next message, or steers the turn it is in; `thread_read` shows what it did; `pending_request` answers what it asks; `thread_cancel` stops it.",
+    ...(Delegation.choosesModels(options)
+      ? [
+          "It runs on your own model unless you give a `target`: `capabilities` lists the models there are, with their settings.",
+        ]
+      : []),
+    ...(options.worktrees
+      ? [
+          'Where several edit files at once, give each isolation "worktree": a git worktree of its own at the commit you are at, without your uncommitted changes. Tell it to commit its work: its outcome names its branch and commits, for you to merge.',
+        ]
+      : []),
+    ...(Delegation.reachesMachines(options)
+      ? [
+          "With `machine` it works on another machine, on that machine's files: `capabilities` lists them.",
+        ]
+      : []),
+    `Give a task everything it needs: the other agent sees none of this conversation. At most ${options.maxChildren} children for a run, ${scope.limits.maxRuns} runs in the whole tree, ${scope.limits.maxDepth} levels deep.${reads}`,
   ].join(" ");
 };
 
-/** The models an agent may choose for a child that can run now, with the efforts each takes. */
+/** The models of the catalog that can run now, with their settings. */
 const modelsFrom = (
   entries: ReadonlyArray<Catalog.Entry>,
-  orchestration: Delegation.Orchestration,
-): ReadonlyArray<typeof ModelChoice.Type> =>
-  entries.flatMap((entry) =>
-    !entry.available
-      ? []
-      : // A harness that lists none runs on its own default, by its name.
-        (entry.models.length === 0
-          ? [{ model: entry.name, label: entry.label, efforts: [] }]
-          : entry.models
-              .filter(({ hidden }) => hidden !== true)
-              .map((info) => ({
-                model: `${entry.name}/${info.id}`,
-                label: info.label,
-                efforts: info.options.flatMap((option) =>
-                  option.id === "effort" && option.kind !== "boolean"
-                    ? option.values.map(({ id }) => id)
-                    : [],
-                ),
-              }))
-        ).filter(({ model }) => Delegation.mayChoose(orchestration, model)),
-  );
+  options: Delegation.Delegation,
+  search: string | undefined,
+): ReadonlyArray<typeof ModelInfo.Type> => {
+  const wanted = (search ?? "")
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((word) => word !== "");
+  return entries
+    .filter(({ available }) => available)
+    .flatMap((entry) =>
+      // A provider that lists none runs on its own default.
+      entry.models.length === 0
+        ? [{ provider: entry.name, model: Models.DEFAULT, label: entry.label }]
+        : entry.models
+            .filter(({ hidden }) => hidden !== true)
+            .map((info) => ({
+              provider: entry.name,
+              model: info.id,
+              label: `${info.label} (${entry.label})`,
+              ...(info.options.length === 0
+                ? {}
+                : {
+                    options: Object.fromEntries(
+                      info.options.map((setting) => [
+                        setting.id,
+                        {
+                          ...(setting.kind === "boolean"
+                            ? {}
+                            : { values: setting.values.map(({ id }) => id) }),
+                          ...(setting.default === undefined ? {} : { default: setting.default }),
+                        },
+                      ]),
+                    ),
+                  }),
+            })),
+    )
+    .filter(
+      (model) =>
+        Delegation.mayChoose(options, model) &&
+        wanted.every((word) =>
+          `${model.provider} ${model.model} ${model.label}`.toLowerCase().includes(word),
+        ),
+    );
+};
 
-/** The machines an agent may start agents on, each with those it has and what they may run on. */
-const machinesFor = (rt: Rt, orchestration: Delegation.Orchestration) =>
+/** The machines an agent may start children on, each with what they may run on there. */
+const machinesFor = (rt: Rt, options: Delegation.Delegation, search: string | undefined) =>
   Effect.flatMap(
-    Elsewhere.reachAll(rt, (machine) => Delegation.mayReach(orchestration, machine)),
+    Elsewhere.reachAll(rt, (machine) => Delegation.mayReach(options, machine)),
     (found) =>
       Effect.forEach(
         found,
         ({ machine, there, problem }) =>
-          Effect.gen(function* () {
-            if (there === undefined) {
-              return { machine, agents: [], ...(problem === undefined ? {} : { problem }) };
-            }
-            const agents = there.agents.filter((name) => orchestration.agents.has(name));
-            const models = Delegation.choosesModels(orchestration)
-              ? yield* Effect.map(Effect.option(there.catalog()), (entries) =>
-                  Option.match(entries, {
-                    onNone: () => undefined,
-                    onSome: (all) => modelsFrom(all, orchestration),
-                  }),
-                )
-              : undefined;
-            return { machine, agents, ...(models === undefined ? {} : { models }) };
-          }),
+          there === undefined
+            ? Effect.succeed({ machine, ...(problem === undefined ? {} : { problem }) })
+            : Effect.map(Effect.option(there.catalog()), (entries) => ({
+                machine,
+                models: modelsFrom(
+                  Option.getOrElse(entries, () => []),
+                  options,
+                  search,
+                ),
+              })),
         { concurrency: "unbounded" },
       ),
   );
 
-const listAgents = Toolkit.builtin({
-  name: "list_agents",
+const capabilities = Toolkit.builtin({
+  name: "capabilities",
   description:
-    "Lists the agents Nest can run: each one's name, description, the JSON Schema of its typed result, and of the creation data a new thread takes. Inside a run, the agents you may start, and, where you may choose what they run on, the models that can run now, each with its efforts; and, where you may reach other machines, each with the agents you may start there.",
-  input: Schema.Struct({}),
+    "What you may delegate with: the model you run on; the models `delegate` takes as `target`, each with its settings, their values and defaults (only those whose provider is installed and signed in); your access, which nothing you start exceeds; whether a child may have a worktree; the machines you reach; and how many more children you may start. `search` narrows the models by words of their provider or name.",
+  input: Schema.Struct({ search: Schema.optional(Schema.String) }),
   output: Schema.Struct({
-    agents: Schema.Array(AgentInfo),
-    models: Schema.optional(Schema.Array(ModelChoice)),
-    machines: Schema.optional(Schema.Array(MachineChoice)),
+    own: Schema.optional(Models.ModelSelection),
+    models: Schema.Array(ModelInfo),
+    access: Access.Settings,
+    isolation: Schema.Array(Schema.Literals(["shared", "worktree"])),
+    machines: Schema.optional(Schema.Array(MachineInfo)),
+    childrenLeft: Schema.Int,
+    levelsLeft: Schema.Int,
   }),
-  audience: "both",
+  audience: "agent",
   effect: "read",
-  run: (_input, call, rt: Rt) => {
-    const orchestration =
-      call.scope.kind === "agent" ? Delegation.orchestrationOf(call.options) : undefined;
-    const allowed = orchestration?.agents;
-    const models =
-      orchestration === undefined || !Delegation.choosesModels(orchestration)
-        ? Effect.succeed(undefined)
-        : Effect.map(rt.catalog.list(), (entries) => modelsFrom(entries, orchestration));
-    const machines =
-      orchestration === undefined || !Delegation.reachesMachines(orchestration)
-        ? Effect.succeed(undefined)
-        : machinesFor(rt, orchestration);
-    return Effect.map(Effect.all([models, machines], { concurrency: 2 }), ([choices, reached]) => ({
-      ...(choices === undefined ? {} : { models: choices }),
-      ...(reached === undefined ? {} : { machines: reached }),
-      agents: [...rt.agents.entries()].flatMap(([name, agent]) =>
-        allowed !== undefined && !allowed.has(name)
-          ? []
-          : [
-              {
-                name,
-                description: agent.description ?? null,
-                result: agent.result === undefined ? null : agent.result.jsonSchema,
-                data: agent.data === undefined ? null : agent.data.jsonSchema,
-                workspace: workspaceOf(agent),
-              },
-            ],
-      ),
-    }));
-  },
+  run: ({ search }, call, rt: Rt) =>
+    Effect.gen(function* () {
+      const scope = yield* callerIn(call);
+      const options = Delegation.delegationOf(call.options);
+      const run = Option.getOrUndefined(yield* rt.store.runs.get(scope.run));
+      const [models, machines] = yield* Effect.all(
+        [
+          Delegation.choosesModels(options)
+            ? Effect.map(rt.catalog.list(), (entries) => modelsFrom(entries, options, search))
+            : Effect.succeed([]),
+          Delegation.reachesMachines(options)
+            ? machinesFor(rt, options, search)
+            : Effect.succeed(undefined),
+        ],
+        { concurrency: 2 },
+      );
+      const children = yield* rt.store.runs.count({ parentRun: scope.run });
+      return {
+        ...(run?.model === undefined ? {} : { own: run.model }),
+        models,
+        access: scope.access,
+        isolation: options.worktrees ? (["shared", "worktree"] as const) : (["shared"] as const),
+        ...(machines === undefined ? {} : { machines }),
+        childrenLeft: Math.max(0, options.maxChildren - children),
+        levelsLeft: Math.max(0, scope.limits.maxDepth - scope.depth),
+      };
+    }),
 });
 
-const listHarnesses = Toolkit.builtin({
-  name: "list_harnesses",
+const Mode = Schema.Literals(["async", "wait"]);
+
+/** What an agent is told of a child that began: how it hears of it. */
+const Delegated = Schema.Struct({
+  thread: Schema.String,
+  run: Schema.String,
+  mode: Mode,
+  next: Schema.String,
+});
+
+const ASYNC_NEXT =
+  "It works on its own. Go on, or end your turn: a new turn of yours starts when it ends or asks something. Do not poll it.";
+const WAIT_NEXT =
+  "End your turn now, once you have started all you wait for: your next turn starts with what came of it.";
+
+const delegatedOf = ({ run, mode }: Delegation.Began) => ({
+  thread: run.thread,
+  run: run.id,
+  mode,
+  next: mode === "async" ? ASYNC_NEXT : WAIT_NEXT,
+});
+
+const delegate = Toolkit.builtin({
+  name: "delegate",
   description:
-    "Lists the harnesses Nest runs agents on (Claude Code, Codex, Antigravity, Pi, ...): whether each is installed and signed in, and why not; its version; its models, each with its settings (effort) and their allowed values and defaults; its default model; and every access with whether it holds it. Name a model to start_thread as harness/model. With refresh, each harness is asked again.",
+    "Hands a task to another agent on a thread of its own, and returns at once with the thread. It sees `task` and nothing of your conversation, and never has more access than you.",
+  input: Schema.Struct({
+    task: NonEmpty.annotate({ description: "All it needs to know, and what to answer with." }),
+    title: Schema.optional(NonEmpty.annotate({ description: "A few words that name the task." })),
+    target: Schema.optional(
+      Models.ModelSelection.annotate({
+        description:
+          'The model it runs on, from capabilities: { provider, model, options? }, such as { "provider": "codex", "model": "default" }. Settings left out are the model\'s defaults. Default: your own model.',
+      }),
+    ),
+    isolation: Schema.optional(
+      Schema.Literals(["shared", "worktree"]).annotate({
+        description:
+          "Where it works: `shared` (the default), in your own directory; `worktree`, in a git worktree of its own.",
+      }),
+    ),
+    base: Schema.optional(
+      NonEmpty.annotate({
+        description: "The commit, branch or tag its worktree starts from. Default: your commit.",
+      }),
+    ),
+    mode: Schema.optional(
+      Mode.annotate({
+        description:
+          "`async`: a new turn of yours starts when it ends or asks something. `wait`: you end your turn, and your next one starts with the outcomes of all you wait for; the only mode where you answer with a result.",
+      }),
+    ),
+    access: Schema.optional(
+      Access.Level.annotate({
+        description: "Less access than yours: `none`, `read`, `workspace` or `full`.",
+      }),
+    ),
+    role: Schema.optional(
+      NonEmpty.annotate({ description: "What it does the task as, such as `reviewer`." }),
+    ),
+    machine: Schema.optional(
+      NonEmpty.annotate({ description: "The machine it works on, from capabilities." }),
+    ),
+  }),
+  output: Delegated,
+  audience: "agent",
+  effect: "write",
+  enabled: isDepthLeft,
+  run: (input, call, rt: Rt) =>
+    Effect.gen(function* () {
+      const scope = yield* callerIn(call);
+      const options = Delegation.delegationOf(call.options);
+      return delegatedOf(yield* Delegation.startChild(rt, scope, options, input));
+    }),
+});
+
+const threadSend = Toolkit.builtin({
+  name: "thread_send",
+  description:
+    'Sends a message to a thread you started. mode "queue" (the default): its next message, once what it does now is done, in the same conversation; you hear of its end as with delegate (`reply`). mode "steer": a message for the turn it is in now, to correct or redirect it; "not_taken" where no turn took it, and then nothing is sent.',
+  input: Schema.Struct({
+    thread: NonEmpty,
+    message: NonEmpty,
+    mode: Schema.optional(Schema.Literals(["queue", "steer"])),
+    reply: Schema.optional(
+      Mode.annotate({ description: "How you hear of a queued message's end: as delegate's mode." }),
+    ),
+  }),
+  output: Schema.Struct({
+    outcome: Schema.Literals(["queued", "accepted", "not_taken", "uncertain", "cancelled"]),
+    thread: Schema.String,
+    run: Schema.String,
+    reason: Schema.optional(Schema.String),
+    next: Schema.optional(Schema.String),
+  }),
+  audience: "agent",
+  effect: "write",
+  run: ({ thread, message, mode, reply }, call, rt: Rt) =>
+    Effect.gen(function* () {
+      const scope = yield* callerIn(call);
+      const options = Delegation.delegationOf(call.options);
+      if (mode !== "steer") {
+        const began = yield* Delegation.sendTo(rt, scope, options, {
+          thread,
+          message,
+          mode: reply,
+        });
+        const { run, next } = delegatedOf(began);
+        return { outcome: "queued" as const, thread, run, next };
+      }
+      const { run, status, reason } = yield* Delegation.steer(rt, scope, options, {
+        thread,
+        message,
+      });
+      const outcome =
+        status === "accepted" || status === "not_taken" || status === "cancelled"
+          ? status
+          : ("uncertain" as const);
+      return {
+        outcome,
+        thread,
+        run: run.id,
+        ...(status !== "not_taken" || reason === undefined ? {} : { reason }),
+      };
+    }),
+});
+
+/** A thread as an agent sees it in a list. */
+const ThreadLine = Schema.Struct({
+  thread: Schema.String,
+  title: Schema.String,
+  status: Schema.String,
+  updatedAt: Schema.String,
+});
+
+/** The most threads `thread_read` lists, and the most messages of one it gives. */
+const MAX_READ = 50;
+
+const threadRead = Toolkit.builtin({
+  name: "thread_read",
+  description:
+    "Reads a thread you started: its state, and each message with what answered it, the last ones last. Without `thread`, lists the threads you started and theirs, the last changed first. It is for looking back: you are told when what you started ends.",
+  input: Schema.Struct({
+    thread: Schema.optional(NonEmpty),
+    messages: Schema.optional(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_READ })).annotate({
+        description: "How many of its last messages: 10 by default.",
+      }),
+    ),
+  }),
+  output: Schema.Struct({
+    threads: Schema.optional(Schema.Array(ThreadLine)),
+    thread: Schema.optional(ThreadLine),
+    transcript: Schema.optional(Transcript),
+    questions: Schema.optional(Schema.Array(Events.ChildQuestion)),
+  }),
+  audience: "agent",
+  effect: "read",
+  run: ({ thread: id, messages }, call, rt: Rt) =>
+    Effect.gen(function* () {
+      const scope = yield* callerIn(call);
+      const options = Delegation.delegationOf(call.options);
+      if (id === undefined) {
+        const threads =
+          options.reach === "project"
+            ? yield* Queries.listThreads(rt, { project: scope.project })
+            : yield* Delegation.reachableThreads(rt, scope);
+        return {
+          threads: threads
+            .filter((each) => !each.archived && each.id !== scope.thread)
+            .slice(0, MAX_READ)
+            .map(lineOf),
+        };
+      }
+      yield* Delegation.readableThread(rt, scope, options, id);
+      const found = yield* Queries.readThread(rt, id);
+      if (Option.isNone(found)) {
+        return yield* Effect.fail(`There is no thread ${id}.`);
+      }
+      const { thread, transcript } = found.value;
+      const questions = (yield* Delegation.questionsFor(rt, scope)).filter(
+        (request) => request.thread === id,
+      );
+      return {
+        thread: lineOf(thread),
+        transcript: transcript.slice(-(messages ?? 10)),
+        ...(questions.length === 0 ? {} : { questions: questions.map(asQuestion) }),
+      };
+    }),
+});
+
+const lineOf = ({ id, title, status, updatedAt }: Store.Thread) => ({
+  thread: id,
+  title,
+  status,
+  updatedAt,
+});
+
+const asQuestion = ({ id, run, thread, payload }: Store.Request): Events.ChildQuestion => ({
+  run,
+  thread,
+  request: id,
+  asked: payload,
+});
+
+const threadCancel = Toolkit.builtin({
+  name: "thread_cancel",
+  description:
+    "Stops what a thread you started is doing, and what waits on it, with all that started from it. Its files stay as they are, and you may send it another message.",
+  input: Schema.Struct({ thread: NonEmpty, reason: Schema.optional(NonEmpty) }),
+  output: Schema.Struct({ thread: Schema.String, cancelled: Schema.Array(Schema.String) }),
+  audience: "agent",
+  effect: "write",
+  annotations: { destructiveHint: true },
+  run: ({ thread, reason }, call, rt: Rt) =>
+    Effect.gen(function* () {
+      const scope = yield* callerIn(call);
+      yield* Delegation.reachThread(rt, scope, thread);
+      // The last first: one that waits does not begin as the one before it ends.
+      const open = yield* rt.store.runs.list({
+        thread,
+        states: Commands.OPEN_STATES,
+        order: "desc",
+      });
+      for (const { id } of open) {
+        yield* Commands.cancel(rt, id, {
+          actor: scope.actor,
+          ...(reason === undefined ? {} : { reason }),
+        });
+      }
+      return { thread, cancelled: open.map(({ id }) => id) };
+    }),
+});
+
+const pendingRequest = Toolkit.builtin({
+  name: "pending_request",
+  description:
+    "The questions that what you started waits on. Without `request`, lists them. With `request` and `answers` (by each question's id: an option's id, your own words where it takes them, or a list where several may be chosen), answers one; with `decline: true`, says that you will not. What is asked leave for is not here: a person decides that.",
+  input: Schema.Struct({
+    request: Schema.optional(NonEmpty),
+    answers: Schema.optional(Harness.QuestionAnswer.fields.answers),
+    decline: Schema.optional(Schema.Boolean),
+  }),
+  output: Schema.Struct({
+    questions: Schema.optional(Schema.Array(Events.ChildQuestion)),
+    answered: Schema.optional(Schema.String),
+    next: Schema.optional(Schema.String),
+  }),
+  audience: "agent",
+  effect: "write",
+  run: ({ request, answers, decline }, call, rt: Rt) =>
+    Effect.gen(function* () {
+      const scope = yield* callerIn(call);
+      if (request === undefined) {
+        return { questions: (yield* Delegation.questionsFor(rt, scope)).map(asQuestion) };
+      }
+      if ((answers === undefined) === (decline !== true)) {
+        return yield* Effect.fail("Give `answers`, or `decline: true`: one of them.");
+      }
+      const { waits } = yield* Delegation.answerFor(rt, scope, request, answers);
+      return { answered: request, next: waits ? WAIT_NEXT : ASYNC_NEXT };
+    }),
+});
+
+const listPresets = Toolkit.builtin({
+  name: "list_presets",
+  description:
+    "Lists the presets and jobs start_thread takes, each with its description, the JSON Schemas of its typed result and of the data a new thread of it takes, and where it works. A preset is a set of run options with a name; a thread needs none.",
+  input: Schema.Struct({}),
+  output: Schema.Struct({ presets: Schema.Array(PresetInfo) }),
+  audience: "client",
+  effect: "read",
+  run: (_input, _call, rt: Rt) =>
+    Effect.succeed({
+      presets: [...rt.presets].map(([name, spec]) => ({
+        name,
+        job: spec.job !== undefined,
+        description: spec.description ?? null,
+        result: spec.result === undefined ? null : spec.result.jsonSchema,
+        data: spec.data === undefined ? null : spec.data.jsonSchema,
+        workspace: workspaceOf(spec),
+      })),
+    }),
+});
+
+const listProviders = Toolkit.builtin({
+  name: "list_providers",
+  description:
+    "Lists the providers Nest runs models on (Claude Code, Codex, Antigravity, Pi, ...): whether each is installed and signed in, and why not; its version; its models, each with its settings (effort) and their allowed values and defaults; its default model; and every access with whether it holds it. start_thread takes a model as { provider, model, options? }. With refresh, each provider is asked again.",
   input: Schema.Struct({ refresh: Schema.optional(Schema.Boolean) }),
-  output: Schema.Struct({ harnesses: Schema.Array(Catalog.Entry) }),
+  output: Schema.Struct({ providers: Schema.Array(Catalog.Entry) }),
   audience: "client",
   effect: "read",
   run: ({ refresh }, _call, rt: Rt) =>
     Effect.map(rt.catalog.list({ refresh: refresh === true }), (entries) => ({
-      harnesses: entries.map(Catalog.withoutAccount),
+      providers: entries.map(Catalog.withoutAccount),
     })),
 });
 
-const startThreadClient = Toolkit.builtin({
+const startThread = Toolkit.builtin({
   name: "start_thread",
   description:
-    "Starts a thread: sends `message` to `agent` (default: Nest's own agent, which has no instructions but `instructions`) and returns at once with the run's and the thread's ids. With `key` (yours, unique per agent in a project), the thread that has the key gets the message instead, and a new thread takes it. `model` (harness/model, from list_harnesses) with `effort`, or `models` (a failover list), choose what it runs on; by default the agent's, else the first available harness's own. Follow the run with wait_run or read_run, and go on with send_message. A second start with the same idempotencyKey is the same run. With permissions: \"ask\", what the agent asks leave to do waits for answer_request instead of following its access.",
+    "Starts a thread with `message`, and returns at once with the run's and the thread's ids. `model` ({ provider, model, options? }, from list_providers; or a list of them, tried in order) chooses what it runs on; by default the preset's, else Nest's, else the first available provider's own. `preset` (from list_presets) runs it with options that have a name. With `key` (yours, unique in a project), the thread that has the key gets the message instead, and a new thread takes it. Follow the run with wait_run or read_run, and go on with send_message. A second start with the same idempotencyKey is the same run. With permissions: \"ask\", what the agent asks leave to do waits for answer_request instead of following its access.",
   input: Schema.Struct({
-    agent: Schema.optional(Schema.String),
     message: NonEmpty,
+    preset: Schema.optional(Schema.String),
+    model: Schema.optional(Models.Choice),
     key: Schema.optional(Schema.String),
     project: Schema.optional(Schema.String),
     title: Schema.optional(Schema.String),
@@ -458,9 +748,6 @@ const startThreadClient = Toolkit.builtin({
     attachments: Schema.optional(Attachments),
     idempotencyKey: Schema.optional(Schema.String),
     supersede: Schema.optional(Schema.String),
-    model: Schema.optional(Schema.String),
-    effort: Schema.optional(Schema.String),
-    models: Schema.optional(Schema.Array(Schema.String)),
     instructions: Schema.optional(Schema.String),
     access: Schema.optional(Events.AccessChoice),
     permissions: Schema.optional(Access.Permissions),
@@ -468,71 +755,27 @@ const startThreadClient = Toolkit.builtin({
   output: Started,
   audience: "client",
   effect: "write",
-  run: (input, call, rt: Rt) =>
+  run: ({ preset, project: asked, ...input }, call, rt: Rt) =>
     Effect.gen(function* () {
-      const project = yield* projectFor(call.scope, input.project);
-      const access = Events.runAccessOf(input.access);
-      yield* checkRaise(rt, call.scope, input.agent ?? Agents.DEFAULT, access, input.permissions);
-      const dispatched = yield* Commands.dispatch(rt, input.agent ?? Agents.DEFAULT, {
-        ...definedOf({
-          message: input.message,
-          key: input.key,
-          title: input.title,
-          data: input.data,
-          attachments: input.attachments,
-          idempotencyKey: input.idempotencyKey,
-          supersede: input.supersede,
-          model: input.model,
-          options: input.effort === undefined ? undefined : { effort: input.effort },
-          models: input.models,
-          instructions: input.instructions,
-          access,
-          permissions: input.permissions,
-          project,
-        }),
+      const project = yield* projectFor(call.scope, asked);
+      const dispatched = yield* Commands.dispatch(rt, preset, {
+        ...definedOf({ ...input, project }),
         message: input.message,
+        raiseAccess: mayRaise(call.scope),
         actor: call.scope.actor,
       });
       return startedOf(dispatched.run);
     }),
 });
 
-const startChild = (input: Delegation.ChildRequest, call: Toolkit.Call, rt: Rt) =>
-  Effect.gen(function* () {
-    const scope = yield* callerIn(call);
-    const options = Delegation.orchestrationOf(call.options);
-    return startedOf(yield* Delegation.startChild(rt, scope, options, input));
-  });
-
-const startThreadAgent = Toolkit.builtin({
-  name: "start_thread",
-  description:
-    "Starts a thread of an agent you may start (see list_agents) with `message`, and returns at once with its run. To use its answer, call wait_children with the run and end your turn. With notify: true (only when your answer is your last message), you do not wait: when it ends, a new run of your thread starts with its outcome. Where the host allows it: model (harness/model, from list_agents) and effort choose what it runs on, instead of its own or yours; worktree: true gives it a git worktree of its own, from the commit you are at or from `base` (a commit, branch or tag); machine starts it on another machine (list_agents has them).",
-  input: Schema.Struct({
-    agent: Schema.String,
-    message: NonEmpty,
-    title: Schema.optional(Schema.String),
-    notify: Schema.optional(Schema.Boolean),
-    model: Schema.optional(NonEmpty),
-    effort: Schema.optional(NonEmpty),
-    worktree: Schema.optional(Schema.Boolean),
-    base: Schema.optional(NonEmpty),
-    machine: Schema.optional(NonEmpty),
-  }),
-  output: Started,
-  audience: "agent",
-  effect: "write",
-  enabled: isDepthLeft,
-  run: startChild,
-});
-
-const sendMessageClient = Toolkit.builtin({
+const sendMessage = Toolkit.builtin({
   name: "send_message",
   description:
-    "Sends a message to an existing thread, by its id, and returns at once with the run's id. With `supersede`, the thread's unfinished runs sent with the same key are cancelled first. Fails when there is no such thread; start one with start_thread.",
+    "Sends a message to an existing thread, by its id, and returns at once with the run's id. It goes on as the thread's last run did, on its model or on the one given. With `supersede`, the thread's unfinished runs sent with the same key are cancelled first. Fails when there is no such thread; start one with start_thread.",
   input: Schema.Struct({
     thread: NonEmpty,
     message: NonEmpty,
+    model: Schema.optional(Models.Choice),
     attachments: Schema.optional(Attachments),
     idempotencyKey: Schema.optional(Schema.String),
     supersede: Schema.optional(Schema.String),
@@ -542,40 +785,19 @@ const sendMessageClient = Toolkit.builtin({
   effect: "write",
   run: (input, call, rt: Rt) =>
     Effect.gen(function* () {
-      const thread = yield* threadOf(rt, call, input.thread, " Start one with start_thread.");
-      const dispatched = yield* Commands.dispatch(rt, thread.agent, {
-        ...definedOf({
-          attachments: input.attachments,
-          idempotencyKey: input.idempotencyKey,
-          supersede: input.supersede,
-        }),
+      yield* threadOf(rt, call, input.thread, " Start one with start_thread.");
+      const dispatched = yield* Commands.dispatch(rt, undefined, {
+        ...definedOf(input),
         thread: input.thread,
         message: input.message,
+        raiseAccess: mayRaise(call.scope),
         actor: call.scope.actor,
       });
       return startedOf(dispatched.run);
     }),
 });
 
-const sendMessageAgent = Toolkit.builtin({
-  name: "send_message",
-  description:
-    "Sends the next message to a thread you started (or, where the host allows it, any thread of your project), and returns at once with its run. Wait for it with wait_children, as for start_thread; notify works the same way. It runs on what the thread ran on last, unless you may choose model and effort and give them.",
-  input: Schema.Struct({
-    thread: NonEmpty,
-    message: NonEmpty,
-    notify: Schema.optional(Schema.Boolean),
-    model: Schema.optional(NonEmpty),
-    effort: Schema.optional(NonEmpty),
-  }),
-  output: Started,
-  audience: "agent",
-  effect: "write",
-  enabled: isDepthLeft,
-  run: startChild,
-});
-
-const steerRunClient = Toolkit.builtin({
+const steerRun = Toolkit.builtin({
   name: "steer_run",
   description:
     "Sends a message to the current turn (accepted) or queues a follow-up (queued, with its run id). The result is cancelled if cancellation wins, or uncertain if the turn may have received it. With queue: false, a message no turn takes is not_taken, with the reason, and nothing is queued. Reuse the same idempotencyKey on this run to retry safely.",
@@ -597,12 +819,7 @@ const steerRunClient = Toolkit.builtin({
   run: (input, call, rt: Rt) =>
     Effect.gen(function* () {
       const run = yield* runOf(rt, call, input.run);
-      const raised = mayRaise(call.scope)
-        ? undefined
-        : Agents.steerRaised(rt.agents.get(run.agent), run);
-      if (raised !== undefined) {
-        return yield* Effect.fail(`Refused: ${raised} ${MAY_NOT_RAISE}`);
-      }
+      yield* checkSteer(rt, call.scope, run);
       const steered = yield* Commands.steer(rt, run, input.message, {
         actor: call.scope.actor,
         ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
@@ -610,42 +827,6 @@ const steerRunClient = Toolkit.builtin({
         ...(input.queue === undefined ? {} : { queue: input.queue }),
       });
       return steered.outcome === "queued" ? { ...steered, run: steered.run.id } : steered;
-    }),
-});
-
-const steerRunAgent = Toolkit.builtin({
-  name: "steer_run",
-  description:
-    "Adds a message to the turn a run is in now, to correct or redirect it while it works: a run you started, or one of theirs (the runs of a job you started included). accepted: its turn has the message, and reads it before it goes on. not_taken: no turn took it (reason: the run has ended or is between turns, or its harness takes none), and nothing was queued. uncertain: it may have it; read the run before you repeat it. cancelled: the run was cancelled first. For a thread's next message, use send_message.",
-  input: Schema.Struct({
-    run: NonEmpty,
-    message: NonEmpty,
-    idempotencyKey: Schema.optional(NonEmpty),
-  }),
-  output: Schema.Struct({
-    outcome: Schema.Literals(["accepted", "not_taken", "uncertain", "cancelled"]),
-    steer: Schema.String,
-    reason: Schema.optional(Schema.String),
-  }),
-  audience: "agent",
-  effect: "write",
-  run: (input, call, rt: Rt) =>
-    Effect.gen(function* () {
-      const scope = yield* callerIn(call);
-      const { id, status, reason } = yield* Delegation.steer(
-        rt,
-        scope,
-        Delegation.orchestrationOf(call.options),
-        input,
-      );
-      if (status !== "accepted" && status !== "not_taken" && status !== "cancelled") {
-        return { outcome: "uncertain" as const, steer: id };
-      }
-      return {
-        outcome: status,
-        steer: id,
-        ...(status !== "not_taken" || reason === undefined ? {} : { reason }),
-      };
     }),
 });
 
@@ -680,62 +861,6 @@ const waitRun = Toolkit.builtin({
     }),
 });
 
-const waitChildren = Toolkit.builtin({
-  name: "wait_children",
-  description: `Waits for runs you started (from start_thread or send_message). With inlineSeconds (default 0, at most ${Delegation.MAX_INLINE_SECONDS}) it blocks that long and answers status: done with their outcomes when they end within it. Otherwise it answers status: waiting: end your turn then, and your next turn starts with their outcomes as its message, when all of them have ended (mode all, the default), the first has (any), one has failed (failFast), or timeoutSeconds pass. A failed child does not fail you. While a wait is armed you cannot submit a result.`,
-  input: Schema.Struct({
-    runs: Schema.Array(NonEmpty).check(Schema.isMinLength(1)),
-    mode: Schema.optional(Schema.Literals(["all", "any"])),
-    failFast: Schema.optional(Schema.Boolean),
-    timeoutSeconds: Schema.optional(
-      Schema.Finite.check(Schema.isBetween({ minimum: 1, maximum: MAX_WAIT_CHILDREN_SECONDS })),
-    ),
-    inlineSeconds: Schema.optional(
-      Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: Delegation.MAX_INLINE_SECONDS })),
-    ),
-  }),
-  output: Waited,
-  audience: "agent",
-  effect: "read",
-  run: (input, call, rt: Rt) =>
-    Effect.gen(function* () {
-      const scope = yield* callerIn(call);
-      const targets = yield* Delegation.targetsOf(rt, scope, input.runs);
-      const ids = targets.map((run) => run.id);
-      const mode = input.mode ?? "all";
-      const failFast = input.failFast ?? false;
-      const now = yield* Delegation.waitInline(rt, ids, mode, failFast, input.inlineSeconds ?? 0);
-      if (Commands.isMet(now, mode, failFast)) {
-        const done = Commands.childrenInput("inline", mode, now);
-        return { status: "done" as const, settled: done.settled, running: done.running };
-      }
-      const wait = Events.makeId("wait");
-      const armed = yield* rt.local.armWait(scope.run, scope.turn, {
-        wait,
-        targets: ids,
-        mode,
-        failFast,
-        timeoutAt:
-          input.timeoutSeconds === undefined
-            ? undefined
-            : Date.now() + Math.round(input.timeoutSeconds * 1000),
-      });
-      if (!armed) {
-        return yield* Effect.fail(
-          "Refused: a wait is already armed in this turn, or the turn is not running here. End your turn to wait.",
-        );
-      }
-      const known = Commands.childrenInput(wait, mode, now);
-      return {
-        status: "waiting" as const,
-        wait,
-        settled: known.settled,
-        running: known.running,
-        note: "End your turn now. Your next turn starts with these runs' outcomes.",
-      };
-    }),
-});
-
 const readRun = Toolkit.builtin({
   name: "read_run",
   description:
@@ -745,7 +870,7 @@ const readRun = Toolkit.builtin({
     events: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 200 }))),
   }),
   output: RunStatus,
-  audience: "both",
+  audience: "client",
   effect: "read",
   run: (input, call, rt: Rt) =>
     Effect.gen(function* () {
@@ -795,10 +920,10 @@ const answerRequest = Toolkit.builtin({
 const cancelRun = Toolkit.builtin({
   name: "cancel_run",
   description:
-    "Cancels a run, whichever process runs it: the agent's turn is stopped, and the run ends cancelled, with the runs it started. Inside a run, only a run you started, or one of theirs.",
+    "Cancels a run, whichever process runs it: the agent's turn is stopped, and the run ends cancelled, with the runs it started.",
   input: Schema.Struct({ run: NonEmpty, reason: Schema.optional(Schema.String) }),
   output: RunStatus,
-  audience: "both",
+  audience: "client",
   effect: "write",
   annotations: { destructiveHint: true },
   run: ({ run: id, reason }, call, rt: Rt) =>
@@ -821,54 +946,37 @@ const cancelRun = Toolkit.builtin({
 const listThreads = Toolkit.builtin({
   name: "list_threads",
   description:
-    "Lists threads, most recently changed first: each one's id, agent, project, key, title, status (idle, queued, running, waiting for an answer, paused, failed, interrupted), and how many runs it has had. Archived threads only with archived: true. Inside a run, the threads you started and theirs, or, where the host allows it, every thread of your project.",
+    "Lists threads, most recently changed first: each one's id, project, key, title, status (idle, queued, running, waiting for an answer, paused, failed, interrupted), and how many runs it has had. Those an agent started for a task of its own only with children: true, and archived ones only with archived: true.",
   input: Schema.Struct({
-    agent: Schema.optional(Schema.String),
     project: Schema.optional(Schema.String),
     archived: Schema.optional(Schema.Boolean),
+    children: Schema.optional(Schema.Boolean),
   }),
   output: Schema.Struct({ threads: Schema.Array(Store.Thread) }),
-  audience: "both",
+  audience: "client",
   effect: "read",
-  run: (input, call, rt: Rt) =>
+  run: ({ children, archived, ...input }, call, rt: Rt) =>
     Effect.gen(function* () {
-      const scope = call.scope;
-      const project = yield* projectFor(scope, input.project);
-      if (scope.kind === "agent" && Delegation.orchestrationOf(call.options).read === "started") {
-        const reached = yield* Delegation.reachableThreads(rt, scope);
-        return {
-          threads: reached.filter(
-            (thread) =>
-              (input.agent === undefined || thread.agent === input.agent) &&
-              (input.archived === true || !thread.archived),
-          ),
-        };
-      }
-      const threads = yield* Queries.listThreads(rt, {
-        ...(input.agent === undefined ? {} : { agent: input.agent }),
-        ...(project === undefined ? {} : { project }),
-        ...(input.archived === undefined ? {} : { archived: input.archived }),
-      });
-      return { threads };
+      const project = yield* projectFor(call.scope, input.project);
+      const threads = yield* Queries.listThreads(rt, definedOf({ project, archived }));
+      return {
+        threads:
+          children === true ? threads : threads.filter(({ origin }) => origin.kind !== "agent"),
+      };
     }),
 });
 
 const readThread = Toolkit.builtin({
   name: "read_thread",
   description:
-    "Reads a thread by its id: what the store has of it, every run with its state and result, and its transcript (each message and what answered it). Inside a run, a thread you started or one of theirs, or, where the host allows it, any thread of your project.",
+    "Reads a thread by its id: what the store has of it, every run with its state and result, and its transcript (each message and what answered it).",
   input: Schema.Struct({ thread: NonEmpty }),
   output: ThreadRead,
-  audience: "both",
+  audience: "client",
   effect: "read",
   run: ({ thread }, call, rt: Rt) =>
     Effect.gen(function* () {
-      if (call.scope.kind === "agent") {
-        const orchestration = Delegation.orchestrationOf(call.options);
-        yield* Delegation.readableThread(rt, call.scope, orchestration, thread);
-      } else {
-        yield* threadOf(rt, call, thread);
-      }
+      yield* threadOf(rt, call, thread);
       const found = yield* Queries.readThread(rt, thread);
       if (Option.isNone(found)) {
         return yield* Effect.fail(`There is no thread ${thread}.`);
@@ -990,12 +1098,12 @@ const notifyWhenAgent = Toolkit.builtin({
       if (run === undefined || cause === undefined) {
         return yield* Effect.fail(`Run ${scope.run} is not running.`);
       }
-      if (rt.agents.get(scope.agent)?.result !== undefined) {
+      if (Presets.of(rt, run)?.result !== undefined) {
         return yield* Effect.fail(
-          "Refused: notify_when is for an agent whose answer is its last message. You submit a result: wait for what you started with wait_children.",
+          'Refused: notify_when is for an agent whose answer is its last message, and you answer with a result: use delegate with mode "wait".',
         );
       }
-      const options = Delegation.orchestrationOf(call.options);
+      const options = Delegation.delegationOf(call.options);
       for (const thread of input.threads ?? []) {
         yield* Delegation.readableThread(rt, scope, options, thread);
       }
@@ -1087,23 +1195,26 @@ const sendSignal = Toolkit.builtin({
     }),
 });
 
-/** The orchestration toolkit: for a client, the tools `nest/mcp` serves. */
-const orchestration: Toolkit.Kit<Rt> = {
-  name: Delegation.ORCHESTRATION,
-  instructions: ORCHESTRATION_INSTRUCTIONS,
-  check: Delegation.checkOrchestration,
+/** The delegation toolkit: its agent's tools, and the client's, which `nest/mcp` serves. */
+const delegation: Toolkit.Kit<Rt> = {
+  name: Delegation.DELEGATION,
+  instructions: instructionsFor,
+  check: Delegation.checkDelegation,
   release: () => Effect.void,
   tools: [
-    listAgents,
-    listHarnesses,
-    startThreadClient,
-    startThreadAgent,
-    sendMessageClient,
-    sendMessageAgent,
-    steerRunClient,
-    steerRunAgent,
+    capabilities,
+    delegate,
+    threadRead,
+    threadSend,
+    threadCancel,
+    pendingRequest,
+    notifyWhenAgent,
+    listPresets,
+    listProviders,
+    startThread,
+    sendMessage,
+    steerRun,
     waitRun,
-    waitChildren,
     readRun,
     answerRequest,
     cancelRun,
@@ -1111,7 +1222,6 @@ const orchestration: Toolkit.Kit<Rt> = {
     readThread,
     listEvents,
     notifyWhenClient,
-    notifyWhenAgent,
     cancelNotify,
     sendSignal,
   ],
@@ -1159,8 +1269,9 @@ const timingFields = {
 
 /** What its runs are dispatched with: a client's to choose, and an agent's for some schedules. */
 const runFields = {
-  model: Schema.String.annotate({ description: "harness/model, as a dispatch names it." }),
-  options: Schema.Struct({ effort: Schema.optional(Schema.String) }),
+  model: Models.Choice.annotate({
+    description: "{ provider, model, options? }, a list of them, or a saved list ({ list }).",
+  }),
   instructions: Schema.String,
   ref: Schema.String,
   access: Events.AccessChoice,
@@ -1170,7 +1281,6 @@ const runFields = {
 const clientFields = {
   ...timingFields,
   ...runFields,
-  models: Schema.Array(Models.EntrySchema),
   workspace: Events.WorkspaceChoice,
   context: Store.ScheduleContext.annotate({
     description:
@@ -1242,14 +1352,14 @@ const reachableThreadIds = (rt: Rt, scope: Toolkit.AgentCaller) =>
   );
 
 /**
- * What an agent's toolkit lets it do with schedules: the threads it reaches, the agents it may
+ * What an agent's toolkit lets it do with schedules: the threads it reaches, the presets it may
  * make schedules for that stand on their own, and how many, how often.
  */
 interface Reach {
   readonly scope: Toolkit.AgentCaller;
   readonly run: Store.Run;
   readonly threads: ReadonlySet<string>;
-  readonly agents: ReadonlySet<string>;
+  readonly presets: ReadonlySet<string>;
   readonly max: number;
   readonly floor: number;
   /** The most the runs of one that stands on its own may do; and of one that belongs to its run. */
@@ -1272,7 +1382,7 @@ const reachOf = (rt: Rt, call: Toolkit.Call): Effect.Effect<Reach, unknown> =>
       scope,
       run,
       threads: yield* reachableThreadIds(rt, scope),
-      agents: Delegation.scheduledAgentsOf(call.options),
+      presets: Delegation.scheduledPresetsOf(call.options),
       max: Delegation.maxSchedulesOf(call.options),
       floor: Delegation.minEveryOf(call.options),
       granted,
@@ -1281,13 +1391,13 @@ const reachOf = (rt: Rt, call: Toolkit.Call): Effect.Effect<Reach, unknown> =>
     };
   });
 
-/** Whether an agent made it to stand on its own, and it is this agent's to manage. */
+/** Whether an agent made it to stand on its own, of a preset this one may schedule so too. */
 const isOwn = (reach: Reach, schedule: Store.Schedule) =>
-  schedule.madeBy?.agent === reach.scope.agent && reach.agents.size > 0;
+  schedule.madeBy !== undefined && reach.presets.has(Presets.labelOf(schedule));
 
 /**
  * Whether an agent reaches a schedule: one on its own thread or a thread it started, or, where
- * it may make schedules that stand on their own, one it made so from any of its threads.
+ * it may make schedules that stand on their own, one an agent made so of the same presets.
  */
 const reaches = (reach: Reach, schedule: Store.Schedule) =>
   schedule.project === reach.scope.project &&
@@ -1319,8 +1429,7 @@ const checkAgentSchedule =
           enabled: true,
         })).filter(
           (each) =>
-            (each.thread !== undefined && reach.threads.has(each.thread)) ||
-            each.madeBy?.agent === reach.scope.agent,
+            (each.thread !== undefined && reach.threads.has(each.thread)) || isOwn(reach, each),
         );
         if (existing.length >= reach.max) {
           return yield* Effect.fail(
@@ -1340,11 +1449,12 @@ const checkManaged = (reach: Reach, schedule: Store.Schedule) =>
       ? Effect.fail(
           `Refused: schedule ${schedule.id} was not made by an agent: you may read, pause or cancel it, not change or start it.`,
         )
-      : schedule.madeBy !== undefined && !reach.agents.has(schedule.agent)
-        ? Effect.fail(
-            `Refused: you may not schedule ${schedule.agent}. You may schedule: ${[...reach.agents].join(", ") || "none"}.`,
-          )
+      : schedule.madeBy !== undefined && !isOwn(reach, schedule)
+        ? Effect.fail(notScheduled(reach, Presets.labelOf(schedule)))
         : Effect.void;
+
+const notScheduled = ({ presets }: Reach, name: string) =>
+  `Refused: you may not schedule ${name}. You may schedule: ${[...presets].join(", ") || "none"}.`;
 
 /** Refuses an agent the start of a schedule its host paused: who stopped it starts it. */
 const checkHeld = ({ id, stopped }: Store.Schedule) =>
@@ -1380,8 +1490,8 @@ const runFieldOf = (input: Pick<Schedules.Changes, (typeof RUN_FIELDS)[number]>)
 const isGiven = (value: unknown) => value !== undefined && value !== null;
 
 /** The worktree an agent asks for: the target's own, where it has one with options. */
-const worktreeFor = (rt: Rt, agent: string, asked: "worktree" | null | undefined) => {
-  const own = rt.agents.get(agent)?.workspace;
+const worktreeFor = (rt: Rt, preset: string | undefined, asked: "worktree" | null | undefined) => {
+  const own = preset === undefined ? undefined : rt.presets.get(preset)?.workspace;
   return asked === "worktree" &&
     own !== undefined &&
     typeof own !== "function" &&
@@ -1393,10 +1503,10 @@ const worktreeFor = (rt: Rt, agent: string, asked: "worktree" | null | undefined
 const scheduleRunClient = Toolkit.builtin({
   name: "schedule_run",
   description:
-    "Schedules a message to an agent: once at `at` (an ISO time), every `everySeconds`, or by `cron`. On a thread by id (`thread`) or key (`key`), one of its own (`context`), or a new thread each time. Answers with the schedule.",
+    "Schedules a message: once at `at` (an ISO time), every `everySeconds`, or by `cron`. On a thread by id (`thread`) or key (`key`), one of its own (`context`), or a new thread each time; with a `preset`, or as the thread goes on. Answers with the schedule.",
   input: Schema.Struct({
     ...ClientSettings,
-    agent: Schema.String,
+    preset: Schema.optional(Schema.String),
     message: NonEmpty,
     project: Schema.optional(Schema.String),
   }),
@@ -1417,11 +1527,11 @@ const scheduleRunClient = Toolkit.builtin({
 const scheduleRunAgent = Toolkit.builtin({
   name: "schedule_run",
   description:
-    "Schedules a message: once at `at` (an ISO time), every `everySeconds`, or by `cron`. To your own thread, or to a thread you started (`thread`); such a schedule ends when your run is cancelled. Where your instructions name agents you may schedule, also to one of them (`agent`) on a new thread each time (`context: fresh`) or on one of the schedule's own (`persistent`); that one stands on its own. Answers with the schedule; manage it with update_schedule, pause_schedule, resume_schedule and cancel_schedule.",
+    "Schedules a message: once at `at` (an ISO time), every `everySeconds`, or by `cron`. To your own thread, or to a thread you started (`thread`); such a schedule ends when your run is cancelled. Where your instructions name presets you may schedule, also with one of them (`preset`) on a new thread each time (`context: fresh`) or on one of the schedule's own (`persistent`); that one stands on its own. Answers with the schedule; manage it with update_schedule, pause_schedule, resume_schedule and cancel_schedule.",
   input: Schema.Struct({
     ...AgentSettings,
     message: NonEmpty,
-    agent: Schema.optional(Schema.String),
+    preset: Schema.optional(Schema.String),
     context: Schema.optional(Store.ScheduleContext),
     thread: Schema.optional(Schema.String),
   }),
@@ -1432,42 +1542,37 @@ const scheduleRunAgent = Toolkit.builtin({
     Effect.gen(function* () {
       const reach = yield* reachOf(rt, call);
       const { scope, run } = reach;
-      const { agent: asked, context: askedContext, thread: askedThread, ...rest } = input;
-      const context =
-        askedContext ?? (asked === undefined || askedThread !== undefined ? "current" : "fresh");
-      if (context !== "current" && askedThread !== undefined) {
+      const { preset, context: askedContext, thread: askedThread, ...rest } = input;
+      const context = askedContext ?? (preset === undefined ? "current" : "fresh");
+      // One of a preset the host named stands on its own; any other belongs to this run, and goes on
+      // with a thread it reaches.
+      if (preset === undefined ? context !== "current" : context === "current") {
+        return yield* Effect.fail(
+          preset === undefined
+            ? `Refused: a schedule on threads of its own (context ${context}) needs a \`preset\` you may schedule: ${[...reach.presets].join(", ") || "none"}.`
+            : "Refused: a schedule on a thread that is there goes on as that thread does: leave out `preset`.",
+        );
+      }
+      if (preset !== undefined && !reach.presets.has(preset)) {
+        return yield* Effect.fail(notScheduled(reach, preset));
+      }
+      if (preset !== undefined && askedThread !== undefined) {
         return yield* Effect.fail(`Refused: \`thread\` is for context current, not ${context}.`);
       }
+      const field = preset === undefined ? runFieldOf(input) : undefined;
+      if (field !== undefined) {
+        return yield* Effect.fail(
+          `Refused: ${field} is for a schedule of a preset you may schedule on its own. This one runs as its thread does.`,
+        );
+      }
       const thread =
-        context !== "current"
+        preset !== undefined
           ? undefined
           : askedThread === undefined || askedThread === scope.thread
             ? Option.getOrUndefined(yield* rt.store.threads.get(scope.thread))
             : yield* Delegation.reachThread(rt, scope, askedThread);
-      if (context === "current" && thread === undefined) {
+      if (preset === undefined && thread === undefined) {
         return yield* Effect.fail(`There is no thread ${scope.thread}.`);
-      }
-      const agent = thread?.agent ?? asked ?? scope.agent;
-      if (asked !== undefined && asked !== agent) {
-        return yield* Effect.fail(
-          `Refused: thread ${thread?.id ?? ""} is ${agent}'s, not ${asked}'s. For ${asked}, use context fresh or persistent.`,
-        );
-      }
-      // One for an agent the host named stands on its own; any other belongs to this run, and is
-      // on a thread it reaches, as that thread's agent is.
-      const independent = reach.agents.has(agent);
-      if (!independent) {
-        if (thread === undefined) {
-          return yield* Effect.fail(
-            `Refused: you may not schedule ${agent} on threads of its own. ${reach.agents.size === 0 ? "You schedule only your own thread and the threads you started." : `You may schedule: ${[...reach.agents].join(", ")}.`}`,
-          );
-        }
-        const field = runFieldOf(input);
-        if (field !== undefined) {
-          return yield* Effect.fail(
-            `Refused: ${field} is for a schedule of an agent you may schedule on its own. This one runs as ${agent} does on its thread.`,
-          );
-        }
       }
       const depth =
         thread === undefined || thread.id === scope.thread
@@ -1480,32 +1585,29 @@ const scheduleRunAgent = Toolkit.builtin({
         rt,
         {
           ...settingsOf(rest),
-          workspace: worktreeFor(rt, agent, input.workspace) ?? undefined,
+          workspace: worktreeFor(rt, preset, input.workspace) ?? undefined,
           notify: (yield* notifyOf(reach, input.notify)) ?? undefined,
-          agent,
+          preset,
           context,
           thread: thread?.id,
           project: scope.project,
-          // What the agent asks for may lower its target's access, never raise it.
+          // What the agent asks for may lower its preset's access, never raise it.
           raiseAccess: false,
           actor: scope.actor,
         },
         {
           // Its runs, and the run that tells how they went, may do no more than this one could,
           // or than the host granted.
-          ceiling: independent ? reach.granted : reach.own,
+          ceiling: preset === undefined ? reach.own : reach.granted,
           notifyCeiling: reach.own,
-          ...(independent
-            ? { madeBy: { agent: scope.agent, run: scope.run } }
-            : {
+          ...(preset === undefined
+            ? {
                 owner: {
                   run: scope.run,
                   tree: { rootRun: run.rootRun, depth, limits: reach.limits },
-                  ...(agent === run.agent && run.toolkits !== undefined
-                    ? { toolkits: run.toolkits }
-                    : {}),
                 },
-              }),
+              }
+            : { madeBy: { thread: scope.thread, run: scope.run } }),
           check: checkAgentSchedule(rt, reach),
         },
       );
@@ -1622,7 +1724,7 @@ const updateScheduleAgent = Toolkit.builtin({
       const field = found.madeBy === undefined ? runFieldOf(input) : undefined;
       if (field !== undefined) {
         return yield* Effect.fail(
-          `Refused: ${field} is for a schedule of an agent you may schedule on its own. This one runs as ${found.agent} does on its thread.`,
+          `Refused: ${field} is for a schedule of a preset you may schedule on its own. This one runs as its thread does.`,
         );
       }
       return yield* Schedules.update(
@@ -1630,7 +1732,7 @@ const updateScheduleAgent = Toolkit.builtin({
         schedule,
         {
           ...settingsOf(input),
-          workspace: worktreeFor(rt, found.agent, input.workspace),
+          workspace: worktreeFor(rt, found.preset, input.workspace),
           notify: yield* notifyOf(reach, input.notify),
         },
         {
@@ -1737,13 +1839,13 @@ const scheduleHistory = Toolkit.builtin({
 const schedules: Toolkit.Kit<Rt> = {
   name: Delegation.SCHEDULES,
   instructions: (_scope, options) => {
-    const agents = [...Delegation.scheduledAgentsOf(options)];
+    const presets = [...Delegation.scheduledPresetsOf(options)];
     return [
       "You can schedule a message to your own thread, or to a thread you started, with schedule_run: once at a time, every so long, or by a cron expression. Each fires as a new run.",
-      ...(agents.length === 0
+      ...(presets.length === 0
         ? []
         : [
-            `You can also schedule these agents on threads of their own, in schedules that go on after your run: ${agents.join(", ")}.`,
+            `You can also schedule these presets on threads of their own, in schedules that go on after your run: ${presets.join(", ")}.`,
           ]),
     ].join(" ");
   },
@@ -1763,7 +1865,7 @@ const schedules: Toolkit.Kit<Rt> = {
   ],
 };
 
-export const builtins: ReadonlyArray<Toolkit.Kit<Rt>> = [orchestration, schedules];
+export const builtins: ReadonlyArray<Toolkit.Kit<Rt>> = [delegation, schedules];
 
 /** What a client outside any run is served: every toolkit's client tools. */
 export const forClient = (rt: Rt, scope: Toolkit.ClientCaller): Harness.ToolSet =>

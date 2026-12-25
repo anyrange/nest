@@ -1,5 +1,5 @@
 // Nest runs agents: a dispatch becomes a queued run of a thread, the store's worker runs it on the
-// first model of the agent's list that can answer, and its answer is the agent's result. The
+// first model of its list that can answer, and what the agent answers is the run's result. The
 // store keeps everything: the events, the threads, runs and requests they fold into, and the
 // work the worker has to do. This module is the service; the work is in `Commands`, `Queries`,
 // `Worker` and `Attempt`.
@@ -16,8 +16,8 @@ import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as Agent from "./Agent.ts";
-import * as Agents from "./Agents.ts";
+import type * as Preset from "./Preset.ts";
+import * as Presets from "./Presets.ts";
 import * as Attachments from "./Attachments.ts";
 import type * as Auth from "./Auth.ts";
 import * as Catalog from "./Catalog.ts";
@@ -38,7 +38,7 @@ import type {
   SignalError,
   RunError,
   ThreadError,
-  UnknownHarness,
+  UnknownProvider,
   UnknownRequest,
   WorkerUnavailable,
 } from "./Errors.ts";
@@ -51,13 +51,13 @@ import * as Installs from "./Installs.ts";
 import * as Lineups from "./Lineups.ts";
 import * as Limits from "./Limits.ts";
 import type * as Models from "./Models.ts";
-import { accessOf } from "./Policy.ts";
 import type * as ProviderRecord from "./ProviderRecord.ts";
 import * as Machines from "./Machines.ts";
 import * as Providers from "./Providers.ts";
 import * as ProvidersPage from "./ProvidersPage.ts";
 import * as Queries from "./Queries.ts";
 import type { Runtime, Services } from "./Runtime.ts";
+import type * as Schemas from "./Schemas.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
 import * as SignIns from "./SignIns.ts";
@@ -104,24 +104,27 @@ export type DiffError =
 
 /**
  * Everything Nest runs with, as values: Nest reads no file of a project. `nest/project` reads a
- * project's directory (`nest.config.ts`, `agents/`) into these.
+ * project's directory (`nest.config.ts`, `presets/`) into these.
  */
 export interface Options {
   /**
-   * The agents, each with a name: presets a dispatch names. A dispatch that names none runs
-   * Nest's own agent, `default`, unless one is given that name.
+   * Presets with names (`definePreset`), which a dispatch, a schedule or an agent's toolkit may then
+   * name. None is needed: a dispatch says itself what it runs with, or gives a preset by its value.
    */
-  readonly agents?: ReadonlyArray<Agent.Any>;
+  readonly presets?: ReadonlyArray<Preset.Any>;
+  /** Jobs (`defineJob`), each with a name: work of the host's own code, dispatched by it. */
+  readonly jobs?: ReadonlyArray<Preset.Any>;
   /**
-   * The harnesses models run on, by the name models use: `claude/claude-sonnet-5-5` runs on `claude`. Each
-   * is built when first needed. `false` leaves out one a caller of this layer gave by default
-   * (`nest` gives Claude Code, Codex, Antigravity and Pi). Their order is the order a dispatch that names no
-   * model looks for an available one in. `Nest.harnesses` changes them while Nest runs.
+   * The providers models run on, each by the name a model selection has as its `provider`:
+   * `{ provider: "claude", model: "claude-sonnet-5-5" }` runs on `claude`. Each is built when first
+   * needed. `false` leaves out one a caller of this layer gave by default (`nest` gives Claude Code,
+   * Codex, Antigravity and Pi). Their order is the order a dispatch that names no model looks for an
+   * available one in. `Nest.harnesses` changes them while Nest runs.
    */
-  readonly harnesses?: Harnesses.Given;
+  readonly providers?: Harnesses.Given;
   /**
-   * The kinds of harness a person may add more of (`Nest.providers`), by the name each is saved
-   * with: how one is made of a command, a home and variables. A built-in harness of a kind's name
+   * The kinds of provider a person may add more of (`Nest.providers`), by the name each is saved
+   * with: how one is made of a command, a home and variables. A built-in provider of a kind's name
    * may be set up as one too. `nest` gives `claude`, `codex`, `antigravity`,
    * `pi` and `acp`.
    */
@@ -134,17 +137,17 @@ export interface Options {
   readonly secrets?: Providers.PlainSecrets | Providers.Secrets;
   /**
    * More ways to reach other machines (`nest.machines`), by name, beside `url`: `ssh` of
-   * `nest/ssh` is one.
+   * `nest/remote/ssh` is one.
    */
   readonly machineKinds?: Readonly<Record<string, Machines.MachineKind>> | undefined;
   /** Where a person may add agents from (`Nest.providers.registry`). `false` for nowhere. */
   readonly providerRegistry?: Providers.Registry | false;
   /**
-   * The models of every agent that names none, in the order they are tried, or the name of a
-   * saved list (`Nest.models`). They go before the saved list `default`. Default: that one, else
-   * the default model of the first harness the catalog finds available.
+   * What a dispatch that names no model runs on, nor its preset: a model, several, tried in order,
+   * or a saved list (`Nest.models`) as `{ list }`. It goes before the saved list `default`. Default:
+   * that one, else the default model of the first provider the catalog finds available.
    */
-  readonly models?: Models.List;
+  readonly model?: Models.Choice;
   /**
    * Where the store is: `memory()` from `nest/storage/memory` (the default) or `sqlite(file)`
    * from `nest/storage/sqlite`, which a worker and its clients share.
@@ -209,16 +212,16 @@ export interface Options {
    * file (`nest.db-attachments`), and in memory for one in memory.
    */
   readonly attachments?: Attachments.Attachments | string;
-  /** The mode every agent's harness works in, as it names its modes, unless one names its own. */
+  /** The mode every session works in, as its provider names its modes, unless the run names one. */
   readonly mode?: string;
   /** What every agent is told with each message, before its own `context`. */
   readonly context?: string;
   /**
-   * What an agent's instructions do to its harness's own system prompt, where neither it nor the
+   * What instructions do to a provider's own system prompt, where neither the preset nor the
    * dispatch says: `append` (the default) adds to it, `replace` takes its place.
    */
-  readonly instructionsMode?: Agent.InstructionsMode;
-  /** MCP servers for every agent's harness: an agent's or a dispatch's of a name replaces it. */
+  readonly instructionsMode?: Preset.InstructionsMode;
+  /** MCP servers for every session: a preset's or a dispatch's of the same name replaces it. */
   readonly mcpServers?: ReadonlyArray<Harness.McpServerConfig>;
   /**
    * Whether the files of a run's workspace, in a git repository, are kept before and after it, to
@@ -226,11 +229,44 @@ export interface Options {
    */
   readonly checkpoints?: boolean;
   /**
-   * The host's own toolkits, beside the built-in `orchestration` and `schedules`: agents and
+   * The host's own toolkits, beside the built-in `delegation` and `schedules`: presets and
    * dispatches switch them on by name (`toolkits: { browser: {...} }`).
    */
   readonly toolkits?: ReadonlyArray<Toolkit.Handle>;
 }
+
+/** Every option there is, for `layer` to refuse any other. */
+const OPTIONS = {
+  presets: true,
+  jobs: true,
+  providers: true,
+  providerKinds: true,
+  secrets: true,
+  machineKinds: true,
+  providerRegistry: true,
+  model: true,
+  storage: true,
+  cwd: true,
+  project: true,
+  actor: true,
+  role: true,
+  lease: true,
+  cooldownMillis: true,
+  maxPause: true,
+  turnTimeout: true,
+  idleTimeout: true,
+  openTimeout: true,
+  maxConcurrentRuns: true,
+  sessionIdleTimeout: true,
+  maxLiveSessions: true,
+  attachments: true,
+  mode: true,
+  context: true,
+  instructionsMode: true,
+  mcpServers: true,
+  checkpoints: true,
+  toolkits: true,
+} as const satisfies Record<keyof Options, true>;
 
 /**
  * What came of `run.steer`, with the steer's id:
@@ -254,7 +290,9 @@ export type SteerOutcome =
 
 export interface Run<A = unknown> {
   readonly id: string;
-  readonly agent: string;
+  /** The preset it runs with, or the job it is, by its name; neither where it was given none. */
+  readonly preset?: string | undefined;
+  readonly job?: string | undefined;
   readonly project: string;
   readonly thread: string;
   /**
@@ -281,7 +319,7 @@ export interface Run<A = unknown> {
   }) => Effect.Effect<void, Store.StoreError | UnknownRun>;
   /**
    * Ends the turn in progress where it is, from any process, and waits for the run to end: with
-   * what its agent had said so far (`succeeded`; an agent with a typed result it has not given
+   * what its agent had said so far (`succeeded`; one that owes a typed result it has not given
    * fails with `NoResult`). The runs it started go on, and the thread's next message goes on in
    * the same session. `false` when there was no turn to end: a run that is queued, paused,
    * waiting for its children or ended, or a job's, is left as it is.
@@ -311,6 +349,36 @@ export interface Run<A = unknown> {
   };
 }
 
+/** What a dispatch takes and gives: its result is what its own `result` says, else its preset's. */
+export interface Dispatch<E, R = never> {
+  <A, D, I, X, const S extends Schemas.Result | undefined = undefined>(
+    preset: Preset.Preset<A, D, I, X>,
+    options: Commands.DispatchOptions<I, X, S, Preset.ResultOf<S, A>>,
+  ): Effect.Effect<Run<Preset.ResultOf<S, A>>, E, R>;
+  <const S extends Schemas.Result | undefined = undefined>(
+    preset: string | undefined,
+    options: Commands.DispatchOptions<unknown, unknown, S, Preset.ResultOf<S, unknown>>,
+  ): Effect.Effect<Run<Preset.ResultOf<S, unknown>>, E, R>;
+  <const S extends Schemas.Result | undefined = undefined>(
+    options: Commands.DispatchOptions<unknown, unknown, S, Preset.ResultOf<S>>,
+  ): Effect.Effect<Run<Preset.ResultOf<S>>, E, R>;
+}
+
+/** What `run` takes and gives: a dispatch, waited for. */
+export interface RunToEnd<E, R = never> {
+  <A, D, I, X, const S extends Schemas.Result | undefined = undefined>(
+    preset: Preset.Preset<A, D, I, X>,
+    options: Commands.DispatchOptions<I, X, S, Preset.ResultOf<S, A>>,
+  ): Effect.Effect<Queries.RunResult<Preset.ResultOf<S, A>>, E, R>;
+  <const S extends Schemas.Result | undefined = undefined>(
+    preset: string | undefined,
+    options: Commands.DispatchOptions<unknown, unknown, S, Preset.ResultOf<S, unknown>>,
+  ): Effect.Effect<Queries.RunResult<Preset.ResultOf<S, unknown>>, E, R>;
+  <const S extends Schemas.Result | undefined = undefined>(
+    options: Commands.DispatchOptions<unknown, unknown, S, Preset.ResultOf<S>>,
+  ): Effect.Effect<Queries.RunResult<Preset.ResultOf<S>>, E, R>;
+}
+
 export class Nest extends Context.Service<
   Nest,
   {
@@ -318,95 +386,94 @@ export class Nest extends Context.Service<
     readonly cwd: string;
     /** The project a dispatch is in when it names none. */
     readonly project: string;
-    /** The agents, by name. */
-    readonly agents: ReadonlyMap<string, Agent.Spec>;
+    /** The presets and jobs, by name. */
+    readonly presets: ReadonlyMap<string, Presets.Named>;
     /**
-     * What its harnesses are and can run, without a model turn: each with whether it is
+     * What its providers are and can run, without a model turn: each with whether it is
      * installed and signed in (and why not), its version, its models with their settings and
-     * defaults, its default model, and the access it holds. A harness is asked the first time,
+     * defaults, its default model, and the access it holds. A provider is asked the first time,
      * and again after a while or with `refresh`. Never fails.
      */
     readonly catalog: (
       options?: Catalog.ListOptions,
     ) => Effect.Effect<ReadonlyArray<Catalog.Entry>>;
     /**
-     * The model a dispatch runs on when neither it, its agent nor Nest's options name one. The
+     * The model a dispatch runs on when neither it, its preset nor Nest's options name one. The
      * store keeps it, so every process on the store has the same one. It is the first of the saved
      * list `default` (`models`): saving one here makes that list of it alone.
      */
     readonly defaultModel: {
       /** The one saved; none when none is. */
-      readonly get: Effect.Effect<Option.Option<Lineups.DefaultModel>, Store.StoreError>;
+      readonly get: Effect.Effect<Option.Option<Models.ModelSelection>, Store.StoreError>;
       /** Saves one, checked against the catalog as a dispatch's is; gives it by its id there. */
       readonly set: (
-        model: string,
-        options?: Models.Options,
-      ) => Effect.Effect<Lineups.DefaultModel, InvalidDispatch | Store.StoreError>;
+        model: Models.ModelSelection,
+      ) => Effect.Effect<Models.ModelSelection, InvalidDispatch | Store.StoreError>;
       /** Forgets it. */
       readonly clear: Effect.Effect<void, Store.StoreError>;
     };
     /**
      * Lists of models saved by a name of the host's (`router`, `reviewer`), each tried in order.
-     * Whatever takes a list of models takes such a name: a dispatch, an agent, a schedule, Nest's
-     * options; it is read as the run is dispatched. A name no one has saved says nothing: the next
+     * Whatever takes a model takes such a list as `{ list: name }`: a dispatch, a preset, a schedule,
+     * Nest's options; it is read as the run is dispatched. A name no one has saved says nothing: the next
      * that would be asked is. `default` is what a dispatch that names no model runs on.
      */
     readonly models: {
       /** Every saved list, by its name. */
       readonly list: Effect.Effect<
-        Readonly<Record<string, ReadonlyArray<Models.Entry>>>,
+        Readonly<Record<string, ReadonlyArray<Models.ModelSelection>>>,
         Store.StoreError
       >;
       readonly get: (
         name: string,
-      ) => Effect.Effect<Option.Option<ReadonlyArray<Models.Entry>>, Store.StoreError>;
+      ) => Effect.Effect<Option.Option<ReadonlyArray<Models.ModelSelection>>, Store.StoreError>;
       /**
        * Saves a list, each model checked against the catalog as a dispatch's is; gives it by the
        * ids there. A model that goes later is passed over while another is left.
        */
       readonly set: (
         name: string,
-        models: ReadonlyArray<Models.Entry>,
-      ) => Effect.Effect<ReadonlyArray<Models.Entry>, InvalidDispatch | Store.StoreError>;
+        models: ReadonlyArray<Models.ModelSelection>,
+      ) => Effect.Effect<ReadonlyArray<Models.ModelSelection>, InvalidDispatch | Store.StoreError>;
       readonly remove: (name: string) => Effect.Effect<void, Store.StoreError>;
-      /** The models a person marked, as `harness/model`, for a picker to put first. */
-      readonly favorites: Effect.Effect<ReadonlyArray<string>, Store.StoreError>;
+      /** The models a person marked, without settings, for a picker to put first. */
+      readonly favorites: Effect.Effect<ReadonlyArray<Models.ModelSelection>, Store.StoreError>;
       readonly setFavorites: (
-        models: ReadonlyArray<string>,
-      ) => Effect.Effect<ReadonlyArray<string>, InvalidDispatch | Store.StoreError>;
+        models: ReadonlyArray<Models.ModelSelection>,
+      ) => Effect.Effect<ReadonlyArray<Models.ModelSelection>, InvalidDispatch | Store.StoreError>;
     };
     /**
      * What is passed over after a usage limit: a model, or, for a limit of the whole account, every
-     * model of its harness. A run whose every model waits is paused until the first is ready.
+     * model of its provider. A run whose every model waits is paused until the first is ready.
      */
     readonly cooldowns: {
       readonly list: Effect.Effect<ReadonlyArray<Cooldowns.Cooldown>, Store.StoreError>;
       /**
-       * Tries a model again now, every one of a harness (its name), or all of them, and has the
-       * runs that waited for them go on. Gives how many cooldowns it ended.
+       * Tries a model again now, every one of a provider (with no `model`), or all of them, and has
+       * the runs that waited for them go on. Gives how many cooldowns it ended.
        */
-      readonly clear: (ref?: string) => Effect.Effect<number, Store.StoreError>;
+      readonly clear: (target?: Cooldowns.Target) => Effect.Effect<number, Store.StoreError>;
     };
     readonly usage: {
       /**
-       * How much of its plan each harness has used, as read in the last minute, or now with
+       * How much of its plan each provider has used, as read in the last minute, or now with
        * `refresh`. Never fails: one that cannot say says why.
        */
       readonly limits: (options?: Limits.Options) => Effect.Effect<ReadonlyArray<Limits.Limits>>;
-      /** What the runs used, summed by model, harness, agent, project, thread or day. */
+      /** What the runs used, summed by model, provider, preset, project, thread or day. */
       readonly totals: (
         options?: Usage.TotalsOptions,
       ) => Effect.Effect<Usage.Totals, InvalidOptions | Store.StoreError>;
       /**
-       * What models cost, by their refs, where someone said: it goes before what their harness
-       * tells, in the totals of the runs before too.
+       * What models cost, where someone said: it goes before what their provider tells, in the
+       * totals of the runs before too.
        */
-      readonly prices: Effect.Effect<Readonly<Record<string, Usage.Price>>, Store.StoreError>;
+      readonly prices: Effect.Effect<ReadonlyArray<Usage.Priced & Usage.Price>, Store.StoreError>;
       readonly setPrice: (
-        model: string,
+        model: Usage.Priced,
         price: Usage.Price,
       ) => Effect.Effect<void, InvalidOptions | Store.StoreError>;
-      readonly clearPrice: (model: string) => Effect.Effect<void, Store.StoreError>;
+      readonly clearPrice: (model: Usage.Priced) => Effect.Effect<void, Store.StoreError>;
     };
     /**
      * Which of the things a settings page shows changed, as they do: the saved lists, the
@@ -435,9 +502,9 @@ export class Nest extends Context.Service<
       /**
        * Removes a harness, as `false` in the options leaves out a built-in one. A run that names
        * it and has not started goes to its next model, or fails (`ModelsExhausted`, with an
-       * attempt of kind `unknown_harness`).
+       * attempt of kind `unknown_provider`).
        */
-      readonly remove: (name: string) => Effect.Effect<void, UnknownHarness | Store.StoreError>;
+      readonly remove: (name: string) => Effect.Effect<void, UnknownProvider | Store.StoreError>;
     };
     /**
      * The harnesses as a person sets them up, kept in the store: more of a kind (`claude-work`),
@@ -513,14 +580,14 @@ export class Nest extends Context.Service<
         ProvidersPage.Page,
         | Providers.ProviderError
         | Auth.AuthError
-        | UnknownHarness
+        | UnknownProvider
         | InvalidDispatch
         | Store.StoreError
       >;
     };
     /**
      * What a client over HTTP is told of this Nest (`GET /environment`): its id, which the store
-     * keeps, the version of its routes, its agents and project, its role and its last event.
+     * keeps, the version of its routes, its presets and project, its role and its last event.
      */
     readonly environment: Effect.Effect<EnvironmentDetails, Store.StoreError>;
     /**
@@ -555,20 +622,15 @@ export class Nest extends Context.Service<
     /** Whether this process is the store's worker now, or a client of it. */
     readonly role: Effect.Effect<"worker" | "client">;
     /**
-     * Sends an agent a message: on a thread (by `thread` or `key`) or a new one. With no agent,
-     * Nest's own (`default`) runs it, with the dispatch's instructions.
+     * Sends a message, and an agent works on it: on a thread (by `thread` or `key`) or a new one,
+     * with the options given, over a preset's where one is given.
      */
-    readonly dispatch: {
-      <A, D, I, E>(
-        agent: Agent.Agent<A, D, I, E>,
-        options: Commands.DispatchOptions<I, E>,
-      ): Effect.Effect<Run<A>, DispatchError>;
-      (agent: string, options: Commands.DispatchOptions): Effect.Effect<Run, DispatchError>;
-      (options: Commands.DispatchOptions): Effect.Effect<Run, DispatchError>;
-    };
-    /** A run by its id, from any process; none for no such run. */
-    readonly run: (id: string) => Effect.Effect<Option.Option<Run>, Store.StoreError>;
+    readonly dispatch: Dispatch<DispatchError>;
+    /** `dispatch`, waited for: what the run came to, or why it did not succeed. */
+    readonly run: RunToEnd<DispatchError | RunError>;
     readonly runs: {
+      /** A run to wait for, follow, steer and cancel, by its id; none for no such run. */
+      readonly handle: (id: string) => Effect.Effect<Option.Option<Run>, Store.StoreError>;
       /** A run as the store has it now; none for no such run. */
       readonly read: (id: string) => Effect.Effect<Option.Option<Store.Run>, Store.StoreError>;
       /** A run's stored events, oldest first: those after `after` (a `seq`), at most `limit`. */
@@ -626,7 +688,7 @@ export class Nest extends Context.Service<
     };
     readonly schedules: {
       /**
-       * Schedules a message to an agent: once `at`, `every` so long, or by a `cron` expression;
+       * Schedules a message: once `at`, `every` so long, or by a `cron` expression;
        * on a thread that is there, one of its own, or a new one each time (`context`). The
        * store's worker fires it, whichever process made it.
        */
@@ -641,7 +703,7 @@ export class Nest extends Context.Service<
       readonly read: (id: string) => Effect.Effect<Option.Option<Store.Schedule>, Store.StoreError>;
       /**
        * Changes what is given, `null` taking a setting away. `raiseAccess: false` refuses one
-       * whose runs would do more than their agent's own access.
+       * whose runs would do more than their preset's own access.
        */
       readonly update: (
         id: string,
@@ -677,12 +739,24 @@ export class Nest extends Context.Service<
       readonly actor: Events.Actor;
       readonly project?: string;
       /**
-       * Whether the caller may ask for more access than an agent's own, or `permissions:
+       * Whether the caller may ask for more access than a preset's own, or `permissions:
        * "auto"` where it asks. Default `true`.
        */
       readonly raiseAccess?: boolean;
     }) => Harness.ToolSet;
     readonly threads: {
+      /**
+       * Sends a thread its next message: a dispatch on it. With no option it goes on as it last
+       * did; one given is this run's, and those after it. Its preset, where it has one, may owe a
+       * result: `output` is typed where `result` says of what.
+       */
+      readonly send: <const S extends Schemas.Result | undefined = undefined>(
+        id: string,
+        options: Omit<
+          Commands.DispatchOptions<unknown, unknown, S, Preset.ResultOf<S, unknown>>,
+          "key" | "project" | "thread"
+        >,
+      ) => Effect.Effect<Run<Preset.ResultOf<S, unknown>>, DispatchError>;
       /** The threads, most recently changed first; archived ones only with `archived: true`. */
       readonly list: (
         options?: Queries.ThreadsListOptions,
@@ -703,7 +777,7 @@ export class Nest extends Context.Service<
       ) => Effect.Effect<Timeline.ThreadTimeline, Store.StoreError | ThreadError>;
       /**
        * Makes a thread that goes on as this one was after a run (`fromRun`, by default the last
-       * that ended), with the same agent, data and workspace. Its first run goes on in the
+       * that ended), with the same data and workspace. Its first run goes on in the
        * harness's own copy of the session, where there is one, and is told what was said where
        * there is none.
        */
@@ -845,10 +919,10 @@ export class Nest extends Context.Service<
       >;
     };
     /**
-     * Signing the harnesses in and out, each by its name and by its own program, which keeps the
+     * Signing the providers in and out, each by its name and by its own program, which keeps the
      * credentials: Nest passes a code or a key on, and stores and logs none. One sign-in at a
-     * time for each harness, by any client of this process. When it has ended, and after a
-     * sign-out, the harness is started anew for the next run, and the catalog asks it again; a
+     * time for each provider, by any client of this process. When it has ended, and after a
+     * sign-out, the provider is started anew for the next run, and the catalog asks it again; a
      * run in progress finishes as it was signed in.
      */
     readonly auth: {
@@ -856,89 +930,60 @@ export class Nest extends Context.Service<
        * Where its sign-in is, its methods, and whether it can be signed out. `methods` is empty
        * where Nest cannot sign it in. The catalog says whether it is signed in.
        */
-      readonly state: (harness: string) => Effect.Effect<Auth.State, UnknownHarness>;
-      /** The state now, then each new one. It ends when the harness is removed. */
-      readonly watch: (harness: string) => Stream.Stream<Auth.State, UnknownHarness>;
+      readonly state: (provider: string) => Effect.Effect<Auth.State, UnknownProvider>;
+      /** The state now, then each new one. It ends when the provider is removed. */
+      readonly watch: (provider: string) => Stream.Stream<Auth.State, UnknownProvider>;
       /**
        * Starts a sign-in, by `method` (default: the first), and gives its state at once. For a
        * person whose browser is on this machine, `browser: "local"` needs no code to be pasted.
        */
       readonly signIn: (
-        harness: string,
+        provider: string,
         options?: Auth.SignInOptions,
-      ) => Effect.Effect<Auth.State, UnknownHarness | Auth.AuthError>;
+      ) => Effect.Effect<Auth.State, UnknownProvider | Auth.AuthError>;
       /** Answers what the sign-in asks (`interaction`). */
       readonly respond: (
-        harness: string,
+        provider: string,
         answer: Auth.Answer,
-      ) => Effect.Effect<Auth.State, UnknownHarness | Auth.AuthError>;
+      ) => Effect.Effect<Auth.State, UnknownProvider | Auth.AuthError>;
       /** Stops the sign-in under way, if there is one; with `flow`, only that one. */
       readonly cancel: (
-        harness: string,
+        provider: string,
         options?: { readonly flow?: string | undefined },
-      ) => Effect.Effect<Auth.State, UnknownHarness>;
+      ) => Effect.Effect<Auth.State, UnknownProvider>;
       /** Signs it out, on this machine, for every program that shares its sign-in. */
       readonly signOut: (
-        harness: string,
-      ) => Effect.Effect<Auth.State, UnknownHarness | Auth.AuthError>;
+        provider: string,
+      ) => Effect.Effect<Auth.State, UnknownProvider | Auth.AuthError>;
     };
-    /** The usage of the plan a harness is signed in with, by its name. */
-    readonly planUsage: (harness: string) => Effect.Effect<Harness.PlanUsage, UnknownHarness>;
+    /** The usage of the plan a provider is signed in with, by its name. */
+    readonly planUsage: (provider: string) => Effect.Effect<Harness.PlanUsage, UnknownProvider>;
   }
 >()("nest/Nest") {}
 
-/** The agent and options of a dispatch's arguments: `(agent, options)`, or `(options)`. */
-export const argumentsOf = <O extends Pick<Commands.DispatchOptions, "message">>(
-  first: Agent.Any | string | O,
-  second: O | undefined,
-): readonly [Agent.Any | string | undefined, O | { readonly message: string }] =>
-  typeof first === "string" || Agent.isAgent(first)
-    ? [first, second ?? { message: "" }]
-    : [undefined, first];
-
-/** Dispatches with the `Nest` in context. */
-export const dispatch: {
-  <A, D, I, E>(
-    agent: Agent.Agent<A, D, I, E>,
-    options: Commands.DispatchOptions<I, E>,
-  ): Effect.Effect<Run<A>, DispatchError, Nest>;
-  (agent: string, options: Commands.DispatchOptions): Effect.Effect<Run, DispatchError, Nest>;
-  (options: Commands.DispatchOptions): Effect.Effect<Run, DispatchError, Nest>;
-} = Effect.fnUntraced(function* (
-  first: Agent.Any | string | Commands.DispatchOptions,
+const dispatchIn = Effect.fnUntraced(function* (
+  first: Preset.Any | string | undefined | Commands.DispatchOptions,
   second?: Commands.DispatchOptions,
 ) {
   const nest = yield* Nest;
-  const [agent, options] = argumentsOf(first, second);
-  return yield* agent === undefined
-    ? nest.dispatch(options)
-    : typeof agent === "string"
-      ? nest.dispatch(agent, options)
-      : nest.dispatch(agent, options);
+  const [preset, options] = Commands.argumentsOf(first, second);
+  return yield* preset === undefined || typeof preset === "string"
+    ? nest.dispatch(preset, options)
+    : nest.dispatch(preset, options);
 });
 
+/** Dispatches with the `Nest` in context. */
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one implementation of the overloads, whose result is the schema's that decodes it.
+export const dispatch = dispatchIn as Dispatch<DispatchError, Nest>;
+
+const runIn = (
+  first: Preset.Any | string | undefined | Commands.DispatchOptions,
+  second?: Commands.DispatchOptions,
+) => Effect.flatMap(dispatchIn(first, second), (started) => started.await);
+
 /** Dispatches and waits for the answer. */
-export const run: {
-  <A, D, I, E>(
-    agent: Agent.Agent<A, D, I, E>,
-    options: Commands.DispatchOptions<I, E>,
-  ): Effect.Effect<Queries.RunResult<A>, DispatchError | RunError, Nest>;
-  (
-    agent: string,
-    options: Commands.DispatchOptions,
-  ): Effect.Effect<Queries.RunResult, DispatchError | RunError, Nest>;
-  (
-    options: Commands.DispatchOptions,
-  ): Effect.Effect<Queries.RunResult, DispatchError | RunError, Nest>;
-} = (first: Agent.Any | string | Commands.DispatchOptions, second?: Commands.DispatchOptions) =>
-  Effect.flatMap(
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one implementation of the overloads
-    (dispatch as (a: unknown, b?: unknown) => Effect.Effect<Run, DispatchError, Nest>)(
-      first,
-      second,
-    ),
-    (started) => started.await,
-  );
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one implementation of the overloads, as `dispatch` has.
+export const run = runIn as RunToEnd<DispatchError | RunError, Nest>;
 
 const DEFAULT_TURN_TIMEOUT = Duration.minutes(30);
 const DEFAULT_IDLE_TIMEOUT = Duration.minutes(10);
@@ -953,15 +998,16 @@ const PROJECT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 const millis = (input: Duration.Input) => Duration.toMillis(Duration.fromInputUnsafe(input));
 
-/** The handle of a run, over the store. */
-const handleOf = (rt: Runtime, run: Store.Run): Run => {
+/** The handle of a run, over the store. `asked` reads its result, where its dispatch here said how. */
+const handleOf = (rt: Runtime, run: Store.Run, asked?: Schemas.Codec): Run => {
   const id = run.id;
   const status = Effect.flatMap(rt.store.runs.get(id), (found) =>
     Option.isSome(found) ? Effect.succeed(found.value) : Effect.fail(new UnknownRun({ run: id })),
   );
   return {
     id,
-    agent: run.agent,
+    ...(run.preset === undefined ? {} : { preset: run.preset }),
+    ...(run.job === undefined ? {} : { job: run.job }),
     project: run.project,
     thread: run.thread,
     steer: (text, options = {}) =>
@@ -972,14 +1018,14 @@ const handleOf = (rt: Runtime, run: Store.Run): Run => {
       const settled = yield* Queries.settledRun(rt, id).pipe(
         Effect.catchTag("UnknownRun", (error) => Effect.die(error)),
       );
-      return yield* Effect.flatten(Queries.exitOf(rt, settled));
+      return yield* Effect.flatten(Queries.exitOf(rt, settled, asked));
     }),
     poll: Effect.gen(function* () {
       const now = yield* rt.store.runs.get(id);
       if (Option.isNone(now) || !Events.isSettled(now.value.state)) {
         return Option.none();
       }
-      return Option.some(yield* Queries.exitOf(rt, now.value));
+      return Option.some(yield* Queries.exitOf(rt, now.value, asked));
     }),
     cancel: (options = {}) => Commands.cancel(rt, id, options),
     interrupt: (options = {}) => Commands.interrupt(rt, id, options),
@@ -996,7 +1042,7 @@ const handleOf = (rt: Runtime, run: Store.Run): Run => {
 const make = Effect.fnUntraced(function* (
   options: Options,
   root: string,
-  agents: ReadonlyMap<string, Agents.Named>,
+  presets: ReadonlyMap<string, Presets.Named>,
   definitions: ReadonlyMap<string, Harness.Definition>,
   toolkits: ReadonlyMap<string, Toolkit.Kit<Runtime>>,
   attachments: Attachments.Attachments,
@@ -1036,7 +1082,7 @@ const make = Effect.fnUntraced(function* (
   const plans = yield* Limits.make(harnesses, tell("limits"));
   const labelled = (one: Limits.Limits): Limits.Limits => ({
     ...one,
-    label: providers.labelOf(one.harness) ?? one.label,
+    label: providers.labelOf(one.provider) ?? one.label,
   });
   const limits: Limits.Service = {
     last: plans.last,
@@ -1087,7 +1133,7 @@ const make = Effect.fnUntraced(function* (
       root,
       project: options.project ?? Events.DEFAULT_PROJECT,
       actor: options.actor ?? { kind: "system", id: "nest" },
-      models: options.models,
+      model: options.model,
       turnTimeoutMillis: millis(options.turnTimeout ?? DEFAULT_TURN_TIMEOUT),
       idleTimeoutMillis: millis(options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT),
       openTimeoutMillis: millis(options.openTimeout ?? DEFAULT_OPEN_TIMEOUT),
@@ -1110,12 +1156,13 @@ const make = Effect.fnUntraced(function* (
         checkpoints: options.checkpoints ?? false,
       },
     },
-    agents: Elsewhere.reaching(agents, full),
+    presets: Elsewhere.reaching(presets, full),
     harnesses,
     providers,
     catalog,
     limits,
-    dispatchTools: new Map(),
+    inline: new Map(),
+    kept: new Map(),
     store,
     attachments,
     live,
@@ -1134,7 +1181,10 @@ const make = Effect.fnUntraced(function* (
     // The idle sessions on the one before close, so that it can stop; and what was used up was
     // the account's it was signed in with.
     onRenewed: (name) =>
-      Effect.andThen(local.closeRetired, Effect.ignore(Cooldowns.clear(rt, name))).pipe(
+      Effect.andThen(
+        local.closeRetired,
+        Effect.ignore(Cooldowns.clear(rt, { provider: name })),
+      ).pipe(
         Effect.andThen(Effect.sync(tell("catalog"))),
         Effect.andThen(Effect.sync(tell("limits"))),
       ),
@@ -1144,7 +1194,10 @@ const make = Effect.fnUntraced(function* (
     Effect.andThen(Effect.sync(tell("catalog"))),
   );
   afterChange = (id, connection) =>
-    Effect.andThen(closeRetired, connection ? Effect.ignore(Cooldowns.clear(rt, id)) : Effect.void);
+    Effect.andThen(
+      closeRetired,
+      connection ? Effect.ignore(Cooldowns.clear(rt, { provider: id })) : Effect.void,
+    );
   const setEnabled = (id: string, enabled: boolean) => providers.update(id, { enabled });
   const check = (id: string) =>
     Effect.andThen(providers.restart(id), catalog.get(id, { refresh: true }));
@@ -1258,7 +1311,7 @@ const make = Effect.fnUntraced(function* (
         yield* Commands.setFavorites(rt, change.models);
         break;
       case "retry":
-        yield* Cooldowns.clear(rt, change.ref);
+        yield* Cooldowns.clear(rt, change);
         break;
       case "sign-in":
         yield* signIns.signIn(change.id, { method: change.method, browser: change.browser });
@@ -1277,12 +1330,12 @@ const make = Effect.fnUntraced(function* (
   });
   const handle = (found: Store.Run) => handleOf(rt, found);
   const dispatchWith = (
-    first: Agent.Any | string | Commands.DispatchOptions,
+    first: Preset.Any | string | undefined | Commands.DispatchOptions,
     second?: Commands.DispatchOptions,
   ) => {
-    const [agent, dispatchOptions] = argumentsOf(first, second);
-    return Effect.map(Commands.dispatch(rt, agent, dispatchOptions), (dispatched) =>
-      handle(dispatched.run),
+    const [preset, dispatchOptions] = Commands.argumentsOf(first, second);
+    return Effect.map(Commands.dispatch(rt, preset, dispatchOptions), (dispatched) =>
+      handleOf(rt, dispatched.run, dispatched.result),
     );
   };
 
@@ -1290,11 +1343,12 @@ const make = Effect.fnUntraced(function* (
   return Nest.of({
     cwd: root,
     project: rt.config.project,
-    agents,
+    // One a dispatch gives by its value is Nest's from then on.
+    presets: rt.presets,
     catalog: (catalogOptions) => catalog.list(catalogOptions),
     defaultModel: {
       get: Lineups.defaultModel(store),
-      set: (model, modelOptions) => Commands.setDefaultModel(rt, model, modelOptions),
+      set: (model) => Commands.setDefaultModel(rt, model),
       clear: store.transaction((tx) => Lineups.clear(tx, Lineups.DEFAULT)),
     },
     models: {
@@ -1307,7 +1361,7 @@ const make = Effect.fnUntraced(function* (
     },
     cooldowns: {
       list: Cooldowns.list(rt),
-      clear: (ref) => Cooldowns.clear(rt, ref),
+      clear: (target) => Cooldowns.clear(rt, target),
     },
     usage: {
       limits: (limitsOptions) => limits.list(limitsOptions),
@@ -1351,7 +1405,7 @@ const make = Effect.fnUntraced(function* (
         id: yield* identity,
         protocol: PROTOCOL,
         project: rt.config.project,
-        agents: [...agents.keys()],
+        presets: [...rt.presets.keys()],
         role: yield* role,
         head: yield* store.head,
       } satisfies EnvironmentDetails;
@@ -1384,9 +1438,16 @@ const make = Effect.fnUntraced(function* (
     },
     machines,
     role,
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one implementation of the overloads: a result's type is of the schema that decodes it.
     dispatch: dispatchWith as Nest["Service"]["dispatch"],
-    run: (id) => Effect.map(store.runs.get(id), Option.map(handle)),
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one implementation of the overloads.
+    run: ((first: Parameters<typeof dispatchWith>[0], second?: Commands.DispatchOptions) =>
+      Effect.flatMap(
+        dispatchWith(first, second),
+        (started) => started.await,
+      )) as Nest["Service"]["run"],
     runs: {
+      handle: (id) => Effect.map(store.runs.get(id), Option.map(handle)),
       read: (id) => store.runs.get(id),
       events: (id, eventsOptions = {}) =>
         store.stream(Events.runStream(id), {
@@ -1420,6 +1481,9 @@ const make = Effect.fnUntraced(function* (
     },
     tools: (caller) => Toolkits.forClient(rt, { ...caller, kind: "client" }),
     threads: {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- its result is decoded with the schema its type is of.
+      send: ((id: string, sendOptions: Commands.DispatchOptions) =>
+        dispatchWith({ ...sendOptions, thread: id })) as Nest["Service"]["threads"]["send"],
       list: (listOptions) => Queries.listThreads(rt, listOptions),
       read: (id) => Queries.readThread(rt, id),
       timeline: (id, timelineOptions) => Queries.timeline(rt, id, timelineOptions),
@@ -1467,26 +1531,13 @@ const make = Effect.fnUntraced(function* (
   });
 });
 
-/** What a toolkit's option check knows of the agent that switches it on, and the others. */
-const checkContext = (
-  agents: ReadonlyMap<string, Agents.Named>,
-  agent: string,
-): Toolkit.CheckContext => ({
-  agent,
-  agents: new Set(agents.keys()),
-  access: (name) => {
-    const named = agents.get(name);
-    return named === undefined ? undefined : accessOf(named, named.permissions);
-  },
-});
-
 /**
  * The toolkits by name, built-in and the host's (each host one's services built from its layer,
- * in Nest's scope), and every agent's toolkit options checked against them.
+ * in Nest's scope), and every preset's toolkit options checked against them.
  */
 const toolkitsOf = (
   given: ReadonlyArray<Toolkit.Handle>,
-  agents: ReadonlyMap<string, Agents.Named>,
+  presets: ReadonlyMap<string, Presets.Named>,
 ): Effect.Effect<
   ReadonlyMap<string, Toolkit.Kit<Runtime>>,
   InvalidOptions,
@@ -1529,30 +1580,17 @@ const toolkitsOf = (
     if (clash !== undefined) {
       return yield* new InvalidOptions({ reason: "bad_toolkit", problem: clash });
     }
-    for (const agent of agents.values()) {
-      for (const [name, raw] of Object.entries(agent.toolkits)) {
-        const kit = kits.get(name);
-        const problem =
-          kit === undefined
-            ? `it has toolkit ${name}, which Nest does not have; toolkits: ${[...kits.keys()].join(", ")}.`
-            : raw === false || raw === undefined
-              ? undefined
-              : kit.check(raw === true ? {} : raw, checkContext(agents, agent.name));
-        if (problem !== undefined) {
-          return yield* new InvalidOptions({
-            reason: "bad_toolkit",
-            agent: agent.name,
-            name,
-            problem: kit === undefined ? problem : `toolkit ${name}: ${problem}`,
-          });
-        }
+    for (const preset of presets.values()) {
+      const problem = Presets.toolkitsProblem(kits, presets, preset);
+      if (problem !== undefined) {
+        return yield* new InvalidOptions({ reason: "bad_toolkit", preset: preset.name, problem });
       }
     }
     return kits;
   });
 
 /**
- * Nest on the values it is given: its agents, harnesses, models and storage. It needs the
+ * Nest on the values it is given: its presets, jobs, providers, model and storage. It needs the
  * platform's services and an HTTP client, which `NodeServices` and `FetchHttpClient` give.
  */
 export const layer = (
@@ -1560,10 +1598,24 @@ export const layer = (
 ): Layer.Layer<Nest, InvalidOptions | WorkerUnavailable | Store.StoreError, Services> =>
   Layer.unwrap(
     Effect.gen(function* () {
+      // One that is misspelt, or gone, would leave its default on: every built-in provider, say.
+      const unknown = Object.entries(options).find(
+        ([name, value]) => value !== undefined && !Object.hasOwn(OPTIONS, name),
+      );
+      if (unknown !== undefined) {
+        return yield* new InvalidOptions({
+          reason: "unknown_option",
+          name: unknown[0],
+          problem: Object.keys(OPTIONS).join(", "),
+        });
+      }
       const path = yield* Path.Path;
       const root = path.resolve(options.cwd ?? ".");
-      const agents = yield* Agents.check(options.agents ?? [], root);
-      const definitions = yield* Harnesses.check(options.harnesses);
+      const presets = yield* Presets.check(
+        [...(options.presets ?? []), ...(options.jobs ?? [])],
+        root,
+      );
+      const definitions = yield* Harnesses.check(options.providers);
       const storage = options.storage;
       if (storage !== undefined && !Storage.isStorage(storage)) {
         return yield* new InvalidOptions({ reason: "not_a_storage" });
@@ -1592,7 +1644,7 @@ export const layer = (
           problem: "is a number of milliseconds, 0 or more.",
         });
       }
-      const servers = Agents.mcpServersProblem(options.mcpServers ?? []);
+      const servers = Presets.mcpServersProblem(options.mcpServers ?? []);
       if (servers !== undefined) {
         return yield* new InvalidOptions({ reason: "bad_mcp_servers", problem: servers });
       }
@@ -1604,10 +1656,10 @@ export const layer = (
             Attachments.memory());
       const backend =
         (storage === undefined ? undefined : Storage.backendOf(storage)) ?? Store.layerMemory();
-      const toolkits = yield* toolkitsOf(options.toolkits ?? [], agents);
+      const toolkits = yield* toolkitsOf(options.toolkits ?? [], presets);
       return Layer.effect(
         Nest,
-        make(options, root, agents, definitions, toolkits, attachments),
+        make(options, root, presets, definitions, toolkits, attachments),
       ).pipe(
         Layer.provide([ToolHost.layer, Failover.layer(options.cooldownMillis)]),
         Layer.provide(backend),

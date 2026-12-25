@@ -7,14 +7,14 @@ import { join } from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import * as Nest from "@nest/core/Nest";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { layer, scriptedEffect } from "../src/testing.ts";
 import type { ScriptedTurn } from "../src/testing.ts";
 import { lastLine, untilOnFeed } from "./helpers.ts";
 
-const echo = Agent.make({ name: "echo", instructions: "ROLE:echo" });
+const echo = Preset.make({ name: "echo", instructions: "ROLE:echo" });
 
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-schedules-")), "nest.db");
 
@@ -24,9 +24,9 @@ const harness = scriptedEffect(script);
 
 const nestLayer = (overrides: Partial<Nest.Options> = {}) =>
   layer({
-    agents: [echo],
-    harnesses: { s: harness.harness },
-    models: ["s"],
+    presets: [echo],
+    providers: { s: harness.harness },
+    model: { provider: "s", model: "default" },
     maxPause: 0,
     ...overrides,
   });
@@ -36,11 +36,11 @@ describe("schedules", () => {
     Effect.gen(function* () {
       const nest = yield* Nest.Nest;
       const schedule = yield* nest.schedules.create({
-        agent: "echo",
+        preset: "echo",
         message: "tick",
         at: Date.now() + 100,
       });
-      const [run] = yield* untilOnFeed(nest.runs.list({ agent: "echo" }), (runs) =>
+      const [run] = yield* untilOnFeed(nest.runs.list({ preset: "echo" }), (runs) =>
         runs.some((each) => each.state === "succeeded"),
       );
       assert.deepInclude(run?.origin, { kind: "schedule", schedule: schedule.id });
@@ -61,7 +61,7 @@ describe("schedules", () => {
         yield* started.await;
         const first = started.thread;
         const schedule = yield* nest.schedules.create({
-          agent: "echo",
+          preset: "echo",
           thread: first,
           message: "beat",
           every: "1 second",
@@ -91,7 +91,7 @@ describe("schedules", () => {
       const run = yield* nest.dispatch("echo", { message: "first" });
       yield* run.await;
       const schedule = yield* nest.schedules.create({
-        agent: "echo",
+        preset: "echo",
         thread: run.thread,
         message: "later",
         at: Date.now() + 60_000,
@@ -101,11 +101,11 @@ describe("schedules", () => {
       assert.strictEqual(after?.id, schedule.id);
       assert.isFalse(after?.enabled);
       const refused = yield* Effect.flip(
-        nest.schedules.create({ agent: "echo", thread: run.thread, message: "x", every: 5000 }),
+        nest.schedules.create({ preset: "echo", thread: run.thread, message: "x", every: 5000 }),
       );
       assert.match(refused.message, /is archived/);
       const invalid = yield* Effect.flip(
-        nest.schedules.create({ agent: "echo", message: "x", every: 10 }),
+        nest.schedules.create({ preset: "echo", message: "x", every: 10 }),
       );
       assert.match(invalid.message, /at least a second/);
     }).pipe(Effect.provide(nestLayer())),
@@ -122,12 +122,12 @@ describe("schedules", () => {
             const client = yield* Nest.Nest;
             assert.strictEqual(yield* client.role, "client");
             return (yield* client.schedules.create({
-              agent: "echo",
+              preset: "echo",
               message: "from a client",
               at: Date.now() + 100,
             })).id;
           }).pipe(Effect.provide(nestLayer({ storage: sqlite(database), role: "client" })));
-          const runs = yield* untilOnFeed(worker.runs.list({ agent: "echo" }), (found) =>
+          const runs = yield* untilOnFeed(worker.runs.list({ preset: "echo" }), (found) =>
             found.some((run) => run.state === "succeeded"),
           );
           assert.deepInclude(runs[0]?.origin, { kind: "schedule", schedule: id });

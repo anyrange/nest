@@ -26,7 +26,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 
-import * as Agent from "./Agent.ts";
+import * as Preset from "./Preset.ts";
 import { AttachmentMeta } from "./Attachments.ts";
 import * as Auth from "./Auth.ts";
 import * as Catalog from "./Catalog.ts";
@@ -37,7 +37,6 @@ import { Environment, EnvironmentDetails, HEADER, PROTOCOL } from "./Environment
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import { Limits } from "./Limits.ts";
-import { DefaultModel } from "./Lineups.ts";
 import * as Machine from "./Machine.ts";
 import * as Models from "./Models.ts";
 import type * as Nest from "./Nest.ts";
@@ -45,6 +44,7 @@ import * as ProviderRecord from "./ProviderRecord.ts";
 import * as ProvidersPage from "./ProvidersPage.ts";
 import type * as Queries from "./Queries.ts";
 import { DiffResult } from "./Snapshots.ts";
+import * as Schemas from "./Schemas.ts";
 import * as Store from "./Store.ts";
 import * as UsageReport from "./UsageReport.ts";
 import type { Calls } from "./plain.ts";
@@ -129,11 +129,30 @@ export interface Options {
   readonly app?: string | URL | undefined;
 }
 
-/** What a dispatch to a remote takes: `Nest.dispatch`'s options, but tools, which are code. */
-export type DispatchOptions<D = unknown, E = unknown> = Omit<
-  Commands.DispatchOptions<D, E>,
-  "tools" | "restrictCwd"
->;
+/** What a dispatch to a remote takes: `Nest.dispatch`'s options, but `tools` and `check`, which are code. */
+export type DispatchOptions<
+  D = unknown,
+  E = unknown,
+  R extends Schemas.Result | undefined = Schemas.Result | undefined,
+> = Omit<Commands.DispatchOptions<D, E, R>, "check" | "raiseAccess" | "restrictCwd" | "tools">;
+
+/** What a remote's `dispatch` gives (a run, once it is queued) and its `run` (what it came to). */
+export interface Dispatch<Kind extends "dispatch" | "run"> {
+  <A, D, I, E, const R extends Schemas.Result | undefined = undefined>(
+    preset: Preset.Preset<A, D, I, E>,
+    options: DispatchOptions<I, E, R>,
+  ): Given<Kind, Preset.ResultOf<R, A>>;
+  <const R extends Schemas.Result | undefined = undefined>(
+    preset: string | undefined,
+    options: DispatchOptions<unknown, unknown, R>,
+  ): Given<Kind, Preset.ResultOf<R, unknown>>;
+  <const R extends Schemas.Result | undefined = undefined>(
+    options: DispatchOptions<unknown, unknown, R>,
+  ): Given<Kind, Preset.ResultOf<R>>;
+}
+type Given<Kind, A> = Kind extends "run"
+  ? Effect.Effect<Queries.RunResult<A>, RemoteError | RunNotSucceeded>
+  : Effect.Effect<Run<A>, RemoteError>;
 
 /** What came of a steer, as a run's own `steer` says it. */
 export type SteerOutcome =
@@ -141,7 +160,10 @@ export type SteerOutcome =
   | { readonly outcome: "queued"; readonly steer: string; readonly run: Run };
 
 /** A run of the remote, as `Nest.Run` is one of this process's Nest. */
-export interface Run<A = unknown> extends Pick<Nest.Run, "id" | "agent" | "project" | "thread"> {
+export interface Run<A = unknown> extends Pick<
+  Nest.Run,
+  "id" | "job" | "preset" | "project" | "thread"
+> {
   readonly steer: (
     text: string,
     options?: Commands.SteerOptions,
@@ -183,23 +205,27 @@ export interface Remote extends Calls<RemoteError> {
   };
   /** Which it is: keep `id`, to give as `Options.environment` the next time. */
   readonly environment: Environment;
-  /** The project a dispatch is in when it names none, and the agents' names, as it connected. */
+  /** The project a dispatch is in when it names none, and the presets' and jobs' names, as it connected. */
   readonly project: string;
-  readonly agents: ReadonlyArray<string>;
+  readonly presets: ReadonlyArray<string>;
   /**
-   * Sends an agent a message, by its name or its value. With the value of an agent the remote has
-   * too, the result is typed, and decoded with its schema here.
+   * Sends a message, as a Nest's own `dispatch` does. A preset given by its value is the one of its
+   * name there: the result is typed, and decoded with its schema here.
    */
-  readonly dispatch: {
-    <A, D, I, E>(
-      agent: Agent.Agent<A, D, I, E>,
-      options: DispatchOptions<I, E>,
-    ): Effect.Effect<Run<A>, RemoteError>;
-    (agent: string, options: DispatchOptions): Effect.Effect<Run, RemoteError>;
-    (options: DispatchOptions): Effect.Effect<Run, RemoteError>;
+  readonly dispatch: Dispatch<"dispatch">;
+  /** `dispatch`, waited for. */
+  readonly run: Dispatch<"run">;
+  readonly runs: Calls<RemoteError>["runs"] & {
+    /** A run to wait for, follow, steer and cancel, by its id; none for no such run. */
+    readonly handle: (id: string) => Effect.Effect<Option.Option<Run>, RemoteError>;
   };
-  /** A run by its id; none for no such run. */
-  readonly run: (id: string) => Effect.Effect<Option.Option<Run>, RemoteError>;
+  readonly threads: Calls<RemoteError>["threads"] & {
+    /** Sends a thread its next message: a dispatch on it. */
+    readonly send: <const R extends Schemas.Result | undefined = undefined>(
+      id: string,
+      options: Omit<DispatchOptions<unknown, unknown, R>, "key" | "project" | "thread">,
+    ) => Effect.Effect<Run<Preset.ResultOf<R, unknown>>, RemoteError>;
+  };
   /** As a Nest's own, where the server lets its clients set providers up (`manage`). */
   readonly providers: Calls<RemoteError>["providers"] & {
     readonly kinds: Effect.Effect<ReadonlyArray<ProviderRecord.Kind>, RemoteError>;
@@ -226,11 +252,12 @@ const Described = Schema.Union([EnvironmentDetails, Environment]);
 const Accepted = Schema.Struct({
   run: Schema.String,
   thread: Schema.String,
-  agent: Schema.String,
+  preset: Schema.optional(Schema.String),
+  job: Schema.optional(Schema.String),
   project: Schema.String,
 });
 
-const SavedModels = Schema.Record(Schema.String, Schema.Array(Models.EntrySchema));
+const SavedModels = Schema.Record(Schema.String, Schema.Array(Models.ModelSelection));
 
 const Steered = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal("accepted"), steer: Schema.String }),
@@ -258,7 +285,7 @@ const ThreadDetail = Schema.Struct({
       state: Events.RunState,
       text: Schema.optionalKey(Schema.String),
       output: Schema.optionalKey(Schema.Unknown),
-      model: Schema.optionalKey(Schema.String),
+      model: Schema.optionalKey(Models.ModelSelection),
       at: Schema.String,
     }),
   ),
@@ -396,7 +423,7 @@ const segment = encodeURIComponent;
 const schedule = (id: string, action = "") => `schedules/${segment(id)}${action}`;
 const thread = (id: string, action = "") => `threads/${segment(id)}${action}`;
 const provider = (id: string, action = "") => `providers/${segment(id)}${action}`;
-const auth = (harness: string, action = "") => `auth/${segment(harness)}${action}`;
+const auth = (name: string, action = "") => `auth/${segment(name)}${action}`;
 const attachment = (id: string, action = "") => `attachments/${segment(id)}${action}`;
 
 /** The requests of a remote, each answered or failed with a `RemoteError`. */
@@ -540,15 +567,32 @@ const sinceQuery = (since: Duration.Input | string | undefined): string | undefi
 /** What of a worktree's options is the server's to say: code, a credential, its directories. */
 const HOST_ONLY = ["auth", "directory", "mirrors", "mirrorTimeout"] as const;
 
+/** The refusal of code that a dispatch cannot take along. */
+export const notSent = (option: "check" | "tools") =>
+  refused(
+    "tools_need_worker",
+    `${option} is code of this process, and the run is on another machine: give it to a preset there.`,
+  );
+
+/** The preset and options of a dispatch's arguments: `(preset, options)`, or `(options)`. */
+export const argumentsOf = <O extends { readonly message: string }>(
+  first: Preset.Any | string | O | undefined,
+  second: O | undefined,
+): readonly [Preset.Any | string | undefined, O] =>
+  first === undefined || typeof first === "string" || Preset.isPreset(first)
+    ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- no message is refused there, as an empty one is.
+      [first, second ?? ({ message: "" } as O)]
+    : [undefined, first];
+
 /** A dispatch as the body that asks for it; one that holds what cannot be sent is refused here. */
-const dispatchBody = (options: DispatchOptions): Effect.Effect<unknown, RemoteError> => {
-  if ("tools" in options && options.tools !== undefined) {
-    return Effect.fail(
-      refused(
-        "tools_need_worker",
-        "Tools given with a dispatch are code of this process, and the run is on another machine: give them to an agent or a toolkit there.",
-      ),
-    );
+const dispatchBody = (
+  options: DispatchOptions,
+  result: Schemas.Codec | undefined,
+): Effect.Effect<object, RemoteError> => {
+  for (const code of ["check", "tools"] as const) {
+    if (Predicate.hasProperty(options, code) && options[code] !== undefined) {
+      return Effect.fail(notSent(code));
+    }
   }
   const { workspace } = options;
   const own = HOST_ONLY.filter(
@@ -558,12 +602,13 @@ const dispatchBody = (options: DispatchOptions): Effect.Effect<unknown, RemoteEr
     return Effect.fail(
       refused(
         "invalid_workspace",
-        `A worktree's ${own.join(", ")} cannot be given from another machine: give it to an agent there.`,
+        `A worktree's ${own.join(", ")} cannot be given from another machine: give it to a preset there.`,
       ),
     );
   }
   return Effect.succeed({
     ...options,
+    ...(result === undefined ? {} : { result: { ...result.jsonSchema } }),
     turnTimeout: span(options.turnTimeout),
     idleTimeout: span(options.idleTimeout),
     maxPause: span(options.maxPause),
@@ -573,25 +618,26 @@ const dispatchBody = (options: DispatchOptions): Effect.Effect<unknown, RemoteEr
 /** What a settled run came to, as `Nest.Run.await` gives it. */
 const resultOf = (
   run: Store.Run,
-  agent: Agent.Any | undefined,
+  codec: Schemas.Codec | undefined,
 ): Effect.Effect<Queries.RunResult, RunNotSucceeded> => {
   if (run.state !== "succeeded") {
     return Effect.fail(new RunNotSucceeded({ run }));
   }
   const text = run.text ?? "";
   const result = {
+    run: run.id,
+    thread: run.thread,
     output: run.output ?? text,
     text,
-    model: run.model ?? "",
+    ...(run.model === undefined ? {} : { model: run.model }),
     ...(run.usage === undefined ? {} : { usage: run.usage }),
     ...(run.worktree === undefined ? {} : { worktree: run.worktree }),
   };
-  const codec = agent === undefined ? undefined : Agent.specOf(agent).result;
   return codec !== undefined
     ? codec.decode(run.output).pipe(
         Effect.map(({ value }) => ({ ...result, output: value })),
         Effect.mapError((issues) => {
-          const message = `${run.agent}'s result does not match its schema here: ${issues}`;
+          const message = `The result of run ${run.id} does not match its schema here: ${issues}`;
           const error = { _tag: "NoResult", reason: "invalid_stored", message };
           return new RunNotSucceeded({ run: { ...run, state: "failed", error } });
         }),
@@ -867,15 +913,15 @@ export const connect: (
       );
     });
 
-    /** A sign-in's states: the one now, then each new one, until the harness is gone. */
-    const watchAuth = (harness: string) =>
+    /** A sign-in's states: the one now, then each new one, until the provider is gone. */
+    const watchAuth = (name: string) =>
       Stream.suspend(() => {
         let seen = false;
         return following(
           Effect.gen(function* () {
             yield* describe(environment.id);
             return {
-              response: yield* unlessLate(managed(connecting.send("GET", auth(harness, "/watch")))),
+              response: yield* unlessLate(managed(connecting.send("GET", auth(name, "/watch")))),
             };
           }),
           readAs(Auth.State),
@@ -886,7 +932,7 @@ export const connect: (
             }),
           ),
           Stream.catchIf(
-            (error) => seen && error.tag === "UnknownHarness",
+            (error) => seen && error.tag === "UnknownProvider",
             () => Stream.empty,
           ),
         );
@@ -937,13 +983,14 @@ export const connect: (
       ask(Schema.Array(Store.Request), "GET", "requests", { query: filter });
 
     const handleOf = (
-      of: Pick<Run, "id" | "agent" | "project" | "thread">,
-      agent?: Agent.Any,
+      of: Pick<Run, "id" | "job" | "preset" | "project" | "thread">,
+      codec?: Schemas.Codec,
     ): Run => {
       const at = `runs/${segment(of.id)}`;
       return {
         id: of.id,
-        agent: of.agent,
+        ...(of.preset === undefined ? {} : { preset: of.preset }),
+        ...(of.job === undefined ? {} : { job: of.job }),
         project: of.project,
         thread: of.thread,
         steer: (text, steer = {}) =>
@@ -951,11 +998,11 @@ export const connect: (
             ask(Steered, "POST", `${at}/steer`, { body: { ...steer, message: text } }),
             (outcome): SteerOutcome =>
               outcome.outcome === "queued"
-                ? // The thread's next message: the same agent's, in the same project.
+                ? // The thread's next message: the same preset's, in the same project.
                   { ...outcome, run: handleOf({ ...of, id: outcome.run }) }
                 : outcome,
           ),
-        await: Effect.flatMap(settled(of.id), (run) => resultOf(run, agent)),
+        await: Effect.flatMap(settled(of.id), (run) => resultOf(run, codec)),
         cancel: (by = {}) => tell("POST", `${at}/cancel`, { body: by }),
         interrupt: (by = {}) =>
           Effect.map(
@@ -971,24 +1018,37 @@ export const connect: (
     };
 
     const dispatch = (
-      first: Agent.Any | string | DispatchOptions,
+      first: Preset.Any | string | undefined | DispatchOptions,
       second?: DispatchOptions,
     ): Effect.Effect<Run, RemoteError> =>
       Effect.gen(function* () {
-        const [agent, given] =
-          typeof first === "string" || !("message" in first)
-            ? ([first, second ?? { message: "" }] as const)
-            : ([undefined, first] as const);
-        const name = typeof agent === "string" ? agent : agent?.name;
-        const accepted = yield* ask(
-          Accepted,
-          "POST",
-          name === undefined ? "runs" : `agents/${segment(name)}/runs`,
-          { body: yield* dispatchBody(given) },
-        );
+        const [preset, given] = argumentsOf(first, second);
+        const name = typeof preset === "string" ? preset : preset?.name;
+        if (preset !== undefined && name === undefined) {
+          return yield* refused(
+            "invalid_preset",
+            "A preset without a name is for a dispatch in this process: give its options themselves.",
+          );
+        }
+        const { result } = given;
+        const own =
+          result === undefined
+            ? undefined
+            : yield* Effect.try({
+                try: () => Schemas.resultCodecOf(result, "The dispatch's result"),
+                catch: (error) =>
+                  refused("invalid_result", error instanceof Error ? error.message : String(error)),
+              });
+        const body = yield* dispatchBody(given, own);
+        const accepted = yield* ask(Accepted, "POST", "runs", {
+          body: name === undefined ? body : { ...body, preset: name },
+        });
         return handleOf(
           { ...accepted, id: accepted.run },
-          typeof agent === "string" ? undefined : agent,
+          own ??
+            (preset === undefined || typeof preset === "string"
+              ? undefined
+              : Preset.specOf(preset).result),
         );
       });
 
@@ -1003,15 +1063,19 @@ export const connect: (
     const remote: Remote = {
       environment,
       project: connected.project,
-      agents: connected.agents,
+      presets: connected.presets,
       role: Effect.map(describe(environment.id), ({ role }) => role),
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one implementation of the overloads: a result's type is of the schema that decodes it.
       dispatch: dispatch as Remote["dispatch"],
-      run: (id) =>
-        Effect.map(
-          orNone("UnknownRun")(record(id)),
-          Option.map((run) => handleOf(run)),
-        ),
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one implementation of the overloads.
+      run: ((first: Preset.Any | string | undefined | DispatchOptions, second?: DispatchOptions) =>
+        Effect.flatMap(dispatch(first, second), (started) => started.await)) as Remote["run"],
       runs: {
+        handle: (id) =>
+          Effect.map(
+            orNone("UnknownRun")(record(id)),
+            Option.map((run) => handleOf(run)),
+          ),
         read: (id) => orNone("UnknownRun")(record(id)),
         events: (id, page) =>
           Effect.map(
@@ -1049,6 +1113,9 @@ export const connect: (
         remove: (id) => tell("DELETE", schedule(id)),
       },
       threads: {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one implementation of the overloads.
+        send: ((id: string, given: DispatchOptions) =>
+          dispatch({ ...given, thread: id })) as Remote["threads"]["send"],
         list: (filter = {}) =>
           ask(Schema.Array(Store.Thread), "GET", "threads", { query: { ...filter } }),
         read: (id) => orNone("ThreadError")(ask(ThreadDetail, "GET", thread(id))),
@@ -1125,35 +1192,36 @@ export const connect: (
           tell("DELETE", `workspaces/${segment(id)}`, { query: { force } }),
         diff: (id, given) => diff(`workspaces/${segment(id)}`, given),
       },
-      planUsage: (harness) => ask(Harness.PlanUsage, "GET", `plan-usage/${segment(harness)}`),
+      planUsage: (name) => ask(Harness.PlanUsage, "GET", `plan-usage/${segment(name)}`),
       catalog: ({ refresh } = {}) =>
         ask(Schema.Array(Catalog.Entry), "GET", "catalog", { query: { refresh } }),
       defaultModel: {
-        get: orNone("NoDefaultModel")(ask(DefaultModel, "GET", "default-model")),
-        set: (model, settings) =>
-          ask(DefaultModel, "PUT", "default-model", { body: { model, options: settings } }),
+        get: orNone("NoDefaultModel")(ask(Models.ModelSelection, "GET", "default-model")),
+        set: (model) => ask(Models.ModelSelection, "PUT", "default-model", { body: model }),
         clear: tell("DELETE", "default-model"),
       },
       models: {
         list: ask(SavedModels, "GET", "models"),
         get: (name) =>
           orNone("NoModels")(
-            ask(Schema.Array(Models.EntrySchema), "GET", `models/${segment(name)}`),
+            ask(Schema.Array(Models.ModelSelection), "GET", `models/${segment(name)}`),
           ),
         set: (name, models) =>
-          ask(Schema.Array(Models.EntrySchema), "PUT", `models/${segment(name)}`, {
+          ask(Schema.Array(Models.ModelSelection), "PUT", `models/${segment(name)}`, {
             body: { models },
           }),
         remove: (name) => tell("DELETE", `models/${segment(name)}`),
-        favorites: ask(Schema.Array(Schema.String), "GET", "favorite-models"),
+        favorites: ask(Schema.Array(Models.ModelSelection), "GET", "favorite-models"),
         setFavorites: (models) =>
-          ask(Schema.Array(Schema.String), "PUT", "favorite-models", { body: { models } }),
+          ask(Schema.Array(Models.ModelSelection), "PUT", "favorite-models", { body: { models } }),
       },
       cooldowns: {
         list: ask(Schema.Array(Cooldown), "GET", "cooldowns"),
-        clear: (ref) =>
+        clear: (target) =>
           Effect.map(
-            ask(Schema.Struct({ cleared: Schema.Int }), "DELETE", "cooldowns", { query: { ref } }),
+            ask(Schema.Struct({ cleared: Schema.Int }), "DELETE", "cooldowns", {
+              query: { ...target },
+            }),
             ({ cleared }) => cleared,
           ),
       },
@@ -1168,9 +1236,20 @@ export const connect: (
               since: sinceQuery(since),
             },
           }),
-        prices: ask(Schema.Record(Schema.String, UsageReport.Price), "GET", "prices"),
+        prices: ask(
+          Schema.Array(
+            Schema.Struct({
+              provider: Schema.String,
+              model: Schema.String,
+              ...UsageReport.Price.fields,
+            }),
+          ),
+          "GET",
+          "prices",
+        ),
         setPrice: (model, price) => tell("PUT", "prices", { body: { model, price } }),
-        clearPrice: (model) => tell("DELETE", "prices", { query: { model } }),
+        clearPrice: ({ provider: name, model }) =>
+          tell("DELETE", "prices", { query: { provider: name, model } }),
       },
       changes,
       signal: (name, given = {}) =>
@@ -1219,15 +1298,15 @@ export const connect: (
           managed(ask(ProvidersPage.Page, "POST", "providers-page", { body: change })),
       },
       auth: {
-        state: (harness) => managed(ask(Auth.State, "GET", auth(harness))),
+        state: (name) => managed(ask(Auth.State, "GET", auth(name))),
         watch: watchAuth,
-        signIn: (harness, given = {}) =>
-          managed(ask(Auth.State, "POST", auth(harness, "/sign-in"), { body: given })),
-        respond: (harness, given) =>
-          managed(ask(Auth.State, "POST", auth(harness, "/respond"), { body: given })),
-        cancel: (harness, given = {}) =>
-          managed(ask(Auth.State, "POST", auth(harness, "/cancel"), { body: given })),
-        signOut: (harness) => managed(ask(Auth.State, "POST", auth(harness, "/sign-out"))),
+        signIn: (name, given = {}) =>
+          managed(ask(Auth.State, "POST", auth(name, "/sign-in"), { body: given })),
+        respond: (name, given) =>
+          managed(ask(Auth.State, "POST", auth(name, "/respond"), { body: given })),
+        cancel: (name, given = {}) =>
+          managed(ask(Auth.State, "POST", auth(name, "/cancel"), { body: given })),
+        signOut: (name) => managed(ask(Auth.State, "POST", auth(name, "/sign-out"))),
       },
       harnesses: { names: ask(Schema.Array(Schema.String), "GET", "harnesses") },
       machines: {

@@ -97,7 +97,7 @@ export type EnvValue = { readonly value: string } | { readonly secret: string };
 export type EnvInput = string | { readonly secretValue: string } | { readonly secret: string };
 
 export interface ProviderModel {
-  /** What a list names it by: `claude/claude-opus-5-5`. */
+  /** Its provider's own name for it: `claude-opus-5-5`. */
   readonly id: string;
   readonly name: string;
   readonly description?: string | undefined;
@@ -111,7 +111,7 @@ export interface ProviderModel {
   readonly defaultEffort?: string | undefined;
 }
 
-/** A model a person added, by its provider's own name for it. */
+/** A model a person added. */
 export interface CustomModel {
   readonly id: string;
   readonly label?: string | undefined;
@@ -159,7 +159,7 @@ export interface ProviderInfo {
   readonly env: Readonly<Record<string, EnvValue>>;
   /** What it is told apart by: `#rrggbb`. */
   readonly color?: string | undefined;
-  /** Its models by its own names for them. `models` is in this order already. */
+  /** The ids of its models. `models` is in this order already. */
   readonly modelOrder?: ReadonlyArray<string> | undefined;
   /**
    * The models a person left out and those they added, as they are saved: `models` lacks some of
@@ -191,19 +191,23 @@ export interface ListedAgent {
   readonly by?: "npx" | "uvx" | "download" | undefined;
 }
 
-export interface LineupPick {
+/** A model of a provider, with its settings by their ids: `{ effort: "high" }`. */
+export interface ModelSelection {
+  readonly provider: string;
+  /** By its provider's own name for it, or `default` for the one its provider takes. */
   readonly model: string;
-  readonly effort?: string | undefined;
+  readonly options?: Readonly<Record<string, string | number | boolean>> | undefined;
 }
 
 export interface Lineup {
   readonly name: string;
-  readonly models: ReadonlyArray<LineupPick>;
+  readonly models: ReadonlyArray<ModelSelection>;
 }
 
-/** A model that met its limit, or, by its provider's id, all of that provider's. */
+/** A model that met its limit, or, where it names none, all of its provider's. */
 export interface Cooldown {
-  readonly ref: string;
+  readonly provider: string;
+  readonly model?: string | undefined;
   readonly until: string;
 }
 
@@ -211,7 +215,7 @@ export interface ProvidersPage {
   readonly providers: ReadonlyArray<ProviderInfo>;
   readonly kinds: ReadonlyArray<ProviderKind>;
   readonly lineups: ReadonlyArray<Lineup>;
-  readonly favorites: ReadonlyArray<string>;
+  readonly favorites: ReadonlyArray<ModelSelection>;
   readonly cooldowns: ReadonlyArray<Cooldown>;
   /** What the host keeps of every provider beside its fields. What it leaves out is not offered. */
   readonly takes?: ReadonlyArray<HostSetting> | undefined;
@@ -231,7 +235,6 @@ export interface ProviderChanges {
   readonly modelOrder?: ReadonlyArray<string> | null | undefined;
   readonly env?: Readonly<Record<string, EnvInput | null>> | undefined;
   readonly enabled?: boolean | undefined;
-  /** By the provider's own names for them: `claude-opus-5-5`. */
   readonly hiddenModels?: ReadonlyArray<string> | null | undefined;
   readonly customModels?: ReadonlyArray<CustomModel> | null | undefined;
 }
@@ -252,10 +255,14 @@ export type ProvidersChange =
   /** Ask it again what it is; all of them without an `id`. */
   | { readonly type: "check"; readonly id?: string | undefined }
   /** With no models, the list goes. */
-  | { readonly type: "lineup"; readonly name: string; readonly models: ReadonlyArray<LineupPick> }
-  | { readonly type: "favorites"; readonly models: ReadonlyArray<string> }
+  | {
+      readonly type: "lineup";
+      readonly name: string;
+      readonly models: ReadonlyArray<ModelSelection>;
+    }
+  | { readonly type: "favorites"; readonly models: ReadonlyArray<ModelSelection> }
   /** Try a model that met its limit again now. */
-  | { readonly type: "retry"; readonly ref: string }
+  | { readonly type: "retry"; readonly provider: string; readonly model?: string | undefined }
   | { readonly type: "sign-in"; readonly id: string; readonly method?: string | undefined }
   | ({ readonly type: "answer"; readonly id: string } & SignInAnswer)
   | { readonly type: "cancel"; readonly id: string }
@@ -271,25 +278,18 @@ export const iconOf = ({
   readonly src: string | undefined;
 } => ({ of: from?.agent ?? kind ?? id, src: from?.icon });
 
-/** A model by its provider's own name for it: what `hiddenModels` and `customModels` have. */
-export const ownModelId = (provider: string, model: string): string =>
-  model.startsWith(`${provider}/`) ? model.slice(provider.length + 1) : model;
-
 /** The models a person left out and those they added: what a change of either starts from. */
 export const savedModels = ({
-  id,
   models,
   hiddenModels,
   customModels,
-}: Pick<ProviderInfo, "id" | "models" | "hiddenModels" | "customModels">) => ({
-  hidden:
-    hiddenModels ??
-    models.filter(({ hidden }) => hidden === true).map((model) => ownModelId(id, model.id)),
+}: Pick<ProviderInfo, "models" | "hiddenModels" | "customModels">) => ({
+  hidden: hiddenModels ?? models.filter(({ hidden }) => hidden === true).map(({ id }) => id),
   custom:
     customModels ??
     models
       .filter(({ custom }) => custom === true)
-      .map((model): CustomModel => ({ id: ownModelId(id, model.id), label: model.name })),
+      .map(({ id, name }): CustomModel => ({ id, label: name })),
 });
 
 /** Fields in no kind's words. */
@@ -386,7 +386,7 @@ export const offers = (
 
 /** The `modelOrder` with one model a place up or down; `undefined` where it is at the end. */
 export const orderWith = (
-  { id, models }: Pick<ProviderInfo, "id" | "models">,
+  { models }: Pick<ProviderInfo, "models">,
   model: string,
   by: -1 | 1,
 ): ReadonlyArray<string> | undefined => {
@@ -395,7 +395,7 @@ export const orderWith = (
   if (from === -1 || to < 0 || to >= models.length) {
     return undefined;
   }
-  const order = models.map((each) => ownModelId(id, each.id));
+  const order = models.map((each) => each.id);
   order.splice(to, 0, ...order.splice(from, 1));
   return order;
 };
@@ -477,21 +477,20 @@ const envWith = (
   return next;
 };
 
-/** In the order given by the provider's own names; one it does not name goes after them. */
+/** In the order given; one it does not name goes after them. */
 const inOrder = (
-  provider: string,
   models: ReadonlyArray<ProviderModel>,
   order: ReadonlyArray<string>,
 ): ReadonlyArray<ProviderModel> => {
   const place = ({ id }: ProviderModel) => {
-    const at = order.indexOf(ownModelId(provider, id));
+    const at = order.indexOf(id);
     return at === -1 ? order.length : at;
   };
   return models.toSorted((a, b) => place(a) - place(b));
 };
 
 const modelsWith = (
-  { id, models, modelOrder }: ProviderInfo,
+  { models, modelOrder }: ProviderInfo,
   { hiddenModels, customModels, modelOrder: moved }: ProviderChanges,
 ): ReadonlyArray<ProviderModel> => {
   const hidden = hiddenModels === undefined ? undefined : new Set(hiddenModels);
@@ -501,17 +500,17 @@ const modelsWith = (
       : [
           ...models.filter((model) => model.custom !== true),
           ...(customModels ?? []).map((model) => ({
-            ...models.find((each) => each.id === `${id}/${model.id}`),
-            id: `${id}/${model.id}`,
+            ...models.find((each) => each.id === model.id),
+            id: model.id,
             name: model.label ?? model.id,
             custom: true,
           })),
         ];
   // What its own order was only the host can say: once it is taken away, they stay as they are.
-  const ordered = inOrder(id, kept, moved ?? modelOrder ?? []);
+  const ordered = inOrder(kept, moved ?? modelOrder ?? []);
   return hidden === undefined
     ? ordered
-    : ordered.map((model) => ({ ...model, hidden: hidden.has(ownModelId(id, model.id)) }));
+    : ordered.map((model) => ({ ...model, hidden: hidden.has(model.id) }));
 };
 
 const providerWith = (provider: ProviderInfo, changes: ProviderChanges): ProviderInfo => {
@@ -565,7 +564,12 @@ export const applyChange = (page: ProvidersPage, change: ProvidersChange): Provi
     case "favorites":
       return { ...page, favorites: change.models };
     case "retry":
-      return { ...page, cooldowns: page.cooldowns.filter(({ ref }) => ref !== change.ref) };
+      return {
+        ...page,
+        cooldowns: page.cooldowns.filter(
+          ({ provider, model }) => provider !== change.provider || model !== change.model,
+        ),
+      };
     // What comes of these only the host can say.
     case "add":
     case "add-from-registry":

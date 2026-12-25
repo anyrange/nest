@@ -1,8 +1,8 @@
 # Minimal
 
-One message, from one file: no agent, no config, no harness named. Nest runs it on the first
-harness installed here (Claude Code, Codex, Antigravity or Pi), on its default model, and the reply prints as it
-streams.
+One message, from one file: no config, no preset, no model named. Nest runs it on the first
+provider that is ready here (Claude Code, Codex, Antigravity or Pi), on its default model, and
+prints the answer.
 
 ```sh
 pnpm --filter minimal-example start "Name three rivers"
@@ -10,11 +10,8 @@ pnpm --filter minimal-example start "Name three rivers"
 
 ```ts
 const nest = await createNest();
-const run = await nest.dispatch({ message });
-for await (const { event } of run.events()) {
-  if (event.type === "message.delta") process.stdout.write(String(event["text"]));
-}
-await run.wait();
+const settled = await nest.run({ message: "Name three rivers" });
+if (settled.status === "succeeded") console.log(settled.output);
 await nest.close();
 ```
 

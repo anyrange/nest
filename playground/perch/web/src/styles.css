@@ -1688,7 +1688,7 @@ kbd {
   text-align: left;
 }
 
-/* A harness's card: its version beside its name, and the filter over a long model list. */
+/* A provider's card: its version beside its name, and the filter over a long model list. */
 .settings-login {
   display: flex;
   align-items: center;

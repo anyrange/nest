@@ -1,5 +1,8 @@
 // A turn's input as text, rendered at the edge, where it becomes what a harness is sent; and a
 // thread's title from it. What a session is told of the thread's past is `Handoff.ts`.
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
 import type * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 
@@ -46,7 +49,26 @@ export const outcomeLine = (child: Events.ChildOutcome): string => {
         ? `: ${child.text}`
         : "";
   const error = child.error === undefined ? "" : ` (${String(child.error)})`;
-  return `- ${child.agent} (run ${child.run}, thread ${child.thread}) ${child.state}${error}${said}${worktreeOf(child)}`;
+  const name = child.title === undefined ? (child.preset ?? child.job) : `"${child.title}"`;
+  return `- ${name === undefined ? "" : `${name}, `}thread ${child.thread} (run ${child.run}) ${child.state}${error}${said}${worktreeOf(child)}`;
+};
+
+const decodeQuestions = Schema.decodeUnknownOption(Harness.QuestionRequest);
+
+/** What a child asks, as lines for the thread that may answer it. */
+const questionLines = ({ request, run, thread, asked }: Events.ChildQuestion): string => {
+  const questions = Option.match(decodeQuestions(asked), {
+    onNone: () => [],
+    onSome: (known) => known.questions,
+  }).map(({ id, prompt, options = [], multiSelect, allowFreeText }) => {
+    const offered = options.map((option) => `${option.id} (${option.label})`).join(", ");
+    const how = [
+      ...(offered === "" ? [] : [`${multiSelect === true ? "any of" : "one of"}: ${offered}`]),
+      ...(offered !== "" && allowFreeText === true ? ["or your own words"] : []),
+    ].join(", ");
+    return `  ${id}: ${prompt}${how === "" ? "" : ` [${how}]`}`;
+  });
+  return [`- request ${request} of thread ${thread} (run ${run})`, ...questions].join("\n");
 };
 
 /** A turn's input as text: its message, and its attachments as lines when `listAttachments`. */
@@ -63,13 +85,24 @@ export const textOf = (input: Events.TurnInput, listAttachments = true): string 
     case "system":
       return input.text;
     default: {
-      const settled = input.settled.map(outcomeLine);
+      const { asking = [], running, settled, wait } = input;
       return [
-        input.wait === "notify"
-          ? "Runs you started with notify have ended:"
-          : "The runs you waited for that have ended:",
-        ...(settled.length === 0 ? ["(none)"] : settled),
-        ...(input.running.length === 0 ? [] : [`Still running: ${input.running.join(", ")}`]),
+        ...(settled.length === 0
+          ? []
+          : [
+              wait === "notify"
+                ? "What you started has ended:"
+                : "What you waited for that has ended:",
+              ...settled.map(outcomeLine),
+            ]),
+        ...(asking.length === 0
+          ? []
+          : [
+              "What you started asks, and waits for the answer (pending_request, with `request` and `answers`):",
+              ...asking.map(questionLines),
+            ]),
+        ...(settled.length === 0 && asking.length === 0 ? ["Nothing has ended yet."] : []),
+        ...(running.length === 0 ? [] : [`Still running: ${running.join(", ")}`]),
       ].join("\n");
     }
   }

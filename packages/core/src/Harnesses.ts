@@ -12,7 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Scope from "effect/Scope";
 
-import { InvalidOptions, UnknownHarness } from "./Errors.ts";
+import { InvalidOptions, UnknownProvider } from "./Errors.ts";
 import * as Harness from "./Harness.ts";
 
 /**
@@ -32,7 +32,7 @@ export interface Held {
 /** One harness by its name, from when it is set to when it is replaced or removed. */
 export interface Slot {
   /** Holds it for the caller's scope, built on first use; fails once it has stopped. */
-  readonly use: Effect.Effect<Held, UnknownHarness, Scope.Scope>;
+  readonly use: Effect.Effect<Held, UnknownProvider, Scope.Scope>;
   /** Whether it was replaced or removed. */
   readonly retired: () => boolean;
   /** Notes that a session of it was opened for a thread. */
@@ -55,7 +55,7 @@ export interface Harnesses {
   /** The one of that name now. */
   readonly current: (name: string) => Slot | undefined;
   /** Holds the harness of that name, as it is now, for the caller's scope. */
-  readonly use: (name: string) => Effect.Effect<Held, UnknownHarness, Scope.Scope>;
+  readonly use: (name: string) => Effect.Effect<Held, UnknownProvider, Scope.Scope>;
   /**
    * Adds a harness after those the host gave, or replaces the one of its name in its place (a
    * built-in one becomes the host's, unless the definition is a `fallback`). Waits for the one it
@@ -68,7 +68,7 @@ export interface Harnesses {
     options?: { readonly goesOn?: boolean },
   ) => Effect.Effect<void, InvalidOptions>;
   /** Removes the harness of that name. Waits for it to stop when no one holds it. */
-  readonly remove: (name: string) => Effect.Effect<void, UnknownHarness>;
+  readonly remove: (name: string) => Effect.Effect<void, UnknownProvider>;
   /**
    * Replaces a harness by the same definition, built anew, in its place: the sessions of the one
    * before are its own too (`Slot.owns`). Gives the one there now; `undefined`, and does nothing,
@@ -101,10 +101,10 @@ export const check = (
         continue;
       }
       if (!Harness.isDefinition(definition)) {
-        return yield* new InvalidOptions({ reason: "not_a_harness", name });
+        return yield* new InvalidOptions({ reason: "not_a_provider", name });
       }
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
-        return yield* new InvalidOptions({ reason: "bad_harness_name", name });
+        return yield* new InvalidOptions({ reason: "bad_provider_name", name });
       }
       definitions.set(name, definition);
     }
@@ -143,7 +143,7 @@ export const make = Effect.fnUntraced(function* (
       : [...new Set([...arranged.filter((name) => all.includes(name)), ...all])];
   };
   const current = (name: string) => own.get(name) ?? builtin.get(name);
-  const unknown = (name: string) => new UnknownHarness({ harness: name, known: names() });
+  const unknown = (name: string) => new UnknownProvider({ provider: name, known: names() });
 
   const slotOf = Effect.fnUntraced(function* (
     name: string,

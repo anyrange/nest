@@ -1,5 +1,5 @@
 // Where a message is written: nestcn's composer with what Perch sends it with: the model and effort
-// from Nest's catalog, the access (the levels a harness cannot hold are off), plan mode, and
+// from Nest's catalog, the access (the levels a provider cannot hold are off), plan mode, and
 // `@` for the project's files and the other threads.
 import {
   AtSignIcon,
@@ -9,6 +9,8 @@ import {
   PaperclipIcon,
   PlusIcon,
 } from "lucide-react";
+import * as Schema from "effect/Schema";
+import { ModelSelection } from "nest/schemas";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 
@@ -82,35 +84,42 @@ const boxes = new Map<string, Restore>();
 const joined = (...texts: ReadonlyArray<string>) =>
   texts.filter((text) => text !== "").join("\n\n");
 
+const isSelection = Schema.is(ModelSelection);
+
+/** Settings kept in this window; an older Perch kept a model's name, which says nothing now. */
+const stored = (key: string): SendSettings | undefined => {
+  const settings = load<SendSettings | undefined>(key, undefined);
+  return settings === undefined || isSelection(settings.model)
+    ? settings
+    : { ...settings, model: undefined };
+};
+
 /** The settings a composer starts with, for `key` (a thread, or a new one). */
 export const useComposerSettings = (key: string, from?: Partial<SendSettings>) => {
   const catalog = useStore((state) => state.catalog);
   const saved = useStore((state) => state.defaultModel);
   // Chosen here once the person changes a setting (or did before): until then a thread's own
   // model, known only once its timeline is read, wins over the last one used anywhere.
-  const [chosen, setChosen] = useState(
-    () => load<SendSettings | undefined>(`settings.${key}`, undefined) !== undefined,
-  );
+  const [chosen, setChosen] = useState(() => stored(`settings.${key}`) !== undefined);
   const [settings, setSettings] = useState<SendSettings>(() => {
-    const stored = load<SendSettings | undefined>(`settings.${key}`, undefined);
-    const last = load<SendSettings | undefined>("settings.last", undefined);
-    return stored ?? { access: "auto", plan: false, ...last, ...from };
+    const own = stored(`settings.${key}`);
+    const last = stored("settings.last");
+    return own ?? { access: "auto", plan: false, ...last, ...from };
   });
   // The model shown: a thread's own until the person picks one, and one the catalog does not list
   // (or none yet) becomes the starting one once the catalog is read.
-  const fromKnown = from?.model !== undefined && findModel(catalog, from.model) !== undefined;
+  const known = findModel(catalog, from?.model);
+  const own =
+    from?.model === undefined || known === undefined
+      ? undefined
+      : { ...from.model, model: known.model };
   const shown: SendSettings =
     catalog === undefined
       ? settings
-      : !chosen && fromKnown
-        ? { ...settings, model: from?.model, effort: from?.effort }
-        : settings.model === undefined || findModel(catalog, settings.model) === undefined
-          ? {
-              ...settings,
-              ...(fromKnown
-                ? { model: from?.model, effort: from?.effort }
-                : startingModel(catalog, saved)),
-            }
+      : !chosen && own !== undefined
+        ? { ...settings, model: own }
+        : findModel(catalog, settings.model) === undefined
+          ? { ...settings, model: own ?? startingModel(catalog, saved) }
           : settings;
   const update = (change: Partial<SendSettings>) => {
     setChosen(true);
@@ -209,7 +218,7 @@ export const Composer = ({
   }, [autoFocus, draftKey]);
 
   const model = findModel(catalog, settings.model);
-  const entry = catalog?.find((each) => each.name === model?.harness);
+  const entry = catalog?.find((each) => each.name === model?.provider);
   const unavailable: Partial<Record<Access, string>> = {};
   for (const { id, mode } of LEVELS) {
     const { access, permissions } = ACCESS[mode];
@@ -217,17 +226,10 @@ export const Composer = ({
       (each) => each.level === access && each.permissions === permissions,
     );
     if (rows !== undefined && rows.length > 0 && !rows.some((each) => each.held)) {
-      unavailable[id] = `${model?.harnessLabel ?? "This harness"} cannot hold this`;
+      unavailable[id] = `${model?.providerLabel ?? "This provider"} cannot hold this`;
     }
   }
-  const planAvailable =
-    model !== undefined &&
-    (entry?.models
-      .find((each) => `${entry.name}/${each.id}` === model.id)
-      ?.options.some(
-        (option) => option.role === "mode" && option.values.some((value) => value.id === "plan"),
-      ) ??
-      false);
+  const planAvailable = model?.plans === true;
 
   const upload = async (files: ReadonlyArray<File>, thread?: string) => {
     for (const file of files) {
@@ -262,7 +264,6 @@ export const Composer = ({
   const canSend = (text.trim() !== "" || attachments.length > 0) && ready && !sending;
   const sendSettings: SendSettings = {
     model: settings.model,
-    effort: settings.effort,
     access: settings.access,
     plan: settings.plan && planAvailable,
   };
@@ -461,11 +462,7 @@ export const Composer = ({
                   <ListChecksIcon />
                 </ComposerButton>
               ) : null}
-              <ModelPicker
-                model={settings.model}
-                effort={settings.effort}
-                onPick={(chosen, effort) => onSettings({ model: chosen, effort })}
-              />
+              <ModelPicker model={settings.model} onPick={(model) => onSettings({ model })} />
             </>
           }
         />

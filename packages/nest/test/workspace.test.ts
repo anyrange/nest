@@ -36,13 +36,13 @@ const scratch = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), pref
  * thread's own, and a reader that works where it is sent. `home` is for `NEST_HOME`.
  */
 const projectRepository = () => {
-  const agent = (name: string, options: string) => ({
-    [`project/agents/${name}/instructions.md`]: `You are the ${name}.`,
-    [`project/agents/${name}/agent.ts`]: `import { Agent } from ${JSON.stringify(SRC)};\nexport default Agent.make(${options});\n`,
+  const preset = (name: string, options: string) => ({
+    [`project/presets/${name}/instructions.md`]: `You are the ${name}.`,
+    [`project/presets/${name}/preset.ts`]: `import { Preset } from ${JSON.stringify(SRC)};\nexport default Preset.make(${options});\n`,
   });
   const repo = repository({
-    ...agent("builder", `{ access: "workspace", workspace: "worktree" }`),
-    ...agent("reader", `{ access: "read" }`),
+    ...preset("builder", `{ access: "workspace", workspace: "worktree" }`),
+    ...preset("reader", `{ access: "read" }`),
     "project/app.txt": "base\n",
     "project/sub/note.txt": "sub\n",
     ".gitignore": ".nest\n",
@@ -87,8 +87,8 @@ const shell = () =>
 const said = (text: string) => JSON.parse(text) as { cwd: string; output: string };
 
 const configOf = (harness: ReturnType<typeof scriptedEffect>): Project.Config => ({
-  harnesses: { s: harness.harness },
-  models: ["s"],
+  providers: { s: harness.harness },
+  model: { provider: "s", model: "default" },
 });
 
 describe("workspaces", () => {
@@ -108,7 +108,7 @@ describe("workspaces", () => {
       const result = yield* first.await;
       const report = result.worktree;
       assert.isDefined(report);
-      assert.match(report?.branch ?? "", /^nest\/builder-/);
+      assert.match(report?.branch ?? "", /^nest\/thread-/);
       assert.deepStrictEqual(
         report?.commits.map(({ subject }) => subject),
         ["one", "two"],
@@ -154,7 +154,7 @@ describe("workspaces", () => {
       // The agent works in the worktree's copy of the project.
       assert.match(
         cwd,
-        new RegExp(`^${home}/worktrees/nest-repo-[^/]+/builder-[a-z0-9-]+/project$`),
+        new RegExp(`^${home}/worktrees/nest-repo-[^/]+/thread-[a-z0-9-]+/project$`),
       );
       assert.strictEqual(output, cwd);
       assert.strictEqual(readFileSync(join(cwd, "app.txt"), "utf8"), "changed\n");
@@ -335,8 +335,8 @@ describe("workspaces", () => {
   });
 
   it("worktree ids are readable and safe", () => {
-    assert.match(Workspace.idOf("triage", "thr_Issue42/acme"), /^triage-issue42-acme-[0-9a-f]{8}$/);
-    assert.notStrictEqual(Workspace.idOf("a", "x"), Workspace.idOf("b", "x"));
+    assert.match(Workspace.idOf("thr_Issue42/acme"), /^thread-issue42-acme-[0-9a-f]{8}$/);
+    assert.notStrictEqual(Workspace.idOf("thr_a/b"), Workspace.idOf("thr_a-b"));
   });
 
   it.live(

@@ -3,6 +3,7 @@
 import { GitForkIcon, RotateCcwIcon } from "lucide-react";
 import { memo, startTransition, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
+import type { ModelSelection } from "nest";
 import type { TimelineRun } from "nest/schemas";
 
 import { ComposerButton } from "@/components/nestcn/composer";
@@ -16,9 +17,9 @@ import { cn } from "@/lib/utils";
 import { forkThread, rollbackThread } from "./actions.ts";
 import { attachedOf, Attachments } from "./Attachments.tsx";
 import { api } from "./lib/api.ts";
-import type { ThreadInfo } from "./lib/api.ts";
+import type { RunInfo, ThreadInfo } from "./lib/api.ts";
 import { openTarget } from "./lib/attachments.ts";
-import { isLive, modelLabel, rowStatus, statusWords } from "./lib/model.ts";
+import { isLive, keyOf, modelLabel, rowStatus, statusWords } from "./lib/model.ts";
 import { fail, go, useStore } from "./lib/store.ts";
 import type { Outgoing } from "./lib/store.ts";
 import { useConfirm } from "./ui.tsx";
@@ -54,25 +55,99 @@ const statusOf = (thread: ThreadInfo): AgentStatus => {
   }
 };
 
-/** Threads a run started, under its reply: Nest's child runs, by their thread. */
+/**
+ * Threads a run started, under its reply: Nest's child runs, by their thread. Each is called by its
+ * title and the model it runs on, which its run has.
+ */
 const ChildThreads = ({ run }: { readonly run: string }) => {
   // It renders again when the list does, and not the run it is in.
   const threads = useStore((state) => state.threads);
+  const catalog = useStore((state) => state.catalog);
+  const [runs, setRuns] = useState<ReadonlyArray<RunInfo>>([]);
   const children = threads
     .filter((thread) => thread.origin.kind === "agent" && thread.origin.parentRun === run)
     .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
+  // A run has its model once it runs, and another when that one could not answer.
+  const now = children.map(({ id, status }) => `${id} ${status}`).join(",");
+  useEffect(() => {
+    if (now === "") {
+      return;
+    }
+    let isLast = true;
+    void api.childRuns(run).then(
+      (read) => (isLast ? setRuns(read) : undefined),
+      // Its title and its status are there without it.
+      () => {},
+    );
+    return () => {
+      isLast = false;
+    };
+  }, [run, now]);
   return children.length === 0 ? null : (
     <SubagentGroup
       title={children.length === 1 ? "1 thread started" : `${children.length} threads started`}
-      agents={children.map((thread) => ({
-        id: thread.id,
-        title: thread.title,
-        status: statusOf(thread),
-        latest: rowStatus(thread, true) === "running" ? statusWords[thread.status] : undefined,
-        startedAt: thread.createdAt,
-      }))}
+      agents={children.map((thread) => {
+        const child = runs.find((each) => each.thread === thread.id);
+        const model = child?.model ?? child?.models[0];
+        const said = [
+          ...(model === undefined ? [] : [modelLabel(catalog, model)]),
+          ...(rowStatus(thread, true) === "running" ? [statusWords[thread.status]] : []),
+        ];
+        return {
+          id: thread.id,
+          title: thread.title,
+          model: model === undefined ? undefined : keyOf(model),
+          status: statusOf(thread),
+          latest: said.length === 0 ? undefined : said.join(" · "),
+          startedAt: thread.createdAt,
+        };
+      })}
       onSelect={({ id }) => go({ kind: "thread", thread: id })}
     />
+  );
+};
+
+/** Who speaks where Nest, and not a person or another thread, began a run. */
+const TOLD = {
+  child: "A thread it started",
+  background: "Its background work",
+  schedule: "Its schedule",
+  follow: "What it waited for",
+} as const;
+
+/** What a run was asked: a person's message as a bubble, any other under where it came from. */
+const Asked = ({ run, files }: { readonly run: Run; readonly files: ReactNode }) => {
+  const { origin, prompt } = run;
+  const from = useStore((state) =>
+    origin?.kind === "agent"
+      ? state.threads.find(({ id }) => id === origin.parentThread)
+      : origin?.kind === "child"
+        ? state.threads.find(({ lastRun }) => lastRun === origin.run)
+        : undefined,
+  );
+  if (origin === undefined || origin.kind === "caller") {
+    return <UserMessage attachments={files}>{prompt}</UserMessage>;
+  }
+  return (
+    <>
+      {files}
+      <ThreadMessage
+        from={
+          from !== undefined ? (
+            <button type="button" onClick={() => go({ kind: "thread", thread: from.id })}>
+              {from.title}
+            </button>
+          ) : origin.kind === "agent" ? (
+            "Another thread"
+          ) : (
+            TOLD[origin.kind]
+          )
+        }
+        text={prompt}
+      >
+        <Markdown className="whitespace-normal">{prompt}</Markdown>
+      </ThreadMessage>
+    </>
   );
 };
 
@@ -83,18 +158,15 @@ const RunView = memo(function RunView({
   modelName,
   thread,
   last,
-  from,
   behind,
 }: {
   readonly run: Run;
   /** The run before it on the thread, for what changed between them. */
   readonly previous: Run | undefined;
   readonly root: string | undefined;
-  readonly modelName: (id: string) => string;
+  readonly modelName: (model: ModelSelection) => string;
   readonly thread: string;
   readonly last: boolean;
-  /** The thread whose agent sent this run's message: shown as where it came from, not as a bubble. */
-  readonly from: ThreadInfo | undefined;
   /** An earlier run of the thread is still working, so this one waits its turn. */
   readonly behind: boolean;
 }) {
@@ -102,25 +174,6 @@ const RunView = memo(function RunView({
   const attached = (run.attachments ?? []).map((each, index) =>
     attachedOf(String(index), openTarget(each, api.attachmentUrl)),
   );
-  const files = <Attachments attached={attached} className="justify-end" />;
-  const message: ReactNode =
-    from === undefined ? (
-      <UserMessage attachments={files}>{run.prompt}</UserMessage>
-    ) : (
-      <>
-        {files}
-        <ThreadMessage
-          from={
-            <button type="button" onClick={() => go({ kind: "thread", thread: from.id })}>
-              {from.title}
-            </button>
-          }
-          text={run.prompt}
-        >
-          <Markdown className="whitespace-normal">{run.prompt}</Markdown>
-        </ThreadMessage>
-      </>
-    );
   return (
     <>
       <Run
@@ -128,7 +181,9 @@ const RunView = memo(function RunView({
         previous={previous}
         root={root}
         modelName={modelName}
-        message={message}
+        message={
+          <Asked run={run} files={<Attachments attached={attached} className="justify-end" />} />
+        }
         status={behind && run.state === "queued" ? BEHIND : undefined}
         under={<ChildThreads run={run.run} />}
         handlers={handlers}
@@ -202,17 +257,14 @@ const MORE = 6;
 export const Transcript = ({
   root,
   thread,
-  parent,
 }: {
   readonly root: string | undefined;
   readonly thread: string;
-  /** The thread that started this one, when its first run is shown. */
-  readonly parent?: ThreadInfo | undefined;
 }) => {
   const runs = useStore((state) => state.timelines[thread]?.runs ?? NO_RUNS);
   const catalog = useStore((state) => state.catalog);
   const pending = useStore((state) => state.outgoing[thread] ?? NO_OUTGOING);
-  const modelName = useMemo(() => (id: string) => modelLabel(catalog, id), [catalog]);
+  const modelName = useMemo(() => (model: ModelSelection) => modelLabel(catalog, model), [catalog]);
   // The first run drawn, by its id: older ones come before it, newer ones after it.
   const [top, setTop] = useState(() => runs[Math.max(0, runs.length - FIRST)]?.run);
   const undrawn = Math.max(
@@ -234,7 +286,6 @@ export const Transcript = ({
             key={run.run}
             run={run}
             previous={runs[index - 1]}
-            from={index === 0 ? parent : undefined}
             root={root}
             modelName={modelName}
             thread={thread}

@@ -1,6 +1,9 @@
 # Tools
 
-Tools run in your Node process. Nest gives a harness the session's tool set; a harness whose agent runs in another process (Claude Code, Codex, any ACP agent, Pi) serves it over a per-session localhost MCP server authenticated with a bearer token (Claude Code and Pi display them as `mcp__nest__<name>`), and one that runs in-process (`inProcessTools`, such as `scripted()` in `@anyrange/nest/testing`) calls the tools directly, with no server ([harnesses.md](harnesses.md#capabilities)).
+Tools run in your Node process. Nest gives a provider the session's tool set; one whose agent runs in another process (Claude Code, Codex, any ACP agent, Pi) serves it over a per-session localhost MCP server authenticated with a bearer token (Claude Code and Pi display them as `mcp__nest__<name>`), and one that runs in-process (`inProcessTools`, such as `scripted()` in `@anyrange/nest/testing`) calls the tools directly, with no server ([providers.md](providers.md#capabilities)).
+
+Give them to a dispatch (`tools: [searchIssues]`) or to a [preset](presets.md). A dispatch's are only for
+the process that runs it: a run another process takes up needs them from a preset it knows by name.
 
 ## Plain API (`defineTool`)
 
@@ -33,18 +36,18 @@ export const searchIssues = defineTool({
 
 ### `context` (`ToolContext`)
 
-| Field       | Type                 | Description                                                                         |
-| ----------- | -------------------- | ----------------------------------------------------------------------------------- |
-| `agent`     | `string`             | Agent name                                                                          |
-| `project`   | `string`             | The thread's project                                                                |
-| `thread`    | `string`             | Thread ID                                                                           |
-| `run`       | `string`             | The run the call is part of                                                         |
-| `turn`      | `number`             | The run's turn the call is part of, from 0                                          |
-| `actor`     | `Actor \| undefined` | Who dispatched the run, where the dispatch said                                     |
-| `data`      | `unknown`            | Thread creation data ([agents.md](agents.md#creation-data-data))                    |
-| `runData`   | `unknown`            | The run's own data, or `undefined` ([agents.md](agents.md#a-runs-own-data-rundata)) |
-| `signal`    | `AbortSignal`        | Aborts if the turn is cancelled or times out                                        |
-| `workspace` | `Workspace`          | The run's workspace: `path` and `exec` ([below](#the-runs-workspace))               |
+| Field       | Type                  | Description                                                                           |
+| ----------- | --------------------- | ------------------------------------------------------------------------------------- |
+| `preset`    | `string \| undefined` | The preset the run was dispatched with, by its name                                   |
+| `project`   | `string`              | The thread's project                                                                  |
+| `thread`    | `string`              | Thread ID                                                                             |
+| `run`       | `string`              | The run the call is part of                                                           |
+| `turn`      | `number`              | The run's turn the call is part of, from 0                                            |
+| `actor`     | `Actor \| undefined`  | Who dispatched the run, where the dispatch said                                       |
+| `data`      | `unknown`             | Thread creation data ([presets.md](presets.md#creation-data-data))                    |
+| `runData`   | `unknown`             | The run's own data, or `undefined` ([presets.md](presets.md#a-runs-own-data-rundata)) |
+| `signal`    | `AbortSignal`         | Aborts if the turn is cancelled or times out                                          |
+| `workspace` | `Workspace`           | The run's workspace: `path` and `exec` ([below](#the-runs-workspace))                 |
 
 ### Return values and errors
 
@@ -82,8 +85,8 @@ const screenshot = defineTool({
   agent the call failed, as a throw does, with the blocks.
 - `content(...blocks)` is `result(blocks)`.
 - What is not text reaches the agent as it is, over MCP. Where only text is read (`Outcome.text`,
-  for an in-process harness), each other block is named instead, never its bytes. The run's events keep a block's bytes only when they are small
-  ([harnesses.md](harnesses.md#session-events)).
+  for an in-process provider), each other block is named instead, never its bytes. The run's events keep a block's bytes only when they are small
+  ([providers.md](providers.md#session-events)).
 - A plain value that looks like one is not taken for a `RichResult`: only these helpers make one.
 
 ### The run's workspace
@@ -168,7 +171,7 @@ Tools created with `defineTool` and `Tool.make` are interchangeable across `@any
 
 ## Dynamic tools from creation data
 
-Pass a function to `defineAgent({ tools })` to construct tools bound to a thread's creation `data`:
+Pass a function to `definePreset({ tools })` to construct tools bound to a thread's creation `data`:
 
 ```ts
 const commentOn = (issue: IssueRef) =>
@@ -179,7 +182,7 @@ const commentOn = (issue: IssueRef) =>
     run: async ({ body }) => postComment(issue.owner, issue.repo, issue.number, body),
   });
 
-const triage = defineAgent({
+const triage = definePreset({
   name: "triage",
   instructions: "...",
   data: IssueRef.optional(),
@@ -191,7 +194,7 @@ const triage = defineAgent({
 
 A thread's session stays open between its runs, and its agent was told its tools once, when it
 opened. A run whose tools have the same names and schemas as the session's goes on in it, with the
-new values behind them: a dispatch's `tools`, or an agent's `tools(data)`, may be new closures over
+new values behind them: a dispatch's `tools`, or a preset's `tools(data)`, may be new closures over
 this run's state each time.
 
 ```ts
@@ -201,11 +204,11 @@ await nest.dispatch({ thread, message, tools: [replyTo(secondMessage)] }); // sa
 
 A call in progress finishes with the tool it began with. A run whose tools differ by a name or a
 schema, or whose instructions, toolkits, model settings or MCP servers differ, closes the session
-and opens it again with them, resuming the harness's own where it can.
+and opens it again with them, resuming the provider's own where it can.
 
 ## MCP servers of your own
 
-`mcpServers` gives the harness's agent MCP servers of your own, beside Nest's. The agent connects
+`mcpServers` gives the agent MCP servers of your own, beside Nest's. The agent connects
 to them itself, from its own process: their tools are not Nest's, run outside your process, and
 are neither seen nor recorded by Nest.
 
@@ -221,9 +224,8 @@ const nest = await createNest({
   ],
 });
 
-defineAgent({
-  name: "docs",
-  instructions: "...",
+await nest.dispatch({
+  message: "...",
   mcpServers: [{ name: "fs", transport: "stdio", command: "npx", args: ["-y", "@acme/fs-mcp"] }],
 });
 ```
@@ -234,38 +236,38 @@ defineAgent({
 | `transport` | `"stdio"`                                                 | `"http"` (Streamable HTTP) |
 | What        | `command`, `args?`, `env?`, `cwd?` (default: the agent's) | `url`, `headers?`          |
 
-- On Nest (`createNest({ mcpServers })`, `layer`), an agent and a dispatch. A server of a name
-  replaces the one of that name before it: an agent's Nest's, a dispatch's the agent's.
-- A harness without `externalMcp` runs without them, and a session that cannot reach one (an
+- On Nest (`createNest({ mcpServers })`, `layer`), a preset and a dispatch. A server of a name
+  replaces the one of that name before it: a preset's Nest's, a dispatch's the preset's.
+- A provider without `externalMcp` runs without them, and a session that cannot reach one (an
   `http` server where an ACP agent takes only stdio) runs without that one; the run says so with a
   `session.updated` `notice`.
-- Below `full`, the harness's own MCP configuration is off ([agents.md](agents.md#access-and-permissions));
+- Below `full`, the provider's own MCP configuration is off ([presets.md](presets.md#access-and-permissions));
   these are the servers it has besides Nest's. With `permissions: "auto"` their tools are allowed,
-  as the host chose to give them; with `ask`, a call the harness asks leave for is a request.
+  as the host chose to give them; with `ask`, a call the provider asks leave for is a request.
 - A bad list (a duplicate name, `nest`, a missing `command` or `url`) is `InvalidOptions`
   (`bad_mcp_servers`), without what it was given.
 
 > [!WARNING]
 > A dispatch's `mcpServers` are recorded with its run, `env` and `headers` too: the run's
 > `run.started` event is stored, and read back by anyone who reads the run. Put a server whose
-> `env` or `headers` hold a secret on Nest or on the agent, which are values of your process and
+> `env` or `headers` hold a secret on Nest or on a preset with a name, which are values of your process and
 > never stored.
 
 ## Built-in tools
 
-Depending on agent configuration, Nest automatically attaches:
+Depending on the run's options, Nest attaches:
 
-| Tool             | Attached when                                                    |
-| ---------------- | ---------------------------------------------------------------- |
-| `submit_result`  | Agent sets `result` and harness does not have `structuredOutput` |
-| `report_problem` | `reportProblems !== false` (default `true`)                      |
+| Tool             | Attached when                                                 |
+| ---------------- | ------------------------------------------------------------- |
+| `submit_result`  | The run has a `result` and its provider no `structuredOutput` |
+| `report_problem` | `reportProblems !== false` (default `true`)                   |
 
 Nest serves no tool that runs commands for the agent: an agent that must run one uses its
-harness's own shell, held by its `access`.
+provider's own shell, held by its `access`.
 
 ## Toolkits
 
-A tool belongs to one agent; a toolkit is a named set of tools Nest serves to any agent that
-switches it on (`toolkits: { orchestration: {...} }`) and, for tools whose audience is a client,
-to an MCP client. Nest's orchestration and schedule tools are toolkits, and a host defines its own
+A tool is given to a run or a preset; a toolkit is a named set of tools Nest serves to any run that
+switches it on (`toolkits: { delegation: true }`) and, for tools whose audience is a client,
+to an MCP client. Nest's delegation and schedule tools are toolkits, and a host defines its own
 with `defineToolkit` or `Toolkit.make`: see [toolkits.md](toolkits.md).

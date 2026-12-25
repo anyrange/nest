@@ -1107,9 +1107,9 @@ export const ModelSetting = Schema.Struct({
 export type ModelSetting = typeof ModelSetting.Type;
 
 /**
- * A model a harness can run, as the harness lists it: `id` is what a model ref names after
- * `harness/`, `label` what the harness shows for it. `aliases` are the other names the harness has
- * for it (`opus`, of `claude-opus-5-5`): a ref may use one, and is recorded by the `id`.
+ * A model a harness can run, as the harness lists it: `id` is the `model` of a selection,
+ * `label` what the harness shows for it. `aliases` are the other names the harness has for it
+ * (`opus`, of `claude-opus-5-5`): a selection may use one, and is recorded by the `id`.
  */
 export const ModelInfo = Schema.Struct({
   id: Schema.String,
@@ -1180,8 +1180,8 @@ export interface SessionOptions {
   /** The directory the agent works in. */
   readonly cwd: string;
   /**
-   * The model as this harness names it: everything after `harness/` in the model ref, which
-   * Nest does not read. Undefined leaves the harness's own.
+   * The model as this harness names it: the `model` of the selection, which Nest does not
+   * read. Undefined leaves the harness's own.
    */
   readonly model: string | undefined;
   /**

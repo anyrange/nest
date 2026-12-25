@@ -16,11 +16,11 @@ import { pi } from "@nest/provider-pi/Pi";
 import { scriptedEffect } from "../src/testing.ts";
 import { FAKE_ACP, FAKE_PI, FIXTURES } from "./helpers.ts";
 
-const HARNESSES_DOC = new URL("../../../docs/guide/harnesses.md", import.meta.url);
+const PROVIDERS_DOC = new URL("../../../docs/guide/providers.md", import.meta.url);
 
-/** The grid under `## Capabilities` in docs/guide/harnesses.md: each row's cells by column. */
+/** The grid under `## Capabilities` in docs/guide/providers.md: each row's cells by column. */
 const documentedGrid = () => {
-  const text = readFileSync(HARNESSES_DOC, "utf8");
+  const text = readFileSync(PROVIDERS_DOC, "utf8");
   const section = text.slice(text.indexOf("## Capabilities"));
   const lines = section
     .split("\n")
@@ -243,10 +243,16 @@ describe("the catalog", () => {
           defaultModel: "claude-opus-5-5",
           source: "listing",
         });
-        // By the id, the harness's own name for it, or its label; never another version.
+        // By the id or an alias as it is written; a person's words are guessed at too, and never
+        // taken for another version.
         const entry = { models: signedIn.models } as Catalog.Entry;
-        const named = (wanted: string) => Catalog.findModel(entry, wanted)?.id;
-        for (const wanted of ["claude-opus-5-5", "opus", "default", "Opus 5.5", "opus-5.5"]) {
+        const found = (wanted: string) => Catalog.findModel(entry, wanted)?.id;
+        const named = (wanted: string) => Catalog.guessModel(entry, wanted)?.id;
+        for (const wanted of ["claude-opus-5-5", "opus", "default"]) {
+          assert.strictEqual(found(wanted), "claude-opus-5-5", wanted);
+        }
+        for (const wanted of ["Opus 5.5", "opus-5.5"]) {
+          assert.isUndefined(found(wanted), wanted);
           assert.strictEqual(named(wanted), "claude-opus-5-5", wanted);
         }
         assert.strictEqual(named("opus-5"), "claude-opus-5");
@@ -316,7 +322,7 @@ describe("the catalog", () => {
     );
 
     it.effect(
-      "lists each built-in's capabilities, as docs/guide/harnesses.md's grid has them",
+      "lists each built-in's capabilities, as docs/guide/providers.md's grid has them",
       () =>
         Effect.gen(function* () {
           const command = { command: process.execPath, args: [FAKE_ACP] };

@@ -18,17 +18,17 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as Auth from "./Auth.ts";
-import { UnknownHarness } from "./Errors.ts";
+import { UnknownProvider } from "./Errors.ts";
 import type * as Harnesses from "./Harnesses.ts";
 
 export interface SignIns {
   /** A harness's sign-in as it is now. Never fails for one that has none: it has no methods. */
-  readonly state: (harness: string) => Effect.Effect<Auth.State, UnknownHarness>;
+  readonly state: (harness: string) => Effect.Effect<Auth.State, UnknownProvider>;
   /**
    * The state now, then each new one, for as long as Nest has a harness of the name: one that
    * replaces it goes on in the same stream.
    */
-  readonly watch: (harness: string) => Stream.Stream<Auth.State, UnknownHarness>;
+  readonly watch: (harness: string) => Stream.Stream<Auth.State, UnknownProvider>;
   /**
    * Starts a sign-in and gives its state at once (`starting`); `watch` or `state` says the rest.
    * Asked again as it was while it is under way, it is the same one.
@@ -36,12 +36,12 @@ export interface SignIns {
   readonly signIn: (
     harness: string,
     options?: Auth.SignInOptions,
-  ) => Effect.Effect<Auth.State, UnknownHarness | Auth.AuthError>;
+  ) => Effect.Effect<Auth.State, UnknownProvider | Auth.AuthError>;
   /** Answers what the sign-in under way asks. */
   readonly respond: (
     harness: string,
     answer: Auth.Answer,
-  ) => Effect.Effect<Auth.State, UnknownHarness | Auth.AuthError>;
+  ) => Effect.Effect<Auth.State, UnknownProvider | Auth.AuthError>;
   /**
    * Stops the sign-in under way, with the harness's program, and waits until it has; with `flow`,
    * only that one. Nothing happens when there is none.
@@ -49,9 +49,11 @@ export interface SignIns {
   readonly cancel: (
     harness: string,
     options?: { readonly flow?: string | undefined },
-  ) => Effect.Effect<Auth.State, UnknownHarness>;
+  ) => Effect.Effect<Auth.State, UnknownProvider>;
   /** Signs the harness out, stopping a sign-in under way first, and waits until it has. */
-  readonly signOut: (harness: string) => Effect.Effect<Auth.State, UnknownHarness | Auth.AuthError>;
+  readonly signOut: (
+    harness: string,
+  ) => Effect.Effect<Auth.State, UnknownProvider | Auth.AuthError>;
   /** Stops the flows of the harnesses since replaced or removed. */
   readonly closeRetired: Effect.Effect<void>;
 }
@@ -210,14 +212,14 @@ export const make = Effect.fnUntraced(function* (
     entry.now = IDLE;
   };
 
-  const entryOf = (name: string): Effect.Effect<Entry, UnknownHarness> =>
+  const entryOf = (name: string): Effect.Effect<Entry, UnknownProvider> =>
     Effect.gen(function* () {
       const told = yield* SubscriptionRef.make<Auth.State | undefined>(undefined);
       const asking = yield* Semaphore.make(1);
       return yield* Effect.suspend(() => {
         const slot = harnesses.current(name);
         if (slot === undefined) {
-          return Effect.fail(new UnknownHarness({ harness: name, known: harnesses.names() }));
+          return Effect.fail(new UnknownProvider({ provider: name, known: harnesses.names() }));
         }
         let entry = entries.get(name);
         if (entry === undefined) {

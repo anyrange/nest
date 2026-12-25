@@ -15,6 +15,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import type * as SchemaAST from "effect/SchemaAST";
 import * as Stream from "effect/Stream";
 import * as Struct from "effect/Struct";
 import * as HttpBody from "effect/http/HttpBody";
@@ -29,9 +30,9 @@ import * as UrlParams from "effect/http/UrlParams";
 import { definedOf } from "./definedOf.ts";
 import { withCauses } from "./errorText.ts";
 import { FollowError, InvalidDispatch, ScheduleError, ThreadError, UnknownRun } from "./Errors.ts";
-import type { UnknownHarness } from "./Errors.ts";
+import type { UnknownProvider } from "./Errors.ts";
 import * as Access from "./Access.ts";
-import * as Agents from "./Agents.ts";
+import * as Presets from "./Presets.ts";
 import * as Attachments from "./Attachments.ts";
 import * as Auth from "./Auth.ts";
 import * as Catalog from "./Catalog.ts";
@@ -42,7 +43,7 @@ import * as Machine from "./Machine.ts";
 import * as Machines from "./Machines.ts";
 import * as Models from "./Models.ts";
 import { Nest } from "./Nest.ts";
-import type { Run, RunResult } from "./Nest.ts";
+import type { Run } from "./Nest.ts";
 import * as ProviderRecord from "./ProviderRecord.ts";
 import * as ProvidersPage from "./ProvidersPage.ts";
 import * as Providers from "./Providers.ts";
@@ -105,7 +106,9 @@ const DispatchBody = Schema.Struct({
   message: Schema.String.check(Schema.isMinLength(1)),
   /** The thread to continue, by its id. */
   thread: Schema.optional(Schema.String),
-  /** The thread's key: the thread of the agent in the project with it, made when none has it. */
+  /** The preset or job, by its name. Without one, the run is what this body says it is. */
+  preset: Schema.optional(Schema.String),
+  /** The thread's key: the thread of the project with it, made when none has it. */
   key: Schema.optional(Schema.String),
   project: Schema.optional(Schema.String),
   /** Files, resources, or attachments Nest keeps (`{ id }` from `POST /attachments`). */
@@ -135,35 +138,50 @@ const DispatchBody = Schema.Struct({
   notify: Schema.optional(
     Schema.Struct({ thread: Schema.String, message: Schema.optional(Schema.String) }),
   ),
-  /** The model, as `harness/model`, with `options`: `GET /catalog` lists them. */
-  model: Schema.optional(Schema.String),
-  /** The model's settings, as the catalog lists them: `{ effort, mode, fastMode, ... }`. */
-  options: Schema.optional(Models.OptionsSchema),
-  /** A failover list, or the name of a saved one, instead of `model`. */
-  models: Schema.optional(Models.ListSchema),
-  /** The mode the harness works in, as it names its modes. */
+  /**
+   * The model, `{ provider, model, options? }`, as `GET /catalog` lists them; several, tried in
+   * order; or a saved list, `{ list }`.
+   */
+  model: Schema.optional(Models.Choice),
+  /** The JSON Schema of the result the agent must answer with, an object's. */
+  result: Schema.optional(
+    Schema.StructWithRest(Schema.Struct({ type: Schema.Literal("object") }), [
+      Schema.Record(Schema.String, Schema.Unknown),
+    ]),
+  ),
+  /** How many more answers a result its schema rejected gets. */
+  resultRetries: Schema.optional(Schema.Int),
+  /** Skills beside the preset's: only where the server lets a dispatch raise access. */
+  skills: Schema.optional(Schema.Array(Schema.String)),
+  /** What becomes of the run when its worker dies while it runs. */
+  onInterrupted: Schema.optional(Schema.Literals(["resume", "report"])),
+  /** `true` begins a new session, told nothing of the thread's runs before. */
+  freshContext: Schema.optional(Schema.Boolean),
+  /** Whether the agent has the `report_problem` tool. */
+  reportProblems: Schema.optional(Schema.Boolean),
+  /** The mode the session works in, as its provider names its modes. */
   mode: Schema.optional(Schema.String),
-  /** Instructions for the run, after the agent's own. */
+  /** Instructions for the run, after its preset's. */
   instructions: Schema.optional(Schema.String),
-  /** What the instructions do to the harness's own system prompt. */
+  /** What the instructions do to the provider's own system prompt. */
   instructionsMode: Schema.optional(Schema.Literals(["append", "replace"])),
   /** What the host knows of the moment, for the agent to read with this message alone. */
   context: Schema.optional(Schema.String),
-  /** MCP servers for the harness's agent: only where the server lets a dispatch raise access. */
+  /** MCP servers for the agent: only where the server lets a dispatch raise access. */
   mcpServers: Schema.optional(Schema.Array(Harness.McpServerConfig)),
   /** Whether the workspace's files are kept before and after the run. */
   checkpoints: Schema.optional(Schema.Boolean),
   /** How long each turn may take. */
   turnTimeout: Schema.optional(DurationInput),
-  /** How long a turn may go without a word from its harness; 0 never. */
+  /** How long a turn may go without a word from its provider; 0 never. */
   idleTimeout: Schema.optional(DurationInput),
   /** How long the run may wait in all for a usage limit to reset; 0 fails it at once. */
   maxPause: Schema.optional(DurationInput),
-  /** What the run and all it leads to may use; the agent's own, where it is lower. */
+  /** What the run and all it leads to may use; its preset's, where it is lower. */
   budget: Schema.optional(Events.Budget),
-  /** The most the run, and what it causes, may do, whatever its agent may. */
+  /** The most the run, and what it causes, may do, whatever its preset says. */
   ceiling: Schema.optional(Events.Ceiling),
-  /** What the harness's own tools may do: a level, or `{ level?, network?, shell?, enforce? }`. */
+  /** What the agent's own tools may do: a level, or `{ level?, network?, shell?, enforce?, subagents? }`. */
   access: Schema.optional(Events.AccessChoice),
   /** How permission requests are answered: `auto`, or `ask` for an approval. */
   permissions: Schema.optional(Access.Permissions),
@@ -230,13 +248,10 @@ const scheduleSettings = {
   retry: Schema.Struct({ max: Schema.Number, delay: Schema.optional(Span) }),
   suspendAfter: Schema.Number,
   notify: Schema.Struct({ thread: Schema.String, on: Schema.optional(Store.NotifyOn) }),
-  /** What its runs' harness may do, and how their requests are answered: as a dispatch's. */
+  /** What its runs may do, and how their requests are answered: as a dispatch's. */
   access: Events.AccessChoice,
   permissions: Access.Permissions,
-  model: Schema.String,
-  /** The model's settings, as the catalog lists them: `{ effort, mode, fastMode, ... }`. */
-  options: Models.OptionsSchema,
-  models: Models.ListSchema,
+  model: Models.Choice,
   instructions: Schema.String,
   workspace: Events.WorkspaceChoice,
   ref: Schema.String,
@@ -247,11 +262,11 @@ const scheduleSettings = {
 const ScheduleBody = Schema.Struct({
   ...Struct.map(scheduleSettings, Schema.optional),
   message: scheduleSettings.message,
-  /** Default: Nest's own agent. */
-  agent: Schema.optional(Schema.String),
+  /** The preset or job, by its name. Default: none, or its thread's. */
+  preset: Schema.optional(Schema.String),
   project: Schema.optional(Schema.String),
   actor: Schema.optional(Events.Actor),
-  /** `false` refuses more than the agent's own access where the server would allow it. */
+  /** `false` refuses more than the preset's own access where the server would allow it. */
   raiseAccess: Schema.optional(Schema.Boolean),
 });
 
@@ -283,7 +298,7 @@ const SchedulesQuery = Schema.Struct({
 /** What `GET /schedules/:id/history` reads from its query. */
 const HistoryQuery = Schema.Struct({ limit: Schema.optional(Count) });
 
-/** What `GET /catalog` and `GET /limits` read from its query: `refresh=true` asks every harness again. */
+/** What `GET /catalog` and `GET /limits` read from its query: `refresh=true` asks every provider again. */
 const CatalogQuery = Schema.Struct({ refresh: Schema.optional(Flag) });
 
 /** What `POST /runs/:id/steer` takes. */
@@ -347,7 +362,6 @@ const EventsQuery = Schema.Struct({
 /** What `GET /threads` reads from its query. */
 const ThreadsQuery = Schema.Struct({
   project: Schema.optional(Schema.String),
-  agent: Schema.optional(Schema.String),
   /** Archived threads too. */
   archived: Schema.optional(Flag),
   limit: Schema.optional(Count),
@@ -402,7 +416,8 @@ const DiffQuery = Schema.Struct({
 /** What `GET /runs` reads from its query. */
 const RunsQuery = Schema.Struct({
   project: Schema.optional(Schema.String),
-  agent: Schema.optional(Schema.String),
+  preset: Schema.optional(Schema.String),
+  job: Schema.optional(Schema.String),
   thread: Schema.optional(Schema.String),
   parentRun: Schema.optional(Schema.String),
   rootRun: Schema.optional(Schema.String),
@@ -455,25 +470,24 @@ const WorkspacesQuery = Schema.Struct({
 });
 
 /** What `PUT /default-model` takes. */
-const DefaultModelBody = Schema.Struct({
-  model: Schema.String.check(Schema.isMinLength(1)),
-  options: Schema.optional(Models.OptionsSchema),
-});
+const DefaultModelBody = Models.ModelSelection;
 
 /** What `PUT /models/:name` and `PUT /favorite-models` take. */
-const ModelsBody = Schema.Struct({ models: Schema.Array(Models.EntrySchema) });
-const FavoriteModelsBody = Schema.Struct({ models: Schema.Array(Schema.String) });
+const ModelsBody = Schema.Struct({ models: Schema.Array(Models.ModelSelection) });
 
 /** What `POST /providers` takes, and `PATCH /providers/:id` and `PUT /provider-order`. */
 const ProviderBody = Schema.Struct({ id: Schema.String, ...ProviderRecord.Added.fields });
 const ProviderChanges = ProviderRecord.Changes;
 const ProviderOrderBody = Schema.Struct({ providers: Schema.Array(Schema.String) });
 
-/** What `POST /auth/:harness/cancel` may take: the sign-in to stop, and no other. */
+/** What `POST /auth/:provider/cancel` may take: the sign-in to stop, and no other. */
 const FlowBody = Schema.Struct({ flow: Schema.optional(Schema.String) });
 
-/** What `DELETE /cooldowns` reads from its query: a model, or a harness; without it, all of them. */
-const CooldownsQuery = Schema.Struct({ ref: Schema.optional(Schema.String) });
+/** What `DELETE /cooldowns` reads from its query: a provider, or one model of it; else all of them. */
+const CooldownsQuery = Schema.Struct({
+  provider: Schema.optional(Schema.String),
+  model: Schema.optional(Schema.String),
+});
 
 /** What `GET /usage` reads from its query: `nest.usage.totals`' options. */
 const UsageQuery = Schema.Struct({
@@ -481,15 +495,15 @@ const UsageQuery = Schema.Struct({
   since: Schema.optional(Schema.String),
   until: Schema.optional(Schema.String),
   project: Schema.optional(Schema.String),
-  agent: Schema.optional(Schema.String),
+  preset: Schema.optional(Schema.String),
   thread: Schema.optional(Schema.String),
   rootRun: Schema.optional(Schema.String),
   timeZone: Schema.optional(Schema.String),
 });
 
 /** What `PUT /prices` takes, and `DELETE /prices` reads from its query. */
-const PriceBody = Schema.Struct({ model: Schema.String, price: Usage.Price });
-const PriceQuery = Schema.Struct({ model: Schema.String });
+const PriceQuery = Schema.Struct({ provider: Schema.String, model: Schema.String });
+const PriceBody = Schema.Struct({ model: PriceQuery, price: Usage.Price });
 
 /**
  * What `POST /attachments` takes as JSON: the bytes as text (`bytes`, read as `encoding`, `utf8`
@@ -519,8 +533,8 @@ export interface PlainOptions {
    */
   readonly allowedOrigins?: ReadonlyArray<string> | undefined;
   /**
-   * Whether a dispatch may ask for more than its agent's own access: a higher level, the network
-   * or a shell the agent lacks, `permissions: "auto"` where it asks, or `enforce: "best"` where
+   * Whether a dispatch may ask for more than its preset's own access (`read`, where it names none):
+   * a higher level, the network or a shell the preset lacks, `permissions: "auto"` where it asks, or `enforce: "best"` where
    * it is `strict`. Default `false`: such a dispatch is refused (`400`). A lower access is
    * always taken.
    */
@@ -895,7 +909,7 @@ const STATUS: Readonly<Record<string, number>> = {
   BudgetSpent: 402,
   // Its worker stopped while it ran, and its agent does not resume.
   RunInterrupted: 503,
-  UnknownAgent: 404,
+  UnknownPreset: 404,
   SignalError: 400,
   UnknownRequest: 404,
   UnknownRun: 404,
@@ -903,7 +917,7 @@ const STATUS: Readonly<Record<string, number>> = {
   InvalidOptions: 400,
   InvalidBody: 400,
   ThreadKeyTaken: 409,
-  UnknownHarness: 404,
+  UnknownProvider: 404,
   SchemaError: 400,
   RequestParseError: 400,
   // An answer its request does not take: a decision to a question, or answers to an approval.
@@ -1107,19 +1121,20 @@ export const respond = <E, R>(
 const json = (body: unknown, status = 200) => HttpServerResponse.jsonUnsafe(body, { status });
 const noContent = () => HttpServerResponse.empty({ status: 204 });
 
-const resultBody = (run: Run, result: RunResult) => ({
-  run: run.id,
-  thread: run.thread,
-  ...result,
-});
-
 /** Waits for the run, and answers with its result. */
-export const awaitRun = (run: Run) =>
-  run.await.pipe(Effect.map((result) => json(resultBody(run, result))));
+export const awaitRun = (run: Run) => run.await.pipe(Effect.map((result) => json(result)));
 
-/** Answers at once with whose run it is: `202 { run, thread, agent, project }`. */
+/** Answers at once with whose run it is: `202 { run, thread, project, preset?, job? }`. */
 export const accepted = (run: Run) =>
-  json({ run: run.id, thread: run.thread, agent: run.agent, project: run.project }, 202);
+  json(
+    {
+      run: run.id,
+      thread: run.thread,
+      project: run.project,
+      ...definedOf({ preset: run.preset, job: run.job }),
+    },
+    202,
+  );
 
 /** The run's state: `202 { run, thread, state }` until it ends, then its result or its error. */
 export const runState = (run: Run) =>
@@ -1130,9 +1145,7 @@ export const runState = (run: Run) =>
       return json({ run: run.id, thread: run.thread, state: status.state }, 202);
     }
     const exit = settled.value;
-    return Exit.isSuccess(exit)
-      ? json(resultBody(run, exit.value))
-      : yield* Effect.failCause(exit.cause);
+    return Exit.isSuccess(exit) ? json(exit.value) : yield* Effect.failCause(exit.cause);
   });
 
 /** Whoever has a client's token is who asked, unless the body says. */
@@ -1154,10 +1167,14 @@ const byCaller = (body: unknown): Effect.Effect<unknown> =>
         },
   );
 
-const bodyOf = <A, RD>(schema: Schema.ConstraintDecoder<A, RD>) =>
+const bodyOf = <A, RD>(
+  schema: Schema.ConstraintDecoder<A, RD>,
+  /** `onExcessProperty: "error"`: for a body where a field nobody reads would change what is done. */
+  options?: SchemaAST.ParseOptions,
+) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    return yield* Schema.decodeUnknownEffect(schema)(yield* byCaller(yield* request.json));
+    return yield* Schema.decodeUnknownEffect(schema)(yield* byCaller(yield* request.json), options);
   }).pipe(Effect.provideService(HttpIncomingMessage.MaxBodySize, MAX_BODY));
 
 /** A body that may be left out, or empty: `{}` then. */
@@ -1175,65 +1192,39 @@ const optionalBodyOf = <S extends Schema.Top>(schema: S) =>
 
 const param = (name: string) => Effect.map(HttpRouter.params, (params) => params[name] ?? "");
 
-/** The refusal of a request that asks for more than the agent's own access. */
-const accessRaised = (agent: string, raised: string) =>
-  new InvalidDispatch({
-    reason: "access_raised",
-    agent,
-    issues: `${raised} A request over HTTP may lower an agent's access, not raise it, unless the server allows it (raiseAccess).`,
-  });
-
-/**
- * Refuses a request that asks for more than the agent's own access, unless the server allows it
- * (`raiseAccess`): `POST /dispatch`'s rule. It may not send the run elsewhere either: another
- * directory, a worktree of another repository, a `cwd` outside its workspace, MCP servers or
- * toolkits of its own. A schedule is held to it as it is in all, by `Schedules`.
- */
-const checkRaise = (
-  options: Options,
-  nest: Nest["Service"],
-  agent: string,
-  body: Agents.Reach & {
-    readonly access?: Events.AccessChoice | undefined;
-    readonly permissions?: Access.Permissions | undefined;
-  },
-) => {
-  const named = nest.agents.get(agent);
-  if (options.raiseAccess === true || named === undefined) {
-    return Effect.void;
-  }
-  const raised = Agents.raisedOver(agent, named, {
-    ...body,
-    access: Events.runAccessOf(body.access),
-  });
-  return raised === undefined ? Effect.void : Effect.fail(accessRaised(agent, raised));
-};
-
 /**
  * Refuses a steer, unless the server allows raising access, to a run that has more than its
- * agent's own: its words would reach a session (or, once it has ended, a follow-up that keeps its
- * settings) that a request over HTTP could not have dispatched. A run whose agent is gone is
+ * preset's own: its words would reach a session (or, once it has ended, a follow-up that keeps its
+ * settings) that a request over HTTP could not have dispatched. A run whose preset is gone is
  * refused as well, as nothing is left to hold it to.
  */
 const checkSteer = (options: Options, nest: Nest["Service"], run: Store.Run) => {
   const raised =
-    options.raiseAccess === true ? undefined : Agents.steerRaised(nest.agents.get(run.agent), run);
-  return raised === undefined ? Effect.void : Effect.fail(accessRaised(run.agent, raised));
+    options.raiseAccess === true ? undefined : Presets.goesOnRaised(Presets.baseOf(nest, run), run);
+  return raised === undefined
+    ? Effect.void
+    : Effect.fail(
+        new InvalidDispatch({
+          reason: "access_raised",
+          preset: Presets.labelOf(run),
+          issues: `${raised} A request over HTTP may lower a preset's access, not raise it, unless the server allows it (raiseAccess).`,
+        }),
+      );
 };
 
 const dispatchFromRequest = (options: Options) =>
   Effect.gen(function* () {
     const nest = yield* Nest;
-    const agent = (yield* param("agent")) || Agents.DEFAULT;
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const body = yield* bodyOf(DispatchBody);
+    const { preset, ...body } = yield* bodyOf(DispatchBody, { onExcessProperty: "error" });
     const idempotencyKey = body.idempotencyKey ?? request.headers["idempotency-key"];
-    yield* checkRaise(options, nest, agent, body);
-    // The worker holds a `cwd` to the workspace it acquires, through any link in it, as the check
-    // above can only look at its words.
-    const restrictCwd = options.raiseAccess !== true && body.cwd !== undefined ? true : undefined;
-    return yield* nest.dispatch(agent, {
+    const raiseAccess = options.raiseAccess === true;
+    // The worker holds a `cwd` to the workspace it acquires, through any link in it: that it names
+    // none outside is all that is looked at before.
+    const restrictCwd = !raiseAccess && body.cwd !== undefined ? true : undefined;
+    return yield* nest.dispatch(preset, {
       ...definedOf({ ...body, idempotencyKey, restrictCwd }),
+      raiseAccess,
       message: body.message,
     });
   });
@@ -1241,7 +1232,7 @@ const dispatchFromRequest = (options: Options) =>
 const runFromRequest = Effect.gen(function* () {
   const nest = yield* Nest;
   const id = yield* param("id");
-  const found = yield* nest.run(id);
+  const found = yield* nest.runs.handle(id);
   return Option.isNone(found) ? yield* new UnknownRun({ run: id }) : found.value;
 });
 
@@ -1299,7 +1290,7 @@ const DEFAULT_HEARTBEAT_MILLIS = 15_000;
  * the client's token it was opened with is revoked.
  */
 const sseResponse = (
-  feed: Stream.Stream<Uint8Array, Store.StoreError | UnknownHarness>,
+  feed: Stream.Stream<Uint8Array, Store.StoreError | UnknownProvider>,
   {
     nest,
     request,
@@ -1638,8 +1629,7 @@ const modelRoutes = Layer.mergeAll(
       : json(saved.value);
   }),
   route("PUT", "/default-model", function* (nest) {
-    const body = yield* bodyOf(DefaultModelBody);
-    return json(yield* nest.defaultModel.set(body.model, body.options));
+    return json(yield* nest.defaultModel.set(yield* bodyOf(DefaultModelBody)));
   }),
   route("DELETE", "/default-model", function* (nest) {
     yield* nest.defaultModel.clear;
@@ -1671,15 +1661,19 @@ const modelRoutes = Layer.mergeAll(
     return json(yield* nest.models.favorites);
   }),
   route("PUT", "/favorite-models", function* (nest) {
-    const { models } = yield* bodyOf(FavoriteModelsBody);
+    const { models } = yield* bodyOf(ModelsBody);
     return json(yield* nest.models.setFavorites(models));
   }),
   route("GET", "/cooldowns", function* (nest) {
     return json(yield* nest.cooldowns.list);
   }),
   route("DELETE", "/cooldowns", function* (nest) {
-    const { ref } = yield* HttpServerRequest.schemaSearchParams(CooldownsQuery);
-    return json({ cleared: yield* nest.cooldowns.clear(ref) });
+    const { provider, model } = yield* HttpServerRequest.schemaSearchParams(CooldownsQuery);
+    return json({
+      cleared: yield* nest.cooldowns.clear(
+        provider === undefined ? undefined : { provider, model },
+      ),
+    });
   }),
   route("GET", "/limits", function* (nest) {
     const { refresh } = yield* HttpServerRequest.schemaSearchParams(CatalogQuery);
@@ -1698,12 +1692,11 @@ const modelRoutes = Layer.mergeAll(
     return noContent();
   }),
   route("DELETE", "/prices", function* (nest) {
-    const { model } = yield* HttpServerRequest.schemaSearchParams(PriceQuery);
-    yield* nest.usage.clearPrice(model);
+    yield* nest.usage.clearPrice(yield* HttpServerRequest.schemaSearchParams(PriceQuery));
     return noContent();
   }),
-  route("GET", "/plan-usage/:harness", function* (nest) {
-    return json(yield* nest.planUsage(yield* param("harness")));
+  route("GET", "/plan-usage/:provider", function* (nest) {
+    return json(yield* nest.planUsage(yield* param("provider")));
   }),
 );
 
@@ -1725,13 +1718,13 @@ const manageRoutes = (options: Options) => {
   const auth = <E>(
     act: (
       nest: Nest["Service"],
-      harness: string,
+      provider: string,
     ) => Effect.Effect<Auth.State, E, HttpServerRequest.HttpServerRequest>,
   ) =>
     respond(
       Effect.gen(function* () {
         const nest = yield* Nest;
-        return json(yield* act(nest, yield* param("harness")));
+        return json(yield* act(nest, yield* param("provider")));
       }),
     );
   return Layer.mergeAll(
@@ -1781,16 +1774,16 @@ const manageRoutes = (options: Options) => {
     }),
     HttpRouter.add(
       "GET",
-      "/auth/:harness",
-      auth((nest, harness) => nest.auth.state(harness)),
+      "/auth/:provider",
+      auth((nest, provider) => nest.auth.state(provider)),
     ),
-    route("GET", "/auth/:harness/watch", function* (nest) {
+    route("GET", "/auth/:provider/watch", function* (nest) {
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const harness = yield* param("harness");
+      const provider = yield* param("provider");
       // One it does not have is refused before the feed begins.
-      yield* nest.auth.state(harness);
+      yield* nest.auth.state(provider);
       return sseResponse(
-        Stream.map(nest.auth.watch(harness), (state) =>
+        Stream.map(nest.auth.watch(provider), (state) =>
           encoder.encode(`event: state\ndata: ${JSON.stringify(state)}\n\n`),
         ),
         { nest, request, options },
@@ -1798,31 +1791,31 @@ const manageRoutes = (options: Options) => {
     }),
     HttpRouter.add(
       "POST",
-      "/auth/:harness/sign-in",
-      auth((nest, harness) =>
+      "/auth/:provider/sign-in",
+      auth((nest, provider) =>
         Effect.flatMap(optionalBodyOf(Auth.SignInOptions), (body) =>
-          nest.auth.signIn(harness, body),
+          nest.auth.signIn(provider, body),
         ),
       ),
     ),
     HttpRouter.add(
       "POST",
-      "/auth/:harness/respond",
-      auth((nest, harness) =>
-        Effect.flatMap(secretBodyOf(Auth.Answer), (answer) => nest.auth.respond(harness, answer)),
+      "/auth/:provider/respond",
+      auth((nest, provider) =>
+        Effect.flatMap(secretBodyOf(Auth.Answer), (answer) => nest.auth.respond(provider, answer)),
       ),
     ),
     HttpRouter.add(
       "POST",
-      "/auth/:harness/cancel",
-      auth((nest, harness) =>
-        Effect.flatMap(optionalBodyOf(FlowBody), (body) => nest.auth.cancel(harness, body)),
+      "/auth/:provider/cancel",
+      auth((nest, provider) =>
+        Effect.flatMap(optionalBodyOf(FlowBody), (body) => nest.auth.cancel(provider, body)),
       ),
     ),
     HttpRouter.add(
       "POST",
-      "/auth/:harness/sign-out",
-      auth((nest, harness) => nest.auth.signOut(harness)),
+      "/auth/:provider/sign-out",
+      auth((nest, provider) => nest.auth.signOut(provider)),
     ),
   );
 };
@@ -2048,19 +2041,13 @@ export const machineRoutes = (options: Options = {}) => {
 };
 
 /**
- * Nest's own routes, for any agent, behind `guard(options)`: the token, the allowed hosts and
+ * Nest's own routes, behind `guard(options)`: the token, the allowed hosts and
  * origins, JSON bodies. What each takes and answers:
  * https://github.com/anyrange/nest/blob/main/docs/integrations/http.md
  */
 export const routes = (options: Options = {}) => {
   const dispatched = dispatchFromRequest(options);
   const own = Layer.mergeAll(
-    HttpRouter.add(
-      "POST",
-      "/agents/:agent/dispatch",
-      respond(Effect.flatMap(dispatched, awaitRun)),
-    ),
-    HttpRouter.add("POST", "/agents/:agent/runs", respond(Effect.map(dispatched, accepted))),
     HttpRouter.add("POST", "/dispatch", respond(Effect.flatMap(dispatched, awaitRun))),
     HttpRouter.add("POST", "/runs", respond(Effect.map(dispatched, accepted))),
     route("GET", "/catalog", function* (nest) {

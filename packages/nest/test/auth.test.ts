@@ -1,4 +1,4 @@
-// Signing a harness in and out (`nest.auth`): what is the same for every one, with scripted
+// Signing a provider in and out (`nest.auth`): what is the same for every one, with scripted
 // harnesses; and Claude Code, Codex and an ACP agent, with their fakes.
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,9 +49,9 @@ const until = (
 const waiting = (state: Auth.State) => state.interaction !== undefined;
 const ended = (state: Auth.State) => ["succeeded", "failed", "cancelled"].includes(state.phase);
 
-/** The catalog's entry of a harness. */
-const entryOf = (nest: NestService["Service"], harness: string) =>
-  Effect.map(nest.catalog(), (entries) => entries.find(({ name }) => name === harness));
+/** The catalog's entry of a provider. */
+const entryOf = (nest: NestService["Service"], provider: string) =>
+  Effect.map(nest.catalog(), (entries) => entries.find(({ name }) => name === provider));
 
 /** The answer to what a state asks. */
 const answer = (state: Auth.State, response: Auth.Response): Auth.Answer => ({
@@ -113,7 +113,7 @@ describe("a sign-in", () => {
   it.live("asks for a code, ends, and has the catalog asked again", () =>
     Effect.gen(function* () {
       const { counts, harness } = account();
-      const nest = yield* open({ harnesses: { it: harness.harness } });
+      const nest = yield* open({ providers: { it: harness.harness } });
       assert.strictEqual((yield* entryOf(nest, "it"))?.auth, "signed_out");
       const before = yield* nest.auth.state("it");
       assert.deepStrictEqual(before, {
@@ -166,7 +166,7 @@ describe("a sign-in", () => {
           throw new Error(given.type === "credentials" ? "No." : "Not a key.");
         },
       });
-      const nest = yield* open({ harnesses: { it: harness.harness } });
+      const nest = yield* open({ providers: { it: harness.harness } });
       assert.strictEqual(
         yield* reasonOf(
           nest.auth.respond("it", {
@@ -222,7 +222,7 @@ describe("a sign-in", () => {
       let late: ScriptedSignIn | undefined;
       const { counts, harness } = account();
       const nest = yield* open({
-        harnesses: {
+        providers: {
           it: harness.harness,
           stubborn: account({
             signIn: async (flow) => {
@@ -256,11 +256,11 @@ describe("a sign-in", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("ends when its harness is replaced or removed, or Nest closes", () =>
+  it.live("ends when its provider is replaced or removed, or Nest closes", () =>
     Effect.gen(function* () {
       const first = account();
       const scope = yield* Scope.make();
-      const nest = yield* open({ harnesses: { it: first.harness.harness } }).pipe(
+      const nest = yield* open({ providers: { it: first.harness.harness } }).pipe(
         Effect.provideService(Scope.Scope, scope),
       );
       const states: Array<Auth.State> = [];
@@ -298,12 +298,20 @@ describe("a sign-in", () => {
     Effect.gen(function* () {
       const { harness } = account({ signIn: async () => {} });
       const nest = yield* open({
-        harnesses: { it: harness.harness },
+        providers: { it: harness.harness },
       });
-      yield* (yield* nest.dispatch({ message: "1", key: "t", model: "it/m" })).await;
+      yield* (yield* nest.dispatch({
+        message: "1",
+        key: "t",
+        model: { provider: "it", model: "m" },
+      })).await;
       yield* nest.auth.signIn("it");
       yield* until(nest, "it", (state) => state.phase === "succeeded");
-      yield* (yield* nest.dispatch({ message: "2", key: "t", model: "it/m" })).await;
+      yield* (yield* nest.dispatch({
+        message: "2",
+        key: "t",
+        model: { provider: "it", model: "m" },
+      })).await;
       assert.lengthOf(harness.opened, 2);
       assert.isString(harness.opened[1]?.resume);
     }).pipe(Effect.scoped),
@@ -374,7 +382,7 @@ describe("a sign-in", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.live("ends for who watches when its harness goes while it is asked", () =>
+  it.live("ends for who watches when its provider goes while it is asked", () =>
     Effect.gen(function* () {
       const asking = yield* Deferred.make<void>();
       const open = yield* Deferred.make<void>();
@@ -448,7 +456,7 @@ describe("a sign-in", () => {
       const { harness } = account({
         signIn: async (flow) => flow.show({ ...PAGE, url: "javascript:alert(1)" }),
       });
-      const nest = yield* open({ harnesses: { it: harness.harness } });
+      const nest = yield* open({ providers: { it: harness.harness } });
       yield* nest.auth.signIn("it");
       const state = yield* until(nest, "it", ended);
       assert.strictEqual(state.phase, "failed");
@@ -458,7 +466,7 @@ describe("a sign-in", () => {
 
   it("is plain in the plain API", async () => {
     const { harness } = account();
-    await using nest = await createNest({ harnesses: { it: harness.harness } });
+    await using nest = await createNest({ providers: { it: harness.harness } });
     const seen: Array<string> = [];
     await nest.auth.signIn("it");
     for await (const state of nest.auth.watch("it")) {
@@ -478,11 +486,11 @@ describe("a sign-in", () => {
     assert.instanceOf(error, NestError);
     assert.deepInclude(error, { tag: "AuthError", reason: "unknown_method" });
     const unknown = await nest.auth.state("nope").catch((error_: unknown) => error_);
-    assert.deepInclude(unknown, { tag: "UnknownHarness" });
+    assert.deepInclude(unknown, { tag: "UnknownProvider" });
   });
 });
 
-// --- the harnesses' own programs ---------------------------------------------------------------
+// --- the providers' own programs ---------------------------------------------------------------
 
 /** The fake as the machine's own program, its logs and its state, in a directory of its own. */
 const program = (variable: string, fake: string) =>
@@ -513,7 +521,7 @@ describe.skipIf(process.platform === "win32")("Claude Code", () => {
     Effect.gen(function* () {
       const machine = yield* program("CLAUDE_CODE_EXECUTABLE", "fake-claude.ts");
       const nest = yield* open({
-        harnesses: {
+        providers: {
           claude: claude({
             env: {
               FAKE_CLAUDE_ACCOUNT: "none",
@@ -607,7 +615,7 @@ describe.skipIf(process.platform === "win32")("Codex", () => {
     Effect.gen(function* () {
       const machine = yield* program("CODEX_PATH", "fake-codex.ts");
       const nest = yield* open({
-        harnesses: {
+        providers: {
           codex: codex({
             env: {
               FAKE_CODEX_LOG: machine.files.log,
@@ -691,7 +699,7 @@ describe.skipIf(process.platform === "win32")("Codex", () => {
   it.live("is not signed in where it is not installed", () =>
     Effect.gen(function* () {
       yield* withEnv("PATH", "/nowhere");
-      const nest = yield* open({ harnesses: { codex: codex() } });
+      const nest = yield* open({ providers: { codex: codex() } });
       const state = yield* nest.auth.state("codex");
       assert.lengthOf(state.methods, 0);
       assert.include(state.message, "not installed");
@@ -717,7 +725,7 @@ describe("an ACP agent", () => {
       const given = agent("https://fake.example/sign-in", file);
       const nest = yield* open({
         // A preset with a command of its own is signed in as any ACP agent is.
-        harnesses: { fake: acp({ ...given, label: "Fake" }), claude: claude(given) },
+        providers: { fake: acp({ ...given, label: "Fake" }), claude: claude(given) },
       });
       for (const name of ["fake", "claude"]) {
         const { methods } = yield* nest.auth.signIn(name);
@@ -742,7 +750,7 @@ describe("an ACP agent", () => {
   it.live("fails when the person declines, or the page is none of the web", () =>
     Effect.gen(function* () {
       const nest = yield* open({
-        harnesses: {
+        providers: {
           fake: acp({ ...agent("https://fake.example/sign-in", stateFile()), label: "Fake" }),
           odd: acp({ ...agent("file:///etc/passwd", stateFile()), label: "Odd" }),
           plain: acp({ ...agent(undefined, stateFile()), label: "Plain" }),

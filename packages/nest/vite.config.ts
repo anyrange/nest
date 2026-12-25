@@ -19,7 +19,7 @@ export default defineConfig({
       "src/testing.ts",
       "src/schemas.ts",
       "src/remote.ts",
-      "src/ssh.ts",
+      "src/remote/ssh.ts",
       "src/bin.ts",
     ],
     dts: true,
@@ -31,12 +31,12 @@ export default defineConfig({
     // The dependencies and peer dependencies (Effect) stay imports.
     deps: { alwaysBundle: [/^@nest\//] },
     // The scripts the harnesses start as processes of their own, and those a machine is set up
-    // with over SSH: found beside the bundled code.
+    // with over SSH: found beside the bundled code that reads them.
     copy: [
       "../provider-acp/src/mcp-bridge.js",
       "../provider-pi/src/pi-extension.js",
-      "../machine-ssh/src/machine-find-node.sh",
-      "../machine-ssh/src/machine-up.js",
+      { from: "../remote/src/machine-find-node.sh", to: "dist/remote" },
+      { from: "../remote/src/machine-up.js", to: "dist/remote" },
     ],
   },
 });

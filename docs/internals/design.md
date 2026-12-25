@@ -2,6 +2,18 @@
 
 Nest's internals: the entries, the packages and modules, the store, and the process model.
 
+## The words
+
+A **model** is what a run runs on, as a selection: `{ provider, model, options? }`. A **thread** is a
+conversation and a **run** is one message on it, with everything about how it is worked on recorded on
+it. Nothing has to be defined first, and nothing else owns a thread. Around these:
+
+- a **provider** is a configured way to run models, under a name (`claude`, `claude-work`); a
+  **harness** is what implements one (`Harness.ts`), and what this page is mostly about;
+- a **preset** is run options kept under a name, as values of the host's code; a **job** is a run whose
+  work is the host's code;
+- an **agent** is the model at work inside a run.
+
 ## Layering and entries
 
 Nest is implemented once in Effect 4 and exposed in two shapes:
@@ -17,28 +29,28 @@ harness itself.
 
 `core/src/adapter.ts`, `core/src/connect.ts` (the plain API of a Nest on another machine) and
 `nest/src/bin.ts` are the only modules that run Effects, with one exception: `Tool.plainWorkspace` runs a workspace's own `exec` (a closed Effect that needs no
-service) for an async tool or check. Agents, tools, harnesses and storages made from either shape
+service) for an async tool or check. Presets, tools, harnesses and storages made from either shape
 are the same values.
 
 ### Everything there, nothing loaded
 
-`createNest()` works with no options: Nest has its harnesses, a default agent and a way to pick a
-model, and every option overrides one of them.
+`createNest()` works with no options: Nest has its providers and a way to pick a model, and every option
+overrides one of them.
 
-- **Built-in harnesses.** `Builtins.ts` gives `claude`, `codex`, `antigravity` and `pi` as harness definitions
+- **Built-in providers.** `Builtins.ts` gives `claude`, `codex`, `antigravity` and `pi` as harness definitions
   whose build first does a dynamic `import()` of their package. The core takes them as any other
   definitions (`Harnesses.ts`): each is built once, the first time a run, a dispatch's access
   check or the catalog needs it, in Nest's scope, and shared. So importing `@anyrange/nest` loads no
   harness package, and a Nest that runs on Claude Code never loads Pi's. A not-installed harness
-  costs a `PATH` lookup when the catalog asks. `harnesses` adds definitions, replaces one by its
-  name, or turns one off (`false`); `nest.harnesses` does the same while Nest runs.
-- **Nest's own agent.** `Agents.check` adds `default` (no instructions, the defaults) unless an
-  agent has that name. A dispatch with no agent runs it, and may give its own instructions,
-  access, workspace, toolkits and tools.
-- **Models from the catalog.** A dispatch's models are its own, else its agent's, else Nest's,
-  else the saved default, else the first available harness's default model, in Nest's harness order
-  (`Agents.modelsFor`). Named models are checked against the catalog where it lists the harness's
-  models, and passed through where it does not.
+  costs a `PATH` lookup when the catalog asks. The option `providers` adds definitions, replaces one by
+  its name, or turns one off (`false`); `nest.harnesses` does the same while Nest runs.
+- **A run with no preset.** `Presets.modelsFor` and the rest work on a preset's spec, so a dispatch
+  that names none has the bare one (`access: "read"`, no instructions), with its own options over it. A
+  preset without a name is written into the dispatch's options and leaves no other trace.
+- **Models from the catalog.** A run's models are its dispatch's, else those of the thread's last run
+  where it goes on as that one did, else its preset's, else Nest's, else the saved default, else the
+  first available provider's default model, in Nest's order (`Presets.modelsFor`). Named models are
+  checked against the catalog where it lists the provider's models, and passed through where it does not.
 
 `test/entry.test.ts` checks what each entry loads, in a fresh process: `@anyrange/nest` and `@anyrange/nest/effect`
 load modules of `packages/core` and `Builtins.ts`, and no harness package, `node:sqlite`,
@@ -57,7 +69,7 @@ The code is in private workspace packages, after t3code's `provider-*` layout. O
 | `packages/provider-acp`   | `@anyrange/nest/acp`                                                                                                                                                              | `core`      |
 | `packages/provider-pi`    | `@anyrange/nest/pi`                                                                                                                                                               | `core`      |
 | `packages/channel-github` | `@anyrange/nest/github`                                                                                                                                                           | `core`      |
-| `packages/machine-ssh`    | `@anyrange/nest/ssh`                                                                                                                                                              | `core`      |
+| `packages/remote`         | `@anyrange/nest/remote/ssh`                                                                                                                                                       | `core`      |
 | `packages/nest`           | `@anyrange/nest`, `@anyrange/nest/effect` (with the built-ins), `@anyrange/nest/mcp`, `@anyrange/nest/project`, `@anyrange/nest/testing`, the CLI, and the re-exports of the rest | all of them |
 
 A package imports only what its `package.json` lists, so the direction of the table is held by
@@ -68,7 +80,7 @@ the package manager.
 | Module                                                | What it is                                                                                                                 |
 | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
 | `Nest.ts`                                             | The `Nest` service and its layer: options, the role, and each method as a call into the modules below                      |
-| `Runtime.ts`                                          | What the modules share: the store, the harnesses, the agents, the live feed, this process's sessions                       |
+| `Runtime.ts`                                          | What the modules share: the store, the harnesses, the presets, the live feed, this process's sessions                      |
 | `Commands.ts`                                         | What any process may write, each one transaction: dispatch, cancel, interrupt, answer, steer, thread and workspace changes |
 | `Queries.ts`                                          | What any process may read: runs, threads, transcripts, timelines, the event feed, export                                   |
 | `Threads.ts`                                          | A thread's operations over its session and files: fork, compact, rollback, diffs, and removal with its checkpoints         |
@@ -79,7 +91,7 @@ the package manager.
 | `Steers.ts`                                           | A steer as a stored operation: asking for one, the worker's delivery, and each way it settles                              |
 | `Worker.ts`                                           | The worker: its lease, taking queued runs, the outbox, recovery                                                            |
 | `Attempt.ts`                                          | Running one run: its workspace, models in order, sessions, turns, results, failover and pauses                             |
-| `Agents.ts`                                           | An agent's resolved options for a run: models, access, tools, workspace                                                    |
+| `Presets.ts`                                          | A run's options resolved over its preset's and Nest's: models, access, tools, workspace                                    |
 | `Handoff.ts`                                          | The session a run goes on in, and what it is told of the thread it missed                                                  |
 | `History.ts`                                          | A turn's input as text, and a thread's title                                                                               |
 | `Policy.ts`                                           | The access policy that answers permission requests in `auto` mode                                                          |
@@ -87,24 +99,25 @@ the package manager.
 | `Workspace.ts`                                        | Workspaces: choices, worktrees and their mirrors, `exec` on the host, `diff`                                               |
 | `Store.ts`, `Events.ts`, `Projection.ts`              | The store's contract, the events, and the fold from events to threads, runs, requests and steers                           |
 | `storage/memory.ts`, `storage/sqlite.ts`              | The two stores                                                                                                             |
+| `storage/modelFirst.ts`                               | The migration of a store from before models, presets and jobs were said as they are now                                    |
 | `Storage.ts`                                          | A store as the value given to Nest                                                                                         |
 | `Auth.ts`, `SignIns.ts`                               | The sign-in contract (`Harness.auth`) and its schemas; the sign-ins under way, one for each harness                        |
 | `Harness.ts`, `Harnesses.ts`                          | The harness contract; Nest's harnesses by name, each built on first use, changed live                                      |
 | `JsonLines.ts`, `childEnv.ts`                         | A child process that speaks JSON lines, for the harnesses; the environment a child gets, less Nest's own credentials       |
 | `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts` | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds                  |
-| `Providers.ts`, `ProviderRecord.ts`                   | The harnesses a person set up: kept in the store, made real in each process over those the host gave; their schemas        |
+| `Providers.ts`, `ProviderRecord.ts`                   | The providers a person set up: kept in the store, made real in each process over those the host gave; their schemas        |
 | `ProvidersPage.ts`                                    | What a settings page of providers shows, whole, and the changes it makes, as data: pure, for a client too                  |
 | `Installs.ts`                                         | Installing and updating the programs of providers, one at a time, and adding agents of a registry; the host gives how      |
 | `Lineups.ts`, `Settings.ts`                           | The lists of models saved by a name, and favourites; what people set, read from the store through a schema                 |
 | `Cooldowns.ts`, `Limits.ts`                           | What is passed over after a usage limit, and ending it; every plan's usage, kept a minute                                  |
 | `UsageReport.ts`, `Usage.ts`                          | What the runs used, summed (pure, and no Node); reading it from the store, and the prices of models                        |
 | `Changes.ts`                                          | Which of the things a settings page shows changed                                                                          |
-| `Agent.ts`, `Tool.ts`, `ToolHost.ts`, `Skills.ts`     | Agents, tools, serving tools to a session, skills                                                                          |
+| `Preset.ts`, `Tool.ts`, `ToolHost.ts`, `Skills.ts`    | Presets and run options, tools, serving tools to a session, skills                                                         |
 | `Schemas.ts`                                          | What Nest needs of a schema, Effect's or a Standard Schema: its JSON Schema, decoding, encoding                            |
-| `Toolkit.ts`, `Toolkits.ts`                           | The toolkit contract and the caller's scope; the built-in `orchestration` and `schedules` toolkits                         |
-| `Delegation.ts`                                       | What an agent inside a run may reach and start, its tree's limits, suspending a run that waits, notify                     |
+| `Toolkit.ts`, `Toolkits.ts`                           | The toolkit contract and the caller's scope; the built-in `delegation` and `schedules` toolkits, and their client tools    |
+| `Delegation.ts`                                       | What an agent inside a run may reach and start, its tree's limits, suspending a run that waits, telling a thread           |
 | `Elsewhere.ts`                                        | Child runs on other machines: the job that stands for one here                                                             |
-| `Job.ts`                                              | What a job is: an agent whose work is the host's code, its context and its steps                                           |
+| `Job.ts`                                              | What a job is: a run whose work is the host's code, its context and its steps                                              |
 | `Jobs.ts`                                             | Runs jobs in the worker: replays the finished steps, writes each new one, suspends a run whose steps all wait              |
 | `Schedules.ts`                                        | Schedules: making, changing, pausing, resuming, triggering and reading them                                                |
 | `Recurrence.ts`                                       | When one fires: intervals, cron on a zone's clock, and what missed times come to. Pure                                     |
@@ -146,14 +159,17 @@ The `Store` service is the record of everything: there is no other state on disk
 
 `memory()` keeps it in the process. `sqlite(file)` keeps it in a SQLite file on `node:sqlite`: WAL,
 `BEGIN IMMEDIATE` for every write (retried on the event loop while another process holds the
-lock), a schema version with migrations. A reader in another process sees a commit through
+lock), a schema version with migrations. Version 8 (`storage/modelFirst.ts`) rewrote the
+events with the projections, since both are read: an agent's name became the run's `preset` or `job`, a
+`harness/model` text a selection, and a thread's key its project's (where two agents had
+one key, the thread used last keeps it and the other's becomes `<agent>:<key>`). A reader in another process sees a commit through
 `PRAGMA data_version`, polled every 200 ms, once for all the feeds that wait. `nest export` writes a thread's or a
 run's events as JSON lines, to read and grep.
 
 ## A Nest on another machine
 
 `Remote.ts` is a client of the HTTP routes with the calls of the `Nest` service. The unit that is
-elsewhere is a whole Nest (its store, worker, harnesses, sign-ins and worktrees), not a process a
+elsewhere is a whole Nest (its store, worker, providers, sign-ins and worktrees), not a process a
 local Nest drives: a run goes on with no client, and no two stores hold one thread.
 `Remote.ts` and `plain.ts` load nothing of Node, which `scripts/check-dist.ts` checks.
 
@@ -183,7 +199,7 @@ local Nest drives: a run goes on with no client, and no two stores hold one thre
 
 ### A server put there over SSH
 
-`packages/machine-ssh` is the kind `ssh`. It runs the system's `ssh` and holds no protocol of its own.
+`packages/remote` is the kind `ssh`. It runs the system's `ssh` and holds no protocol of its own.
 
 - **One script does it all there**, sent on stdin to `sh`: `machine-find-node.sh` finds a Node or gets
   one, and runs `machine-up.js` on it, which has nothing but Node to work with. Under one lock it
@@ -218,8 +234,8 @@ in the store's feed:
 `role: "auto"` (the default) makes a process the worker when no other is, and a client otherwise,
 which takes over when the worker's lease runs out. Taking over is recovering: the new worker takes
 the runs whose lease ran out. A run whose turn had started since it last started or resumed gets
-its agent's `onInterrupted` (`resume`, or `report` as `interrupted`); one whose worker stopped
-before its turn began did nothing yet, and is resumed whatever its agent says. A paused run holds
+its `onInterrupted` (`resume`, or `report` as `interrupted`); one whose worker stopped
+before its turn began did nothing yet, and is resumed whatever that says. A paused run holds
 no fiber: its resume is an outbox row with a `runAt`, worked by whichever process is the worker
 when it comes due.
 
@@ -247,14 +263,15 @@ to a minute; after ten tries it is parked (kept, never due again, with its error
 was for, if one has not ended, fails with why. A row of a kind the worker does not do is left
 alone. A schedule whose firing fails for a reason that may pass (the store, a harness not signed
 in, a model not listed now) is tried again the same way, without end; one that can never fire
-(its agent or thread is gone) is disabled. A worker that closes stops its runs first, then their
+(its preset or thread is gone) is disabled. A worker that closes stops its runs first, then their
 sessions, then its harnesses' processes, and gives back its run leases, the outbox rows it was
 doing and its own lease, so the next worker takes over at once.
 
 A run that waits for its children (`waiting_children`) holds no fiber, no session and no lease
 either. The transaction that settles a child adds the outbox row that resumes the run waiting on
-it, when its wait is met; a wait's timeout is a row with a `runAt`. A child started with `notify`
-adds a row the worker delivers to its parent's thread once the thread is free. Cancelling a run
+it, when its wait is met; a wait's timeout is a row with a `runAt`. A child its parent
+does not wait for (`async`) adds a row the worker delivers to the parent's thread once that is free. A
+question a child asks wakes the parent by the same rows as its end. Cancelling a run
 cancels its unfinished descendants in the same transaction. Due schedules are fired by the worker
 on each pass, each in the transaction that moves the schedule on and writes its execution; then the
 executions that wait, for another to end or for a retry's time, get their run the same way. The
@@ -270,7 +287,7 @@ that ends a run or records a signal, so it is met once, with no window in betwee
 is over when no open run, and no word still to be told, leads up to it. A signal is no event, since it
 is of no thread: it has a number of its own, by which a job that waits takes each once.
 
-A job (`Jobs.ts`) is an agent whose spec has code (`Spec.job`), so a dispatch, a schedule, a cancel and
+A job (`Jobs.ts`) is a preset whose spec has code (`Spec.job`), so a dispatch, a schedule, a cancel and
 a parent's wait know nothing of it; the worker gives its run to `Jobs` where it gives another's to
 `Attempt`. Its steps are events on the run's own stream, and there is no other record of where it is:
 each time the run is taken, the code runs from its top over the steps the stream has. A step is written
@@ -312,15 +329,15 @@ of the one before, as it is the same harness.
 ## Toolkits
 
 Nest's own tools for agents and clients are toolkits (`Toolkit.ts`): named tool sets, each tool
-with an audience, an effect and an `enabled` rule, served against a `CallerScope`. An agent's
+with an audience, an effect and an `enabled` rule, served against a `CallerScope`. A run's
 toolkits are mounted with its own tools when its session opens, and each call reads the scope
 again from the store (the session outlives the run). `@anyrange/nest/mcp` serves the client tools of every
 toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and
-[orchestration.md](../guide/orchestration.md).
+[delegation.md](../guide/delegation.md).
 
 ### A child on another machine
 
-`Elsewhere.ts` makes it a child run of this Nest, of a job named `<agent>@<machine>`, so that waiting,
+`Elsewhere.ts` makes it a child run of this Nest, of a job named `<preset>@<machine>` (`default@<machine>` for none), so that waiting,
 notifying, cancelling and restarts are what they are for any child, and nothing of the store or the
 worker knows of machines but one outbox row.
 
@@ -328,7 +345,7 @@ worker knows of machines but one outbox row.
   `idempotencyKey`, `once`. A dispatch whose answer was lost, or a process that died, finds the same
   run. No id of the machine's is needed to find it again.
 - **It is made when it is asked for by name**, from the runs the store holds, and is listed nowhere.
-  `Agents.resolve` refuses such a name from outside: only `Delegation` starts one, after it read the
+  `Presets.resolve` refuses such a name from outside: only `Delegation` starts one, after it read the
   parent's options.
 - **Its access is checked where it runs.** The parent's ceiling goes along as `ceiling`; the run there has
   to say it recorded one, as an older Nest passes over a field it does not know.
@@ -357,10 +374,10 @@ worker knows of machines but one outbox row.
   of text, a fork told the thread. What it cannot make up for (a compaction) is
   `UnsupportedCapability`, and what a session runs without (a mode, an MCP server) a `notice`.
 - **Access**: what an agent may do is its harness's own sandbox and tool list, set from the
-  agent's `access`, `permissions`, `network` and `shell`
-  ([agents.md](../guide/agents.md#access-and-permissions)). Nest runs no command for an agent.
-- **Subagents**: off below `full` unless the agent's `subagents` allows them, and then held to its
-  access ([agents.md](../guide/agents.md#subagents)). The Claude adapter reports them as sessions of their
+  run's `access`, `permissions`, `network` and `shell`
+  ([presets.md](../guide/presets.md#access-and-permissions)). Nest runs no command for an agent.
+- **Subagents**: off below `full` unless the run's `access.subagents` allows them, and then held to
+  that access ([presets.md](../guide/presets.md#subagents)). The Claude adapter reports them as sessions of their
   own only to a client that says it takes them, which also changes when a prompt is answered; so
   a session with subagents is on a second adapter process, and every other is as it was.
 - **Child environment**: harness processes and `workspace.exec` commands inherit Nest's
@@ -368,7 +385,7 @@ worker knows of machines but one outbox row.
   `NEST_EXTRA_MCP_SERVERS`. A harness that needs an MCP address gets its own, set for its process
   alone after this.
 - **The host's MCP servers** (`mcpServers`) are connected to by the harness's agent, not by Nest:
-  their tools run outside Nest's process and are not recorded. Nest's and an agent's are values of
+  their tools run outside Nest's process and are not recorded. Nest's and a named preset's are values of
   the process; a dispatch's are recorded with its run, so the HTTP routes take none without
   `raiseAccess`.
 - **Attachments' bytes** are kept apart from the store (`Attachments.ts`), in a directory outside
@@ -381,7 +398,7 @@ worker knows of machines but one outbox row.
 
 - **One store is the record.** Projection tables keep the columns that are filtered,
   ordered or unique, plus the row as JSON: a field nobody filters on needs no migration. The store
-  checks the fold's rules (a run's stream starts with `run.started` on a live thread of its agent,
+  checks the fold's rules (a run's stream starts with `run.started` on a live thread,
   nothing follows a run's end, a request is answered once) and rolls back a transaction that
   breaks one.
 - **Times the store compares are epoch milliseconds** (`runAt`, `expiresAt`, `until`); times that
@@ -402,10 +419,10 @@ worker knows of machines but one outbox row.
   this worker's, expired or not: until another worker takes the run, no one else writes for it.
   The worker lease is checked the same way. Clocks matter only for when a lease may be taken.
 - **A check and the write it guards are one transaction.** A thread removed while one of its
-  runs is open, a notify to a thread archived since, an agent's schedule past `maxSchedules`: each
+  runs is open, a message to a thread archived since, an agent's schedule past `maxSchedules`: each
   is checked where it is written, not read before.
 - **A workspace is chosen per run and recorded only for a worktree**, which the thread keeps; a
-  dispatch's choice is recorded as JSON, so a worktree's `auth` and directories are the agent's.
+  dispatch's choice is recorded as JSON, so a worktree's `auth` and directories are the preset's.
   A run without a `ref` records the ref it inherited.
 - **Errors read back lose their cause.** A failed run is stored with its error's tag, message
   and fields, not its `cause`, which may hold a harness's stderr. The message is the one its class
@@ -459,14 +476,14 @@ worker knows of machines but one outbox row.
 - **A steer falls back in the transaction that settles it.** The run that carries its message is
   written with `steer.settled`, and the fold refuses a second end, so it is queued once whoever
   settles it: the worker, the transaction that ends the run, or the waiting caller. That run is
-  made from the steered run's row, not from its agent's definition, so a client without the
-  agent can write it, and it runs on the same models. The worker checks it against the agent when
+  made from the steered run's row, not from its preset, so a client without the
+  preset can write it, and it runs on the same models. The worker checks it against the preset when
   it runs it.
 - **Whether a steer may be queued is part of the steer** (`queue` on `steer.requested`), not of its
   caller: the caller may be gone when it settles, and queueing then cancelling the run by hand leaves
   a moment in which it runs. An agent's is never queued: it could not be told from a run it asked
   for, and would pass by `maxChildren`.
-- **An agent steers under two rules**: reach (the subtree, or the project's threads with `message: "project"`) and access (a run
+- **An agent steers under two rules**: reach (the subtree, or the project's threads with `reach: "project"`) and access (a run
   that may do more than it, or was given more by a client, is refused), since words are how one agent
   uses another's access. A run the host dispatched for an agent is not made its child for this:
   a child also takes its parent's ceiling, limits and cancel. The host's own tool does it.
@@ -486,28 +503,28 @@ worker knows of machines but one outbox row.
   same execution; only its last run's end is an outcome. A cancel is someone's choice: it is not tried
   again, nor counted.
 - **What an agent schedules belongs to its run unless the host opts in.** `scope: "project"` gives up
-  the tree, so it names the agents, and a ceiling still holds every run. The ceiling is recorded when
-  the schedule is made or changed, and a run narrower than its agent cannot use the host's grant to
+  the tree, so it names the presets, and a ceiling still holds every run. The ceiling is recorded when
+  the schedule is made or changed, and a run narrower than its preset cannot use the host's grant to
   pass on more than it has.
 - **Cancels cascade on `cancelled` only.** A parent that succeeds or fails leaves its children
-  running: a `notify` child outlives its parent by design.
-- **notify is at least once, and one run per batch**: the delivering transaction takes every
+  running: an `async` child outlives its parent by design.
+- **An `async` child's end is told at least once, and one run per batch**: the delivering transaction takes every
   `child.notify` row for the thread and writes one run.
 - **Listing tools is fixed when a session opens; calling is checked live** against the run and
   turn, every call.
-- **What an agent reaches** is the subtree its thread started (with `read` or `message` set to
-  `"project"`, to read or to message, the project's other threads too), found down the run tree by the
+- **What an agent reaches** is the subtree its thread started (with `reach: "project"`, to read
+  and to message, the project's other threads too), found down the run tree by the
   store's `runs_thread` and `runs_parent` indexes; a single thread is checked up its parent chain.
-- **Dispatch tools are process-local.** A dispatch's `tools` are values only the dispatching
-  process holds, so a dispatch with tools is refused outside the store's worker, and a run whose
-  tools its worker lost (a restart) fails rather than running without them.
+- **A dispatch's code is process-local.** Its `tools` and `check` are values only the dispatching
+  process holds, so a dispatch with them is refused outside the store's worker
+  (`tools_need_worker`), and a run whose code its worker lost (a restart) fails (`code_gone`) rather than
+  running without it. A preset with a name does not have that limit: a process finds its code by the name.
 - **Cooldowns are in the store** (`model_cooldowns`), so every worker, and the next one, skips a
-  model that hit its limit. A limit of the whole account is one row, `harness/*`, which covers every
-  model of the harness. Which window ran out is asked of the harness's plan where its error does not
+  model that hit its limit. A limit of the whole account is one row, `<provider>/*`, which covers every
+  model of the provider. Which window ran out is asked of the harness's plan where its error does not
   say.
-- **A saved list no one has saved is not an error**: the next level is asked. An agent may name a
-  role (`router`) before a person has chosen its models, and forgetting a list breaks nothing. A name
-  with a `/` is refused, as a model given where a list goes.
+- **A saved list no one has saved is not an error**: the next level is asked. A preset may name a
+  role (`router`) before a person has chosen its models, and forgetting a list breaks nothing.
 - **A turn the agent begins by itself is a run.** The Claude adapter ends a prompt while its
   background commands run, and tells of their end by a turn with no prompt. The session keeps what that
   turn says (`Session.background`) until a run takes it: one the worker writes at once, a copy of the run before it,
@@ -519,13 +536,21 @@ worker knows of machines but one outbox row.
 - **The change feed names a kind, not a value**: a listener reads again what it shows. It compares
   what the store has twice a second while someone listens, so there is no event to write for a
   setting, and another process's change is seen.
-- **A model named loosely is recorded by the catalog's id**: `claude/sonnet` runs, and is
-  recorded, as `claude/claude-sonnet-5-5`: by an alias the harness lists, or as the one model with
-  a name that has every word of it, as often (`claude-opus-5-5` is not `claude-opus-5`).
+- **A model is data, never a text to parse.** `{ provider, model, options }` is what a dispatch takes, a
+  run records, an event says and the catalog lists, so nobody splits a string and a setting has one place.
+  A selection is matched by the id or an alias, as written, and recorded by the catalog's id. Only the
+  CLI's `--model` reads what a person types, by its words where it must (`Catalog.guessModel`).
+- **Threads have no owner.** A message with no preset goes on as the last run did, so what a thread runs
+  on is what its runs say, and any preset or model may take the next message. What was for one message
+  (a result, tools, context, a budget) does not go on.
+- **An agent delegates by saying the task, not by picking from a list.** A child is what its parent is,
+  held under its access, on any model the host lets it choose; a host that wants a fixed cast names a
+  `preset`. There is one way to be told of a child in each case (a new turn, or the same run resumed), so
+  nothing is there to poll.
 - **A harness given in code is a process's; one a person set up is the store's.** A definition is code
   and may hold credentials, so it cannot be stored. A client's catalog and checks are of its own
   harnesses, the runs run on the worker's, and one the worker lacks is a skipped model
-  (`unknown_harness`), not a defect. What a person sets is data (a kind, a command, a home,
+  (`unknown_provider`), not a defect. What a person sets is data (a kind, a command, a home,
   variables), so the store keeps it, and each process makes the harness of it: before it
   dispatches, runs, lists or signs in, it compares what the store says with what it made last, and
   leaves alone what did not change.
@@ -540,7 +565,7 @@ worker knows of machines but one outbox row.
   tell. How that is done is the host's (`KindDefinition.program`): the core runs no package manager.
 - **Leaving a plan before its limit is the host's.** Nest fails over, rests a spent model and waits for
   its reset, which only the engine can do well; which plan to spare, and how much of it, is a policy
-  the host writes over `usage.limits()` and the order of `models`.
+  the host writes over `usage.limits()` and the order of the model list.
 - **A sign-in's state is not in the store.** The program it is the state of ends with its process, so
   a stored one would outlive what it describes; and it has a page and a code that sign someone in,
   which have no place in a transcript's database.
@@ -552,7 +577,8 @@ worker knows of machines but one outbox row.
 - **A pasted code beats a callback by default.** Nest's server and the person's browser are often on
   two machines, where a page that answers to `localhost` cannot finish; `browser: "local"` asks for
   it.
-- **The default agent has a stable name**, `default`, recorded on its threads like any other.
+- **A run without a preset records none.** Messages and errors call it `default`, which no preset may
+  be named.
 - **A checkpoint is a commit no branch has.** `refs/nest/checkpoints/<id>`, made through a copy of
   the index, so the user's branch, `HEAD` and staging never change; the thread's stream records it
   (`checkpoint.captured`), and deleting the thread deletes its refs. A restore that would overwrite
@@ -581,11 +607,12 @@ worker knows of machines but one outbox row.
 - **Codex trusts every checkout**: its adapter marks each session's directory as trusted, so a
   checkout's `.codex/config.toml` applies. Below `full`, a session in a checkout with one is refused
   under `strict`, and runs and says so under `best`.
-- **`wait_run` and `inlineSeconds` poll**, every 200 ms and 100 ms, for requests and children.
+- **`wait_run` polls**, every 200 ms, for requests.
 - **The catalog asks real programs.** Discovery starts `claude`, `codex` or `pi` (no model turn)
   and keeps the answer five minutes; a harness slower than `timeout` is listed `failed`.
-- **Loose model names can surprise.** Where the catalog lists models, a name that is not an id
-  or label is matched by its words; two candidates refuse, but one partial match runs.
+- **Loose model names can surprise in the CLI.** A `--model` that is not an id or label is matched by its
+  words; two candidates refuse, but one partial match runs.
+- **A provider that lists no models checks none.** A misspelt model of one is found out as its turn starts.
 - **Deltas are best effort.** Live events can be overtaken by the stored event after them, and
   a reader that starts late misses deltas (the stored message is whole). Only the worker's process
   has them: a timeline read in another process has a message once it is completed.

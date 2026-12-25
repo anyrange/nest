@@ -19,25 +19,25 @@ export const samplePage: ProvidersPage = {
       enabled: true,
       status: "ready",
       version: "2.1.358",
-      defaultModel: "claude/claude-opus-5-5",
+      defaultModel: "claude-opus-5-5",
       account: { email: "ada@example.com", plan: "Claude Max" },
       models: [
         {
-          id: "claude/claude-opus-5-5",
+          id: "claude-opus-5-5",
           name: "Opus 5.5",
           contextWindow: 1_000_000,
           efforts: levels("low", "medium", "high"),
           defaultEffort: "high",
         },
         {
-          id: "claude/claude-sonnet-5-5",
+          id: "claude-sonnet-5-5",
           name: "Sonnet 5.5",
           contextWindow: 1_000_000,
           efforts: levels("low", "medium", "high"),
           defaultEffort: "medium",
         },
         {
-          id: "claude/claude-haiku-5-5",
+          id: "claude-haiku-5-5",
           name: "Haiku 5.5",
           contextWindow: 200_000,
           hidden: true,
@@ -91,7 +91,7 @@ export const samplePage: ProvidersPage = {
       account: { email: "ada@example.com", plan: "ChatGPT Plus" },
       models: [
         {
-          id: "codex/gpt-6.3-astra",
+          id: "gpt-6.3-astra",
           name: "GPT-6.3 Astra",
           contextWindow: 400_000,
           efforts: levels("low", "medium", "high"),
@@ -202,15 +202,15 @@ export const samplePage: ProvidersPage = {
     {
       name: "default",
       models: [
-        { model: "codex/gpt-6.3-astra", effort: "medium" },
-        { model: "claude/claude-opus-5-5", effort: "high" },
-        { model: "antigravity/gemini-4-carbon" },
-        { model: "claude-work/claude-sonnet-5-5" },
+        { provider: "codex", model: "gpt-6.3-astra", options: { effort: "medium" } },
+        { provider: "claude", model: "claude-opus-5-5", options: { effort: "high" } },
+        { provider: "antigravity", model: "gemini-4-carbon" },
+        { provider: "claude-work", model: "claude-sonnet-5-5" },
       ],
     },
   ],
-  favorites: ["claude/claude-opus-5-5"],
-  cooldowns: [{ ref: "codex", until: soon(9) }],
+  favorites: [{ provider: "claude", model: "claude-opus-5-5" }],
+  cooldowns: [{ provider: "codex", until: soon(9) }],
   takes: ["color", "modelOrder"],
   checkedAt: soon(-0.07),
 };

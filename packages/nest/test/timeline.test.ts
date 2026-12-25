@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as Events from "@nest/core/Events";
+import type * as Models from "@nest/core/Models";
 import * as Store from "@nest/core/Store";
 import * as Timeline from "@nest/core/Timeline";
 import { applyEvent, buildTimeline } from "../src/schemas.ts";
@@ -58,21 +59,24 @@ const feed = () => {
 };
 type Feed = ReturnType<typeof feed>;
 
+const opus: Models.ModelSelection = { provider: "claude", model: "opus" };
+const gpt: Models.ModelSelection = { provider: "codex", model: "gpt" };
+
 const started = (run: string, text: string, extra: Partial<typeof Events.RunStarted.Type> = {}) =>
   Events.encode({
     type: "run.started",
     run,
     thread: THREAD,
     project: "p",
-    agent: "coder",
+    preset: "coder",
     origin: { kind: "caller" },
     input: { kind: "message", text },
-    models: ["claude/opus"],
+    models: [opus],
     permissions: "ask",
     ...extra,
   });
 
-const attempt = (model = "claude/opus") =>
+const attempt = (model = opus) =>
   Events.encode({
     type: "attempt.started",
     model,
@@ -85,16 +89,21 @@ const succeeded = (text: string, usage?: Events.UsageTotals) =>
   Events.encode({
     type: "run.succeeded",
     text,
-    model: "claude/opus",
+    model: opus,
     ...(usage === undefined ? {} : { usage }),
   });
 
-const turnStarted = (turn: string) => ({ type: "turn.started", turn, session: "s1" });
+const turnStarted = (turn: string) => ({
+  type: "turn.started",
+  turn,
+  session: "s1",
+  index: 0,
+  input: { kind: "message", text: "go" },
+});
 
 const thread = (extra: Partial<Store.Thread> = {}): Store.Thread => ({
   id: THREAD,
   project: "p",
-  agent: "coder",
   title: "Fix the bug",
   origin: { kind: "caller" },
   archived: false,
@@ -111,13 +120,13 @@ const row = (id: string, gseq: number, extra: Partial<Store.Run> = {}): Store.Ru
   gseq,
   thread: THREAD,
   project: "p",
-  agent: "coder",
+  preset: "coder",
   state: "queued",
   origin: { kind: "caller" },
   rootRun: id,
   depth: 0,
   input: { kind: "message", text: `ask ${id}` },
-  models: ["claude/opus"],
+  models: [opus],
   permissions: "ask",
   attempts: 0,
   problems: [],
@@ -245,8 +254,9 @@ describe("buildTimeline", () => {
     assert.deepStrictEqual(said, {
       run: "run_1",
       state: "succeeded",
-      agent: "coder",
-      model: "claude/opus",
+      preset: "coder",
+      origin: { kind: "caller" },
+      model: opus,
       effort: "high",
       mode: "plan",
       prompt: "first",
@@ -274,14 +284,19 @@ describe("buildTimeline", () => {
 
   it("names the model a run last tried, when none answered", () => {
     const log = feed();
-    log.run("run_1", started("run_1", "go", { models: ["claude/opus", "codex/gpt"] }));
-    const failed = (model: string) => ({
+    log.run(
+      "run_1",
+      started("run_1", "go", {
+        models: [opus, gpt],
+      }),
+    );
+    const failed = (model: Models.ModelSelection) => ({
       type: "attempt.failed",
       model,
       error: { kind: "provider", reason: "failed", message: "It exited (code 127)." },
     });
-    log.run("run_1", failed("claude/opus"));
-    log.run("run_1", failed("codex/gpt"));
+    log.run("run_1", failed(opus));
+    log.run("run_1", failed(gpt));
     log.run(
       "run_1",
       Events.encode({
@@ -294,14 +309,17 @@ describe("buildTimeline", () => {
       (folded, event) => applyEvent(folded, event),
       buildTimeline({ thread: thread(), runs: [], events: [] }),
     );
-    assert.deepInclude(only(timeline), { state: "failed", model: "codex/gpt" });
+    assert.deepInclude(only(timeline), {
+      state: "failed",
+      model: gpt,
+    });
     // Its row has the last that started.
     const built = Timeline.buildTimeline({
       thread: thread({ status: "failed" }),
-      runs: [row("run_1", 1, { state: "failed", model: "claude/opus" })],
+      runs: [row("run_1", 1, { state: "failed", model: opus })],
       events: log.events,
     });
-    assert.strictEqual(only(built).model, "codex/gpt");
+    assert.deepStrictEqual(only(built).model, gpt);
   });
 
   it("gives the same timeline whatever order the events come in, and however often", () => {
@@ -339,9 +357,19 @@ describe("buildTimeline", () => {
     const untold = build({
       events: [],
       thread: thread({ status: "waiting_approval" }),
-      runs: [row("run_1", 1, { state: "paused", model: "m/1", settings: { effort: "low" } })],
+      runs: [
+        row("run_1", 1, {
+          state: "paused",
+          model: { provider: "m", model: "1" },
+          settings: { effort: "low" },
+        }),
+      ],
     });
-    assert.deepInclude(only(untold), { state: "paused", model: "m/1", effort: "low" });
+    assert.deepInclude(only(untold), {
+      state: "paused",
+      model: { provider: "m", model: "1" },
+      effort: "low",
+    });
     assert.strictEqual(untold.status, "waiting_approval");
   });
 
@@ -374,7 +402,6 @@ describe("buildTimeline", () => {
               type: "thread.created",
               thread: THREAD,
               project: "p",
-              agent: "coder",
               title: "From the store",
               origin: { kind: "caller" },
             }),
@@ -622,10 +649,10 @@ describe("items", () => {
   it("has compactions, checkpoints, steers, handoffs and problems", () => {
     const { log, build } = running();
     const handoff = {
-      model: "claude/opus",
+      model: opus,
       session: "s1",
       scope: "thread",
-      from: ["pi/x"],
+      from: [{ provider: "pi", model: "x" }],
       runs: ["run_0"],
       omittedRuns: 0,
       omittedTurns: 0,
@@ -692,12 +719,12 @@ describe("items", () => {
     log.run("run_1", { type: "subagent.updated", agent: "a", state: "running" });
     log.run("run_1", {
       type: "attempt.failed",
-      model: "claude/opus",
+      model: opus,
       error: { kind: "idle", reason: "idle", message: "" },
     });
-    log.run("run_1", attempt("pi/x"));
+    log.run("run_1", attempt({ provider: "pi", model: "x" }));
     const run = only(build());
-    assert.deepInclude(run, { state: "running", model: "pi/x" });
+    assert.deepInclude(run, { state: "running", model: { provider: "pi", model: "x" } });
     assert.deepInclude(pick(run.items, "tool").tool, { status: "failed", completedAt: time(5) });
     assert.deepInclude(pick(run.items, "subagent").subagent, {
       state: "idle",
@@ -901,7 +928,6 @@ describe("usage", () => {
           type: "thread.created",
           thread: THREAD,
           project: "p",
-          agent: "coder",
           title: "t",
           origin: { kind: "caller" },
         }),
@@ -1145,7 +1171,7 @@ describe("applyEvent", () => {
     assert.deepStrictEqual(Timeline.applyEvent(ended, late), ended);
   });
 
-  it("takes a new run without subagents' work, though its start names its agent", () => {
+  it("takes a new run without subagents' work, though its start names its preset", () => {
     const log = feed();
     const options = { includeSubagentItems: false };
     let timeline = Timeline.buildTimeline({
@@ -1156,7 +1182,7 @@ describe("applyEvent", () => {
     });
     timeline = Timeline.applyEvent(timeline, log.run("run_1", started("run_1", "go")), options);
     timeline = Timeline.applyEvent(timeline, log.run("run_1", attempt()), options);
-    assert.deepInclude(only(timeline), { run: "run_1", agent: "coder", state: "running" });
+    assert.deepInclude(only(timeline), { run: "run_1", preset: "coder", state: "running" });
     assert.strictEqual(timeline.totalRuns, 1);
     // A plan of a subagent's is its work; one of the session's is not.
     const plan = { type: "plan.updated", steps: [{ text: "Fix", status: "pending" }] };

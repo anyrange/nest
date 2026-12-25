@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as History from "./History.ts";
+import * as Models from "./Models.ts";
 import * as Store from "./Store.ts";
 
 // --- the timeline ------------------------------------------------------------------------------
@@ -127,7 +128,7 @@ export const TimelineProblem = Schema.Struct({
 export type TimelineProblem = typeof TimelineProblem.Type;
 
 /**
- * A step of a job: its own work (`step`), an agent it started (`agent`, whose `run` it is), or a
+ * A step of a job: its own work (`step`), work it handed to a run of its own (`delegate`, whose `run` it is), or a
  * wait for a time (`sleep`). What it asks a person is a request, whose payload has the step's name
  * as its `id`.
  */
@@ -136,7 +137,7 @@ export const TimelineStep = Schema.Struct({
   kind: Events.StepKind,
   /** `failed`: how it ended, or its job did before it. */
   status: Schema.Literals(["running", "completed", "failed"]),
-  /** For `agent`: the run it started. */
+  /** For `delegate`: the run it started. */
   run: Schema.optional(Schema.String),
   /** For `sleep`: until when (ISO). */
   until: Schema.optional(Schema.String),
@@ -233,12 +234,13 @@ export const TimelineItem: Schema.Codec<TimelineItem> = Schema.Union([
 export const TimelineRun = Schema.Struct({
   run: Schema.String,
   state: Events.RunState,
-  agent: Schema.String,
-  /**
-   * The model that answered, or the one trying, as `harness/model`; for a run no model answered,
-   * the last one tried.
-   */
-  model: Schema.optional(Schema.String),
+  /** The preset it runs with, or the job it is, by its name; neither for a run of the plain agent. */
+  preset: Schema.optional(Schema.String),
+  job: Schema.optional(Schema.String),
+  /** Why it runs: a caller's message, another agent's, or what Nest had to tell the thread. */
+  origin: Schema.optional(Events.Origin),
+  /** The model that answered, or the one trying; for a run no model answered, the last one tried. */
+  model: Schema.optional(Models.ModelSelection),
   /** The effort its session runs at, where the harness says. */
   effort: Schema.optional(Schema.String),
   /** The mode the dispatch asked for, then the one the harness says its session is in. */
@@ -314,7 +316,7 @@ const TimelineEvent = Schema.Union([
   Events.StepCompleted,
   Events.StepFailed,
   Events.StepProgress,
-  Harness.TurnStarted,
+  Events.TurnStarted,
   Harness.TurnCompleted,
   Harness.SessionUpdated,
   Harness.MessageStarted,
@@ -870,14 +872,21 @@ const writeUsage = (run: TimelineRun, event: Of<"usage">): TimelineRun => {
 
 const newRun = (
   id: string,
-  given: { readonly agent: string; readonly input: Events.TurnInput },
+  given: {
+    readonly preset?: string | undefined;
+    readonly job?: string | undefined;
+    readonly origin?: Events.Origin | undefined;
+    readonly input: Events.TurnInput;
+  },
   at: string,
 ): TimelineRun => {
   const attachments = History.attachmentsOf(given.input);
   return {
     run: id,
     state: "queued",
-    agent: given.agent,
+    ...(given.preset === undefined ? {} : { preset: given.preset }),
+    ...(given.job === undefined ? {} : { job: given.job }),
+    ...(given.origin === undefined ? {} : { origin: given.origin }),
     prompt: History.textOf(given.input, false),
     ...(attachments.length === 0 ? {} : { attachments }),
     items: [],
@@ -1075,7 +1084,7 @@ const applyToRun = (
     // The model that failed is the last one tried, until another starts: a run no model could
     // start has one too.
     case "attempt.failed":
-      return run.model === event.model ? run : { ...run, model: event.model };
+      return { ...run, model: event.model };
     case "turn.started":
       return {
         ...run,

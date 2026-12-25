@@ -8,7 +8,7 @@ import * as NodePath from "node:path";
 import * as Predicate from "effect/Predicate";
 
 import * as Access from "./Access.ts";
-import type * as Agent from "./Agent.ts";
+import type * as Preset from "./Preset.ts";
 import type * as Harness from "./Harness.ts";
 
 /**
@@ -122,7 +122,7 @@ export interface ReadScope {
   readonly cwd: string;
   /** The directories it may read in: its working directory, its workspace. */
   readonly roots: ReadonlyArray<string>;
-  readonly skills: ReadonlyArray<Agent.Skill>;
+  readonly skills: ReadonlyArray<Preset.Skill>;
 }
 
 /**
@@ -270,7 +270,7 @@ export const accessPolicy =
   };
 
 /** The access a run's sessions are opened with: the agent's, with the run's permissions. */
-export const accessOf = (agent: Agent.Spec, permissions: Harness.Permissions): Harness.Access =>
+export const accessOf = (agent: Preset.Spec, permissions: Harness.Permissions): Harness.Access =>
   Access.settings({
     level: agent.access,
     permissions,

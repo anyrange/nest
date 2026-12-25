@@ -6,12 +6,13 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as Events from "./Events.ts";
+import * as Models from "./Models.ts";
 import type { Request, Run, Steer, Thread, ThreadStatus } from "./Store.ts";
 
 /** What the fold reads and writes: the projections as the transaction sees them. */
 export interface View {
   readonly thread: (id: string) => Thread | undefined;
-  readonly threadByKey: (project: string, agent: string, key: string) => Thread | undefined;
+  readonly threadByKey: (project: string, key: string) => Thread | undefined;
   readonly putThread: (thread: Thread) => void;
   readonly run: (id: string) => Run | undefined;
   readonly putRun: (run: Run) => void;
@@ -30,7 +31,6 @@ export type Problem =
   | {
       readonly reason: "key_taken";
       readonly project: string;
-      readonly agent: string;
       readonly key: string;
       readonly thread: string;
     };
@@ -280,12 +280,11 @@ const applyThread = (
   const at = stored.at;
   if (event.type === "thread.created") {
     if (event.key !== undefined) {
-      const holder = view.threadByKey(event.project, event.agent, event.key);
+      const holder = view.threadByKey(event.project, event.key);
       if (holder !== undefined) {
         return {
           reason: "key_taken",
           project: event.project,
-          agent: event.agent,
           key: event.key,
           thread: holder.id,
         };
@@ -294,7 +293,6 @@ const applyThread = (
     view.putThread({
       id: event.thread,
       project: event.project,
-      agent: event.agent,
       ...(event.key === undefined ? {} : { key: event.key }),
       title: event.title,
       ...(event.data === undefined ? {} : { data: event.data }),
@@ -402,9 +400,9 @@ const started = (
   if (thread.deletedAt !== undefined) {
     return invalid(`thread ${thread.id} was deleted`);
   }
-  if (thread.project !== event.project || thread.agent !== event.agent) {
+  if (thread.project !== event.project) {
     return invalid(
-      `run ${event.run} is for ${event.agent} in ${event.project}, but thread ${thread.id} is ${thread.agent}'s in ${thread.project}`,
+      `run ${event.run} is in ${event.project}, but thread ${thread.id} is in ${thread.project}`,
     );
   }
   if (view.run(event.run) !== undefined) {
@@ -422,7 +420,9 @@ const started = (
     gseq: stored.gseq,
     thread: event.thread,
     project: event.project,
-    agent: event.agent,
+    ...(event.preset === undefined ? {} : { preset: event.preset }),
+    ...(event.job === undefined ? {} : { job: event.job }),
+    ...(event.asChild === true ? { asChild: true } : {}),
     state: "queued",
     ...(event.previousRun === undefined ? {} : { previousRun: event.previousRun }),
     origin,
@@ -448,12 +448,18 @@ const started = (
     ...(event.context === undefined ? {} : { context: event.context }),
     ...(event.runData === undefined ? {} : { runData: event.runData }),
     ...(event.mode === undefined ? {} : { mode: event.mode }),
-    ...(event.modelOptions === undefined ? {} : { modelOptions: event.modelOptions }),
     ...(event.mcpServers === undefined ? {} : { mcpServers: event.mcpServers }),
     ...(event.checkpoints === undefined ? {} : { checkpoints: event.checkpoints }),
     ...(event.access === undefined ? {} : { access: event.access }),
+    ...(event.result === undefined ? {} : { result: event.result }),
+    ...(event.resultRetries === undefined ? {} : { resultRetries: event.resultRetries }),
+    ...(event.onInterrupted === undefined ? {} : { onInterrupted: event.onInterrupted }),
+    ...(event.skills === undefined ? {} : { skills: event.skills }),
+    ...(event.reportProblems === undefined ? {} : { reportProblems: event.reportProblems }),
+    ...(event.freshContext === true ? { freshContext: true } : {}),
     ...(event.ceiling === undefined ? {} : { ceiling: event.ceiling }),
     ...(event.tools === undefined ? {} : { tools: event.tools }),
+    ...(event.code === undefined ? {} : { code: event.code }),
     attempts: 0,
     problems: [],
     openRequests: 0,
@@ -676,14 +682,31 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
 };
 
 const decodeUsage = Schema.decodeUnknownOption(Events.UsageTotals);
+const decodeSelection = Schema.decodeUnknownOption(Models.ModelSelection);
+
+/** What each model used, with more of one of them. */
+const withUsage = (
+  used: ReadonlyArray<Events.ModelUsage>,
+  { provider, model }: Models.ModelSelection,
+  more: Events.UsageTotals,
+): ReadonlyArray<Events.ModelUsage> => {
+  const known = used.some((each) => Models.sameModel(each, { provider, model }));
+  return known
+    ? used.map((each) =>
+        Models.sameModel(each, { provider, model })
+          ? { ...each, usage: Events.addUsage(each.usage, more) }
+          : each,
+      )
+    : [...used, { provider, model, usage: Events.addUsage(undefined, more) }];
+};
 
 /** What a turn used, to the account of the model that was trying: a failed attempt's counts too. */
 const applyUsage = (view: View, stored: Events.Stored): void => {
   const run = stored.run === undefined ? undefined : view.run(stored.run);
   const usage = decodeUsage(stored.event);
   // What a run on another machine used names its model: the run here has none (`Elsewhere`).
-  const named = stored.event["model"];
-  const model = typeof named === "string" ? named : run?.model;
+  const named = Option.getOrUndefined(decodeSelection(stored.event["model"]));
+  const model = named ?? run?.model;
   if (run === undefined || Option.isNone(usage)) {
     return;
   }
@@ -693,11 +716,8 @@ const applyUsage = (view: View, stored: Events.Stored): void => {
   }
   view.putRun({
     ...run,
-    ...(typeof named === "string" ? { usage: Events.addUsage(run.usage, usage.value) } : {}),
-    usageByModel: {
-      ...run.usageByModel,
-      [model]: Events.addUsage(run.usageByModel?.[model], usage.value),
-    },
+    ...(named === undefined ? {} : { usage: Events.addUsage(run.usage, usage.value) }),
+    usageByModel: withUsage(run.usageByModel ?? [], model, usage.value),
   });
 };
 

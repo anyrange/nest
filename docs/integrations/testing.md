@@ -4,19 +4,19 @@
 
 ## Plain API (`scripted`)
 
-A test gives Nest a scripted harness and names it in `models`, so that no built-in harness is
-asked. To test what Nest does with no model named, or with a built-in's name, replace the
+A test gives Nest a scripted harness as a provider and names it as the `model`, so that no built-in one
+is asked. To test what Nest does with no model named, or with a built-in's name, replace the
 built-ins by name and turn off the others, so nothing real runs:
 
 ```ts
 const nest = await createNest({
-  harnesses: { claude: harness.harness, codex: false, antigravity: false, pi: false },
+  providers: { claude: harness.harness, codex: false, antigravity: false, pi: false },
 });
 
 await nest.dispatch({ message: "hi" }); // runs on the script, as if it were Claude Code
 ```
 
-`@anyrange/nest/core` (`createNest` with no built-in harness) is the other way to be sure.
+`@anyrange/nest/core` (`createNest` with no built-in provider) is the other way to be sure.
 
 ```ts
 import { assert, it } from "vitest";
@@ -33,9 +33,8 @@ it("checks the pantry and returns a typed result", async () => {
   });
 
   const nest = await createNest({
-    harnesses: { s: harness.harness },
-    models: ["s"],
-    agents: [cook],
+    providers: { s: harness.harness },
+    model: { provider: "s", model: "default" },
   });
 
   try {
@@ -59,7 +58,7 @@ it("checks the pantry and returns a typed result", async () => {
   - `label` is what the catalog and messages call it (default `Scripted`): a demo harness in an app.
   - `resume: false` simulates non-resumable sessions.
   - `structuredOutput: true` passes `result` as a JSON Schema on `turn.output`.
-  - `subagents: false` has none to allow, so a run of an agent with `subagents: true` says so. By default a script reports them with `emit({ type: "subagent.updated", ... })` and events with an `agent`.
+  - `subagents: false` has none to allow, so a run with `access: { subagents: true }` says so. By default a script reports them with `emit({ type: "subagent.updated", ... })` and events with an `agent`.
   - `nativeSkills: true` takes skills itself, so Nest does not list them in the instructions.
   - `steer` (default `true`): a turn takes `run.steer` while it runs, and `turn.steered()` gives it to the script; `"decline"` declares the capability but declines every steer; `"uncertain"` cannot say whether the turn took it; `false` has none. A steer it does not take is queued as the thread's next message.
   - `attachments` (default `true`): `turn.attachments` has the dispatch's attachments, with the bytes of a stored `id`; with `false`, Nest lists them in `turn.prompt` instead.
@@ -110,7 +109,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Nest from "@anyrange/nest/effect";
 import { projectLayer, scriptedEffect } from "@anyrange/nest/testing";
-import triage from "../agents/triage/agent.ts";
+import triage from "../presets/triage/preset.ts";
 
 it.live("triage labels a crash as a bug", () => {
   const harness = scriptedEffect((turn) =>
@@ -133,17 +132,22 @@ it.live("triage labels a crash as a bug", () => {
     assert.deepStrictEqual(output.labels, ["bug", "cli"]);
   }).pipe(
     Effect.provide(
-      projectLayer(".", { config: { harnesses: { s: harness.harness }, models: ["s"] } }),
+      projectLayer(".", {
+        config: {
+          providers: { s: harness.harness },
+          model: { provider: "s", model: "default" },
+        },
+      }),
     ),
   );
 });
 ```
 
 - `layer(options)` provides `Nest.layer(options)` with `NodeServices.layer` and `FetchHttpClient.layer`.
-- A scripted turn calls any tool its session has, toolkits' included: `turn.callTool("start_thread",
-  { agent, message })`, then `turn.callTool("wait_children", { runs })` and end the turn; the
-  run's next turn (`turn.prompt`) has the children's outcomes. `turn.tools` lists what the agent
-  is offered. `packages/nest/test/orchestration.test.ts` scripts a tree of runs this way.
+- A scripted turn calls any tool its session has, toolkits' included: `turn.callTool("delegate",
+  { task, mode: "wait" })`, and end the turn; the run's next turn (`turn.prompt`) has the children's
+  outcomes. With `mode: "async"` they come in a new run of the thread. `turn.tools` lists what the agent
+  is offered.
 - `projectLayer(root, { config, storage? })` loads a project with `config` replacing `nest.config.ts`, and its store in memory unless `storage` says otherwise.
 - Fail with `Harness.HarnessError` inside `scriptedEffect` to test failover; return `Effect.never` to wait for cancellation.
 - Use `it.live` for tests that spawn processes, touch the network/localhost MCP, or wait on real timers (`it.effect` uses Effect's `TestClock`).

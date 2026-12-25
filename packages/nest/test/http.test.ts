@@ -69,21 +69,33 @@ const harness = scriptedEffect((turn) => {
       }),
     );
   }
+  if (command === "verdict") {
+    return Effect.gen(function* () {
+      const wrong = yield* turn.callTool("submit_result", { verdict: "maybe" });
+      assert.isTrue(wrong.isError);
+      yield* turn.callTool("submit_result", { verdict: "approve" });
+      return "Looks good.";
+    });
+  }
   return Effect.succeed(command);
 });
 
 const nest = projectLayer({
   root: PROJECT,
-  config: { harnesses: { s: harness.harness }, models: ["s"], maxPause: 0 },
+  config: {
+    providers: { s: harness.harness },
+    model: { provider: "s", model: "default" },
+    maxPause: 0,
+  },
 });
 
 /** An app's own route: the handler gets the `Nest`. */
 const own = HttpRouter.add(
   "GET",
-  "/agents",
+  "/presets",
   Effect.gen(function* () {
-    const { agents } = yield* Nest.Nest;
-    return HttpServerResponse.jsonUnsafe([...agents.keys()]);
+    const { presets } = yield* Nest.Nest;
+    return HttpServerResponse.jsonUnsafe([...presets.keys()]);
   }),
 );
 
@@ -164,16 +176,20 @@ describe("HTTP", () => {
       const send = yield* serveApp(app);
       const key = randomUUID();
 
-      const sync = yield* send(post("/agents/echo/dispatch", { message: "hello", key }));
+      const sync = yield* send(post("/dispatch", { preset: "echo", message: "hello", key }));
       assert.strictEqual(sync.status, 200);
       const answered = yield* readJson(sync);
-      assert.deepInclude(answered, { output: "hello", text: "hello", model: "s" });
+      assert.deepInclude(answered, {
+        output: "hello",
+        text: "hello",
+        model: { provider: "s", model: "default" },
+      });
       assert.match(answered.run, /^run_/);
       assert.match(answered.thread, /^thr_/);
 
       // By the thread's id, or its key: the same thread.
       const accepted = yield* send(
-        post("/agents/echo/runs", { message: "wait", thread: answered.thread }),
+        post("/runs", { preset: "echo", message: "wait", thread: answered.thread }),
       );
       assert.strictEqual(accepted.status, 202);
       const { run, thread } = yield* readJson(accepted);
@@ -190,25 +206,21 @@ describe("HTTP", () => {
 
       // The same idempotency key, by header or body, is the same run.
       const keyed = yield* send(
-        post("/agents/echo/runs", { message: "k" }, { "idempotency-key": "k1" }),
+        post("/runs", { preset: "echo", message: "k" }, { "idempotency-key": "k1" }),
       );
       const keyedRun = (yield* readJson(keyed)).run;
       assert.match(keyedRun, /^run_/);
-      const again = yield* send(post("/agents/echo/runs", { message: "k", idempotencyKey: "k1" }));
+      const again = yield* send(
+        post("/runs", { preset: "echo", message: "k", idempotencyKey: "k1" }),
+      );
       assert.strictEqual((yield* readJson(again)).run, keyedRun);
 
-      const agents = yield* send(get("/agents"));
-      assert.deepStrictEqual(yield* readJson(agents), [
-        "echo",
-        "issue",
-        "typed",
-        "writer",
-        "default",
-      ]);
+      const presets = yield* send(get("/presets"));
+      assert.deepStrictEqual(yield* readJson(presets), ["echo", "issue", "typed", "writer"]);
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );
 
-  it.live("dispatches to Nest's own agent, lists the catalog, and keeps schedules", () =>
+  it.live("dispatches without a preset, lists the catalog, and keeps schedules", () =>
     Effect.gen(function* () {
       const send = yield* serveApp(app);
       const answered = yield* readJson(
@@ -216,17 +228,27 @@ describe("HTTP", () => {
           post("/dispatch", { message: "own", instructions: "Be brief.", access: "read" }),
         ),
       );
-      assert.deepInclude(answered, { text: "own", model: "s" });
-      const accepted = yield* send(post("/runs", { message: "own", model: "s" }));
+      assert.deepInclude(answered, { text: "own", model: { provider: "s", model: "default" } });
+      const accepted = yield* send(
+        post("/runs", { message: "own", model: { provider: "s", model: "default" } }),
+      );
       assert.strictEqual(accepted.status, 202);
-      // A run's own data reaches the dispatch, which this agent has no schema for.
-      const own = yield* send(post("/agents/echo/runs", { message: "x", runData: { batch: 1 } }));
+      // A run's own data reaches the dispatch, which this preset has no schema for.
+      const own = yield* send(
+        post("/runs", { preset: "echo", message: "x", runData: { batch: 1 } }),
+      );
       assert.strictEqual(own.status, 400);
       assert.include(yield* Effect.promise(() => own.text()), "runData");
-      // A model on a harness Nest lacks.
-      const unknown = yield* send(post("/dispatch", { message: "x", model: "nope/m" }));
+      // A model of a provider Nest lacks.
+      const unknown = yield* send(
+        post("/dispatch", { message: "x", model: { provider: "nope", model: "m" } }),
+      );
       assert.strictEqual(unknown.status, 400);
       assert.match((yield* readJson(unknown)).error, /nope/);
+      // A field nobody reads is refused: what it asked for would be lost.
+      const stray = yield* send(post("/runs", { message: "x", options: { effort: "high" } }));
+      assert.strictEqual(stray.status, 400);
+      assert.include((yield* readJson(stray)).error, "options");
 
       const catalog: Array<{ name: string; available: boolean }> = yield* readJson(
         yield* send(get("/catalog?refresh=1")),
@@ -239,7 +261,7 @@ describe("HTTP", () => {
       const made = yield* send(post("/schedules", { message: "tick", every: "1 hour" }));
       assert.strictEqual(made.status, 201);
       const schedule = yield* readJson(made);
-      assert.strictEqual(schedule.agent, "default");
+      assert.notProperty(schedule, "preset");
       const listed: Array<{ id: string }> = yield* readJson(yield* send(get("/schedules")));
       assert.include(
         listed.map((one) => one.id),
@@ -255,6 +277,102 @@ describe("HTTP", () => {
       assert.strictEqual(gone.status, 404);
       const neither = yield* send(post("/schedules", { message: "tick" }));
       assert.strictEqual(neither.status, 400);
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("runs by a preset or by none, and says which", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const bare = yield* send(post("/runs", { message: "one" }));
+      assert.strictEqual(bare.status, 202);
+      const own = yield* readJson(bare);
+      assert.hasAllKeys(own, ["run", "thread", "project"]);
+
+      const first = yield* readJson(yield* send(post("/runs", { message: "two", preset: "echo" })));
+      assert.strictEqual(first.preset, "echo");
+      // A thread's next message, with no preset named, goes on as its last run did.
+      const next = yield* readJson(
+        yield* send(post("/runs", { message: "three", thread: first.thread })),
+      );
+      assert.strictEqual(next.preset, "echo");
+      yield* eventually(send(get(`/runs/${next.run}`)), (response) => response.status === 200);
+      const runsOf = (query: string) =>
+        Effect.map(
+          Effect.flatMap(send(get(`/runs?${query}`)), readJson),
+          (runs: Array<{ id: string }>) => runs.map(({ id }) => id),
+        );
+      const ofEcho = yield* runsOf("preset=echo&limit=100");
+      assert.includeMembers(ofEcho, [first.run, next.run]);
+      assert.notInclude(ofEcho, own.run);
+
+      const unknown = yield* send(post("/runs", { message: "x", preset: "nobody" }));
+      assert.strictEqual(unknown.status, 404);
+      const said = yield* readJson(unknown);
+      assert.strictEqual(said.tag, "UnknownPreset");
+      assert.match(said.error, /nobody.*echo, issue, typed, writer/);
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("answers with a result by the JSON Schema of the body, and refuses another", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const result = {
+        type: "object",
+        properties: { verdict: { enum: ["approve", "reject"] } },
+        required: ["verdict"],
+        additionalProperties: false,
+      };
+      // In place of the preset's own, and without one.
+      for (const preset of [{}, { preset: "typed" }]) {
+        const answered = yield* send(post("/dispatch", { message: "verdict", result, ...preset }));
+        const body = yield* readJson(answered);
+        assert.strictEqual(answered.status, 200, body.error);
+        assert.deepInclude(body, { output: { verdict: "approve" }, text: "Looks good." });
+      }
+      const none = yield* send(post("/dispatch", { message: "x", result, resultRetries: 0 }));
+      assert.strictEqual(none.status, 502);
+      assert.strictEqual((yield* readJson(none)).tag, "NoResult");
+      for (const wrong of [
+        { type: "array", items: { type: "string" } },
+        { type: "string" },
+        "Verdict",
+        { type: "object", properties: { verdict: { $ref: "#/$defs/nowhere" } } },
+      ]) {
+        const refused = yield* send(post("/runs", { message: "verdict", result: wrong }));
+        assert.strictEqual(refused.status, 400, JSON.stringify(wrong));
+      }
+    }).pipe(Effect.scoped, Effect.provide(nest)),
+  );
+
+  it.live("refuses more than a preset has, and more than to read without one", () =>
+    Effect.gen(function* () {
+      const send = yield* serveApp(app);
+      const accessOf = (body: { readonly access: string; readonly preset?: string }) =>
+        Effect.gen(function* () {
+          const { run } = yield* readJson(
+            yield* send(post("/runs", { message: "x", key: randomUUID(), ...body })),
+          );
+          const record: { access: { level: string } } = yield* readJson(
+            yield* send(get(`/runs/${run}/record`)),
+          );
+          return record.access.level;
+        });
+      assert.strictEqual(yield* accessOf({ access: "none" }), "none");
+      assert.strictEqual(yield* accessOf({ preset: "writer", access: "workspace" }), "workspace");
+      assert.strictEqual(yield* accessOf({ preset: "writer", access: "read" }), "read");
+      for (const [body, says] of [
+        [{ access: "workspace" }, /above that of a dispatch without a preset/],
+        [{ access: { level: "read", network: true } }, /above that of a dispatch without a preset/],
+        [{ preset: "echo", access: "workspace" }, /echo/],
+        [{ preset: "writer", access: "full" }, /writer/],
+      ] as const) {
+        const refused = yield* send(post("/runs", { message: "x", ...body }));
+        const said = yield* readJson(refused);
+        assert.strictEqual(refused.status, 400, JSON.stringify(body));
+        assert.strictEqual(said.tag, "InvalidDispatch");
+        assert.match(said.error, says);
+        assert.match(said.error, /raiseAccess/);
+      }
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );
 
@@ -298,6 +416,7 @@ describe("HTTP", () => {
       const made = yield* send(
         post("/schedules", {
           name: "Nightly",
+          preset: "echo",
           message: "tick",
           cron: "0 3 * * *",
           timezone: "Asia/Almaty",
@@ -305,13 +424,17 @@ describe("HTTP", () => {
           misfire: "skip",
           retry: { max: 1, delay: "1 minute" },
           timeout: "1 hour",
-          options: { effort: "high" },
+          model: { provider: "s", model: "default", options: { effort: "high" } },
           workspace: "worktree",
         }),
       );
       const schedule = yield* readJson(made);
       assert.strictEqual(made.status, 201, schedule.error);
-      assert.deepInclude(schedule, { timeout: 3_600_000, retry: { max: 1, delay: 60_000 } });
+      assert.deepInclude(schedule, {
+        preset: "echo",
+        timeout: 3_600_000,
+        retry: { max: 1, delay: 60_000 },
+      });
       assert.strictEqual((yield* readJson(yield* to(schedule.id))).name, "Nightly");
       const patch = (body: unknown) => send(withBody("PATCH", `/schedules/${schedule.id}`, body));
       const changed = yield* readJson(
@@ -320,7 +443,7 @@ describe("HTTP", () => {
       assert.deepInclude(changed, { message: "tock", every: 7_200_000, name: "Nightly" });
       assert.notProperty(changed, "timeout");
       assert.notProperty(changed, "cron");
-      // The server does not let a request raise the agent's access, nor send it elsewhere.
+      // The server does not let a request raise the preset's access, nor send it elsewhere.
       for (const raised of [{ access: "full" }, { workspace: { path: "/" } }]) {
         const refused = yield* patch(raised);
         assert.strictEqual(refused.status, 400);
@@ -354,44 +477,50 @@ describe("HTTP", () => {
   it.live("keeps every model setting of a schedule, made and changed", () =>
     Effect.gen(function* () {
       const send = yield* serveApp(app);
+      const model = { provider: "s", model: "default" };
       const made = yield* send(
         post("/schedules", {
           message: "tick",
           every: "1 hour",
-          model: "s",
-          options: { effort: "high", mode: "plan", fastMode: true },
+          model: { ...model, options: { effort: "high", mode: "plan", fastMode: true } },
         }),
       );
       const schedule = yield* readJson(made);
       assert.strictEqual(made.status, 201, schedule.error);
-      assert.deepStrictEqual(schedule.options, { effort: "high", mode: "plan", fastMode: true });
+      assert.deepStrictEqual(schedule.model, {
+        ...model,
+        options: { effort: "high", mode: "plan", fastMode: true },
+      });
       const changed = yield* send(
         withBody("PATCH", `/schedules/${schedule.id}`, {
-          options: { effort: "low", mode: "default", fastMode: false, thinking: true },
+          model: {
+            ...model,
+            options: { effort: "low", mode: "default", fastMode: false, thinking: true },
+          },
         }),
       );
       const after = yield* readJson(changed);
       assert.strictEqual(changed.status, 200, after.error);
-      assert.deepStrictEqual(after.options, {
-        effort: "low",
-        mode: "default",
-        fastMode: false,
-        thinking: true,
+      assert.deepStrictEqual(after.model, {
+        ...model,
+        options: { effort: "low", mode: "default", fastMode: false, thinking: true },
       });
       assert.deepStrictEqual(
-        (yield* readJson(yield* send(get(`/schedules/${schedule.id}`)))).options,
-        after.options,
+        (yield* readJson(yield* send(get(`/schedules/${schedule.id}`)))).model,
+        after.model,
       );
       // A setting of the wrong type is the client's mistake.
       const wrong = yield* send(
-        withBody("PATCH", `/schedules/${schedule.id}`, { options: { fastMode: "yes" } }),
+        withBody("PATCH", `/schedules/${schedule.id}`, {
+          model: { ...model, options: { fastMode: ["yes"] } },
+        }),
       );
       assert.strictEqual(wrong.status, 400);
       yield* send(remove(`/schedules/${schedule.id}`));
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );
 
-  it.live("refuses a steer to a run dispatched with more than its agent's own", () =>
+  it.live("refuses a steer to a run dispatched with more than its preset's own", () =>
     Effect.gen(function* () {
       const send = yield* serveApp(app);
       const service = yield* Nest.Nest;
@@ -433,7 +562,7 @@ describe("HTTP", () => {
       const answered = yield* readJson(queued);
       assert.strictEqual(queued.status, 200, answered.error);
       assert.strictEqual(answered.outcome, "queued");
-      const followUp = yield* service.run(answered.run);
+      const followUp = yield* service.runs.handle(answered.run);
       if (Option.isSome(followUp)) {
         yield* followUp.value.await;
       }
@@ -445,7 +574,7 @@ describe("HTTP", () => {
       const send = yield* serveApp(app);
       // A run that has ended: its steer is the thread's next message.
       const first = yield* readJson(
-        yield* send(post("/agents/echo/dispatch", { message: "one", key: randomUUID() })),
+        yield* send(post("/dispatch", { preset: "echo", message: "one", key: randomUUID() })),
       );
       const steered = yield* send(post(`/runs/${first.run}/steer`, { message: "two" }));
       assert.strictEqual(steered.status, 200);
@@ -482,7 +611,7 @@ describe("HTTP", () => {
       assert.strictEqual(none.status, 404);
 
       const waiting = yield* readJson(
-        yield* send(post("/agents/echo/runs", { message: "wait", key: randomUUID() })),
+        yield* send(post("/runs", { preset: "echo", message: "wait", key: randomUUID() })),
       );
       const cancelled = yield* send(post(`/runs/${waiting.run}/cancel`, { reason: "enough" }));
       assert.strictEqual(cancelled.status, 204);
@@ -492,7 +621,7 @@ describe("HTTP", () => {
 
       // `curl -X POST`: no body, as every field of it may be left out.
       const plain = yield* readJson(
-        yield* send(post("/agents/echo/runs", { message: "wait", key: randomUUID() })),
+        yield* send(post("/runs", { preset: "echo", message: "wait", key: randomUUID() })),
       );
       const bare = new Request(`http://nest/runs/${plain.run}/cancel`, { method: "POST" });
       assert.strictEqual((yield* send(bare)).status, 204);
@@ -509,7 +638,7 @@ describe("HTTP", () => {
     Effect.gen(function* () {
       const send = yield* serveApp(app);
       const done = yield* readJson(
-        yield* send(post("/agents/echo/dispatch", { message: "sse", key: randomUUID() })),
+        yield* send(post("/dispatch", { preset: "echo", message: "sse", key: randomUUID() })),
       );
       /** The first `count` server-sent events of a response, each as its lines. */
       const read = (response: Response, count: number) =>
@@ -615,7 +744,8 @@ describe("HTTP", () => {
     Effect.gen(function* () {
       const send = yield* serveApp(app);
       const answered = yield* send(
-        post("/agents/echo/dispatch", {
+        post("/dispatch", {
+          preset: "echo",
           message: "every",
           key: randomUUID(),
           context: "The file open is README.md.",
@@ -624,7 +754,11 @@ describe("HTTP", () => {
           turnTimeout: "1 minute",
           idleTimeout: 0,
           maxPause: "2 days",
-          options: { effort: "high", extra: { verbose: true } },
+          model: { provider: "s", model: "default", options: { effort: "high", verbose: true } },
+          freshContext: true,
+          onInterrupted: "report",
+          reportProblems: false,
+          resultRetries: 0,
           actor: { kind: "user", id: "u1", label: "Ada" },
           idempotency: "once",
           toolkits: { schedules: false },
@@ -649,12 +783,12 @@ describe("HTTP", () => {
       );
       const trusted = yield* readJson(
         yield* raising(
-          post("/agents/echo/dispatch", { message: "x", key: randomUUID(), cwd: "." }),
+          post("/dispatch", { preset: "echo", message: "x", key: randomUUID(), cwd: "." }),
         ),
       );
       assert.isUndefined((yield* startedOf(trusted.run, raising))?.restrictCwd);
       const noCwd = yield* readJson(
-        yield* send(post("/agents/echo/dispatch", { message: "x", key: randomUUID() })),
+        yield* send(post("/dispatch", { preset: "echo", message: "x", key: randomUUID() })),
       );
       assert.isUndefined((yield* startedOf(noCwd.run, send))?.restrictCwd);
       assert.strictEqual(
@@ -674,13 +808,14 @@ describe("HTTP", () => {
           -1,
         ]) {
           const refused = yield* send(
-            post("/agents/echo/runs", { message: "x", [field]: duration }),
+            post("/runs", { preset: "echo", message: "x", [field]: duration }),
           );
           assert.strictEqual(refused.status, 400, `${field}: ${JSON.stringify(duration)}`);
         }
       }
       const decimal = yield* send(
-        post("/agents/echo/runs", {
+        post("/runs", {
+          preset: "echo",
           message: "x",
           key: randomUUID(),
           turnTimeout: "1.5 seconds",
@@ -696,8 +831,9 @@ describe("HTTP", () => {
         { cwd: "/etc" },
         { mcpServers: [{ name: "x", transport: "stdio", command: "sh" }] },
         { toolkits: { schedules: true } },
+        { skills: ["./skills/deploy"] },
       ]) {
-        const refused = yield* send(post("/agents/echo/runs", { message: "x", ...raised }));
+        const refused = yield* send(post("/runs", { preset: "echo", message: "x", ...raised }));
         assert.strictEqual(refused.status, 400, JSON.stringify(raised));
         assert.match((yield* readJson(refused)).error, /raise/);
       }
@@ -708,16 +844,14 @@ describe("HTTP", () => {
     Effect.gen(function* () {
       const send = yield* serveApp(app);
       const first = yield* readJson(
-        yield* send(post("/agents/echo/dispatch", { message: "one", key: randomUUID() })),
+        yield* send(post("/dispatch", { preset: "echo", message: "one", key: randomUUID() })),
       );
       const thread = first.thread;
       const second = yield* readJson(
-        yield* send(post("/agents/echo/dispatch", { message: "two", thread })),
+        yield* send(post("/dispatch", { preset: "echo", message: "two", thread })),
       );
 
-      const listed: Array<{ id: string }> = yield* readJson(
-        yield* send(get("/threads?agent=echo")),
-      );
+      const listed: Array<{ id: string }> = yield* readJson(yield* send(get("/threads?limit=100")));
       assert.include(
         listed.map(({ id }) => id),
         thread,
@@ -765,7 +899,6 @@ describe("HTTP", () => {
       assert.strictEqual(forked.status, 201);
       const copy = yield* readJson(forked);
       assert.notStrictEqual(copy.id, thread);
-      assert.strictEqual(copy.agent, "echo");
       // The body may be left out.
       const bare = yield* send(
         new Request(`http://nest/threads/${thread}/fork`, { method: "POST" }),
@@ -813,7 +946,7 @@ describe("HTTP", () => {
     Effect.gen(function* () {
       const send = yield* serveApp(app);
       const done = yield* readJson(
-        yield* send(post("/agents/echo/dispatch", { message: "runs", key: randomUUID() })),
+        yield* send(post("/dispatch", { preset: "echo", message: "runs", key: randomUUID() })),
       );
       const listed: Array<{ id: string; state: string }> = yield* readJson(
         yield* send(get(`/runs?thread=${done.thread}&states=succeeded,failed`)),
@@ -863,7 +996,7 @@ describe("HTTP", () => {
       const send = yield* serveApp(app);
       const { run, thread } = yield* readJson(
         yield* send(
-          post("/agents/echo/runs", { message: "ask", key: randomUUID(), permissions: "ask" }),
+          post("/runs", { preset: "echo", message: "ask", key: randomUUID(), permissions: "ask" }),
         ),
       );
       const waiting: Array<{ id: string; run: string }> = yield* eventually(
@@ -902,7 +1035,12 @@ describe("HTTP", () => {
       // A question request answered over HTTP with `{ answers }`.
       const qRun = yield* readJson(
         yield* send(
-          post("/agents/echo/runs", { message: "question", key: randomUUID(), permissions: "ask" }),
+          post("/runs", {
+            preset: "echo",
+            message: "question",
+            key: randomUUID(),
+            permissions: "ask",
+          }),
         ),
       );
       const qWaiting: Array<{ id: string; kind: string }> = yield* eventually(
@@ -935,7 +1073,7 @@ describe("HTTP", () => {
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );
 
-  it.live("keeps the default model, and tells the harnesses and their plan's usage", () =>
+  it.live("keeps the default model, and tells the providers and their plan's usage", () =>
     Effect.gen(function* () {
       const send = yield* serveApp(app);
       assert.deepStrictEqual(yield* readJson(yield* send(get("/harnesses"))), ["s"]);
@@ -947,12 +1085,16 @@ describe("HTTP", () => {
       const unset = yield* send(get("/default-model"));
       assert.strictEqual(unset.status, 404);
       assert.strictEqual((yield* readJson(unset)).tag, "NoDefaultModel");
-      const set = yield* send(withBody("PUT", "/default-model", { model: "s" }));
+      const set = yield* send(
+        withBody("PUT", "/default-model", { provider: "s", model: "default" }),
+      );
       const saved = yield* readJson(set);
       assert.strictEqual(set.status, 200, saved.error);
-      assert.strictEqual(saved.model, "s");
-      assert.strictEqual((yield* readJson(yield* send(get("/default-model")))).model, "s");
-      const wrong = yield* send(withBody("PUT", "/default-model", { model: "nope/m" }));
+      assert.deepStrictEqual(saved, { provider: "s", model: "default" });
+      assert.deepStrictEqual(yield* readJson(yield* send(get("/default-model"))), saved);
+      const wrong = yield* send(
+        withBody("PUT", "/default-model", { provider: "nope", model: "m" }),
+      );
       assert.strictEqual(wrong.status, 400);
       assert.strictEqual((yield* send(remove("/default-model"))).status, 204);
       assert.strictEqual((yield* send(get("/default-model"))).status, 404);
@@ -964,39 +1106,50 @@ describe("HTTP", () => {
       const send = yield* serveApp(app);
       const body = (path: string) => Effect.flatMap(send(get(path)), readJson);
       assert.strictEqual((yield* send(get("/models/router"))).status, 404);
-      const set = yield* send(withBody("PUT", "/models/router", { models: ["s"] }));
+      const set = yield* send(
+        withBody("PUT", "/models/router", { models: [{ provider: "s", model: "default" }] }),
+      );
       assert.strictEqual(set.status, 200);
-      assert.deepStrictEqual(yield* body("/models"), { router: ["s"] });
-      const wrong = yield* send(withBody("PUT", "/models/router", { models: ["nope/m"] }));
+      assert.deepStrictEqual(yield* body("/models"), {
+        router: [{ provider: "s", model: "default" }],
+      });
+      const wrong = yield* send(
+        withBody("PUT", "/models/router", { models: [{ provider: "nope", model: "m" }] }),
+      );
       assert.strictEqual(wrong.status, 400);
       assert.strictEqual(
-        (yield* send(post("/dispatch", { message: "hi", models: "router" }))).status,
+        (yield* send(post("/dispatch", { message: "hi", model: { list: "router" } }))).status,
         200,
       );
       assert.strictEqual(
-        (yield* send(post("/dispatch", { message: "hi", models: "s/x" }))).status,
+        (yield* send(post("/dispatch", { message: "hi", model: { list: "s/x" } }))).status,
         400,
       );
       assert.strictEqual((yield* send(remove("/models/router"))).status, 204);
       assert.deepStrictEqual(yield* body("/models"), {});
 
-      yield* send(withBody("PUT", "/favorite-models", { models: ["s/a", "s/a", "s/b"] }));
-      assert.deepStrictEqual(yield* body("/favorite-models"), ["s/a", "s/b"]);
+      const a = { provider: "s", model: "a" };
+      yield* send(
+        withBody("PUT", "/favorite-models", {
+          models: [a, a, { provider: "s", model: "b" }],
+        }),
+      );
+      assert.deepStrictEqual(yield* body("/favorite-models"), [a, { provider: "s", model: "b" }]);
 
       const price = { input: 1, output: 2 };
-      yield* send(withBody("PUT", "/prices", { model: "s/a", price }));
-      assert.deepStrictEqual(yield* body("/prices"), { "s/a": price });
-      const negative = { model: "s/a", price: { input: -1, output: 2 } };
+      yield* send(withBody("PUT", "/prices", { model: a, price }));
+      assert.deepStrictEqual(yield* body("/prices"), [{ ...a, ...price }]);
+      const negative = { model: a, price: { input: -1, output: 2 } };
       assert.strictEqual((yield* send(withBody("PUT", "/prices", negative))).status, 400);
-      assert.strictEqual((yield* send(remove("/prices?model=s%2Fa"))).status, 204);
-      assert.deepStrictEqual(yield* body("/prices"), {});
+      assert.strictEqual((yield* send(remove("/prices?provider=s&model=a"))).status, 204);
+      assert.deepStrictEqual(yield* body("/prices"), []);
 
       assert.deepStrictEqual(yield* body("/cooldowns"), []);
-      assert.deepStrictEqual(yield* readJson(yield* send(remove("/cooldowns?ref=s"))), {
+      assert.deepStrictEqual(yield* readJson(yield* send(remove("/cooldowns?provider=s"))), {
         cleared: 0,
       });
       const [limits] = yield* body("/limits");
-      assert.deepInclude(limits, { harness: "s", label: "Scripted" });
+      assert.deepInclude(limits, { provider: "s", label: "Scripted" });
       assert.strictEqual((yield* body("/usage?by=day&since=7%20days")).by, "day");
       assert.strictEqual((yield* send(get("/usage?since=whenever"))).status, 400);
       assert.strictEqual((yield* send(get("/usage?by=mood"))).status, 400);
@@ -1009,7 +1162,9 @@ describe("HTTP", () => {
       );
       const reading = yield* Effect.forkScoped(first);
       yield* Effect.sleep("50 millis");
-      yield* send(withBody("PUT", "/models/default", { models: ["s"] }));
+      yield* send(
+        withBody("PUT", "/models/default", { models: [{ provider: "s", model: "default" }] }),
+      );
       assert.strictEqual(yield* Fiber.join(reading), 'event: change\ndata: {"kind":"models"}\n\n');
       yield* Effect.promise(() => reader.cancel());
     }).pipe(Effect.scoped, Effect.provide(nest)),
@@ -1110,7 +1265,7 @@ describe("HTTP", () => {
       assert.strictEqual((yield* send(get("/events?coalesceMs=5000"))).status, 400);
 
       const { thread } = yield* readJson(
-        yield* send(post("/agents/echo/dispatch", { message: "first", key: randomUUID() })),
+        yield* send(post("/dispatch", { preset: "echo", message: "first", key: randomUUID() })),
       );
       const feed = (query: string) =>
         send(get(`/events?thread=${thread}&types=message.delta,run.succeeded${query}`));
@@ -1126,7 +1281,7 @@ describe("HTTP", () => {
             const synced = yield* each.until((text) => /: sync \d+\n\n/.test(text));
             assert.lengthOf(synced.split("event: run.succeeded"), 2);
           }
-          const ran = yield* send(post("/agents/echo/dispatch", { message: "deltas", thread }));
+          const ran = yield* send(post("/dispatch", { preset: "echo", message: "deltas", thread }));
           assert.strictEqual(ran.status, 200);
           const isDone = (text: string) => text.split("event: run.succeeded").length > 2;
           assert.deepStrictEqual(textsOf(yield* apart.until(isDone), "message.delta"), [
@@ -1145,7 +1300,7 @@ describe("HTTP", () => {
     Effect.gen(function* () {
       const send = yield* serveApp(app);
       const done = yield* readJson(
-        yield* send(post("/agents/echo/dispatch", { message: "head", key: randomUUID() })),
+        yield* send(post("/dispatch", { preset: "echo", message: "head", key: randomUUID() })),
       );
       const headed = yield* send(get("/events/head"));
       assert.strictEqual(headed.status, 200);
@@ -1166,7 +1321,7 @@ describe("HTTP", () => {
         Effect.gen(function* () {
           const first = yield* now.until((text) => text.includes(": sync "));
           assert.notInclude(first, "event: ");
-          yield* send(post("/agents/echo/dispatch", { message: "next", thread: done.thread }));
+          yield* send(post("/dispatch", { preset: "echo", message: "next", thread: done.thread }));
           const next = yield* now.until((text) => text.includes("event: run.succeeded"));
           assert.isBelow(next.indexOf(": sync "), next.indexOf("event: run.started"));
         }),
@@ -1182,18 +1337,18 @@ describe("HTTP", () => {
     Effect.gen(function* () {
       const send = yield* serveApp(app);
       const status = (request: Request) => Effect.map(send(request), (response) => response.status);
-      assert.strictEqual(yield* status(post("/agents/nobody/dispatch", { message: "x" })), 404);
-      assert.strictEqual(yield* status(post("/agents/echo/dispatch", { nope: 1 })), 400);
-      assert.strictEqual(yield* status(post("/agents/echo/dispatch", "{")), 400);
+      assert.strictEqual(yield* status(post("/dispatch", { preset: "nobody", message: "x" })), 404);
+      assert.strictEqual(yield* status(post("/dispatch", { preset: "echo", nope: 1 })), 400);
+      assert.strictEqual(yield* status(post("/dispatch", "{")), 400);
       assert.strictEqual(
-        yield* status(post("/agents/echo/dispatch", { message: "x", thread: "thr_nope" })),
+        yield* status(post("/dispatch", { preset: "echo", message: "x", thread: "thr_nope" })),
         404,
       );
       // A body past the limit is refused before it is read whole.
       const large = { message: "x".repeat(Number(Http.MAX_BODY)) };
-      assert.strictEqual(yield* status(post("/agents/echo/dispatch", large)), 413);
+      assert.strictEqual(yield* status(post("/dispatch", large)), 413);
       // Every model out of quota.
-      const exhausted = yield* send(post("/agents/echo/dispatch", { message: "limit" }));
+      const exhausted = yield* send(post("/dispatch", { preset: "echo", message: "limit" }));
       assert.strictEqual(exhausted.status, 503);
       const body = yield* readJson(exhausted);
       assert.match(
@@ -1203,8 +1358,8 @@ describe("HTTP", () => {
       assert.strictEqual(body.tag, "ModelsExhausted");
       // The cause (what the provider said, a path) is logged, never answered.
       assert.notMatch(JSON.stringify(body), /429|\/Users\/me/);
-      // A typed agent that gives no result.
-      const noResult = yield* send(post("/agents/typed/dispatch", { message: "x" }));
+      // A run that owes a result and gives none.
+      const noResult = yield* send(post("/dispatch", { preset: "typed", message: "x" }));
       assert.strictEqual(noResult.status, 502);
       assert.strictEqual(yield* status(get("/runs/run_nope")), 404);
     }).pipe(Effect.scoped, Effect.provide(nest)),

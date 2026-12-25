@@ -2,13 +2,14 @@
 // every part of its window can be seen working. Its turns act out what a coding agent does: it
 // thinks, reads, runs commands with output, keeps a plan, asks leave before it edits, asks
 // questions, takes steers, writes files in its workspace and delegates to child threads through
-// Nest's orchestration toolkit. Words in the message choose what it does:
+// Nest's delegation toolkit. Words in the message choose what it does:
 //
 //   /edit         edits PERCH.md in its workspace (asks leave first under Ask)
 //   /plan         works through a plan of four steps
 //   /run          runs a command that prints as it goes
 //   /ask          asks a question with options, and answers by it
 //   /children N   starts N child threads and waits for them (at most 6)
+//   /thread       starts a thread on another model, and hears when it is done
 //   /workflow     launches a workflow of agents in two phases, and answers it
 //   /slow         streams for long enough to stop, steer or quit Perch
 //   /fail         fails as a provider would
@@ -16,7 +17,11 @@ import { readFile, writeFile } from "node:fs/promises";
 import * as NodePath from "node:path";
 
 import { HarnessFailure, scripted } from "nest/testing";
+import type { ModelSelection } from "nest";
 import type { Turn } from "nest/testing";
+
+/** What Nest has it as. */
+export const DEMO = "demo";
 
 const discovery = {
   installed: true,
@@ -78,8 +83,9 @@ const directivesOf = (prompt: string) => {
     run: flag("run"),
     ask: flag("ask"),
     workflow: flag("workflow"),
+    thread: flag("thread"),
     children: children === null ? 0 : Math.min(6, Number(children[1])),
-    resumedWithChildren: prompt.includes("The runs you waited for"),
+    resumedWithChildren: /What you (?:waited for that|started) has ended:/.test(prompt),
     cutOff: prompt.includes("was cut off"),
   };
 };
@@ -258,31 +264,36 @@ const question = async (turn: Turn): Promise<string> => {
   return `Going with **${Array.isArray(scope) ? scope.join(", ") : String(scope)}**.`;
 };
 
-const delegate = async (turn: Turn, count: number, message: string): Promise<string> => {
-  const runs: Array<string> = [];
+/** Hands a part of the message to a thread of its own; the words of a refusal, when it is one. */
+const delegate = async (
+  turn: Turn,
+  title: string,
+  message: string,
+  how: { readonly mode: "async" | "wait"; readonly target?: ModelSelection },
+): Promise<string | undefined> => {
+  const task = message.replace(/\/(?:children\s+\d+|thread)/, "").trim() || "look around";
+  const started = await turn.callTool("delegate", { title, task: `${title}: ${task}`, ...how });
+  return started.isError ? started.text : undefined;
+};
+
+const split = async (turn: Turn, count: number, message: string): Promise<string> => {
   for (let index = 1; index <= count; index++) {
-    const started = await turn.callTool("start_thread", {
-      agent: "coder",
-      title: `Part ${index} of ${count}`,
-      message: `Part ${index} of ${count}: ${message.replace(/\/children\s+\d+/, "").trim() || "look around"}`,
-    });
-    if (started.isError) {
-      return `I could not start part ${index}: ${started.text}`;
+    const refused = await delegate(turn, `Part ${index} of ${count}`, message, { mode: "wait" });
+    if (refused !== undefined) {
+      return `I could not start part ${index}: ${refused}`;
     }
-    const structured = started.structured;
-    const run =
-      typeof structured === "object" && structured !== null && "run" in structured
-        ? structured.run
-        : undefined;
-    if (typeof run === "string") {
-      runs.push(run);
-    }
-  }
-  const waited = await turn.callTool("wait_children", { runs });
-  if (waited.isError) {
-    return `I could not wait for them: ${waited.text}`;
   }
   return `I split it into ${count} parts and will merge what they find.`;
+};
+
+const startThread = async (turn: Turn, message: string): Promise<string> => {
+  const refused = await delegate(turn, "A second look", message, {
+    mode: "async",
+    target: { provider: DEMO, model: "steady" },
+  });
+  return refused === undefined
+    ? "It is in the sidebar, and I will hear when it is done."
+    : `I could not start it: ${refused}`;
 };
 
 /** What Claude Code's `Workflow` tool leads to, as its harness reports it. */
@@ -342,9 +353,9 @@ const workflow = async (turn: Turn, delay: number): Promise<string> => {
 const answerOf = (turn: Turn, message: string) =>
   [
     `You asked: *“${message.slice(0, 160)}”*.\n\n`,
-    `This is Perch's **demo harness** (\`${turn.model ?? "swift"}\`${turn.effort === undefined ? "" : `, ${turn.effort} effort`}), so no model ran. `,
-    "It read the workspace and is answering a word at a time, the way a real harness streams through Nest's live feed.\n\n",
-    "Try `/edit`, `/plan`, `/run`, `/ask`, `/children 2`, `/workflow` or `/slow` in a message.",
+    `This is Perch's **demo provider** (\`${turn.model ?? "swift"}\`${turn.effort === undefined ? "" : `, ${turn.effort} effort`}), so no model ran. `,
+    "It read the workspace and is answering a word at a time, the way a real one streams through Nest's live feed.\n\n",
+    "Try `/edit`, `/plan`, `/run`, `/ask`, `/children 2`, `/thread`, `/workflow` or `/slow` in a message.",
   ].join("");
 
 const demoScript = async (turn: Turn): Promise<string> => {
@@ -352,7 +363,7 @@ const demoScript = async (turn: Turn): Promise<string> => {
   const message = messageOf(turn.prompt);
   const delay = directives.slow ? 140 : turn.model === "steady" ? 40 : 18;
   if (directives.fail) {
-    throw new HarnessFailure("provider", "The demo harness was told to fail (/fail).");
+    throw new HarnessFailure("provider", "The demo provider was told to fail (/fail).");
   }
   if (directives.resumedWithChildren) {
     const ok = (turn.prompt.match(/\) succeeded/g) ?? []).length;
@@ -381,7 +392,10 @@ const demoScript = async (turn: Turn): Promise<string> => {
     },
   );
   if (directives.children > 0 && !directives.cutOff) {
-    return stream(turn, await delegate(turn, directives.children, message), delay);
+    return stream(turn, await split(turn, directives.children, message), delay);
+  }
+  if (directives.thread && !directives.cutOff) {
+    return stream(turn, await startThread(turn, message), delay);
   }
   const parts: Array<string> = [];
   if (directives.ask) {

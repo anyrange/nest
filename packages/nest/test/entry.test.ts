@@ -78,7 +78,7 @@ const heavy = (module: string) =>
   OPTIONAL.has(module) ||
   module === "node:sqlite" ||
   module.startsWith("provider-") ||
-  module.startsWith("machine-ssh/") ||
+  module.startsWith("remote/") ||
   module.startsWith("nest/project/") ||
   module.startsWith("pkg:@agentclientprotocol/");
 
@@ -106,7 +106,7 @@ describe("entries", () => {
     // Asking the catalog builds each built-in, and so loads its package.
     const asked = graphOf(
       `${SRC}index.ts`,
-      `const nest = await entry.createNest({ harnesses: { codex: false, antigravity: false, pi: false } });
+      `const nest = await entry.createNest({ providers: { codex: false, antigravity: false, pi: false } });
        await nest.catalog();
        await nest.close();`,
     );

@@ -16,7 +16,7 @@ import * as Stream from "effect/Stream";
 import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as Access from "@nest/core/Access";
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import { runTurn } from "@nest/core/Harness";
 import type {
   HarnessError,
@@ -233,26 +233,26 @@ export const rpcAnswer = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ id: Schema.Number, result: Schema.Any })),
 );
 
-export const echo = Agent.make({ name: "echo", instructions: "Echo." });
+export const echo = Preset.make({ name: "echo", instructions: "Echo." });
 
 /** Builds a Nest in the scope: it closes when the scope does. */
 export const open = <E>(nest: Layer.Layer<Nest.Nest, E>) =>
   Effect.map(Layer.build(nest), (context) => Context.get(context, Nest.Nest));
 
-/** Nest on one scripted harness, `s`, with `echo` and the agents given. */
+/** Nest on one scripted harness, `s`, with `echo` and the presets given. */
 export const withNest =
   (
     harness: ReturnType<typeof scriptedEffect>,
     options: Partial<Nest.Options> = {},
-    agents: ReadonlyArray<Agent.Any> = [],
+    presets: ReadonlyArray<Preset.Any> = [],
   ) =>
   <A, E>(effect: Effect.Effect<A, E, Nest.Nest>) =>
     Effect.provide(
       effect,
       layer({
-        agents: [echo, ...agents],
-        harnesses: { s: harness.harness },
-        models: ["s"],
+        presets: [echo, ...presets],
+        providers: { s: harness.harness },
+        model: { provider: "s", model: "default" },
         ...options,
       }),
     );
@@ -260,11 +260,11 @@ export const withNest =
 /** Dispatches, and waits for the answer: its text, and the run's ids. */
 export const answered = (
   nest: Nest.Nest["Service"],
-  agent: string,
+  preset: string,
   options: Nest.DispatchOptions,
 ) =>
   Effect.gen(function* () {
-    const run = yield* nest.dispatch(agent, options);
+    const run = yield* nest.dispatch(preset, options);
     const result = yield* run.await;
     return { text: result.text, thread: run.thread, run: run.id };
   });
@@ -314,7 +314,7 @@ export const untilOnFeed = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value:
 export const awaitRunWithin =
   (limit: Duration.Input) =>
   (nest: Nest.Nest["Service"], id: string, within: Duration.Input = limit) =>
-    Effect.flatMap(nest.run(id), (run) =>
+    Effect.flatMap(nest.runs.handle(id), (run) =>
       inTime(Option.getOrThrow(run).await, within, `Run ${id} did not end in time.`),
     );
 

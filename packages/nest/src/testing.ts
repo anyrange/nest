@@ -191,7 +191,7 @@ export interface ScriptedOptions {
   /** Whether it takes attachments itself (the default), or Nest lists them in the prompt. */
   readonly attachments?: boolean;
   /**
-   * Whether an agent's `subagents` reaches it (the default), as `subagents` in `opened`; with
+   * Whether an access's `subagents` reaches it (the default), as `subagents` in `opened`; with
    * `false`, the run says that it has none. The script reports them with `emit`.
    */
   readonly subagents?: boolean;
@@ -246,7 +246,7 @@ export interface ScriptedOptions {
 export type Script = (turn: ScriptedTurn) => Effect.Effect<string | Reply, HarnessError>;
 
 export interface Scripted {
-  /** The harness, to give Nest under `harnesses`. */
+  /** The harness, to give Nest under `providers`. */
   readonly harness: Definition;
   /** Every session opened, in order. */
   readonly opened: Array<SessionOptions>;
@@ -709,7 +709,7 @@ const isFailureKind = Schema.is(FailureKind);
  *   await turn.callTool("submit_result", { labels: ["bug"] });
  *   return "Done.";
  * });
- * const nest = await createNest({ harnesses: { s: harness.harness }, models: ["s"], agents });
+ * const nest = await createNest({ providers: { s: harness.harness } });
  * ```
  */
 export const scripted = (script: AsyncScript, options: ScriptedOptions = {}): Scripted =>

@@ -4,7 +4,7 @@
 import { assert, describe, it } from "vite-plus/test";
 import { z } from "zod";
 
-import { createNest, defineAgent, defineToolkit } from "@nest/core";
+import { createNest, definePreset, defineToolkit } from "@nest/core";
 import type { CallerScope } from "@nest/core";
 import * as Mcp from "../src/mcp.ts";
 import { scripted } from "../src/testing.ts";
@@ -72,14 +72,14 @@ const notesKit = defineToolkit<{ readonly prefix: string }>({
   ],
 });
 
-const noter = defineAgent({
+const noter = definePreset({
   name: "noter",
   instructions: "Take notes.",
   toolkits: { notes: { prefix: "> " }, schedules: true },
 });
 
 describe("a host's toolkit, plainly", () => {
-  it("is served to an agent that switches it on, and its client tools over nest/mcp", async () => {
+  it("is served to an agent whose preset switches it on, and its client tools over nest/mcp", async () => {
     const seen: Array<{ instructions: string; names: Array<string>; added: Outcome }> = [];
     const harness = scripted(async (turn) => {
       const names = (await turn.tools()).map((tool) => tool.name);
@@ -88,9 +88,9 @@ describe("a host's toolkit, plainly", () => {
       return "Noted.";
     });
     const nest = await createNest({
-      agents: [noter],
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      presets: [noter],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
       toolkits: [notesKit],
     });
     try {
@@ -153,9 +153,9 @@ describe("a host's toolkit, plainly", () => {
         }),
     );
     const nest = await createNest({
-      agents: [noter],
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      presets: [noter],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
       toolkits: [notesKit],
     });
     try {
@@ -188,15 +188,15 @@ describe("a host's toolkit, plainly", () => {
     });
     const steady = defineToolkit({ name: "steady", tools: [], release: async () => ran.resolve() });
     const nest = await createNest({
-      agents: [
-        defineAgent({
+      presets: [
+        definePreset({
           name: "both",
           instructions: "Go.",
           toolkits: { flaky: true, steady: true },
         }),
       ],
-      harnesses: { s: scripted(async () => "Done.").harness },
-      models: ["s"],
+      providers: { s: scripted(async () => "Done.").harness },
+      model: { provider: "s", model: "default" },
       toolkits: [flaky, steady],
     });
     try {
@@ -209,22 +209,22 @@ describe("a host's toolkit, plainly", () => {
     }
   });
 
-  it("refuses to start with a toolkit whose name is taken, or an agent's options it refuses", async () => {
+  it("refuses to start with a toolkit whose name is taken, or a preset's options it refuses", async () => {
     const harness = scripted(async () => "never");
     await rejects(
       createNest({
-        agents: [noter],
-        harnesses: { s: harness.harness },
-        models: ["s"],
-        toolkits: [defineToolkit({ name: "orchestration", tools: [] })],
+        presets: [noter],
+        providers: { s: harness.harness },
+        model: { provider: "s", model: "default" },
+        toolkits: [defineToolkit({ name: "delegation", tools: [] })],
       }),
       /another toolkit has its name/,
     );
     await rejects(
       createNest({
-        agents: [defineAgent({ name: "bad", instructions: "x", toolkits: { notes: {} } })],
-        harnesses: { s: harness.harness },
-        models: ["s"],
+        presets: [definePreset({ name: "bad", instructions: "x", toolkits: { notes: {} } })],
+        providers: { s: harness.harness },
+        model: { provider: "s", model: "default" },
         toolkits: [notesKit],
       }),
       /give it a prefix/,
@@ -236,23 +236,23 @@ describe("schedules, plainly", () => {
   it("creates, lists and removes schedules", async () => {
     const harness = scripted(async (turn) => turn.prompt.split("\n").at(-1) ?? "");
     const nest = await createNest({
-      agents: [defineAgent({ name: "echo", instructions: "Echo." })],
-      harnesses: { s: harness.harness },
-      models: ["s"],
+      presets: [definePreset({ name: "echo", instructions: "Echo." })],
+      providers: { s: harness.harness },
+      model: { provider: "s", model: "default" },
     });
     try {
       const schedule = await nest.schedules.create({
-        agent: "echo",
+        preset: "echo",
         message: "ping",
         at: new Date(Date.now() + 50),
       });
       const runs = await until(
-        () => nest.runs.list({ agent: "echo" }),
+        () => nest.runs.list({ preset: "echo" }),
         (found) => found.some((run) => run.state === "succeeded"),
       );
       assert.deepInclude(runs[0]?.origin, { kind: "schedule", schedule: schedule.id });
       const every = await nest.schedules.create({
-        agent: "echo",
+        preset: "echo",
         message: "beat",
         every: "1 hour",
       });
@@ -264,7 +264,7 @@ describe("schedules, plainly", () => {
         [schedule.id],
       );
       await rejects(
-        nest.schedules.create({ agent: "echo", message: "x", every: "often" }),
+        nest.schedules.create({ preset: "echo", message: "x", every: "often" }),
         /at least a second/,
       );
     } finally {

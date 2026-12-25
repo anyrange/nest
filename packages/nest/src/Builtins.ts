@@ -1,7 +1,7 @@
 // What `nest` adds to the bare core: the built-in harnesses, there without being listed. Each is a
 // definition whose code is imported the first time Nest builds it (a run on it, a dispatch that
 // checks its access, the catalog), so importing `nest` loads no harness, and a host that never
-// uses Pi never loads Pi. The options' `harnesses` add one, change a built-in one, or turn one off
+// uses Pi never loads Pi. The options' `providers` add one, change a built-in one, or turn one off
 // (`false`); the ones given come first in the order a dispatch with no model looks in.
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -303,15 +303,15 @@ const providerKinds: Readonly<Record<string, Providers.KindDefinition>> = {
 const machineKinds: Readonly<Record<string, Machines.MachineKind>> = {
   ssh: {
     ...Machines.SSH_FORM,
-    open: async (request) => (await import("./ssh.ts")).ssh().open(request),
-    update: async (request) => (await import("./ssh.ts")).ssh().update?.(request),
+    open: async (request) => (await import("./remote/ssh.ts")).ssh().open(request),
+    update: async (request) => (await import("./remote/ssh.ts")).ssh().update?.(request),
   },
 };
 
 /** The options with the built-in harnesses, and the kinds there may be more of. */
 const withDefaults = <
   O extends {
-    readonly harnesses?: Harnesses.Given | undefined;
+    readonly providers?: Harnesses.Given | undefined;
     readonly providerKinds?: Readonly<Record<string, Providers.KindDefinition>> | undefined;
     readonly providerRegistry?: Providers.Registry | false | undefined;
     readonly machineKinds?: Readonly<Record<string, Machines.MachineKind>> | undefined;
@@ -319,13 +319,13 @@ const withDefaults = <
 >(
   options: O,
 ): O & {
-  readonly harnesses: Harnesses.Given;
+  readonly providers: Harnesses.Given;
   readonly providerKinds: Readonly<Record<string, Providers.KindDefinition>>;
   readonly providerRegistry: Providers.Registry | false;
   readonly machineKinds: Readonly<Record<string, Machines.MachineKind>>;
 } => ({
   ...options,
-  harnesses: withBuiltins(options.harnesses),
+  providers: withBuiltins(options.providers),
   providerKinds: { ...providerKinds, ...options.providerKinds },
   providerRegistry: options.providerRegistry ?? registry(),
   machineKinds: { ...machineKinds, ...options.machineKinds },
@@ -333,7 +333,7 @@ const withDefaults = <
 
 /**
  * Starts Nest. With no options it has the built-in harnesses (Claude Code, Codex, Antigravity, Pi), runs
- * dispatches that name no agent on its own agent and no model on the saved default
+ * a dispatch that names no model on the saved default
  * (`nest.defaultModel`) or else the first available harness's, and keeps its store in memory. See `NestOptions` for what each option changes.
  */
 export const createNest = (options: NestOptions = {}): Promise<PlainNest> =>
@@ -341,7 +341,7 @@ export const createNest = (options: NestOptions = {}): Promise<PlainNest> =>
 
 /**
  * Nest as a layer, with the built-in harnesses: `Nest.layer` of the bare core with Claude Code,
- * Codex, Antigravity and Pi there unless `harnesses` turns them off. It needs the platform's services and an
+ * Codex, Antigravity and Pi there unless `providers` turns them off. It needs the platform's services and an
  * HTTP client, which `NodeServices` and `FetchHttpClient` give.
  */
 export const layer = (

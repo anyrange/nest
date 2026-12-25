@@ -12,7 +12,7 @@ const more: ReadonlyArray<ProviderModel> = [
   "Ember",
   "Flint",
 ].map((name, index) => ({
-  id: `example/${name.toLowerCase()}`,
+  id: name.toLowerCase(),
   name: `${name} ${index + 1}`,
   contextWindow: 128_000,
   hidden: index > 2,
@@ -20,7 +20,7 @@ const more: ReadonlyArray<ProviderModel> = [
 
 function Models() {
   const [models, setModels] = useState([...(samplePage.providers[0]?.models ?? []), ...more]);
-  const [favorites, setFavorites] = useState(samplePage.favorites);
+  const [favorites, setFavorites] = useState(samplePage.favorites.map(({ model }) => model));
   return (
     <ProviderModels
       models={models}

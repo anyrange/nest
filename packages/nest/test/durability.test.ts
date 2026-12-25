@@ -14,7 +14,7 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import type * as Events from "@nest/core/Events";
 import { HarnessError } from "@nest/core/Harness";
 import type { Discovery } from "@nest/core/Harness";
@@ -43,13 +43,17 @@ import {
 import type { Faulty } from "./helpers.ts";
 
 /** Reported, not resumed, when its worker dies in the middle of a turn. */
-const reporter = Agent.make({ name: "reporter", instructions: "Report.", onInterrupted: "report" });
-const lead = Agent.make({
+const reporter = Preset.make({
+  name: "reporter",
+  instructions: "Report.",
+  onInterrupted: "report",
+});
+const lead = Preset.make({
   name: "lead",
   instructions: "ROLE:lead",
-  toolkits: { orchestration: { agents: ["echo"] } },
+  toolkits: { delegation: true },
 });
-const planner = Agent.make({
+const planner = Preset.make({
   name: "planner",
   instructions: "ROLE:planner",
   toolkits: { schedules: { maxSchedules: 1 } },
@@ -58,12 +62,12 @@ const planner = Agent.make({
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-durability-")), "nest.db");
 const busy = (operation: string) => new Store.StoreError({ operation, reason: "busy" });
 
-/** Nest on `storage` with these agents and the scripted harness `s`. */
+/** Nest on `storage` with these presets and the scripted harness `s`. */
 const nestOn = (harness: ReturnType<typeof scriptedEffect>, options: Partial<Nest.Options> = {}) =>
   layer({
-    agents: [echo, reporter, lead, planner],
-    harnesses: { s: harness.harness },
-    models: ["s"],
+    presets: [echo, reporter, lead, planner],
+    providers: { s: harness.harness },
+    model: { provider: "s", model: "default" },
     maxPause: 60_000,
     ...options,
   });
@@ -241,9 +245,7 @@ describe("the outbox: a row whose work fails is tried again, then parked", () =>
             ? Effect.as(Deferred.await(gate), "child done")
             : turn.prompt.includes("child done")
               ? Effect.succeed("heard")
-              : turn
-                  .callTool("start_thread", { agent: "echo", message: "later", notify: true })
-                  .pipe(Effect.as("started")),
+              : turn.callTool("delegate", { task: "later" }).pipe(Effect.as("started")),
         );
         const nest = yield* open(nestOn(harness, { storage: faults.storage }));
         const parent = yield* nest.dispatch("lead", { message: "go" });
@@ -302,7 +304,7 @@ describe("the outbox: a row whose work fails is tried again, then parked", () =>
       const faults = faulty(memory());
       const nest = yield* open(nestOn(echoing(), { storage: faults.storage, role: "worker" }));
       failAppends(faults, "run.started", Number.MAX_SAFE_INTEGER);
-      yield* nest.schedules.create({ agent: "echo", message: "tick", at: new Date() });
+      yield* nest.schedules.create({ preset: "echo", message: "tick", at: new Date() });
       const before = faults.transactions;
       yield* Effect.sleep("300 millis");
       assert.isBelow(faults.transactions - before, 20);
@@ -535,7 +537,7 @@ describe("leases are given back", () => {
           reader.store!.runs.lease(runs.echo),
           (lease) => Option.isSome(lease) && lease.value.expiresAt < Date.now(),
         );
-        yield* Option.getOrThrow(yield* client.run(runs.echo)).cancel({ reason: "enough" });
+        yield* Option.getOrThrow(yield* client.runs.handle(runs.echo)).cancel({ reason: "enough" });
         assert.strictEqual(yield* stateOf(client, runs.echo), "cancelled");
         assert.isTrue(Option.isNone(yield* reader.store!.runs.lease(runs.echo)));
       }).pipe(Effect.scoped),
@@ -572,9 +574,7 @@ describe("what is checked is checked where it is written", () => {
       const gate = yield* Deferred.make<void>();
       const harness = scriptedEffect((turn) =>
         turn.instructions.includes("ROLE:lead")
-          ? turn
-              .callTool("start_thread", { agent: "echo", message: "later", notify: true })
-              .pipe(Effect.as("started"))
+          ? turn.callTool("delegate", { task: "later" }).pipe(Effect.as("started"))
           : Effect.as(Deferred.await(gate), "child done"),
       );
       const nest = yield* open(nestOn(harness, { storage: faults.storage }));
@@ -582,6 +582,7 @@ describe("what is checked is checked where it is written", () => {
       yield* awaitRun(nest, parent.id);
       const thread = { ...Option.getOrThrow(yield* faults.store!.threads.get(parent.thread)) };
       assert.isFalse(thread.archived);
+      assert.lengthOf(yield* nest.runs.list({ parentRun: parent.id }), 1);
       yield* nest.threads.archive(parent.thread);
       // What is read outside the transaction still has it unarchived.
       faults.reads = (reads) => ({
@@ -645,7 +646,7 @@ describe("what is checked is checked where it is written", () => {
         const repo = repository({ "a.txt": "one\n" });
         const home = mkdtempSync(join(tmpdir(), "nest-zombie-home-"));
 
-        const agent = Agent.make({
+        const builder = Preset.make({
           name: "builder",
           instructions: "Build.",
           access: "workspace",
@@ -697,7 +698,7 @@ describe("what is checked is checked where it is written", () => {
         const faultsA = faulty(sqlite(database));
         const nestA = yield* open(
           nestOn(harnessA, {
-            agents: [agent],
+            presets: [builder],
             storage: faultsA.storage,
             role: "worker",
             lease: 400,
@@ -720,7 +721,7 @@ describe("what is checked is checked where it is written", () => {
         yield* Effect.sleep("500 millis");
         const nestB = yield* open(
           nestOn(harnessB, {
-            agents: [agent],
+            presets: [builder],
             storage: sqlite(database),
             role: "worker",
             lease: 5000,
@@ -784,7 +785,7 @@ describe("schedules", () => {
       // A long lease: the worker's passes are 5 seconds apart.
       const nest = yield* open(nestOn(echoing(), { role: "worker", lease: 60_000 }));
       yield* Effect.sleep("50 millis");
-      yield* nest.schedules.create({ agent: "echo", message: "now", at: new Date() });
+      yield* nest.schedules.create({ preset: "echo", message: "now", at: new Date() });
       yield* until(
         nest.runs.list({}),
         (runs) => runs.some((each) => each.origin.kind === "schedule"),
@@ -819,15 +820,15 @@ describe("schedules", () => {
       );
       const nest = yield* open(
         layer({
-          agents: [echo],
-          harnesses: { s: harness },
+          presets: [echo],
+          providers: { s: harness },
           maxPause: 0,
           role: "worker",
         }),
       );
       // Made while the harness is signed in; it signs out before the schedule fires.
       yield* nest.schedules.create({
-        agent: "echo",
+        preset: "echo",
         message: "later",
         at: new Date(Date.now() + 100),
       });
@@ -863,9 +864,9 @@ describe("closing while a turn runs", () => {
           const id = yield* Effect.gen(function* () {
             const nest = yield* open(
               layer({
-                agents: [echo],
-                harnesses: { [name]: harness },
-                models: [name],
+                presets: [echo],
+                providers: { [name]: harness },
+                model: { provider: name, model: "default" },
                 storage: sqlite(database),
                 role: "worker",
               }),

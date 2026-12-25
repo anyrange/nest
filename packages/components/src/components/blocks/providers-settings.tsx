@@ -53,14 +53,13 @@ import {
   iconOf,
   offers,
   orderWith,
-  ownModelId,
   resetOf,
   savedModels,
   updatesOf,
 } from "@/lib/providers-page";
 import type {
-  LineupPick,
   ListedAgent,
+  ModelSelection,
   ProviderChanges,
   ProviderFormField,
   ProviderInfo,
@@ -657,7 +656,7 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
   const update = (changes: ProviderChanges) => void send({ type: "update", id, changes });
   const { hidden, custom } = savedModels(provider);
   const hide = (changed: ReadonlyArray<ProviderModel>, shown: boolean) => {
-    const names = changed.map((model) => ownModelId(id, model.id));
+    const names = changed.map((model) => model.id);
     const others = hidden.filter((name) => !names.includes(name));
     update({ hiddenModels: shown ? others : [...others, ...names] });
   };
@@ -736,21 +735,21 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
           <ProviderModels
             className="py-3"
             models={models}
-            favorites={page.favorites}
+            favorites={page.favorites.flatMap(({ provider: of, model }) =>
+              of === id ? [model] : [],
+            )}
             onShownChange={hide}
-            onFavoriteChange={(model, favorite) =>
+            onFavoriteChange={({ id: model }, favorite) =>
               void send({
                 type: "favorites",
                 models: favorite
-                  ? [...page.favorites, model.id]
-                  : page.favorites.filter((ref) => ref !== model.id),
+                  ? [...page.favorites, { provider: id, model }]
+                  : page.favorites.filter((each) => each.provider !== id || each.model !== model),
               })
             }
             onAdd={(model) => update({ customModels: [...custom, { id: model }] })}
             onRemove={(model) =>
-              update({
-                customModels: custom.filter((each) => each.id !== ownModelId(id, model.id)),
-              })
+              update({ customModels: custom.filter((each) => each.id !== model.id) })
             }
             onMove={
               offers(page, "modelOrder", provider)
@@ -957,6 +956,25 @@ function Providers({
   );
 }
 
+/** What the picker and the rows, which take one text, know a model by. */
+const keyOf = ({ provider, model }: ModelSelection) => `${provider}/${model}`;
+
+/** What was picked in the place of `was`, whose other settings stay while its model does. */
+const selectionOf = ({ model: key, effort }: ModelPick, was?: ModelSelection): ModelSelection => {
+  const slash = key.indexOf("/");
+  const { effort: _effort, ...kept } =
+    was !== undefined && keyOf(was) === key ? (was.options ?? {}) : {};
+  const options = effort === undefined ? kept : { ...kept, effort };
+  return {
+    provider: key.slice(0, slash),
+    model: key.slice(slash + 1),
+    ...(Object.keys(options).length === 0 ? {} : { options }),
+  };
+};
+
+/** The model of a selection that names none: the one its provider takes. */
+const ITS_DEFAULT = "default";
+
 const pickable = (page: ProvidersPage): ReadonlyArray<ModelProvider> =>
   page.providers
     .filter(({ enabled }) => enabled)
@@ -965,7 +983,9 @@ const pickable = (page: ProvidersPage): ReadonlyArray<ModelProvider> =>
       name: provider.name,
       icon: <ProviderIcon {...iconOf(provider)} />,
       color: provider.color,
-      models: provider.models.filter(({ hidden }) => hidden !== true),
+      models: provider.models
+        .filter(({ hidden }) => hidden !== true)
+        .map((model) => ({ ...model, id: keyOf({ provider: provider.id, model: model.id }) })),
       unavailable:
         provider.status === "ready"
           ? undefined
@@ -978,9 +998,8 @@ const pickable = (page: ProvidersPage): ReadonlyArray<ModelProvider> =>
 
 const CANNOT_RUN: ReadonlySet<ProviderStatus> = new Set(["not_installed", "failed"]);
 
-/** Whose model a pick is: `claude-work/opus`, or `claude-work` for that one's default. */
-const providerOf = (page: ProvidersPage, { model }: LineupPick) =>
-  page.providers.find(({ id }) => model === id || model.startsWith(`${id}/`));
+const providerOf = (page: ProvidersPage, { provider }: ModelSelection) =>
+  page.providers.find(({ id }) => id === provider);
 
 /** The models of one thing, a provider to a row. */
 function LineupOf({ role }: { readonly role: LineupRole }) {
@@ -996,35 +1015,39 @@ function LineupOf({ role }: { readonly role: LineupRole }) {
       ? used
       : page.providers
           .filter(({ enabled, status }) => enabled && !CANNOT_RUN.has(status))
-          .map(({ id }) => ({ model: id }));
-  const isOff = (pick: LineupPick) => providerOf(page, pick)?.enabled === false;
+          .map(({ id }): ModelSelection => ({ provider: id, model: ITS_DEFAULT }));
+  const isOff = (pick: ModelSelection) => providerOf(page, pick)?.enabled === false;
   const picks = all.filter((pick) => !isOff(pick));
   // Those of a provider that is off keep their place at the end, for when it is on again.
-  const save = (next: ReadonlyArray<LineupPick>) =>
+  const save = (next: ReadonlyArray<ModelSelection>) =>
     void send({ type: "lineup", name: role.name, models: [...next, ...all.filter(isOff)] });
   /** Puts a pick in a row. A provider that has a row already changes places with this one. */
-  const put = (index: number, next: ModelPick) => {
+  const put = (index: number, picked: ModelPick) => {
     const was = picks[index];
-    const to = providerOf(page, next)?.id;
+    const next = selectionOf(picked, was);
     const other =
-      was === undefined || providerOf(page, was)?.id === to
+      was === undefined || was.provider === next.provider
         ? -1
-        : picks.findIndex((pick) => providerOf(page, pick)?.id === to);
+        : picks.findIndex(({ provider }) => provider === next.provider);
     const rows = picks.flatMap((pick, at) =>
       at === index ? [next] : at === other && was !== undefined ? [was] : [pick],
     );
-    save(rows.filter((pick, at) => at === index || pick.model !== next.model));
+    save(rows.filter((pick, at) => at === index || keyOf(pick) !== keyOf(next)));
   };
   const rows = picks.map((pick, index): LineupModel => {
     const provider = providerOf(page, pick);
     // One that is signed out lists none, and what was picked of it stays.
-    const isDefault = pick.model === provider?.id;
-    const model = isDefault ? provider.defaultModel : pick.model;
+    const isDefault = pick.model === ITS_DEFAULT;
+    const model = isDefault ? provider?.defaultModel : pick.model;
     const listed = provider?.models.find(({ id }) => id === model);
-    const cooldown = page.cooldowns.find(({ ref }) => ref === pick.model || ref === provider?.id);
+    const effort = pick.options?.["effort"];
+    const cooldown = page.cooldowns.find(
+      (each) =>
+        each.provider === pick.provider && (each.model === undefined || each.model === model),
+    );
     return {
-      id: pick.model,
-      name: provider?.name ?? pick.model,
+      id: keyOf(pick),
+      name: provider?.name ?? pick.provider,
       icon:
         provider === undefined ? undefined : (
           <AccentIcon color={provider.color}>
@@ -1037,19 +1060,14 @@ function LineupOf({ role }: { readonly role: LineupRole }) {
           value={
             listed === undefined || listed.hidden === true
               ? undefined
-              : { ...pick, model: listed.id }
+              : {
+                  model: keyOf({ provider: pick.provider, model: listed.id }),
+                  effort: typeof effort === "string" ? effort : undefined,
+                }
           }
           onValueChange={(next) => put(index, next)}
-          favorites={page.favorites}
-          label={
-            listed !== undefined
-              ? listed.name
-              : isDefault
-                ? "Its default"
-                : provider === undefined
-                  ? pick.model
-                  : ownModelId(provider.id, pick.model)
-          }
+          favorites={page.favorites.map(keyOf)}
+          label={listed !== undefined ? listed.name : isDefault ? "Its default" : pick.model}
           showIcon={false}
           className="max-w-[60%] shrink-0"
         />
@@ -1066,18 +1084,16 @@ function LineupOf({ role }: { readonly role: LineupRole }) {
                 : `Limit until ${timeOf(cooldown.until)}`,
     };
   });
-  const others = providers.filter(
-    ({ id }) => !picks.some((pick) => providerOf(page, pick)?.id === id),
-  );
+  const others = providers.filter(({ id }) => !picks.some(({ provider }) => provider === id));
   return (
     <Section title={role.title} className="only:col-span-full">
       <FailureOf about={role.name} />
       <ModelLineup
         models={rows}
         onModelsChange={(next) =>
-          save(next.flatMap(({ id }) => picks.filter(({ model }) => model === id)))
+          save(next.flatMap(({ id }) => picks.filter((pick) => keyOf(pick) === id)))
         }
-        onRemove={({ id }) => save(picks.filter(({ model }) => model !== id))}
+        onRemove={({ id }) => save(picks.filter((pick) => keyOf(pick) !== id))}
       >
         {rows.length === 0 ? (
           <p className="px-3 py-2.5 text-muted-foreground">No provider is on.</p>
@@ -1085,7 +1101,7 @@ function LineupOf({ role }: { readonly role: LineupRole }) {
           <ModelPicker
             providers={others}
             value={undefined}
-            onValueChange={(next) => save([...picks, next])}
+            onValueChange={(next) => save([...picks, selectionOf(next)])}
             align="start"
             label="Add a model"
             className="m-1 self-start text-muted-foreground"

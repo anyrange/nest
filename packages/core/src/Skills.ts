@@ -10,7 +10,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Yaml from "effect/encoding/Yaml";
 
-import type { Skill } from "./Agent.ts";
+import type { Skill } from "./Events.ts";
 
 /**
  * - `not_found`: the path is neither a skill's folder nor a directory of them.
@@ -59,7 +59,7 @@ const frontMatter = (text: string): Field => {
 const unreadable = (at: string) => (cause: unknown) =>
   new SkillError({ path: at, reason: "unreadable", cause });
 
-/** The skills an agent's entries name: each a skill, a skill's folder or a directory of them. */
+/** The skills a preset's entries name: each a skill, a skill's folder or a directory of them. */
 export const resolve = Effect.fnUntraced(function* (
   entries: ReadonlyArray<string | Skill>,
   root: string,

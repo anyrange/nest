@@ -106,13 +106,13 @@ type is what lets a client listen to some types only, and `data` carries the typ
 
 **Fixed in Nest.** `scripted(script, { label })` names it.
 
-Perch: the demo harness is labelled `Demo`, and the window shows each harness's catalog label.
+Perch: the demo provider is labelled `Demo`, and the window shows each provider's label.
 
-## 10. An agent's context cannot depend on its thread's data
+## 10. A context cannot depend on its thread's data
 
-**Fixed in Nest.** An agent's `context` may be a function of its thread's creation data, as its
-`tools` and `workspace` are. (Perch's `coder` does not use it yet: its threads' data already
-reach the agent through its workspace.)
+**Fixed in Nest.** A `context` may be a function of its thread's creation data, as `tools` and
+`workspace` are. (Perch's preset does not use it yet: the data reaches the model through its
+workspace.)
 
 ## 11. No place for an app's own records
 
@@ -169,47 +169,34 @@ Perch: nothing to change; follow-ups after a model or effort change no longer wa
 `read_thread` refused any thread outside what the run started, so a message that mentions
 another of the person's threads could not let the model read it.
 
-**Fixed in Nest,** as an option rather than a dispatch's list: the orchestration toolkit takes
-`read: "project"`, and then `read_thread` and `list_threads` reach every thread of the run's
-project, as t3code's `t3_thread_read` reads any thread. It is the host's choice per agent, since
-what a run reaches is a boundary: by default it is still what it started. Reading only: messaging,
-waiting and cancelling stay with what it started, and another project's threads stay unseen.
+**Fixed in Nest,** as an option: with `reach: "project"`, the delegation toolkit's `thread_read` and
+`thread_send` reach every thread of the run's project, as t3code's `t3_thread_read` reads any
+thread. It is the host's choice, since what a run reaches is a boundary: by default it is still
+what it started. It cancels only what it started, and another project's threads stay unseen.
 
-Perch: `coder` has `message: "project"`, which reads them too. The composer's `@thread` mention still attaches the
-transcript (it is in the web UI, being reworked); it could send the thread's id and title
-instead, and let the model read what it needs.
+Perch: its preset has `reach: "project"`. The composer's `@thread` mention still attaches the
+transcript; it could send the thread's id and title instead, and let the model read what it needs.
 
-## 16. An agent cannot start a thread as T3 does
+## 16. A model could not start a thread as T3 does
 
-The agent's `start_thread` takes `agent` and a non-empty `message`: no idle thread, no model or
-effort, and the new thread is a child of the caller's run. T3's `create_threads` starts top-level
-threads, idle when there is no prompt.
+The tool that starts a thread took the name of an agent the host had defined, so Perch kept one
+agent, `coder`, only to have something to name. It took no model, effort or worktree.
 
-**Fixed in Nest** for the model, effort and worktree, as options of the orchestration toolkit
-(`models`, `worktrees`); the rest is not changed.
+**Fixed in Nest.** `delegate` takes a task, and a title, model, settings and worktree where the
+model wants them; there is no agent to name. What it starts runs with what the caller runs with.
+The rest is not changed:
 
-- _A child, not a top-level thread._ The run tree is what bounds and reaches what an agent
-  started: `maxChildren`, `maxRuns`, `maxDepth`, the access ceiling, cancelling a parent cancels
-  its children, and `read_thread` reaches them. A top-level thread an agent made would be outside
-  all of that. Showing a child thread as an ordinary thread is the host's choice, which Perch
-  makes.
-- _An idle thread._ A child is a run its parent may wait for, cancel and count. A thread with no
-  run is something to show, not work, and a host makes it (`threads.create`); an agent's message
-  saying the thread waits for the person is the same to the person.
-- _Model and effort._ A child whose agent names no models runs on its parent's, which is what T3
-  does by default. People name another in the chat ("do it on Opus"), so a host may now let the
-  model choose, from the models it allows: what an agent may spend on stays the host's to say.
-- _A worktree._ `worktree: true` gives a child one at its parent's commit, and the child's outcome
-  names its branch and commits.
-- _The agent's name._ It is the address `start_thread` takes; `list_agents` gives a
-  `description` beside it, which is where a host says what to call it (Perch does, in `context`).
+- _A child, not a top-level thread._ The run tree is what bounds and reaches what a run started:
+  its limits, the access ceiling, and cancelling. Showing a child as an ordinary thread is the
+  host's choice, which Perch makes.
+- _An idle thread._ A child is a run its parent may wait for, cancel and count. A host makes a
+  thread with no run (`threads.create`); one that says it waits for the person is the same to them.
 
-Perch: `coder` has `models: true`, `worktrees: true` and `message: "project"`, so a thread can also
-pass a message on to another.
+Perch: no dummy agent. Its preset lets the model choose any model, and a worktree.
 
 ## 17. A model in the catalog has no context window
 
-Settings lists each harness's models the way Raycast and T3 do, and both show a model's context
+Settings lists each provider's models the way Raycast and T3 do, and both show a model's context
 window beside it (1M, 272k). Nest's `ModelInfo` has an id, a label, a description and its settings,
 but no context size, so Perch shows the number of reasoning levels in its place. The harnesses
 know it (Claude Code's model list and Codex's `model/list` report it), and a product needs it
@@ -217,7 +204,7 @@ for a context meter as much as for a list.
 
 **Fixed in Nest:** `ModelInfo` has an optional `contextWindow`, and the page of providers shows it.
 
-## 18. Perch kept its own agents and settings of providers
+## 18. Perch kept its own settings of providers
 
 Perch had an `agents.json`, a reader of the ACP registry, a dialog to add an agent and a list of
 harnesses and models of its own, which every product on Nest would write again.
@@ -236,7 +223,7 @@ Perch worked on the machine it ran on. To work on a second one took another Perc
 reach its port and a second token, and a phone or a laptop needed all of that for each machine.
 
 **Fixed in Nest:** a Nest keeps the machines it reaches (`nest.machines`), sets a server up on one
-over SSH (`nest/ssh`), and passes a client's requests on to it, the app's own routes too. Perch
+over SSH (`nest/remote/ssh`), and passes a client's requests on to it, the app's own routes too. Perch
 gives its own backend as that server. Its screens did not change: on another machine they have
 another base address.
 
@@ -244,9 +231,53 @@ What Perch had to do: check its own routes with `nest.tokens.caller`, since a re
 passed on for somebody who may only read; keep what the page saves for each machine apart; and
 leave out what acts on the machine the person is at (a folder dialog, "Open in editor").
 
-Found on the way: `nest/ssh` wanted the server's files when the kind was made, so every start of
+Found on the way: `nest/remote/ssh` wanted the server's files when the kind was made, so every start of
 Perch would have bundled a server for a machine nobody had added. `server` may now be a function,
 called when a machine is first reached.
 
 Kept as it is: one machine at a time. A list of threads across machines would need one feed over
 several stores, and a thread belongs to the machine its files are on.
+
+## 20. An app with no agents had to define one
+
+Every dispatch named an agent, and Perch has none: a person picks a model, its settings, an access
+and a mode for each message. `coder` was there for the dispatch to name, and the person's choices
+were overrides of it. A model was a string, `claude/opus`, taken apart wherever its provider mattered.
+
+**Resolved by the model-first API.** A dispatch says what it runs with, and a model is
+`{ provider, model, options }` everywhere: in the composer, the starred models, the ones a new
+thread runs on, the runs and the usage. What every message shares is one preset (`server/preset.ts`).
+
+It still needs a name. The window dispatches over HTTP, where a preset can only be named, and a run
+that quitting cut off goes on in the next process, which must find the code again. A thread of an
+older Perch, whose runs name `coder`, goes on because each message names the preset.
+
+## 21. A timeline did not say who a run was from
+
+A child's end starts a run on its parent's thread, and so does a schedule, a follow or another
+thread's message. The timeline had only the prompt, so the window showed Nest's words as the
+person's own.
+
+**Fixed in Nest.** A `TimelineRun` has the run's `origin`.
+
+Perch: only a person's message is a bubble; any other is shown under the thread, or the thing, it
+came from.
+
+## 22. What is still awkward about child threads
+
+Open in Nest:
+
+- _No child without its end told._ `delegate` either waits or tells the parent when the child ends.
+  A thread started for the person wakes the thread it was started from, for a turn nobody asked for.
+- _The words name the preset and the ids._ What a parent is told of a child begins "perch, thread
+  thr_…", where the title would do. The window shows it to the person.
+- _A thread has no model._ To label a child thread with its model the window reads its runs
+  (`GET /runs?parentRun=`).
+
+## 23. Compacting a thread whose preset is gone does nothing, and says nothing
+
+`threads.compact` answers `{}` for a thread whose last run names a preset the Nest no longer has, as
+it does when there is no session to compact. Perch says "Compacted". It is so for an older
+Perch's threads until their next message.
+
+**Open in Nest:** it could fail with `UnknownPreset`, as a dispatch does.

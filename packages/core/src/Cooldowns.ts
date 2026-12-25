@@ -1,5 +1,5 @@
 // The models Nest passes over after a usage limit, for a host to show and to take back: a limit of
-// the whole account stands for every model of its harness, any other for the one model.
+// the whole account stands for every model of its provider, any other for the one model.
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -9,11 +9,9 @@ import type { Runtime } from "./Runtime.ts";
 import type * as Store from "./Store.ts";
 
 export const Cooldown = Schema.Struct({
-  /** `harness/model`, or the harness alone for a limit of its whole account. */
-  ref: Schema.String,
-  harness: Schema.String,
-  /** What is passed over: every model of the account, or this one. */
-  scope: Schema.Literals(["account", "model"]),
+  provider: Schema.String,
+  /** The model that is passed over. Left out, it is every one of the provider's account. */
+  model: Schema.optional(Schema.String),
   /** Until when, as an ISO 8601 time. */
   until: Schema.String,
   /** Which of the plan's windows ran out, where that is known: `five_hour`. */
@@ -23,13 +21,16 @@ export const Cooldown = Schema.Struct({
 });
 export type Cooldown = typeof Cooldown.Type;
 
+/** The provider a cooldown's key is of: what is before its `/`, or all of it. */
+const providerOf = (key: string): string => key.split("/", 1)[0] ?? key;
+
 const publicOf = ({ model, until, reason, window }: Store.Cooldown): Cooldown => {
-  const harness = Models.harnessOf(model);
-  const account = model === Models.accountRef(harness);
+  const provider = providerOf(model);
   return {
-    ref: account ? harness : model,
-    harness,
-    scope: account ? "account" : "model",
+    provider,
+    ...(model === Models.accountKey(provider)
+      ? {}
+      : { model: model.slice(provider.length + 1) || Models.DEFAULT }),
     until: new Date(until).toISOString(),
     ...(window === undefined ? {} : { window }),
     ...(reason === undefined ? {} : { reason }),
@@ -39,16 +40,25 @@ const publicOf = ({ model, until, reason, window }: Store.Cooldown): Cooldown =>
 export const list = (rt: Pick<Runtime, "store">) =>
   Effect.map(rt.store.cooldowns.list, (rows) => rows.map(publicOf));
 
+/** What to end the cooldowns of: a provider's one model, or, with no `model`, all of them. */
+export interface Target {
+  readonly provider: string;
+  readonly model?: string | undefined;
+}
+
 /**
- * Ends the cooldown of a model, every one of a harness (its name alone), or all of them, and has the
+ * Ends the cooldown of a model, every one of a provider, or all of them, and has the
  * paused runs that could now go on try again. How many it ended.
  */
 export const clear = Effect.fn("Nest.cooldowns.clear")(function* (
   rt: Pick<Runtime, "local" | "store">,
-  ref?: string,
+  target?: Target,
 ) {
-  const taken = (model: string) =>
-    ref === undefined || (ref.includes("/") ? model === ref : Models.harnessOf(model) === ref);
+  const taken = (key: string) =>
+    target === undefined ||
+    (target.model === undefined
+      ? providerOf(key) === target.provider
+      : key === Models.keyOf({ provider: target.provider, model: target.model }));
   const ended = yield* rt.store.transaction((tx) =>
     Effect.gen(function* () {
       const over = (yield* tx.cooldowns.list).filter(({ model }) => taken(model));
@@ -58,9 +68,9 @@ export const clear = Effect.fn("Nest.cooldowns.clear")(function* (
       for (const { model } of over) {
         yield* tx.cooldowns.clear(model);
       }
-      const harnesses = new Set(over.map(({ model }) => Models.harnessOf(model)));
+      const providers = new Set(over.map(({ model }) => providerOf(model)));
       for (const run of yield* tx.runs.list({ states: ["paused"] })) {
-        if (!run.models.some((entry) => harnesses.has(Models.harnessOf(Models.refOf(entry))))) {
+        if (!run.models.some(({ provider }) => providers.has(provider))) {
           continue;
         }
         const dedupeKey = `resume:${run.id}`;

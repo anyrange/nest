@@ -8,7 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { assert, describe, it } from "vite-plus/test";
 
-import { defineAgent } from "@nest/core";
+import { definePreset } from "@nest/core";
 import type { SettingsChange } from "@nest/core";
 import type { Discovery, PlanUsage } from "@nest/core/Harness";
 import { createNest } from "../src/index.ts";
@@ -47,37 +47,57 @@ const plan = (fiveHour: number, resetsAt?: string): PlanUsage => ({
 });
 
 describe("nest.models", () => {
-  const harnesses = () => ({
+  const providers = () => ({
     ...off,
     a: harness({ discovery: listing("fast", "slow") }),
     b: harness({ discovery: listing("other") }),
   });
 
-  it("saves lists by a name, which a dispatch, an agent and Nest's options may give", async () => {
-    const router = defineAgent({ name: "router", instructions: "Route.", models: "router" });
-    const nest = await createNest({ harnesses: harnesses(), agents: [router], models: "house" });
+  it("saves lists by a name, which a dispatch, a preset and Nest's options may give", async () => {
+    const router = definePreset({
+      name: "router",
+      instructions: "Route.",
+      model: { list: "router" },
+    });
+    const nest = await createNest({
+      providers: providers(),
+      presets: [router],
+      model: { list: "house" },
+    });
     try {
       assert.deepStrictEqual(await nest.models.list(), {});
       assert.isUndefined(await nest.models.get("router"));
-      // No one has saved any of them: the first harness's own model.
+      // No one has saved any of them: the first provider's own model.
       assert.strictEqual(await text(nest, { message: "x" }, "router"), "? -");
-      await nest.models.set("default", ["a/fast"]);
+      await nest.models.set("default", [{ provider: "a", model: "fast" }]);
       assert.strictEqual(await text(nest, { message: "x" }, "router"), "fast -");
-      await nest.models.set("house", ["a/slow"]);
+      await nest.models.set("house", [{ provider: "a", model: "slow" }]);
       assert.strictEqual(await text(nest, { message: "x" }, "router"), "slow -");
       const saved = await nest.models.set("router", [
-        { model: "b/OTHER", effort: "low" },
-        "a/fast",
+        { provider: "b", model: "other", options: { effort: "low" } },
+        { provider: "a", model: "fast" },
       ]);
-      assert.deepStrictEqual(saved, [{ model: "b/other", effort: "low" }, "a/fast"]);
+      assert.deepStrictEqual(saved, [
+        { provider: "b", model: "other", options: { effort: "low" } },
+        { provider: "a", model: "fast" },
+      ]);
       assert.deepStrictEqual(await nest.models.get("router"), saved);
       assert.strictEqual(await text(nest, { message: "x" }, "router"), "other low");
-      assert.strictEqual(await text(nest, { message: "x", models: "router" }), "other low");
-      // The dispatch's effort is the nearer word.
       assert.strictEqual(
-        await text(nest, { message: "x", options: { effort: "high" } }, "router"),
+        await text(nest, { message: "x", model: { list: "router" } }),
+        "other low",
+      );
+      // A dispatch's model is in place of the list, its settings with it.
+      const other = { provider: "b", model: "other" };
+      assert.strictEqual(
+        await text(
+          nest,
+          { message: "x", model: { ...other, options: { effort: "high" } } },
+          "router",
+        ),
         "other high",
       );
+      assert.strictEqual(await text(nest, { message: "x", model: other }, "router"), "other -");
       await nest.models.remove("router");
       assert.strictEqual(await text(nest, { message: "x" }, "router"), "slow -");
       assert.deepStrictEqual(Object.keys(await nest.models.list()), ["default", "house"]);
@@ -87,29 +107,39 @@ describe("nest.models", () => {
   });
 
   it("passes over a saved model that has gone, while another is left", async () => {
-    const nest = await createNest({ harnesses: harnesses() });
+    const nest = await createNest({ providers: providers() });
     try {
-      await nest.models.set("pair", ["b/other", "a/fast"]);
+      await nest.models.set("pair", [
+        { provider: "b", model: "other" },
+        { provider: "a", model: "fast" },
+      ]);
       await nest.harnesses.remove("b");
-      assert.strictEqual(await text(nest, { message: "x", models: "pair" }), "fast -");
+      const pair = { message: "x", model: { list: "pair" } };
+      assert.strictEqual(await text(nest, pair), "fast -");
       await nest.harnesses.remove("a");
-      assert.match(await rejection(nest.dispatch({ message: "x", models: "pair" })), /harness "b"/);
+      assert.match(await rejection(nest.dispatch(pair)), /provider "b"/);
     } finally {
       await nest.close();
     }
   });
 
   it("refuses a name, or a model, that is not one", async () => {
-    const nest = await createNest({ harnesses: harnesses() });
+    const nest = await createNest({ providers: providers() });
     try {
       assert.match(
-        await rejection(nest.models.set("a/fast", ["a/fast"])),
+        await rejection(nest.models.set("a/fast", [{ provider: "a", model: "fast" }])),
         /not the name of a list/,
       );
-      assert.match(await rejection(nest.models.set("x", ["a/gone"])), /Its models: a\/fast/);
+      // By the id its provider has it by: a name is not guessed at.
+      for (const model of ["gone", "FAST"]) {
+        assert.match(
+          await rejection(nest.models.set("x", [{ provider: "a", model }])),
+          /Its models: fast, slow/,
+        );
+      }
       assert.match(await rejection(nest.models.set("x", [])), /no models/);
       assert.match(
-        await rejection(nest.dispatch({ message: "x", models: "a/fast" })),
+        await rejection(nest.dispatch({ message: "x", model: { list: "a/fast" } })),
         /not the name of a list/,
       );
       assert.deepStrictEqual(await nest.models.list(), {});
@@ -119,17 +149,14 @@ describe("nest.models", () => {
   });
 
   it("is the same list the default model is the first of", async () => {
-    const nest = await createNest({ harnesses: harnesses() });
+    const nest = await createNest({ providers: providers() });
     try {
-      await nest.defaultModel.set("a/slow", { effort: "high" });
-      assert.deepStrictEqual(await nest.models.get("default"), [
-        { model: "a/slow", effort: "high" },
-      ]);
-      await nest.models.set("default", [{ model: "b/other", effort: "low" }, "a/fast"]);
-      assert.deepStrictEqual(await nest.defaultModel.get(), {
-        model: "b/other",
-        options: { effort: "low" },
-      });
+      const slow = { provider: "a", model: "slow", options: { effort: "high" } };
+      const other = { provider: "b", model: "other", options: { effort: "low" } };
+      await nest.defaultModel.set(slow);
+      assert.deepStrictEqual(await nest.models.get("default"), [slow]);
+      await nest.models.set("default", [other, { provider: "a", model: "fast" }]);
+      assert.deepStrictEqual(await nest.defaultModel.get(), other);
       await nest.defaultModel.clear();
       assert.isUndefined(await nest.models.get("default"));
     } finally {
@@ -139,10 +166,10 @@ describe("nest.models", () => {
 });
 
 describe("nest.cooldowns", () => {
-  it("rests the whole account at its limit, as the harness's plan says", async () => {
+  it("rests the whole account at its limit, as the provider's plan says", async () => {
     const resetsAt = new Date(Date.now() + 3_600_000).toISOString();
     const nest = await createNest({
-      harnesses: {
+      providers: {
         ...off,
         a: harness({ planUsage: plan(100, resetsAt) }, async () => {
           throw new HarnessFailure("usage_limit");
@@ -151,21 +178,27 @@ describe("nest.cooldowns", () => {
       },
     });
     try {
-      assert.strictEqual(await text(nest, { message: "x", models: ["a/1", "a/2", "b/3"] }), "3 -");
+      assert.strictEqual(
+        await text(nest, {
+          message: "x",
+          model: [
+            { provider: "a", model: "1" },
+            { provider: "a", model: "2" },
+            { provider: "b", model: "3" },
+          ],
+        }),
+        "3 -",
+      );
       const [cooldown, ...others] = await nest.cooldowns.list();
       assert.deepStrictEqual(others, []);
-      assert.deepInclude(cooldown, {
-        ref: "a",
-        harness: "a",
-        scope: "account",
-        window: "five_hour",
-      });
+      assert.deepInclude(cooldown, { provider: "a", window: "five_hour" });
+      assert.isUndefined(cooldown?.model);
       assert.strictEqual(
         Math.round(Date.parse(cooldown?.until ?? "") / 1000),
         Math.round(Date.parse(resetsAt) / 1000),
       );
-      assert.strictEqual(await nest.cooldowns.clear("b"), 0);
-      assert.strictEqual(await nest.cooldowns.clear("a"), 1);
+      assert.strictEqual(await nest.cooldowns.clear({ provider: "b" }), 0);
+      assert.strictEqual(await nest.cooldowns.clear({ provider: "a" }), 1);
       assert.deepStrictEqual(await nest.cooldowns.list(), []);
     } finally {
       await nest.close();
@@ -176,7 +209,7 @@ describe("nest.cooldowns", () => {
     let limited = true;
     const nest = await createNest({
       maxPause: 24 * 3_600_000,
-      harnesses: {
+      providers: {
         ...off,
         a: harness({}, async (turn) => {
           if (limited) {
@@ -189,12 +222,12 @@ describe("nest.cooldowns", () => {
       },
     });
     try {
-      const run = await nest.dispatch({ message: "x", model: "a/1" });
+      const run = await nest.dispatch({ message: "x", model: { provider: "a", model: "1" } });
       while ((await run.status()).state !== "paused") {
         await sleep(10);
       }
       limited = false;
-      assert.strictEqual(await nest.cooldowns.clear("a/1"), 1);
+      assert.strictEqual(await nest.cooldowns.clear({ provider: "a", model: "1" }), 1);
       const settled = await run.wait();
       assert.strictEqual(settled.status, "succeeded");
     } finally {
@@ -207,7 +240,7 @@ describe("nest.cooldowns", () => {
     let limited = true;
     const nest = await createNest({
       maxPause: 60_000,
-      harnesses: {
+      providers: {
         ...off,
         a: harness({}, async (turn) => {
           if (limited) {
@@ -218,7 +251,11 @@ describe("nest.cooldowns", () => {
       },
     });
     try {
-      const patient = await nest.dispatch({ message: "x", model: "a/1", maxPause: 7_200_000 });
+      const patient = await nest.dispatch({
+        message: "x",
+        model: { provider: "a", model: "1" },
+        maxPause: 7_200_000,
+      });
       while ((await patient.status()).state !== "paused") {
         await sleep(10);
       }
@@ -232,7 +269,14 @@ describe("nest.cooldowns", () => {
       await nest.cooldowns.clear();
 
       resetsAt = new Date(Date.now() + 2000);
-      const run = await nest.dispatch({ message: "x", models: ["a/1", "a/2"], maxPause: 0 });
+      const run = await nest.dispatch({
+        message: "x",
+        model: [
+          { provider: "a", model: "1" },
+          { provider: "a", model: "2" },
+        ],
+        maxPause: 0,
+      });
       const failed = await run.wait();
       assert.strictEqual(failed.status, "failed");
       const attempts = failed.status === "failed" ? failed.attempts : [];
@@ -244,7 +288,7 @@ describe("nest.cooldowns", () => {
       assert.strictEqual(first, second);
       assert.closeTo(Date.parse(first ?? ""), resetsAt.getTime(), 1000);
       // As the store has it, for a process that did not run it.
-      assert.deepStrictEqual(await (await nest.run(run.id))?.wait(), failed);
+      assert.deepStrictEqual(await (await nest.runs.handle(run.id))?.wait(), failed);
 
       limited = false;
       const later = await nest.schedules.create({
@@ -265,10 +309,10 @@ describe("nest.cooldowns", () => {
     }
   });
 
-  it("is over once the harness is signed in anew", async () => {
+  it("is over once the provider is signed in anew", async () => {
     let limited = true;
     const nest = await createNest({
-      harnesses: {
+      providers: {
         ...off,
         a: harness({ auth: {} }, async (turn) => {
           if (limited) {
@@ -279,7 +323,7 @@ describe("nest.cooldowns", () => {
       },
     });
     try {
-      const run = await nest.dispatch({ message: "x", model: "a/1" });
+      const run = await nest.dispatch({ message: "x", model: { provider: "a", model: "1" } });
       while ((await run.status()).state !== "paused") {
         await sleep(10);
       }
@@ -298,7 +342,7 @@ describe("nest.usage", () => {
   it("tells every plan at once, and reads one again only when asked, or later", async () => {
     let read = 0;
     const nest = await createNest({
-      harnesses: {
+      providers: {
         ...off,
         a: harness({ label: "A", planUsage: () => plan(++read) }),
         b: harness({ label: "B" }),
@@ -308,7 +352,7 @@ describe("nest.usage", () => {
       const [first, second] = await Promise.all([nest.usage.limits(), nest.usage.limits()]);
       assert.deepStrictEqual(first, second);
       assert.deepStrictEqual(
-        first.map(({ harness: name, label, usage }) => [name, label, usage.available]),
+        first.map(({ provider, label, usage }) => [provider, label, usage.available]),
         [
           ["a", "A", true],
           ["b", "B", false],
@@ -340,14 +384,21 @@ describe("nest.usage", () => {
         return "ok";
       });
     const nest = await createNest({
-      harnesses: { ...off, a: used(100, 0.5, true), b: used(200, 0.25), c: used(400) },
-      agents: [defineAgent({ name: "other", instructions: "x" })],
+      providers: { ...off, a: used(100, 0.5, true), b: used(200, 0.25), c: used(400) },
+      presets: [definePreset({ name: "other", instructions: "x" })],
     });
     try {
-      await text(nest, { message: "x", models: ["a/1", "b/2"] });
-      await text(nest, { message: "x", model: "b/2" }, "other");
-      await text(nest, { message: "x", model: "c/3" });
+      await text(nest, {
+        message: "x",
+        model: [
+          { provider: "a", model: "1" },
+          { provider: "b", model: "2" },
+        ],
+      });
+      await text(nest, { message: "x", model: { provider: "b", model: "2" } }, "other");
+      await text(nest, { message: "x", model: { provider: "c", model: "3" } });
       const byModel = await nest.usage.totals();
+      assert.deepInclude(byModel.rows[0], { provider: "b", model: "2" });
       assert.deepStrictEqual(
         byModel.rows.map((row) => [row.key, row.runs, row.totalTokens, row.cost, row.partialCost]),
         [
@@ -357,9 +408,9 @@ describe("nest.usage", () => {
         ],
       );
       assert.deepInclude(byModel.total, { runs: 3, totalTokens: 940, cost: 1, partialCost: true });
-      const byAgent = await nest.usage.totals({ by: "agent", since: "1 hour" });
+      const byPreset = await nest.usage.totals({ by: "preset", since: "1 hour" });
       assert.deepStrictEqual(
-        byAgent.rows.map(({ key, runs }) => [key, runs]),
+        byPreset.rows.map(({ key, runs }) => [key, runs]),
         [
           ["default", 2],
           ["other", 1],
@@ -371,18 +422,24 @@ describe("nest.usage", () => {
       assert.strictEqual((await nest.usage.totals({ until: "2020-01-01" })).total.runs, 0);
 
       // 200 fresh and 200 cached of 400 in, and 10 out: the total says the cached are among them.
-      await nest.usage.setPrice("c/3", { input: 10, output: 100, cachedRead: 1 });
+      const c3 = { provider: "c", model: "3" };
+      await nest.usage.setPrice(c3, { input: 10, output: 100, cachedRead: 1 });
       const priced = (await nest.usage.totals()).rows.find(({ key }) => key === "c/3");
       assert.closeTo(priced?.cost ?? 0, (200 * 10 + 200 * 1 + 10 * 100) / 1e6, 1e-9);
       assert.isFalse(priced?.partialCost);
-      assert.deepStrictEqual(Object.keys(await nest.usage.prices()), ["c/3"]);
-      await nest.usage.clearPrice("c/3");
-      assert.deepStrictEqual(await nest.usage.prices(), {});
+      assert.deepStrictEqual(await nest.usage.prices(), [
+        { ...c3, input: 10, output: 100, cachedRead: 1 },
+      ]);
+      await nest.usage.clearPrice(c3);
+      assert.deepStrictEqual(await nest.usage.prices(), []);
 
       assert.match(await rejection(nest.usage.totals({ since: "whenever" })), /since/);
       assert.match(await rejection(nest.usage.totals({ timeZone: "Mars/Base" })), /time zone/);
-      assert.match(await rejection(nest.usage.setPrice("c", { input: 1, output: 1 })), /model/);
-      assert.match(await rejection(nest.usage.setPrice("c/3", { input: -1, output: 1 })), /price/);
+      assert.match(
+        await rejection(nest.usage.setPrice({ provider: "c", model: "" }, { input: 1, output: 1 })),
+        /model/,
+      );
+      assert.match(await rejection(nest.usage.setPrice(c3, { input: -1, output: 1 })), /price/);
     } finally {
       await nest.close();
     }
@@ -392,9 +449,9 @@ describe("nest.usage", () => {
 describe("nest.changes", () => {
   it("says what changed, by another process on the store too", async () => {
     const storage = sqlite(join(mkdtempSync(join(tmpdir(), "nest-changes-")), "nest.db"));
-    const harnesses = { ...off, a: harness({ discovery: listing("fast") }) };
-    const nest = await createNest({ harnesses, storage });
-    const other = await createNest({ harnesses, storage, role: "client" });
+    const providers = { ...off, a: harness({ discovery: listing("fast") }) };
+    const nest = await createNest({ providers, storage });
+    const other = await createNest({ providers, storage, role: "client" });
     const stop = new AbortController();
     const seen: Array<SettingsChange["kind"]> = [];
     try {
@@ -411,11 +468,12 @@ describe("nest.changes", () => {
         }
       };
       await sleep(100);
-      await other.models.set("router", ["a/fast"]);
+      const fast = { provider: "a", model: "fast" };
+      await other.models.set("router", [fast]);
       await until("models");
-      await other.models.setFavorites(["a/fast"]);
+      await other.models.setFavorites([fast]);
       await until("favorites");
-      await nest.usage.setPrice("a/fast", { input: 1, output: 1 });
+      await nest.usage.setPrice(fast, { input: 1, output: 1 });
       await until("prices");
       await nest.usage.limits();
       await until("limits");

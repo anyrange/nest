@@ -10,14 +10,14 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import * as Access from "./Access.ts";
-import type { UnknownHarness } from "./Errors.ts";
+import type { UnknownProvider } from "./Errors.ts";
 import * as Harness from "./Harness.ts";
 import type * as Harnesses from "./Harnesses.ts";
 import * as Models from "./Models.ts";
 
 /** One harness as the catalog has it. */
 export const Entry = Schema.Struct({
-  /** Its name: what a model ref names before the `/`. */
+  /** Its name in Nest: what a model selection names as its `provider`. */
   name: Schema.String,
   /** What it is: `Claude Code`, `Codex`, `Pi`, or the command. */
   label: Schema.String,
@@ -157,7 +157,7 @@ export const make = (harnesses: Harnesses.Harnesses, options: Options = {}) => {
   const cached = new WeakMap<
     Harnesses.Slot,
     {
-      readonly get: Effect.Effect<Entry, UnknownHarness>;
+      readonly get: Effect.Effect<Entry, UnknownProvider>;
       readonly invalidate: Effect.Effect<void>;
     }
   >();
@@ -205,15 +205,21 @@ export const make = (harnesses: Harnesses.Harnesses, options: Options = {}) => {
   });
 };
 
-/**
- * The model of an entry that `wanted` names: by its id, label or alias, else by their words
- * (`Models.findNamed`). `undefined` when none is, or when several are.
- */
+/** The model of an entry by its id or one of its aliases, as they are written. */
 export const findModel = (entry: Entry, wanted: string): Harness.ModelInfo | undefined =>
+  entry.models.find((model) => model.id === wanted) ??
+  entry.models.find((model) => model.aliases?.includes(wanted) === true);
+
+/**
+ * The model of an entry that a person means by what they typed (the CLI's `--model`): by its id,
+ * label or alias, else by their words (`Models.findNamed`). `undefined` when none is, or when
+ * several are.
+ */
+export const guessModel = (entry: Entry, typed: string): Harness.ModelInfo | undefined =>
   Models.findNamed(
     entry.models,
     (model) => [model.id, model.label, ...(model.aliases ?? [])],
-    wanted,
+    typed,
   );
 
 /**
@@ -225,6 +231,8 @@ export const knowsModels = (entry: Entry): boolean => entry.available && entry.m
 /** An entry for others than the host: without who it is signed in as. */
 export const withoutAccount = ({ account: _account, ...entry }: Entry): Entry => entry;
 
-/** The model ref a harness runs when none is named: its own default, else the harness alone. */
-export const defaultRef = (entry: Entry): string =>
-  entry.defaultModel === undefined ? entry.name : `${entry.name}/${entry.defaultModel}`;
+/** What a provider runs when no model is named: its own default, by its name where it says. */
+export const defaultOf = (entry: Entry): Models.ModelSelection => ({
+  provider: entry.name,
+  model: entry.defaultModel ?? Models.DEFAULT,
+});

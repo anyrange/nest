@@ -1,4 +1,4 @@
-// Jobs: an agent whose work is the host's code, in steps. What is checked here is what they are
+// Jobs: runs whose work is the host's code, in steps. What is checked here is what they are
 // for: a finished step is never done again, whatever stopped the process; a job that waits holds
 // nothing; and what it started ends with it.
 import { mkdtempSync } from "node:fs";
@@ -13,7 +13,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import { JobError } from "@nest/core/Errors";
 import { HarnessError } from "@nest/core/Harness";
 import * as Job from "@nest/core/Job";
@@ -25,8 +25,8 @@ import { layer, scriptedEffect } from "../src/testing.ts";
 import { awaitRunWithin, lastLine, open, untilWithin } from "./helpers.ts";
 
 const Script = Schema.Struct({ lines: Schema.Array(Schema.String) });
-const writer = Agent.make({ name: "writer", instructions: "ROLE:writer", result: Script });
-const echo = Agent.make({ name: "echo", instructions: "ROLE:echo" });
+const writer = Preset.make({ name: "writer", instructions: "ROLE:writer", result: Script });
+const echo = Preset.make({ name: "echo", instructions: "ROLE:echo" });
 
 const harness = scriptedEffect((turn) =>
   Effect.gen(function* () {
@@ -44,15 +44,14 @@ const harness = scriptedEffect((turn) =>
   }),
 );
 
-const decodeStarted = Schema.decodeUnknownSync(Schema.Struct({ run: Schema.String }));
-
 const fresh = () => join(mkdtempSync(join(tmpdir(), "nest-jobs-")), "nest.db");
 
-const nestOn = (jobs: ReadonlyArray<Agent.Any>, options: Partial<Nest.Options> = {}) =>
+const nestOn = (jobs: ReadonlyArray<Preset.Any>, options: Partial<Nest.Options> = {}) =>
   layer({
-    agents: [writer, echo, ...jobs],
-    harnesses: { s: harness.harness },
-    models: ["s"],
+    presets: [writer, echo],
+    jobs,
+    providers: { s: harness.harness },
+    model: { provider: "s", model: "default" },
     lease: 1000,
     ...options,
   });
@@ -110,7 +109,7 @@ const counter = () => {
 };
 
 describe("a job's run", () => {
-  it.live("does its steps and its agents, and gives what its code gave", () =>
+  it.live("does its steps and hands out work, and gives what its code gave", () =>
     Effect.gen(function* () {
       const produce = Job.make({
         name: "produce",
@@ -118,7 +117,7 @@ describe("a job's run", () => {
         runData: Schema.Struct({ piece: Schema.String }),
         run: (job) =>
           Effect.gen(function* () {
-            const script = yield* job.agent("write", writer, { message: job.runData.piece });
+            const script = yield* job.delegate("write", writer, { message: job.runData.piece });
             const video = yield* job.step("render", ({ attempt }) =>
               Effect.succeed({ file: `${script.output.lines.join()}.mp4`, attempt }),
             );
@@ -138,11 +137,11 @@ describe("a job's run", () => {
         channel: "news",
         asked: "Make it",
       });
-      assert.strictEqual(result.model, "");
+      assert.isUndefined(result.model);
       const [child] = yield* nest.runs.children(run.id);
-      assert.strictEqual(child?.agent, "writer");
+      assert.strictEqual(child?.preset, "writer");
       assert.strictEqual(child?.rootRun, run.id);
-      // A chat shows the steps, each with what it came to, and the agent's run.
+      // A chat shows the steps, each with what it came to, and the run of the one that was handed out.
       const timeline = yield* nest.threads.timeline(run.thread);
       assert.strictEqual(timeline.status, "idle");
       assert.deepStrictEqual(
@@ -150,7 +149,7 @@ describe("a job's run", () => {
           item.kind === "step" ? [item.step.name, item.step.kind, item.step.status] : item.kind,
         ),
         [
-          ["write", "agent", "completed"],
+          ["write", "delegate", "completed"],
           ["render", "step", "completed"],
         ],
       );
@@ -169,7 +168,7 @@ describe("a job's run", () => {
           Effect.all(
             [
               job.step("long", Effect.as(Deferred.await(gate), "long")),
-              Effect.flatMap(job.agent("one", echo, { message: "one" }), ({ output }) =>
+              Effect.flatMap(job.delegate("one", echo, { message: "one" }), ({ output }) =>
                 job.step(
                   "after",
                   Effect.sync(() => `${output}, ${order.push("after")}`),
@@ -205,7 +204,7 @@ describe("a job's run", () => {
   );
 
   // Good test. Caught: a wait nobody observed kept its children's place.
-  it.live("starts agents at once and waits for them all, with one place for every run", () =>
+  it.live("starts runs at once and waits for them all, with one place for every run", () =>
     Effect.gen(function* () {
       const fan = Job.make({
         name: "fan",
@@ -213,7 +212,7 @@ describe("a job's run", () => {
           Effect.map(
             Effect.forEach(
               ["a", "b", "c"],
-              (each) => job.agent(`echo-${each}`, "echo", { message: each }),
+              (each) => job.delegate(`echo-${each}`, "echo", { message: each }),
               { concurrency: "unbounded" },
             ),
             (results) => results.map(({ text }) => text),
@@ -245,7 +244,8 @@ describe("a step that fails", () => {
                 ),
               ),
             );
-            yield* job.sleep("rest", "20 millis");
+            // Long enough that the run lets go of the code on a busy machine too.
+            yield* job.sleep("rest", "300 millis");
           }),
       });
       const nest = yield* open(nestOn([picky]));
@@ -397,7 +397,7 @@ describe("a process that stops", () => {
   const cutting = (
     did: ReturnType<typeof counter>,
     reached: Deferred.Deferred<void>,
-    onInterrupted: Agent.OnInterrupted,
+    onInterrupted: Preset.OnInterrupted,
   ) =>
     Job.make({
       name: "cut",
@@ -427,7 +427,7 @@ describe("a process that stops", () => {
         }),
     });
 
-  const acrossRestart = (onInterrupted: Agent.OnInterrupted) =>
+  const acrossRestart = (onInterrupted: Preset.OnInterrupted) =>
     Effect.gen(function* () {
       const database = fresh();
       const did = counter();
@@ -484,7 +484,7 @@ describe("a process that stops", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("an agent it started and a question it asked are waited for, not begun again", () =>
+  it.live("a run it started and a question it asked are waited for, not begun again", () =>
     Effect.gen(function* () {
       const database = fresh();
       const reached = yield* Deferred.make<void>();
@@ -494,7 +494,7 @@ describe("a process that stops", () => {
         run: (job) =>
           Effect.all(
             [
-              Effect.map(job.agent("child", echo, { message: "hello" }), ({ text }) => text),
+              Effect.map(job.delegate("child", echo, { message: "hello" }), ({ text }) => text),
               Effect.map(job.ask("review", VERDICT), ({ status }) => status),
               job.step(
                 "busy",
@@ -560,7 +560,7 @@ describe("failures", () => {
             const caught = yield* Effect.flip(
               job.step("try", Effect.andThen(did.count("try"), Effect.fail(new Error("no")))),
             );
-            const child = yield* Effect.flip(job.agent("child", echo, { message: "fail" }));
+            const child = yield* Effect.flip(job.delegate("child", echo, { message: "fail" }));
             seen.push(caught.message);
             yield* job.ask("then", VERDICT);
             return child.message;
@@ -598,7 +598,7 @@ describe("failures", () => {
 });
 
 describe("a cancel", () => {
-  it.live("stops the step at work and the agents it started", () =>
+  it.live("stops the step at work and the runs it started", () =>
     Effect.gen(function* () {
       const stopped = yield* Deferred.make<void>();
       const busy = Job.make({
@@ -606,7 +606,7 @@ describe("a cancel", () => {
         run: (job) =>
           Effect.all(
             [
-              job.agent("child", echo, { message: "slow" }),
+              job.delegate("child", echo, { message: "slow" }),
               job.step(
                 "work",
                 Effect.onInterrupt(Effect.never, () => Deferred.succeed(stopped, undefined)),
@@ -639,8 +639,8 @@ describe("a cancel", () => {
   );
 });
 
-describe("as an agent", () => {
-  it.live("is dispatched once for an idempotency key, and refuses what only an agent takes", () =>
+describe("a job by its name", () => {
+  it.live("is dispatched once for an idempotency key, and refuses what only a model takes", () =>
     Effect.gen(function* () {
       const did = counter();
       const tick = Job.make({
@@ -654,7 +654,9 @@ describe("as an agent", () => {
       yield* run.await;
       assert.strictEqual((yield* nest.dispatch(tick, given)).id, run.id);
       assert.strictEqual(did.of("tick"), 1);
-      const refused = yield* Effect.flip(nest.dispatch(tick, { ...given, model: "s" }));
+      const refused = yield* Effect.flip(
+        nest.dispatch(tick, { ...given, model: { provider: "s", model: "default" } }),
+      );
       assert.include(refused.message, "tick is a job");
       const missing = yield* Effect.flip(nest.dispatch(tick, { message: "go" }));
       assert.strictEqual(
@@ -670,9 +672,9 @@ describe("as an agent", () => {
     Effect.gen(function* () {
       const tick = Job.make({ name: "tick", run: (job) => Effect.succeed(job.message) });
       const nest = yield* open(nestOn([tick]));
-      yield* nest.schedules.create({ agent: "tick", message: "now", at: Date.now() + 50 });
+      yield* nest.schedules.create({ preset: "tick", message: "now", at: Date.now() + 50 });
       const [run] = yield* until(
-        nest.runs.list({ agent: "tick" }),
+        nest.runs.list({ job: "tick" }),
         ([first]) => first?.state === "succeeded",
       );
       assert.strictEqual(run?.output, "now");
@@ -680,44 +682,108 @@ describe("as an agent", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("is started by an agent, whose access its own agents are held to", () =>
+  it.live("holds what it starts to what it was given itself", () =>
     Effect.gen(function* () {
-      const builder = Agent.make({ name: "builder", instructions: "ROLE:echo", access: "full" });
+      const builder = Preset.make({ name: "builder", instructions: "ROLE:echo", access: "full" });
       const build = Job.make({
         name: "build",
-        run: (job) => Effect.map(job.agent("make", builder, { message: "made" }), ({ run }) => run),
+        run: (job) =>
+          Effect.map(job.delegate("make", builder, { message: "made" }), ({ run }) => run),
       });
-      const lead = Agent.make({
-        name: "lead",
-        instructions: "ROLE:lead",
-        toolkits: { orchestration: { agents: ["build"] } },
+      const nest = yield* open(nestOn([build], { presets: [builder] }));
+      const run = yield* nest.dispatch(build, {
+        message: "go",
+        ceiling: {
+          level: "read",
+          network: false,
+          shell: false,
+          enforce: "strict",
+          permissions: "ask",
+          toolkits: [],
+        },
       });
-      const leading = scriptedEffect((turn) =>
+      const { output } = yield* awaitRun(nest, run.id);
+      const [made] = yield* nest.runs.children(run.id);
+      assert.strictEqual(made?.id, output);
+      assert.strictEqual(made?.state, "succeeded");
+      assert.strictEqual(made?.ceiling?.level, "read");
+      assert.strictEqual(made?.permissions, "ask");
+      assert.strictEqual(made?.depth, 1);
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("what a job hands out", () => {
+  it.live("needs no preset: options alone, with a typed result, and one without a name", () =>
+    Effect.gen(function* () {
+      const Count = Schema.Struct({ count: Schema.Number });
+      const counting = Preset.make({ instructions: "ROLE:count", result: Count });
+      const did: Array<ReadonlyArray<string>> = [];
+      const counts = scriptedEffect((turn) =>
         Effect.gen(function* () {
-          if (!turn.instructions.includes("ROLE:lead")) {
-            return lastLine(turn.prompt);
+          did.push([turn.model ?? "default", turn.instructions]);
+          if (turn.output === undefined && lastLine(turn.prompt) === "plain") {
+            return "said";
           }
-          if (turn.prompt.includes("run_")) {
-            return "done";
-          }
-          const started = yield* turn.callTool("start_thread", { agent: "build", message: "go" });
-          const { run } = decodeStarted(started.structured);
-          const waited = yield* turn.callTool("wait_children", { runs: [run] });
-          assert.isFalse(waited.isError, waited.text);
-          // Said when the job ended before the wait began, which then waits for nothing.
-          return "done";
+          yield* turn.callTool("submit_result", { count: lastLine(turn.prompt).length });
+          return "counted";
         }),
       );
-      const nest = yield* open(
-        nestOn([builder, build, lead], { harnesses: { s: leading.harness } }),
+      const tally = Job.make({
+        name: "tally",
+        run: (job) =>
+          Effect.gen(function* () {
+            const alone = yield* job.delegate("alone", {
+              message: "four",
+              model: { provider: "s", model: "deep" },
+              result: Count,
+            });
+            const unnamed = yield* job.delegate("unnamed", counting, { message: "three" });
+            const over = yield* job.delegate("over", echo, { message: "six", result: Count });
+            const text = yield* job.delegate("text", { message: "plain" });
+            const said: string = text.output;
+            return [alone.output.count + 1, unnamed.output.count, over.output.count, said];
+          }),
+      });
+      const nest = yield* open(nestOn([tally], { providers: { s: counts.harness } }));
+      const run = yield* nest.dispatch(tally, { message: "go" });
+      assert.deepStrictEqual((yield* awaitRun(nest, run.id)).output, [5, 5, 3, "said"]);
+      assert.deepStrictEqual(
+        did.map(([model]) => model),
+        ["deep", "default", "default", "default"],
       );
-      const run = yield* nest.dispatch(lead, { message: "go" });
-      assert.strictEqual((yield* awaitRun(nest, run.id)).text, "done");
-      const [job] = yield* nest.runs.children(run.id);
-      assert.strictEqual(job?.state, "succeeded");
-      const [made] = yield* nest.runs.children(job?.id ?? "");
-      assert.strictEqual(made?.ceiling?.level, "read");
-      assert.strictEqual(made?.depth, 2);
+      assert.include(did[1]?.[1], "ROLE:count");
+      assert.deepStrictEqual(
+        (yield* nest.runs.children(run.id)).map(({ preset }) => preset),
+        [undefined, undefined, "echo", undefined],
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("is refused as a dispatch is, and says why in the step's failure", () =>
+    Effect.gen(function* () {
+      const lost = Job.make({
+        name: "lost",
+        run: (job) =>
+          Effect.map(
+            Effect.all([
+              Effect.flip(job.delegate("nobody", "nobody", { message: "hi" })),
+              Effect.flip(
+                job.delegate("nowhere", {
+                  message: "hi",
+                  model: { provider: "x", model: "default" },
+                }),
+              ),
+            ]),
+            (errors) => errors.map(({ message }) => message),
+          ),
+      });
+      const nest = yield* open(nestOn([lost]));
+      const run = yield* nest.dispatch(lost, { message: "go" });
+      const [nobody, nowhere] = (yield* awaitRun(nest, run.id)).output as ReadonlyArray<string>;
+      assert.include(nobody, 'There is no preset or job "nobody"');
+      assert.include(nowhere, 'Nest has no provider "x"');
+      assert.strictEqual((yield* nest.runs.children(run.id)).length, 0);
     }).pipe(Effect.scoped),
   );
 });

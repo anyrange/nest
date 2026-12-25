@@ -207,7 +207,7 @@ const Runs = ({ thread }: { readonly thread: ThreadInfo }) => {
               <div>
                 <small>Access</small>
                 <span>
-                  {run.access?.level ?? "agent's"} · {run.permissions}
+                  {run.access?.level ?? "default"} · {run.permissions}
                 </span>
               </div>
               <div>

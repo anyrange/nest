@@ -8,12 +8,12 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as Commands from "./Commands.ts";
-import * as Delegation from "./Delegation.ts";
 import type { DispatchError } from "./Errors.ts";
 import { withCauses } from "./errorText.ts";
 import * as Budget from "./Budget.ts";
 import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
+import * as Presets from "./Presets.ts";
 import * as Recurrence from "./Recurrence.ts";
 import type { Runtime } from "./Runtime.ts";
 import * as Schedules from "./Schedules.ts";
@@ -28,21 +28,21 @@ export type Fired = "fired" | "skipped" | "disabled" | "retry";
 
 /** What a dispatch fails with that may pass: the catalog answers differently once it is asked again. */
 const TRANSIENT_DISPATCH: ReadonlySet<string> = new Set([
-  "no_harness",
+  "no_provider",
   "unknown_model",
   "access_not_held",
-  // A harness that was removed may be set again.
-  "unknown_harness",
+  // A provider that was removed may be set again.
+  "unknown_provider",
 ]);
 
 /**
- * Whether a dispatch's failure is the schedule's own (its agent is gone, its thread is another's
- * or deleted, what it asks is not valid), which disables it; any other (the store, a harness
+ * Whether a dispatch's failure is the schedule's own (its preset is gone, its thread is
+ * deleted, what it asks is not valid), which disables it; any other (the store, a provider
  * removed, or whose discovery failed, for now, a thread whose files are being put back) passes, and
  * the worker tries it again.
  */
 export const isPermanent = (error: DispatchError): boolean =>
-  error._tag === "UnknownAgent" ||
+  error._tag === "UnknownPreset" ||
   (error._tag === "ThreadError" && error.reason !== "busy") ||
   (error._tag === "InvalidDispatch" && !TRANSIENT_DISPATCH.has(error.reason));
 
@@ -76,7 +76,6 @@ const threadOf = (reads: Pick<Store.Reads, "threads">, schedule: Store.Schedule)
       : schedule.threadKey !== undefined
         ? reads.threads.byKey({
             project: schedule.project,
-            agent: schedule.agent,
             key: schedule.threadKey,
           })
         : Effect.succeed(Option.none<Store.Thread>()),
@@ -90,25 +89,16 @@ const prepare = Effect.fnUntraced(function* (
   idempotencyKey: string,
 ) {
   const thread = yield* threadOf(rt.store, schedule);
-  // One an agent made runs as its maker could, at most: its access and approvals, and, on its
-  // own agent's thread, its toolkits.
-  const ceiling = schedule.ceiling;
-  const capped =
-    ceiling === undefined
-      ? {}
-      : Delegation.causedOptions(
-          rt,
-          schedule.agent,
-          ceiling,
-          {
-            agent: schedule.agent,
-            ...(schedule.toolkits === undefined ? {} : { toolkits: schedule.toolkits }),
-          },
-          schedule.access,
-        );
+  // One an agent made runs as its maker could, at most: what it asks for may only lower that.
+  const { access, ceiling } = schedule;
+  const base = Presets.baseOf(rt, schedule);
+  const held =
+    access === undefined || ceiling === undefined || base === undefined
+      ? access
+      : Presets.lowered(base, access);
   return yield* Commands.prepare(
     rt,
-    schedule.agent,
+    Presets.nameOf(schedule),
     {
       ...(schedule.thread === undefined ? {} : { thread: schedule.thread }),
       ...(schedule.threadKey === undefined ? {} : { key: schedule.threadKey }),
@@ -118,18 +108,15 @@ const prepare = Effect.fnUntraced(function* (
       // A title is for a thread it makes: one that is there keeps its own.
       ...(schedule.name === undefined || thread !== undefined ? {} : { title: schedule.name }),
       ...(schedule.createdBy === undefined ? {} : { actor: schedule.createdBy }),
-      ...(schedule.access === undefined ? {} : { access: schedule.access }),
+      ...(held === undefined ? {} : { access: held }),
       ...(schedule.permissions === undefined ? {} : { permissions: schedule.permissions }),
       ...(schedule.model === undefined ? {} : { model: schedule.model }),
-      ...(schedule.options === undefined ? {} : { options: schedule.options }),
-      ...(schedule.models === undefined ? {} : { models: schedule.models }),
       ...(schedule.instructions === undefined ? {} : { instructions: schedule.instructions }),
       ...(schedule.workspace === undefined ? {} : { workspace: schedule.workspace }),
       ...(schedule.ref === undefined ? {} : { ref: schedule.ref }),
       // Its turns are not cut shorter than the run they are of. The schedule's timeout ends the
       // run: a turn's, at the same moment, could end first and go on to the next model.
       ...(schedule.timeout === undefined ? {} : { turnTimeout: schedule.timeout + TURN_GRACE }),
-      ...capped,
     },
     ceiling,
   );
@@ -261,7 +248,7 @@ const stillDue = Effect.fnUntraced(function* (tx: Store.Tx, schedule: Store.Sche
 /**
  * Fires a due schedule: decides what its time, and those that passed since, come to (`misfire`,
  * `overlap`), writes the run and its execution, and moves the schedule on (to its next time, or
- * disabled at its end). One whose agent or thread can no longer take it is disabled, its
+ * disabled at its end). One whose preset or thread can no longer take it is disabled, its
  * execution failed; one that failed for now is left as it was, for another try.
  */
 export const fire = (
@@ -473,10 +460,11 @@ const tell = (
   const tries = execution.runs.length > 1 ? `, after ${execution.runs.length} runs` : "";
   const answer = run?.state === "succeeded" ? (run.text ?? "") : "";
   const failures = schedule.consecutiveFailures ?? 0;
+  const preset = Presets.nameOf(schedule);
   return [
     `Schedule ${name} ${execution.state}${execution.reason === undefined ? "" : ` (${execution.reason})`}${tries}.`,
     ...(execution.error === undefined ? [] : [`Error: ${execution.error}`]),
-    `It was ${execution.trigger === "manual" ? "triggered" : "due"} at ${Executions.iso(execution.scheduledFor)}, for agent ${schedule.agent}${run === undefined ? "" : `; its run is ${run.id}, on thread ${run.thread}`}.`,
+    `It was ${execution.trigger === "manual" ? "triggered" : "due"} at ${Executions.iso(execution.scheduledFor)}${preset === undefined ? "" : `, for ${preset}`}${run === undefined ? "" : `; its run is ${run.id}, on thread ${run.thread}`}.`,
     ...(schedule.stopped?.reason === "failures"
       ? [`It is suspended: ${schedule.stopped.detail ?? ""} It fires again once it is resumed.`]
       : failures > 1
@@ -523,21 +511,13 @@ export const notify = (rt: Runtime, item: Store.OutboxItem) =>
     const plan = yield* Effect.result(
       Commands.prepare(
         rt,
-        thread.agent,
+        undefined,
         {
           thread: thread.id,
           message: text,
           actor: Commands.SYSTEM,
           idempotencyKey: `told:${execution.id}`,
           idempotency: "once",
-          ...(told.ceiling === undefined
-            ? {}
-            : Delegation.causedOptions(rt, thread.agent, told.ceiling, {
-                agent: thread.agent,
-                ...(thread.agent !== schedule.agent || schedule.toolkits === undefined
-                  ? {}
-                  : { toolkits: schedule.toolkits }),
-              })),
         },
         told.ceiling,
       ),

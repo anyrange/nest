@@ -203,7 +203,11 @@ export type WorktreeReport = typeof WorktreeReport.Type;
 export const ChildOutcome = Schema.Struct({
   run: Schema.String,
   thread: Schema.String,
-  agent: Schema.String,
+  /** What its thread is called. */
+  title: Schema.optional(Schema.String),
+  /** What it ran as, where it was a preset or a job. */
+  preset: Schema.optional(Schema.String),
+  job: Schema.optional(Schema.String),
   state: SettledState,
   text: Schema.optional(Schema.String),
   output: Schema.optional(Schema.Unknown),
@@ -212,6 +216,16 @@ export const ChildOutcome = Schema.Struct({
   worktree: Schema.optional(WorktreeReport),
 });
 export type ChildOutcome = typeof ChildOutcome.Type;
+
+/** What a child asks, as its parent is told: its parent, or a person, answers the request. */
+export const ChildQuestion = Schema.Struct({
+  run: Schema.String,
+  thread: Schema.String,
+  request: Schema.String,
+  /** The questions, as the request has them. */
+  asked: Schema.Unknown,
+});
+export type ChildQuestion = typeof ChildQuestion.Type;
 
 /** What a turn was given. The core renders it to text for a harness at the edge. */
 export const TurnInput = Schema.Union([
@@ -226,6 +240,8 @@ export const TurnInput = Schema.Union([
     mode: Schema.Literals(["all", "any"]),
     settled: Schema.Array(ChildOutcome),
     running: Schema.Array(Schema.String),
+    /** What children ask that still run. */
+    asking: Schema.optional(Schema.Array(ChildQuestion)),
   }),
   Schema.Struct({
     kind: Schema.Literal("schedule"),
@@ -270,6 +286,14 @@ export const UsageTotals = Schema.Struct({
   cost: Schema.optional(Schema.Struct({ amount: Schema.Number, currency: Schema.String })),
 });
 export type UsageTotals = typeof UsageTotals.Type;
+
+/** What one model used. */
+export const ModelUsage = Schema.Struct({
+  provider: Schema.String,
+  model: Schema.String,
+  usage: UsageTotals,
+});
+export type ModelUsage = typeof ModelUsage.Type;
 
 /** The fields of a usage that count tokens used. */
 export const TOKEN_KEYS = [
@@ -420,8 +444,7 @@ export const ThreadCreated = Schema.Struct({
   type: Schema.Literal("thread.created"),
   thread: Schema.String,
   project: Schema.String,
-  agent: Schema.String,
-  /** Unique per `(project, agent)` among threads not deleted. */
+  /** Unique in the project among threads not deleted. */
   key: Schema.optional(Schema.String),
   title: Schema.String,
   /** The creation data, as JSON: recorded once, never changed. */
@@ -468,7 +491,7 @@ export const ThreadForked = Schema.Struct({
   /** The last run of `from` the copy has. Left out, it has none. */
   run: Schema.optional(Schema.String),
   /** The harness's own copy of the session, for the first run to go on in, and whose it is. */
-  session: Schema.optional(Schema.Struct({ model: Schema.String, id: Schema.String })),
+  session: Schema.optional(Schema.Struct({ model: Models.ModelSelection, id: Schema.String })),
   by: Schema.optional(Actor),
 });
 
@@ -534,7 +557,7 @@ export const Budget = Schema.Struct({
 export type Budget = typeof Budget.Type;
 
 /**
- * The access a dispatch asked for instead of its agent's, as far as it said: its level, the
+ * The access a dispatch asked for instead of its preset's, as far as it said: its level, the
  * network, the shell, and what a harness that cannot hold it does.
  */
 export const RunAccess = Schema.Struct({
@@ -542,12 +565,19 @@ export const RunAccess = Schema.Struct({
   network: Schema.optional(Schema.Boolean),
   shell: Schema.optional(Schema.Boolean),
   enforce: Schema.optional(Access.Enforce),
+  /**
+   * Whether the agent may launch subagents of its provider's own (Claude Code's Agent tool). One
+   * has no more than its agent. Left out, there are none below `full`, as each costs a model's
+   * work, and at `full` it is as the provider is set up on the machine. Only a provider with the
+   * `subagents` capability is held to this: the run says so where it is not.
+   */
+  subagents: Schema.optional(Schema.Boolean),
 });
 export type RunAccess = typeof RunAccess.Type;
 
 /**
  * The access a dispatch asks for, the one shape every surface takes (plain, Effect, HTTP, MCP,
- * the CLI's flags): a level, or `{ level?, network?, shell?, enforce? }`.
+ * the CLI's flags): a level, or `{ level?, network?, shell?, enforce?, subagents? }`.
  */
 export const AccessChoice = Schema.Union([Access.Level, RunAccess]);
 export type AccessChoice = typeof AccessChoice.Type;
@@ -559,7 +589,7 @@ export const runAccessOf = (choice: AccessChoice | undefined): RunAccess | undef
 /**
  * The most a run another run caused (a child, a scheduled run, a notify's delivery) may do: the
  * access, approvals and toolkits of the run that caused it. Checked when it is dispatched and
- * again when it starts, so an agent changed since cannot raise it either.
+ * again when it starts, so a preset changed since cannot raise it either.
  */
 export const Ceiling = Schema.Struct({
   level: Access.Level,
@@ -571,6 +601,15 @@ export const Ceiling = Schema.Struct({
   toolkits: Schema.Array(Schema.String),
 });
 export type Ceiling = typeof Ceiling.Type;
+
+/** A skill: a folder with a `SKILL.md`, which the agent reads when it needs it. */
+export const Skill = Schema.Struct({
+  name: Schema.String,
+  description: Schema.String,
+  /** The folder, absolute once Nest has it. */
+  path: Schema.String,
+});
+export type Skill = typeof Skill.Type;
 
 /** Where a run another run caused sits in that run's tree, and the tree's limits. */
 export const Tree = Schema.Struct({
@@ -586,19 +625,26 @@ export const RunStarted = Schema.Struct({
   run: Schema.String,
   thread: Schema.String,
   project: Schema.String,
-  agent: Schema.String,
+  /** The preset, or the job, it was dispatched with, by its name in Nest; neither for one without. */
+  preset: Schema.optional(Schema.String),
+  job: Schema.optional(Schema.String),
+  /**
+   * For a child that runs as its parent's preset does: without the preset's instructions, result
+   * and check, which are the parent's own.
+   */
+  asChild: Schema.optional(Schema.Boolean),
   /** The run before it on the thread. */
   previousRun: Schema.optional(Schema.String),
   origin: Origin,
   input: TurnInput,
-  /** The models, as the list gave them: `harness/model`, or `{ model, effort }`. */
-  models: Schema.Array(Models.EntrySchema),
+  /** The models it is tried on, in order, each with its settings; none for a job. */
+  models: Schema.Array(Models.ModelSelection),
   permissions: Schema.Literals(["auto", "ask"]),
   idempotencyKey: Schema.optional(Schema.String),
   /** A later dispatch with the same key cancels this run while it is unfinished. */
   supersede: Schema.optional(Schema.String),
   cwd: Schema.optional(Schema.String),
-  /** The workspace the dispatch chose; without one, the thread's, else the agent's. */
+  /** The workspace the dispatch chose; without one, the thread's, else the preset's. */
   workspace: Schema.optional(WorkspaceChoice),
   ref: Schema.optional(Schema.String),
   /** How long each turn may take, in milliseconds, when the dispatch said. */
@@ -608,7 +654,7 @@ export const RunStarted = Schema.Struct({
   /** How long it may wait for a usage limit to reset, in milliseconds, when the dispatch said. */
   maxPause: Schema.optional(Schema.Number),
   /**
-   * The toolkits the dispatch switched on or off, by name, over the agent's: each one's options
+   * The toolkits the dispatch switched on or off, by name, over the preset's: each one's options
    * as JSON, or `false`.
    */
   toolkits: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
@@ -618,7 +664,7 @@ export const RunStarted = Schema.Struct({
   budget: Schema.optional(Budget),
   /** For a child: when it settles, its outcome starts a run on its parent's thread. */
   notify: Schema.optional(Schema.Boolean),
-  /** Instructions the dispatch gave: the agent's own, then these. */
+  /** Instructions the dispatch gave: the preset's own, then these. */
   instructions: Schema.optional(Schema.String),
   /** What those instructions do to the harness's own system prompt. Default: `append`. */
   instructionsMode: Schema.optional(Schema.Literals(["append", "replace"])),
@@ -628,19 +674,29 @@ export const RunStarted = Schema.Struct({
   runData: Schema.optional(Schema.Unknown),
   /** The mode the dispatch asked for, as the harness names its modes. */
   mode: Schema.optional(Schema.String),
-  /** The model's settings the dispatch gave, by their `id`, beside the effort `models` has. */
-  modelOptions: Schema.optional(Schema.Record(Schema.String, Models.OptionValue)),
   /**
-   * The MCP servers the dispatch gave, over its agent's. They are kept, and read back by every
-   * feed, as they are, `env` and `headers` too: one with a secret belongs on the agent, whose
+   * The MCP servers the dispatch gave, over its preset's. They are kept, and read back by every
+   * feed, as they are, `env` and `headers` too: one with a secret belongs on a preset, whose
    * servers are not recorded.
    */
   mcpServers: Schema.optional(Schema.Array(Harness.McpServerConfig)),
   /** Whether its workspace's files are kept before it and after it, when the dispatch said. */
   checkpoints: Schema.optional(Schema.Boolean),
-  /** The access the dispatch asked for, over its agent's. */
+  /** The access the dispatch asked for, over its preset's. */
   access: Schema.optional(RunAccess),
-  /** For a run another run caused: the most it may do, whatever its agent says now. */
+  /** The result the dispatch asked for, as JSON Schema: its output is held to it. */
+  result: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  /** How many more answers a rejected result gets, when the dispatch said. */
+  resultRetries: Schema.optional(Schema.Int),
+  /** What becomes of it when its worker dies, when the dispatch said. */
+  onInterrupted: Schema.optional(Schema.Literals(["resume", "report"])),
+  /** The skills the dispatch gave, beside its preset's. */
+  skills: Schema.optional(Schema.Array(Skill)),
+  /** Whether it has the `report_problem` tool, when the dispatch said. */
+  reportProblems: Schema.optional(Schema.Boolean),
+  /** It begins a new session, told nothing of the thread's runs before it. */
+  freshContext: Schema.optional(Schema.Boolean),
+  /** For a run another run caused: the most it may do, whatever its preset says now. */
   ceiling: Schema.optional(Ceiling),
   /**
    * Its `cwd` stays inside its workspace with symbolic links resolved: set for a caller that may
@@ -652,12 +708,17 @@ export const RunStarted = Schema.Struct({
    * another process takes up fails without them.
    */
   tools: Schema.optional(Schema.Array(Schema.String)),
+  /**
+   * The rest of what the dispatch gave that is code (`check`, and the functions of a preset Nest
+   * was not given), by name: it too lives in the process that dispatched it.
+   */
+  code: Schema.optional(Schema.Array(Schema.String)),
 });
 
 /** A model begins a turn, in a session. A queued run is `running` from its first. */
 export const AttemptStarted = Schema.Struct({
   type: Schema.Literal("attempt.started"),
-  model: Schema.String,
+  model: Models.ModelSelection,
   session: Schema.String,
   resumed: Schema.Boolean,
   preamble: Schema.Literals(["none", "history", "summary"]),
@@ -737,10 +798,10 @@ export const RunWorktree = Schema.Struct({
 export const RunSucceeded = Schema.Struct({
   type: Schema.Literal("run.succeeded"),
   text: Schema.String,
-  /** The typed result as JSON, for an agent with one. */
+  /** The typed result as JSON, for a run with one. */
   output: Schema.optional(Schema.Unknown),
   /** None for a job, which no model answers. */
-  model: Schema.optional(Schema.String),
+  model: Schema.optional(Models.ModelSelection),
   usage: Schema.optional(UsageTotals),
   worktree: Schema.optional(WorktreeReport),
 });
@@ -762,7 +823,7 @@ export const RunCancelled = Schema.Struct({
   worktree: Schema.optional(WorktreeReport),
 });
 
-/** Its worker died while it ran, and its agent's policy is to report that. */
+/** Its worker died while it ran, and it was to be reported. */
 export const RunInterrupted = Schema.Struct({ type: Schema.Literal("run.interrupted") });
 
 /** The agent reported a problem with its task or environment. */
@@ -811,10 +872,10 @@ export const TurnInterrupted = Schema.Struct({
 export const JobStarted = Schema.Struct({ type: Schema.Literal("job.started") });
 
 /**
- * What a step is: the host's own work (`step`), a run the job started (`agent`), a question to a
+ * What a step is: the host's own work (`step`), a run the job started (`delegate`), a question to a
  * person (`ask`), a wait for a time (`sleep`), or for a signal (`wait`).
  */
-export const StepKind = Schema.Literals(["step", "agent", "ask", "sleep", "wait"]);
+export const StepKind = Schema.Literals(["step", "delegate", "ask", "sleep", "wait"]);
 export type StepKind = typeof StepKind.Type;
 
 /**
@@ -825,7 +886,7 @@ export const StepStarted = Schema.Struct({
   type: Schema.Literal("step.started"),
   step: Schema.String,
   kind: StepKind,
-  /** For `agent`: the run it started. */
+  /** For `delegate`: the run it started. */
   run: Schema.optional(Schema.String),
   /** For `ask`: the request a person answers. */
   request: Schema.optional(Schema.String),
@@ -868,7 +929,7 @@ export const TurnStarted = Schema.Struct({
   type: Schema.Literal("turn.started"),
   turn: Schema.String,
   session: Schema.String,
-  model: Schema.optional(Schema.String),
+  model: Schema.optional(Models.ModelSelection),
   index: Schema.Int,
   input: TurnInput,
 });
@@ -881,12 +942,12 @@ export const TurnStarted = Schema.Struct({
 export const ContextHandoff = Schema.Struct({
   type: Schema.Literal("context.handoff"),
   /** The model and session it was given to. */
-  model: Schema.String,
+  model: Models.ModelSelection,
   session: Schema.String,
   /** `thread`: a new session, told the thread so far; `missed`: one gone on with, told the rest. */
   scope: Schema.Literals(["thread", "missed"]),
   /** The models whose work it tells. */
-  from: Schema.Array(Schema.String),
+  from: Schema.Array(Models.ModelSelection),
   /** The runs it tells of, oldest first: the attempt's own among them when it has turns already. */
   runs: Schema.Array(Schema.String),
   /** What its budget left out: whole runs, and turns of the runs it tells of. */
@@ -901,7 +962,7 @@ export const ContextHandoff = Schema.Struct({
 /** That model could not finish the turn; the next one is tried. */
 export const AttemptFailed = Schema.Struct({
   type: Schema.Literal("attempt.failed"),
-  model: Schema.String,
+  model: Models.ModelSelection,
   error: Schema.Struct({
     kind: Schema.String,
     reason: Schema.String,
@@ -914,12 +975,12 @@ export const AttemptFailed = Schema.Struct({
 });
 
 /**
- * A model was not tried: its harness cannot hold the agent's access (`access`), or Nest does not
- * have it (`unknown_harness`).
+ * A model was not tried: its provider cannot hold the run's access (`access`), or Nest does not
+ * have it (`unknown_provider`).
  */
 export const AttemptSkipped = Schema.Struct({
   type: Schema.Literal("attempt.skipped"),
-  model: Schema.String,
+  model: Models.ModelSelection,
   kind: Schema.String,
   reason: Schema.String,
 });

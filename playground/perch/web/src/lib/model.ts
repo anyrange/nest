@@ -1,19 +1,52 @@
 // Reading Nest's records for the window: model names from the catalog, a thread's status as a row
 // shows it, what a new machine is called.
+import type { ModelSelection } from "nest";
+
 import type { Catalog, ThreadInfo, Timeline } from "./api.ts";
 
+// --- models ------------------------------------------------------------------------------------
+
+/** One text for a provider's model, by which a picker has its rows and finds their icons. */
+export const keyOf = ({ provider, model }: Pick<ModelSelection, "provider" | "model">): string =>
+  `${provider}/${model}`;
+
+export const effortOf = ({ options }: ModelSelection): string | undefined => {
+  const effort = options?.["effort"];
+  return typeof effort === "string" ? effort : undefined;
+};
+
+/** The model of a key at an effort; it keeps the other settings it had, when it is `before`. */
+export const selectionOf = (
+  key: string,
+  effort?: string,
+  before?: ModelSelection,
+): ModelSelection => {
+  const slash = key.indexOf("/");
+  const { effort: _effort, ...kept } =
+    before !== undefined && keyOf(before) === key ? { ...before.options } : {};
+  const options = { ...kept, ...(effort === undefined ? {} : { effort }) };
+  return {
+    provider: key.slice(0, slash),
+    model: key.slice(slash + 1),
+    ...(Object.keys(options).length === 0 ? {} : { options }),
+  };
+};
+
 export interface ModelChoice {
-  readonly id: string;
-  readonly harness: string;
-  readonly harnessLabel: string;
+  readonly provider: string;
+  readonly providerLabel: string;
+  /** As its provider names it. */
+  readonly model: string;
   readonly label: string;
   readonly efforts: ReadonlyArray<{ readonly id: string; readonly label: string }>;
   readonly defaultEffort: string | undefined;
+  /** Whether it has a mode that plans and changes nothing. */
+  readonly plans: boolean;
   /** Switched off in Settings: a picker leaves it out. */
   readonly hidden: boolean;
 }
 
-/** Every model of the catalog, harness by harness. */
+/** Every model of the catalog, provider by provider. */
 export const modelsOf = (catalog: Catalog | undefined): ReadonlyArray<ModelChoice> =>
   (catalog ?? []).flatMap((entry) =>
     entry.models.map((model) => {
@@ -21,51 +54,57 @@ export const modelsOf = (catalog: Catalog | undefined): ReadonlyArray<ModelChoic
         (option) => option.role === "reasoning" || option.id === "effort",
       );
       return {
-        id: `${entry.name}/${model.id}`,
-        harness: entry.name,
-        harnessLabel: entry.label,
+        provider: entry.name,
+        providerLabel: entry.label,
+        model: model.id,
         label: model.label ?? model.id,
         efforts:
           effort?.values.map((value) => ({ id: value.id, label: value.label ?? value.id })) ?? [],
         defaultEffort: typeof effort?.default === "string" ? effort.default : undefined,
+        plans: model.options.some(
+          (option) => option.role === "mode" && option.values.some(({ id }) => id === "plan"),
+        ),
         hidden: model.hidden === true,
       };
     }),
   );
 
-export const findModel = (catalog: Catalog | undefined, id: string | undefined) =>
-  id === undefined ? undefined : modelsOf(catalog).find((model) => model.id === id);
-
-/** The label of a model id, from the catalog where it has it. */
-export const modelLabel = (catalog: Catalog | undefined, id: string | undefined): string => {
-  if (id === undefined) {
-    return "Default model";
-  }
-  return findModel(catalog, id)?.label ?? id.slice(id.indexOf("/") + 1);
+/** A selection's model in the catalog; for `default`, the one its provider runs on then. */
+export const findModel = (catalog: Catalog | undefined, selection: ModelSelection | undefined) => {
+  const entry = catalog?.find(({ name }) => name === selection?.provider);
+  const id = selection?.model === "default" ? entry?.defaultModel : selection?.model;
+  return modelsOf(catalog).find(
+    ({ provider, model }) => provider === selection?.provider && model === id,
+  );
 };
 
-/** The model a new thread starts on: the saved default, else the first available harness's. */
+/** What a model is called: by the catalog where it has it, else as its provider names it. */
+export const modelLabel = (
+  catalog: Catalog | undefined,
+  selection: ModelSelection | undefined,
+): string =>
+  findModel(catalog, selection)?.label ??
+  (selection === undefined || selection.model === "default"
+    ? `Default model${selection === undefined ? "" : ` (${selection.provider})`}`
+    : selection.model);
+
+/** The model a new thread starts on: the saved default, else the first available provider's. */
 export const startingModel = (
   catalog: Catalog | undefined,
-  saved: { readonly model: string; readonly effort?: string | undefined } | undefined,
-): { model: string | undefined; effort: string | undefined } => {
-  if (saved !== undefined && findModel(catalog, saved.model) !== undefined) {
-    return { model: saved.model, effort: saved.effort };
+  saved: ModelSelection | undefined,
+): ModelSelection | undefined => {
+  if (findModel(catalog, saved) !== undefined) {
+    return saved;
   }
   const entry =
     (catalog ?? []).find((each) => each.available && each.name !== "demo") ??
     (catalog ?? []).find((each) => each.available);
-  if (entry === undefined) {
-    return { model: undefined, effort: undefined };
+  const model = entry?.defaultModel ?? entry?.models[0]?.id;
+  if (entry === undefined || model === undefined) {
+    return undefined;
   }
-  const id = entry.defaultModel ?? entry.models[0]?.id;
-  if (id === undefined) {
-    return { model: undefined, effort: undefined };
-  }
-  return {
-    model: `${entry.name}/${id}`,
-    effort: findModel(catalog, `${entry.name}/${id}`)?.defaultEffort,
-  };
+  const key = keyOf({ provider: entry.name, model });
+  return selectionOf(key, findModel(catalog, selectionOf(key))?.defaultEffort);
 };
 
 // --- threads -----------------------------------------------------------------------------------

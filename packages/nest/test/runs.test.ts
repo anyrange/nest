@@ -18,10 +18,11 @@ import * as Stream from "effect/Stream";
 import * as Errors from "@nest/core/Errors";
 import { HarnessError } from "@nest/core/Harness";
 import * as Nest from "@nest/core/Nest";
+import * as Preset from "@nest/core/Preset";
 import type * as Project from "../src/project/index.ts";
 import { scriptedEffect } from "../src/testing.ts";
 import type { Script } from "../src/testing.ts";
-import { PROJECT, projectLayer, killedWorker, lastLine, withNest } from "./helpers.ts";
+import { answered, PROJECT, projectLayer, killedWorker, lastLine, withNest } from "./helpers.ts";
 
 const script: Script = (turn) =>
   Effect.gen(function* () {
@@ -53,10 +54,11 @@ const script: Script = (turn) =>
   });
 
 const harness = scriptedEffect(script);
+const scripted = { provider: "s", model: "default" };
 
 const config: Project.Config = {
-  harnesses: { s: harness.harness },
-  models: ["s"],
+  providers: { s: harness.harness },
+  model: scripted,
   maxPause: 0,
 };
 
@@ -113,7 +115,7 @@ describe("a worker and its clients on one store", () => {
         ]);
         assert.deepInclude(Option.getOrThrow(yield* client.runs.read(run.id)), {
           state: "succeeded",
-          model: "s",
+          model: scripted,
           text: "Done.",
           output: { answer: "stored", count: 3 },
         });
@@ -121,17 +123,17 @@ describe("a worker and its clients on one store", () => {
           (yield* client.runs.list({ thread: run.thread })).map(({ id }) => id),
           [run.id],
         );
-        assert.isTrue(Option.isNone(yield* client.run("run_nope")));
+        assert.isTrue(Option.isNone(yield* client.runs.handle("run_nope")));
         return { id: run.id, thread: run.thread };
       }).pipe(asClient(database));
       // The worker reads the same.
       const read = Option.getOrThrow(yield* worker.threads.read(thread));
       assert.deepInclude(read.thread, {
         key,
-        agent: "typed",
         title: "Typed",
         runs: 1,
       });
+      assert.strictEqual(read.runs[0]?.preset, "typed");
       assert.deepStrictEqual(
         read.runs.map((run) => run.id),
         [id],
@@ -155,7 +157,7 @@ describe("a worker and its clients on one store", () => {
       assert.deepInclude(row?.error, { _tag: "ModelsExhausted", message: error.message });
       const timeline = yield* nest.threads.timeline(thread);
       assert.deepInclude(timeline.runs[0]?.error, { message: error.message });
-      assert.strictEqual(timeline.runs[0]?.model, "s");
+      assert.deepStrictEqual(timeline.runs[0]?.model, scripted);
     }).pipe(Effect.provide(on(database, { role: "worker" })));
   });
 
@@ -235,10 +237,10 @@ describe("a worker and its clients on one store", () => {
       yield* Effect.gen(function* () {
         const client = yield* Nest.Nest;
         const cli = { kind: "user", id: "cli" } as const;
-        yield* Option.getOrThrow(yield* client.run(queued.id)).cancel({
+        yield* Option.getOrThrow(yield* client.runs.handle(queued.id)).cancel({
           actor: cli,
         });
-        yield* Option.getOrThrow(yield* client.run(running.id)).cancel({
+        yield* Option.getOrThrow(yield* client.runs.handle(running.id)).cancel({
           actor: cli,
           reason: "enough",
         });
@@ -279,7 +281,7 @@ describe("a worker and its clients on one store", () => {
         reason: "superseded",
         supersededBy: second.id,
       });
-      const next = Option.getOrThrow(yield* (yield* Nest.Nest).run(second.id));
+      const next = Option.getOrThrow(yield* (yield* Nest.Nest).runs.handle(second.id));
       assert.strictEqual((yield* next.await).text, "next");
     }).pipe(Effect.provide(on(database, { role: "worker" })));
   });
@@ -359,8 +361,8 @@ describe("a worker that dies", () => {
           // Its lease holds a while: this process starts as a client, and takes over once it runs out.
           assert.strictEqual(yield* nest.role, "client");
           yield* until(nest.role, (role) => role === "worker");
-          const echo = Option.getOrThrow(yield* nest.run(runs.echo));
-          const writer = Option.getOrThrow(yield* nest.run(runs.writer));
+          const echo = Option.getOrThrow(yield* nest.runs.handle(runs.echo));
+          const writer = Option.getOrThrow(yield* nest.runs.handle(runs.writer));
           // `echo` (no access) is resumed, told its turn was cut off; `writer` is reported.
           assert.strictEqual((yield* echo.await).text, "resumed wait");
           const interrupted = yield* Effect.flip(writer.await);
@@ -396,7 +398,7 @@ describe("a worker that dies", () => {
             : Effect.succeed(`after the reset: ${lastLine(turn.prompt)}`);
         }),
       );
-      const pausing = { harnesses: { s: limited.harness }, maxPause: 60_000 };
+      const pausing = { providers: { s: limited.harness }, maxPause: 60_000 };
       return Effect.gen(function* () {
         const id = yield* Effect.gen(function* () {
           const run = yield* Nest.dispatch("echo", { message: "hello" });
@@ -407,7 +409,7 @@ describe("a worker that dies", () => {
         // That worker stopped while the run was paused; the next one resumes it at its reset.
         yield* Effect.gen(function* () {
           const nest = yield* Nest.Nest;
-          const run = Option.getOrThrow(yield* nest.run(id));
+          const run = Option.getOrThrow(yield* nest.runs.handle(id));
           assert.strictEqual((yield* run.status).state, "paused");
           assert.strictEqual((yield* run.await).text, "after the reset: hello");
           const types = (yield* nest.export({ run: id })).map(({ event }) => event.type);
@@ -438,7 +440,7 @@ describe("thread identity", () => {
     }).pipe(withNest(scriptedEffect(() => Effect.succeed("done")))),
   );
 
-  it.live("a key is the agent's own in its project; a thread id names its agent", () =>
+  it.live("a key names one thread of its project, whichever preset works on it", () =>
     Effect.gen(function* () {
       const nest = yield* Nest.Nest;
       const key = randomUUID();
@@ -452,9 +454,9 @@ describe("thread identity", () => {
         message: "three",
       });
       assert.strictEqual(byId.thread, first.thread);
-      // Another agent's key, or another project's, is another thread.
+      // Another preset's message with the key is on the same thread; another project's is not.
       const typed = yield* Nest.dispatch("typed", { key, message: "typed" });
-      assert.notStrictEqual(typed.thread, first.thread);
+      assert.strictEqual(typed.thread, first.thread);
       const elsewhere = yield* Nest.dispatch("echo", {
         key,
         project: "other",
@@ -462,15 +464,11 @@ describe("thread identity", () => {
       });
       assert.notStrictEqual(elsewhere.thread, first.thread);
       assert.strictEqual(elsewhere.project, "other");
-      // A thread id is for its own agent, in its own project; with a key, it is one or the other.
-      const reasonOf = (options: Nest.DispatchOptions, agent = "echo") =>
-        Effect.map(Effect.flip(Nest.dispatch(agent, options)), (error) =>
+      // A thread id is for its own project; with a key, it is one or the other.
+      const reasonOf = (options: Nest.DispatchOptions) =>
+        Effect.map(Effect.flip(Nest.dispatch("echo", options)), (error) =>
           error._tag === "InvalidDispatch" ? error.reason : error._tag,
         );
-      assert.strictEqual(
-        yield* reasonOf({ thread: first.thread, message: "x" }, "typed"),
-        "wrong_agent",
-      );
       assert.strictEqual(
         yield* reasonOf({
           thread: first.thread,
@@ -489,7 +487,7 @@ describe("thread identity", () => {
       const b = yield* Nest.dispatch("echo", { message: "b" });
       assert.notStrictEqual(a.thread, b.thread);
       // A deleted thread's key is free again.
-      for (const run of [first, same, byId]) {
+      for (const run of [first, same, byId, typed]) {
         yield* run.await;
       }
       yield* nest.threads.remove(first.thread);
@@ -497,6 +495,70 @@ describe("thread identity", () => {
       assert.notStrictEqual(fresh.thread, first.thread);
       yield* fresh.await;
     }).pipe(Effect.provide(on(fresh()))),
+  );
+
+  it.live(
+    "two presets work one thread: each has its own, and a message that names none goes on",
+    () => {
+      const heard: Array<{ readonly message: string; readonly instructions: string }> = [];
+      const worker = scriptedEffect((turn) =>
+        Effect.sync(() => {
+          const message = lastLine(turn.prompt);
+          heard.push({ message, instructions: turn.instructions });
+          return `did ${message}`;
+        }),
+      );
+      const builder = Preset.make({
+        name: "builder",
+        instructions: "ROLE:builder",
+        access: "workspace",
+      });
+      const reviewer = Preset.make({
+        name: "reviewer",
+        instructions: "ROLE:reviewer",
+        access: "read",
+      });
+      return Effect.gen(function* () {
+        const nest = yield* Nest.Nest;
+        const built = yield* answered(nest, "builder", { key: "pr-1", message: "build" });
+        const reviewed = yield* answered(nest, "reviewer", { key: "pr-1", message: "review" });
+        const again = yield* nest.dispatch({ thread: built.thread, message: "again" });
+        yield* again.await;
+        const fixed = yield* answered(nest, "builder", { thread: built.thread, message: "fix" });
+        assert.deepStrictEqual(
+          [reviewed.thread, again.thread, fixed.thread],
+          [built.thread, built.thread, built.thread],
+        );
+        assert.deepStrictEqual(
+          heard.map(({ message, instructions }) => [message, /ROLE:(\w+)/.exec(instructions)?.[1]]),
+          [
+            ["build", "builder"],
+            ["review", "reviewer"],
+            ["again", "reviewer"],
+            ["fix", "builder"],
+          ],
+        );
+        // One session for both, opened again when the preset changes, and not for "again".
+        assert.deepStrictEqual(
+          worker.opened.map(({ resume, access }) => [resume, access.level]),
+          [
+            [undefined, "workspace"],
+            ["scripted-1", "read"],
+            ["scripted-1", "workspace"],
+          ],
+        );
+        const detail = Option.getOrThrow(yield* nest.threads.read(built.thread));
+        assert.deepStrictEqual(
+          detail.runs.map(({ preset }) => preset),
+          ["builder", "reviewer", "reviewer", "builder"],
+        );
+        assert.notProperty(detail.thread, "preset");
+        assert.deepStrictEqual(
+          (yield* nest.runs.list({ thread: built.thread, preset: "reviewer" })).map(({ id }) => id),
+          [again.id, reviewed.run],
+        );
+      }).pipe(withNest(worker, {}, [builder, reviewer]));
+    },
   );
 
   it.live("export gives a thread's events and its runs', or a run's, in order", () =>
@@ -558,7 +620,7 @@ describe("the history a new session is told", () => {
       assert.strictEqual((yield* run.steer("in sevens")).outcome, "accepted");
       const result = yield* run.await;
       assert.deepStrictEqual(result.output, { answer: "seven", count: 7 });
-      assert.strictEqual(result.model, "b");
+      assert.deepStrictEqual(result.model, { provider: "b", model: "default" });
       const [prompt = ""] = prompts;
       // The second model hears the first's turn and the steer, then what it is asked now.
       assert.match(
@@ -568,8 +630,11 @@ describe("the history a new session is told", () => {
     }).pipe(
       Effect.provide(
         on(fresh(), {
-          harnesses: { a: first.harness, b: second.harness },
-          models: ["a", "b"],
+          providers: { a: first.harness, b: second.harness },
+          model: [
+            { provider: "a", model: "default" },
+            { provider: "b", model: "default" },
+          ],
         }),
       ),
     );

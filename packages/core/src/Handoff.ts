@@ -90,7 +90,7 @@ const inline = (text: string, max: number): string => {
 
 /** The attempts of a run: what each session was given and got to. */
 interface Segment {
-  readonly model: string;
+  readonly model: Models.ModelSelection;
   readonly session: string;
   /** Whether it was handed history before its first turn. */
   readonly carried: boolean;
@@ -123,7 +123,7 @@ interface Turn {
   /** The `gseq` of its start. */
   readonly at: number;
   readonly id: string;
-  readonly model: string;
+  readonly model: Models.ModelSelection;
   readonly input: Events.TurnInput;
   readonly steers: Array<typeof Events.TurnSteered.Type>;
   readonly messages: Array<string>;
@@ -162,6 +162,8 @@ const decodeUsage = Schema.decodeUnknownOption(Harness.Usage);
 const TAKEN =
   /^(?:message|reasoning|tool|permission|question|request|plan|compaction)\.|^(?:turn\.(?:completed|steered)|result\.rejected|problem\.reported)$/;
 
+const UNKNOWN: Models.ModelSelection = { provider: "unknown", model: Models.DEFAULT };
+
 const parse = (run: Store.Run, events: ReadonlyArray<Events.Stored>): Parsed => {
   const segments: Array<Segment> = [];
   const turns: Array<Turn> = [];
@@ -199,7 +201,8 @@ const parse = (run: Store.Run, events: ReadonlyArray<Events.Stored>): Parsed => 
           turns.push({
             at: gseq,
             id: started.turn,
-            model: segment?.model ?? started.model ?? run.agent,
+            // A turn is always an attempt's: the run's first model stands in for a lost one.
+            model: segment?.model ?? started.model ?? run.models[0] ?? UNKNOWN,
             input: started.input,
             steers: [],
             messages: [],
@@ -295,7 +298,8 @@ const parse = (run: Store.Run, events: ReadonlyArray<Events.Stored>): Parsed => 
 /**
  * The thread up to a run, newest first: each run read once, when it is asked for. A fork goes on,
  * past its own first run, in the runs of the thread it is a copy of. Runs rolled back are not in
- * it: the one dispatched after them follows the one the thread went back to.
+ * it: the one dispatched after them follows the one the thread went back to. Nor is anything before
+ * a run that was to begin afresh (`freshContext`).
  */
 export interface Thread {
   readonly run: Store.Run;
@@ -324,6 +328,9 @@ export const threadOf = (store: Store.Reads, run: Store.Run): Thread => {
     at: Effect.fnUntraced(function* (index: number) {
       while (chain.length <= index) {
         const last = chain.at(-1) ?? run;
+        if (last.freshContext === true) {
+          return undefined;
+        }
         const previous = last.previousRun ?? (yield* rowOf(last.thread))?.forkedFrom?.run;
         const found = previous === undefined ? Option.none() : yield* store.runs.get(previous);
         if (Option.isNone(found)) {
@@ -410,24 +417,24 @@ const lastHeld = Effect.fnUntraced(function* (
       if (
         held !== undefined ||
         copy === undefined ||
-        Models.harnessOf(copy.model) !== model.harness ||
+        copy.model.provider !== model.provider ||
         (session !== undefined && session !== copy.id) ||
-        (model.model === undefined && copy.model !== model.ref)
+        (model.model === undefined && !Models.sameModel(copy.model, model))
       ) {
         return held;
       }
       const { segments, last } = yield* thread.read(run);
       return { session: copy.id, index, seen: last, used: segments.at(-1)?.used };
     }
-    if (!run.models.some((entry) => Models.harnessOf(Models.refOf(entry)) === model.harness)) {
+    if (!run.models.some(({ provider }) => provider === model.provider)) {
       continue;
     }
     for (const segment of (yield* thread.read(run)).segments.toReversed()) {
-      if (Models.harnessOf(segment.model) !== model.harness) {
+      if (segment.model.provider !== model.provider) {
         continue;
       }
       if (session === undefined) {
-        if (model.model === undefined && segment.model !== model.ref) {
+        if (model.model === undefined && !Models.sameModel(segment.model, model)) {
           return undefined;
         }
         session = segment.session;
@@ -459,7 +466,7 @@ const lastHeld = Effect.fnUntraced(function* (
 /** One turn, or how a run ended, as it can be told: `write` renders its texts cut to `max`. */
 interface Entry {
   readonly run: string;
-  readonly model?: string;
+  readonly model?: Models.ModelSelection;
   readonly turn: boolean;
   readonly write: (max: number) => string;
   /** Its request alone: what the thread began with. */
@@ -602,7 +609,7 @@ const entriesOf = (
   seen: number,
   /** The current run's next input, which the prompt gives after the handoff. */
   next: Events.TurnInput | undefined,
-  receiver: string,
+  receiver: Models.ModelRef,
 ): ReadonlyArray<Entry> => {
   // A turn no agent did anything in says nothing that the turn after it, or the prompt, does not.
   const told = turns.filter(
@@ -616,7 +623,7 @@ const entriesOf = (
   );
   const answered = run.state === "succeeded" ? turns.at(-1) : undefined;
   const entries = told.map((turn, index): Entry => {
-    const who = `${turn.model}${turn.model === receiver ? " (you, in another session)" : ""}`;
+    const who = `${Models.keyOf(turn.model)}${Models.sameModel(turn.model, receiver) ? " (you, in another session)" : ""}`;
     const repeated = told.slice(0, index).some((each) => sameInput(each.input, turn.input));
     const asker = askerOf(run, turn.input);
     const asked = (max: number) =>
@@ -719,10 +726,10 @@ export const tell = Effect.fnUntraced(function* (
     }
     const parsed = yield* thread.read(run);
     window ??= parsed.segments.findLast(
-      (segment) => segment.model === model.ref && segment.size !== undefined,
+      (segment) => Models.sameModel(segment.model, model) && segment.size !== undefined,
     )?.size;
     const seen = index === held?.index ? held.seen : -1;
-    const entries = entriesOf(parsed, seen, index === 0 ? input : undefined, model.ref);
+    const entries = entriesOf(parsed, seen, index === 0 ? input : undefined, model);
     if (entries.length > 0) {
       runs.unshift({ run, entries });
       total += entries.reduce((sum, entry) => sum + bytesOf(entry.write(Number.MAX_VALUE)), 0);
@@ -760,7 +767,7 @@ export const tell = Effect.fnUntraced(function* (
             { run: first, turns: [], segments: [], last: first.gseq },
             -1,
             undefined,
-            model.ref,
+            model,
           )[0]?.asked;
   const reserve = opening === undefined ? 0 : Math.min(bytesOf(opening(budget / 20)) + 2, left / 4);
   left -= reserve;
@@ -781,7 +788,11 @@ export const tell = Effect.fnUntraced(function* (
   const omittedRuns =
     before + new Set(omitted.flatMap(({ run }) => (toldRuns.has(run) ? [] : [run]))).size;
   const omittedTurns = omitted.filter((entry) => entry.turn && toldRuns.has(entry.run)).length;
-  const from = new Set(told.flatMap(({ entry }) => entry.model ?? []));
+  const from = new Map(
+    told.flatMap(({ entry: { model: by } }) =>
+      by === undefined ? [] : [[Models.keyOf(by), Models.withoutOptions(by)]],
+    ),
+  );
   const leftOut = [
     ...(omittedRuns === 0 ? [] : [counted(omittedRuns, "earlier run")]),
     ...(omittedTurns === 0 ? [] : [counted(omittedTurns, "earlier turn")]),
@@ -807,7 +818,7 @@ export const tell = Effect.fnUntraced(function* (
     text,
     handoff: {
       scope: held === undefined ? "thread" : "missed",
-      from: [...from],
+      from: [...from.values()],
       runs: [...toldRuns],
       omittedRuns,
       omittedTurns,
@@ -829,5 +840,5 @@ export const unfinished = Effect.fnUntraced(function* (thread: Thread, input: Ev
     turn.failure === undefined ||
     !sameInput(turn.input, input)
     ? undefined
-    : { model: turn.model, reason: turn.failure };
+    : { model: Models.keyOf(turn.model), reason: turn.failure };
 });

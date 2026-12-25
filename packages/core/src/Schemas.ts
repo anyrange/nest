@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import type * as JsonSchema from "effect/JsonSchema";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as SchemaRepresentation from "effect/SchemaRepresentation";
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "effect/StandardSchema";
 
 export type { StandardSchemaV1 } from "effect/StandardSchema";
@@ -20,15 +21,19 @@ export type EffectSchema = Schema.Top & {
   readonly EncodingServices: never;
 };
 
-/** What an agent or a tool may be given as a schema. */
+/** What a preset or a tool may be given as a schema. */
 export type Any = EffectSchema | StandardSchemaV1;
 
-/** The value a schema decodes to: its `Type`, or a Standard Schema's output. */
+/** What a result may be asked for by: a schema, or a JSON Schema, whose value is not typed. */
+// oxlint-disable-next-line quality/no-unsafe-dictionary-type -- a JSON Schema has keywords of any value.
+export type Result = Any | { readonly type: "object"; readonly [keyword: string]: unknown };
+
+/** The value a schema decodes to: its `Type`, a Standard Schema's output, or a JSON Schema's JSON. */
 export type TypeOf<S> = S extends Schema.Top
   ? S["Type"]
   : S extends StandardSchemaV1
     ? StandardSchemaV1.InferOutput<S>
-    : never;
+    : unknown;
 
 /** What a caller writes: an Effect Schema's `Type` (Nest encodes it), a Standard Schema's input. */
 export type InputOf<S> = S extends Schema.Top
@@ -287,6 +292,70 @@ export const inputCodecOf = (schema: Any, what: string): Codec => {
     throw new SchemaProblem(
       `${what}: an agent writes it as an object with named fields, and this schema is for something else. Put it in a field, such as { items: [...] } for a list.`,
     );
+  }
+  return codec;
+};
+
+/**
+ * The codec of a JSON Schema, which is all another process has of a run's result, and what a caller
+ * over HTTP or MCP gives. It holds the JSON to the schema, and leaves it as it is.
+ */
+export const jsonCodecOf = (jsonSchema: JsonSchema.JsonSchema, what: string): Codec => {
+  const known = jsonCodecs.get(jsonSchema);
+  if (known !== undefined) {
+    return known;
+  }
+  const { $defs, $schema: _, ...document } = jsonSchema;
+  let checks: Schema.Top;
+  try {
+    checks = SchemaRepresentation.fromJsonSchemaDocument(
+      {
+        dialect: "draft-2020-12",
+        schema: document,
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a JSON Schema's `$defs` are schemas by name; one that is not is refused by the conversion.
+        definitions: (Predicate.isObject($defs) ? $defs : {}) as JsonSchema.Definitions,
+      },
+      { patterns: "ignore" },
+    );
+  } catch (error) {
+    throw new SchemaProblem(
+      `${what}: Nest cannot check JSON against this JSON Schema: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a schema made from a JSON Schema has no services.
+  const schema = checks as EffectSchema;
+  const decode = Schema.decodeUnknownEffect(schema);
+  const validate = (json: unknown) =>
+    decode(json, { errors: "all" }).pipe(
+      Effect.mapError((error) => error.message),
+      Effect.as(json),
+    );
+  const codec: Codec = {
+    schema,
+    jsonSchema,
+    outputJsonSchema: jsonSchema,
+    decode: (json) => Effect.map(validate(json), (value) => ({ value, json })),
+    toJson: validate,
+  };
+  jsonCodecs.set(jsonSchema, codec);
+  return codec;
+};
+const jsonCodecs = new WeakMap<object, Codec>();
+
+/** The codec of a typed result, by whichever kind of schema asks for it. */
+export const resultCodecOf = (schema: Result, what: string): Codec => {
+  if (Schema.isSchema(schema) || isStandard(schema)) {
+    return inputCodecOf(schema, what);
+  }
+  if (!Predicate.isObject(schema)) {
+    throw new SchemaProblem(
+      `${what}: not a schema. Give an Effect Schema, a Standard Schema or a JSON Schema.`,
+    );
+  }
+  const codec = jsonCodecOf(schema, what);
+  if (inputSchemaOf(codec.jsonSchema) === undefined) {
+    throw new SchemaProblem(`${what}: its JSON Schema is not one of an object.`);
   }
   return codec;
 };

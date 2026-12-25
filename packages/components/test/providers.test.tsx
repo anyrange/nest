@@ -64,10 +64,10 @@ describe("a page of providers while a change is made", () => {
     });
     expect(JSON.stringify(claude)).not.toContain("s3cr3t");
     expect(claude?.models.map(({ id, hidden, custom }) => [id, hidden, custom])).toEqual([
-      ["claude/claude-opus-5-5", true, undefined],
-      ["claude/claude-sonnet-5-5", false, undefined],
-      ["claude/claude-haiku-5-5", false, undefined],
-      ["claude/claude-next", false, true],
+      ["claude-opus-5-5", true, undefined],
+      ["claude-sonnet-5-5", false, undefined],
+      ["claude-haiku-5-5", false, undefined],
+      ["claude-next", false, true],
     ]);
     const cleared = after({ type: "update", id: "claude-work", changes: { home: null } });
     expect(cleared.providers[1]?.home).toBeUndefined();
@@ -169,19 +169,19 @@ describe("a page of providers while a change is made", () => {
 
   it("has its models in the order given, and keeps it as one is added", () => {
     const claude = named(samplePage, "claude");
-    const modelOrder = orderWith(claude, "claude/claude-haiku-5-5", -1);
+    const modelOrder = orderWith(claude, "claude-haiku-5-5", -1);
     expect(modelOrder).toEqual(["claude-opus-5-5", "claude-haiku-5-5", "claude-sonnet-5-5"]);
-    expect(orderWith(claude, "claude/claude-opus-5-5", -1)).toBeUndefined();
-    expect(orderWith(claude, "claude/claude-haiku-5-5", 1)).toBeUndefined();
+    expect(orderWith(claude, "claude-opus-5-5", -1)).toBeUndefined();
+    expect(orderWith(claude, "claude-haiku-5-5", 1)).toBeUndefined();
     const page = after(
       { type: "update", id: "claude", changes: { modelOrder } },
       { type: "update", id: "claude", changes: { customModels: [{ id: "next" }] } },
     );
     expect(page.providers[0]?.models.map(({ id }) => id)).toEqual([
-      "claude/claude-opus-5-5",
-      "claude/claude-haiku-5-5",
-      "claude/claude-sonnet-5-5",
-      "claude/next",
+      "claude-opus-5-5",
+      "claude-haiku-5-5",
+      "claude-sonnet-5-5",
+      "next",
     ]);
   });
 
@@ -197,13 +197,13 @@ describe("a page of providers while a change is made", () => {
   });
 
   it("keeps lists by name, and drops an empty one", () => {
-    const models = [{ model: "codex" }];
+    const models = [{ provider: "codex", model: "default" }];
     expect(after({ type: "lineup", name: "router", models }).lineups).toContainEqual({
       name: "router",
       models,
     });
     expect(after({ type: "lineup", name: "default", models: [] }).lineups).toEqual([]);
-    expect(after({ type: "retry", ref: "codex" }).cooldowns).toEqual([]);
+    expect(after({ type: "retry", provider: "codex" }).cooldowns).toEqual([]);
   });
 });
 

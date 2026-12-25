@@ -13,6 +13,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import * as Schema from "effect/Schema";
 
+import { PRESET } from "../shared/api.ts";
+
 const THREADS = 250;
 const LONG = 45;
 const TOOLS = 24;
@@ -52,7 +54,7 @@ const TEXT = [
 const backend = async (dataDir: string) => {
   const { scripted } = await import("nest/testing");
   const { openPerch } = await import("../server/app.ts");
-  const harness = scripted(
+  const bench = scripted(
     async (turn) => {
       const long = turn.prompt.includes("/long") || turn.prompt.includes("/stream");
       const work = turn.prompt.includes("/work");
@@ -105,8 +107,8 @@ const backend = async (dataDir: string) => {
   const perch = await openPerch({
     dataDir,
     demo: false,
-    harnesses: {
-      bench: harness.harness,
+    providers: {
+      bench: bench.harness,
       claude: false,
       codex: false,
       antigravity: false,
@@ -179,7 +181,9 @@ const measure = async (base: string, token: string, project: string) => {
   };
   const { json: added } = await call("/api/projects", { path: project });
   const send = async (message: string, thread?: string) => {
-    const { json } = await call("/nest/agents/coder/runs", {
+    const { json } = await call("/nest/runs", {
+      preset: PRESET,
+      access: "full",
       message,
       project: added["id"],
       ...(thread === undefined

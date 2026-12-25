@@ -1,5 +1,5 @@
-// A toolkit is a named set of tools Nest serves, switched on per agent or per dispatch: the
-// orchestration and schedule tools are two, and a host adds its own (a preview browser, a
+// A toolkit is a named set of tools Nest serves, switched on per preset or per dispatch: the
+// delegation and schedule tools are two, and a host adds its own (a preview browser, a
 // device, a canvas) with the same contract. Each tool says who may call it (`audience`), whether
 // it changes anything (`effect`), when it is offered (`enabled`) and its MCP annotations. One
 // check decides both what a caller is shown and what it may call, against a `CallerScope`: an
@@ -39,14 +39,15 @@ export interface Annotations {
 export interface AgentCaller {
   readonly kind: "agent";
   readonly project: string;
-  readonly agent: string;
+  /** The preset its run was dispatched with, by its name; none for one without. */
+  readonly preset: string | undefined;
   readonly thread: string;
   readonly run: string;
   /** The run's turn the call is part of, from 0. */
   readonly turn: number;
-  /** The thread's creation data, as the agent's schema decodes it. */
+  /** The thread's creation data, as the preset's schema decodes it. */
   readonly data: unknown;
-  /** The run's own data, as the agent's schema decodes it; `undefined` when it was given none. */
+  /** The run's own data, as the preset's schema decodes it; `undefined` when it was given none. */
   readonly runData: unknown;
   readonly workspace: Workspace.Workspace;
   /** What the run's harness may do. A child never gets more. */
@@ -56,7 +57,7 @@ export interface AgentCaller {
   readonly depth: number;
   /** The tree's limits as this run has them: what it inherited, lowered by its own options. */
   readonly limits: Events.TreeLimits;
-  /** The agent as an actor, for what it writes: `{ kind: "agent", id: <run>, label: <agent> }`. */
+  /** The agent as an actor, for what it writes: `{ kind: "agent", id: <run>, label: <preset> }`. */
   readonly actor: Events.Actor;
 }
 
@@ -66,8 +67,8 @@ export interface ClientCaller {
   readonly actor: Events.Actor;
   readonly project?: string | undefined;
   /**
-   * Whether it may ask for more access than an agent's own, or `permissions: "auto"` where the
-   * agent asks. Default `true` (a host's own code); `/mcp` over HTTP takes the server's
+   * Whether it may ask for more access than a preset's own, or `permissions: "auto"` where the
+   * preset asks. Default `true` (a host's own code); `/mcp` over HTTP takes the server's
    * `raiseAccess`, `false` by default.
    */
   readonly raiseAccess?: boolean | undefined;
@@ -120,17 +121,17 @@ export const tool = <S extends Schemas.Any, Options = unknown, R = never>(defini
 }): ToolDefinition<Options, R> => definition;
 
 /**
- * What an option check knows: the agent switching the toolkit on, every agent's name, and what
- * an agent's harness may do.
+ * What an option check knows: the preset switching the toolkit on (`default` for a dispatch without
+ * one), every preset's name, and what a preset's own access is.
  */
 export interface CheckContext {
-  readonly agent: string;
-  readonly agents: ReadonlySet<string>;
-  readonly access: (agent: string) => Access.Settings | undefined;
+  readonly preset: string;
+  readonly presets: ReadonlySet<string>;
+  readonly access: (preset: string) => Access.Settings | undefined;
 }
 
 /**
- * A toolkit: a name agents and dispatches switch it on by, its tools, an instruction paragraph
+ * A toolkit: a name presets and dispatches switch it on by, its tools, an instruction paragraph
  * appended to an agent's instructions when it is mounted, and what it needs (services from
  * `layer`, built once in Nest's scope and closed with it) and does when a run that had it ends
  * (`release`).
@@ -144,7 +145,7 @@ export interface Toolkit<Options = unknown, R = never> {
     | string
     | ((scope: AgentCaller, options: Options) => string | undefined)
     | undefined;
-  /** Checks an agent's or a dispatch's options for it: a problem, in words, or `undefined`. */
+  /** Checks a preset's or a dispatch's options for it: a problem, in words, or `undefined`. */
   readonly check?: ((options: unknown, context: CheckContext) => string | undefined) | undefined;
   /**
    * Runs when a run that had it mounted ends, however it ended. One that dies is logged and run
@@ -162,7 +163,7 @@ export type Any = Toolkit<any, any>;
 
 /**
  * A toolkit as a Nest takes it, whichever API defined it: the plain API's `defineToolkit` gives
- * one, with no Effect type in it. `Options` is what agents switch it on with.
+ * one, with no Effect type in it. `Options` is what presets switch it on with.
  */
 export interface Handle<Options = unknown> {
   readonly [TypeId]: typeof TypeId;

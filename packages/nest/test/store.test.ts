@@ -1,6 +1,6 @@
 // The store's contract, against both backends; then what only a file shared by two processes
 // shows, with two stores on one SQLite file standing in for the two processes.
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, StatementSync } from "node:sqlite";
@@ -22,8 +22,11 @@ import * as Stream from "effect/Stream";
 
 import * as Events from "@nest/core/Events";
 import * as Lineups from "@nest/core/Lineups";
+import type * as Models from "@nest/core/Models";
 import * as Store from "@nest/core/Store";
 import * as Sqlite from "@nest/core/storage/sqlite";
+
+import { FIXTURES } from "./helpers.ts";
 
 type Service = Store.Store["Service"];
 type Open = () => Effect.Effect<Service, Store.StoreError, Scope.Scope>;
@@ -41,17 +44,28 @@ const sqlite =
   () =>
     build(Sqlite.layer({ filename: filename ?? tempFile(), ...options }));
 
+/** A file the Nest before presets wrote, at schema version 7, brought back to an earlier one. */
+const oldFile = (back: string) => {
+  const filename = tempFile();
+  const db = new DatabaseSync(filename);
+  db.exec(readFileSync(join(FIXTURES, "store-v7.sql"), "utf8"));
+  db.exec(back);
+  db.close();
+  return filename;
+};
+
 // --- events --------------------------------------------------------------------------------------
+
+const scripted: Models.ModelSelection = { provider: "s", model: "default" };
 
 const created = (
   thread: string,
-  extra: { readonly key?: string; readonly project?: string; readonly agent?: string } = {},
+  extra: { readonly key?: string; readonly project?: string } = {},
 ): Events.Fields =>
   Events.encode({
     type: "thread.created",
     thread,
     project: extra.project ?? "p",
-    agent: extra.agent ?? "a",
     ...(extra.key === undefined ? {} : { key: extra.key }),
     title: `thread ${thread}`,
     origin: { kind: "caller", actor: { kind: "user", id: "u1" } },
@@ -63,7 +77,7 @@ const started = (
   extra: {
     readonly parent?: { readonly run: string; readonly thread: string; readonly root: string };
     readonly project?: string;
-    readonly agent?: string;
+    readonly preset?: string;
   } = {},
 ): Events.Fields =>
   Events.encode({
@@ -71,7 +85,7 @@ const started = (
     run,
     thread,
     project: extra.project ?? "p",
-    agent: extra.agent ?? "a",
+    preset: extra.preset ?? "a",
     origin:
       extra.parent === undefined
         ? { kind: "caller" }
@@ -83,13 +97,13 @@ const started = (
             depth: 1,
           },
     input: { kind: "message", text: "hello" },
-    models: ["s"],
+    models: [scripted],
     permissions: "ask",
   });
 
 const attempt: Events.Fields = Events.encode({
   type: "attempt.started",
-  model: "s",
+  model: scripted,
   session: "x",
   resumed: false,
   preamble: "none",
@@ -105,7 +119,11 @@ const asked = (steer: string, run: string, idempotencyKey?: string): Events.Fiel
     ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
   });
 
-const succeeded: Events.Fields = Events.encode({ type: "run.succeeded", text: "done", model: "s" });
+const succeeded: Events.Fields = Events.encode({
+  type: "run.succeeded",
+  text: "done",
+  model: scripted,
+});
 
 const T = Events.threadStream;
 const R = Events.runStream;
@@ -251,7 +269,7 @@ const contract = (name: string, open: Open) =>
         yield* seed(store, "thr_1", "run_1");
         const refused = (stream: Events.StreamRef, events: ReadonlyArray<Events.Fields>) =>
           Effect.flip(store.transaction((tx) => tx.append(stream, events)));
-        // A run on a thread that does not exist, a thread event on a run, a known type that
+        // A run on a thread that does not exist, one in another project than its thread, a thread event on a run, a known type that
         // does not decode, a second run.started, a lifecycle event after the end.
         for (const [stream, events] of [
           [R("run_2"), [started("run_2", "thr_missing")]],
@@ -260,7 +278,7 @@ const contract = (name: string, open: Open) =>
           [R("run_1"), [{ type: "run.succeeded", text: 3 }]],
           [R("run_1"), [started("run_1", "thr_1")]],
           [R("run_x"), [attempt]],
-          [R("run_3"), [started("run_3", "thr_1", { agent: "b" })]],
+          [R("run_3"), [started("run_3", "thr_1", { project: "q" })]],
         ] as const) {
           const error = yield* refused(stream, events);
           assert.strictEqual(error._tag, "StoreError");
@@ -399,31 +417,28 @@ const contract = (name: string, open: Open) =>
         yield* create("thr_1", { key: "issue-42" });
         const taken = yield* Effect.flip(create("thr_2", { key: "issue-42" }));
         assert.strictEqual(taken._tag, "ThreadKeyTaken");
-        assert.deepInclude(taken, { project: "p", agent: "a", key: "issue-42", thread: "thr_1" });
+        assert.deepInclude(taken, { project: "p", key: "issue-42", thread: "thr_1" });
         assert.isTrue(Option.isNone(yield* store.threads.get("thr_2")));
-        // The key is per project and agent.
-        yield* create("thr_3", { key: "issue-42", agent: "b" });
-        yield* create("thr_4", { key: "issue-42", project: "q" });
-        const byKey = (project: string, agent: string) =>
-          Effect.map(store.threads.byKey({ project, agent, key: "issue-42" }), (thread) =>
+        // The key is per project.
+        yield* create("thr_3", { key: "issue-42", project: "q" });
+        const byKey = (project: string) =>
+          Effect.map(store.threads.byKey({ project, key: "issue-42" }), (thread) =>
             Option.map(thread, ({ id }) => id),
           );
-        assert.deepStrictEqual(yield* byKey("p", "a"), Option.some("thr_1"));
-        assert.deepStrictEqual(yield* byKey("p", "b"), Option.some("thr_3"));
+        assert.deepStrictEqual(yield* byKey("p"), Option.some("thr_1"));
+        assert.deepStrictEqual(yield* byKey("q"), Option.some("thr_3"));
 
         yield* store.transaction((tx) => tx.append(T("thr_1"), [{ type: "thread.deleted" }]));
-        assert.isTrue(Option.isNone(yield* byKey("p", "a")));
+        assert.isTrue(Option.isNone(yield* byKey("p")));
         yield* create("thr_5", { key: "issue-42" });
-        assert.deepStrictEqual(yield* byKey("p", "a"), Option.some("thr_5"));
+        assert.deepStrictEqual(yield* byKey("p"), Option.some("thr_5"));
 
         assert.deepStrictEqual(
-          (yield* store.threads.list({ project: "p", agent: "a" })).map(({ id }) => id),
+          (yield* store.threads.list({ project: "p" })).map(({ id }) => id),
           ["thr_5"],
         );
         assert.sameMembers(
-          (yield* store.threads.list({ project: "p", agent: "a", deleted: true })).map(
-            ({ id }) => id,
-          ),
+          (yield* store.threads.list({ project: "p", deleted: true })).map(({ id }) => id),
           ["thr_1", "thr_5"],
         );
         // Nothing more is appended to a deleted thread.
@@ -514,9 +529,9 @@ const contract = (name: string, open: Open) =>
               yield* tx.append(T("thr_p"), [created("thr_p")]);
               yield* tx.append(R("run_p"), [started("run_p", "thr_p"), attempt]);
               for (const child of ["c1", "c2"]) {
-                yield* tx.append(T(`thr_${child}`), [created(`thr_${child}`, { agent: "kid" })]);
+                yield* tx.append(T(`thr_${child}`), [created(`thr_${child}`)]);
                 yield* tx.append(R(`run_${child}`), [
-                  started(`run_${child}`, `thr_${child}`, { agent: "kid", parent }),
+                  started(`run_${child}`, `thr_${child}`, { preset: "kid", parent }),
                 ]);
               }
             }),
@@ -1024,11 +1039,11 @@ const contract = (name: string, open: Open) =>
       Effect.gen(function* () {
         const store = yield* open();
         assert.isTrue(Option.isNone(yield* store.settings.get("models/default")));
-        const saved = { models: ["codex/gpt"], options: { effort: "high" } };
+        const saved = { model: { provider: "codex", model: "gpt", options: { effort: "high" } } };
         yield* store.transaction((tx) =>
           Effect.all([
-            tx.settings.set("models/router", { models: ["claude/haiku"] }),
-            tx.settings.set("models/default", { models: ["claude/opus"] }),
+            tx.settings.set("models/router", { model: { provider: "claude", model: "haiku" } }),
+            tx.settings.set("models/default", { model: { provider: "claude", model: "opus" } }),
             tx.settings.set("models/default", saved),
             tx.settings.set("modelsish", null),
           ]),
@@ -1039,7 +1054,7 @@ const contract = (name: string, open: Open) =>
         });
         assert.deepStrictEqual(yield* store.settings.list("models/"), [
           { key: "models/default", value: saved },
-          { key: "models/router", value: { models: ["claude/haiku"] } },
+          { key: "models/router", value: { model: { provider: "claude", model: "haiku" } } },
         ]);
         yield* store.transaction((tx) => tx.settings.clear("models/default"));
         assert.isTrue(Option.isNone(yield* store.settings.get("models/default")));
@@ -1052,25 +1067,28 @@ const contract = (name: string, open: Open) =>
         Effect.gen(function* () {
           const store = yield* open();
           yield* seed(store, "thr_1", "run_1");
-          const used = (model: string, inputTokens: number) => [
+          const one = { provider: "a", model: "1", options: { effort: "high" } };
+          const two = { provider: "b", model: "2" };
+          const used = (model: Models.ModelSelection, inputTokens: number) => [
             { type: "attempt.started", model, session: "s", resumed: false, preamble: "none" },
             { type: "usage", inputTokens, cost: { amount: 0.5, currency: "USD" } },
           ];
           yield* store.transaction((tx) =>
             tx.append(R("run_1"), [
-              ...used("a/1", 10),
+              ...used(one, 10),
               { type: "usage", inputTokens: 5 },
-              ...used("b/2", 7),
+              ...used(two, 7),
             ]),
           );
           const byModel = Effect.map(
             store.runs.get("run_1"),
             (run) => Option.getOrThrow(run).usageByModel,
           );
-          const expected = {
-            "a/1": { inputTokens: 15, cost: { amount: 0.5, currency: "USD" } },
-            "b/2": { inputTokens: 7, cost: { amount: 0.5, currency: "USD" } },
-          };
+          const cost = { amount: 0.5, currency: "USD" };
+          const expected = [
+            { provider: "a", model: "1", usage: { inputTokens: 15, cost } },
+            { provider: "b", model: "2", usage: { inputTokens: 7, cost } },
+          ];
           assert.deepStrictEqual(yield* byModel, expected);
           yield* store.rebuild;
           assert.deepStrictEqual(yield* byModel, expected);
@@ -1085,7 +1103,7 @@ const contract = (name: string, open: Open) =>
         const schedule = (id: string, extra: Partial<Store.Schedule>): Store.Schedule => ({
           id,
           project: "p",
-          agent: "a",
+          preset: "a",
           message: "check",
           enabled: true,
           createdAt: new Date(now).toISOString(),
@@ -1106,7 +1124,6 @@ const contract = (name: string, open: Open) =>
               id: "wt_1",
               thread: "thr_1",
               project: "p",
-              agent: "a",
               kind: "worktree",
               path: "/tmp/w",
               retain: "thread",
@@ -1195,7 +1212,11 @@ const contract = (name: string, open: Open) =>
         assert.isTrue(Option.isNone(yield* store.workspaces.get("wt_1")));
 
         assert.deepStrictEqual(yield* store.cooldowns.list, [
-          { model: "claude/opus", until: now + 60_000, reason: "usage_limit" },
+          {
+            model: "claude/opus",
+            until: now + 60_000,
+            reason: "usage_limit",
+          },
         ]);
         yield* store.transaction((tx) => tx.cooldowns.clear("claude/opus"));
         assert.deepStrictEqual(yield* store.cooldowns.list, []);
@@ -1380,42 +1401,34 @@ describe("the store in a SQLite file two processes share", () => {
 
   it.live("brings a file of schema version 1 to this one, with what it held", () =>
     Effect.gen(function* () {
-      const filename = tempFile();
-      yield* Effect.scoped(
-        Effect.flatMap(sqlite(filename)(), (store) => seed(store, "thr_1", "run_1")),
-      );
       // As version 1 left it: no steers, executions of schedules, nor default model.
-      const db = new DatabaseSync(filename);
-      db.exec(
-        "DROP TABLE steers; DROP TABLE schedule_executions; DROP TABLE settings; DROP TABLE follows; DROP TABLE signals; ALTER TABLE model_cooldowns DROP COLUMN window; DROP INDEX runs_gseq; DROP INDEX runs_created; DROP INDEX runs_key; PRAGMA user_version = 1",
-      );
-      db.close();
-      const store = yield* sqlite(filename)();
-      yield* store.transaction((tx) => tx.append(T("thr_1"), [asked("str_1", "run_1")]));
-      assert.strictEqual(Option.getOrThrow(yield* store.runs.get("run_1")).state, "queued");
+      const store = yield* sqlite(
+        oldFile(
+          "DROP TABLE steers; DROP TABLE schedule_executions; DROP TABLE settings; DROP TABLE follows; DROP TABLE signals; ALTER TABLE model_cooldowns DROP COLUMN window; DROP INDEX runs_gseq; DROP INDEX runs_created; DROP INDEX runs_key; PRAGMA user_version = 1",
+        ),
+      )();
+      const kept = Option.getOrThrow(yield* store.runs.get("run_nightly"));
+      assert.strictEqual(kept.state, "waiting_children");
+      yield* store.transaction((tx) => tx.append(T(kept.thread), [asked("str_1", kept.id)]));
       assert.strictEqual(Option.getOrThrow(yield* store.steers.get("str_1")).status, "pending");
     }).pipe(Effect.scoped),
   );
 
   it.live("makes the default model saved by schema version 5 the first of the list `default`", () =>
     Effect.gen(function* () {
-      const filename = tempFile();
-      yield* Effect.scoped(sqlite(filename)());
-      const db = new DatabaseSync(filename);
-      db.exec(
-        `DROP TABLE follows; DROP TABLE signals;DROP TABLE settings; ALTER TABLE model_cooldowns DROP COLUMN window;
-         CREATE TABLE default_model (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL);
-         INSERT INTO default_model VALUES (1, '{"model":"codex/gpt","options":{"effort":"high"}}');
-         INSERT INTO model_cooldowns VALUES ('codex/gpt', 9999999999999, 'limit');
-         PRAGMA user_version = 5`,
-      );
-      db.close();
-      const store = yield* sqlite(filename)();
-      const saved = { model: "codex/gpt", options: { effort: "high" } };
+      const store = yield* sqlite(
+        oldFile(
+          `DROP TABLE follows; DROP TABLE signals; DROP TABLE settings; ALTER TABLE model_cooldowns DROP COLUMN window;
+           CREATE TABLE default_model (id INTEGER PRIMARY KEY CHECK (id = 1), doc TEXT NOT NULL);
+           INSERT INTO default_model VALUES (1, '{"model":"codex/gpt","options":{"effort":"high"}}');
+           DELETE FROM model_cooldowns;
+           INSERT INTO model_cooldowns VALUES ('codex/gpt', 9999999999999, 'limit');
+           PRAGMA user_version = 5`,
+        ),
+      )();
+      const saved = { provider: "codex", model: "gpt", options: { effort: "high" } };
       assert.deepStrictEqual(Option.getOrThrow(yield* Lineups.defaultModel(store)), saved);
-      assert.deepStrictEqual(yield* Lineups.all(store), {
-        default: [{ model: "codex/gpt", effort: "high" }],
-      });
+      assert.deepStrictEqual(yield* Lineups.all(store), { default: [saved] });
       assert.deepStrictEqual(yield* store.cooldowns.list, [
         { model: "codex/gpt", until: 9_999_999_999_999, reason: "limit" },
       ]);
@@ -1450,7 +1463,7 @@ describe("the store in a SQLite file two processes share", () => {
       assert.match(since, /SEARCH runs USING INDEX runs_gseq/);
       assert.match(since, /SEARCH runs USING COVERING INDEX runs_created/);
       assert.match(
-        yield* planOf({ project: "p", agent: "a", idempotencyKey: "k", order: "desc" }),
+        yield* planOf({ project: "p", preset: "a", idempotencyKey: "k", order: "desc" }),
         /runs_key/,
       );
       assert.match(

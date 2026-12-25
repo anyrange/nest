@@ -1,5 +1,5 @@
 // A new thread: which project, where it works (the project's checkout, or a worktree of its own
-// from a branch), and its first message. Sending it dispatches to Nest's agent with the thread's
+// from a branch), and its first message. Sending it dispatches to Nest with the thread's
 // creation data; the window opens the thread Nest made.
 import { ChevronDown, FolderPlus, GitBranch, Laptop, PanelLeft, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -61,8 +61,8 @@ export const Home = ({ projectId }: { readonly projectId: string | undefined }) 
             <h1>Welcome to Perch</h1>
             <p className="lede">
               Add a folder you work in. Each thread is an agent working there, on Claude Code,
-              Codex, Antigravity, Pi or any harness Nest runs
-              {boot?.fake === true ? ", or the demo harness, which needs no sign-in" : ""}.
+              Codex, Antigravity, Pi or any other provider you add
+              {boot?.fake === true ? ", or the demo provider, which needs no sign-in" : ""}.
             </p>
             <button type="button" className="button primary" onClick={addProjectFlow}>
               <FolderPlus size={15} /> Add a project

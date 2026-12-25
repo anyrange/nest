@@ -1,5 +1,5 @@
-// Child runs on other machines: an agent of the main Nest hands work to an agent of a box, waits
-// for it, steers it and cancels it, while connections drop and processes stop. Both Nests are
+// Child runs on other machines: an agent of the main Nest hands work to a preset of a box, waits
+// for it, answers it, steers it and cancels it, while connections drop and processes stop. Both Nests are
 // served on ports of this machine. The plain API: no Effect import here.
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,8 +7,8 @@ import { join } from "node:path";
 
 import { afterEach, assert, describe, it } from "vite-plus/test";
 
-import { createNest, defineAgent } from "@nest/core";
-import type { Nest, NestOptions, OrchestrationOptions, Run } from "@nest/core";
+import { createNest, definePreset } from "@nest/core";
+import type { Nest, NestOptions, DelegationOptions, Run } from "@nest/core";
 import { sqlite } from "@nest/core/storage/sqlite";
 import { HarnessFailure, scripted } from "../src/testing.ts";
 import type { Turn } from "../src/testing.ts";
@@ -51,6 +51,12 @@ const boxed = async (options: NestOptions = {}) => {
       const decision = await turn.ask({ kind: "execute", title: "rm -r build" });
       return `it was ${decision?.outcome}`;
     }
+    if (said === "choose") {
+      const answer = await turn.question({
+        questions: [{ id: "colour", prompt: "Which colour?" }],
+      });
+      return `painted ${answer?.answers.colour}`;
+    }
     if (said === "break") {
       throw new HarnessFailure("provider", "no disk left");
     }
@@ -58,14 +64,11 @@ const boxed = async (options: NestOptions = {}) => {
     return `box: ${said}`;
   });
   const nest = await createNest({
-    harnesses: { far: script.harness },
-    models: ["far/m"],
+    providers: { far: script.harness },
+    model: { provider: "far", model: "m" },
     maxPause: 0,
     http: { token: BOX },
-    agents: [
-      defineAgent({ name: "worker", access: "full" }),
-      defineAgent({ name: "secret-worker" }),
-    ],
+    presets: [definePreset({ name: "worker", access: "full" })],
     ...options,
   });
   const server = await serve(nest.fetch);
@@ -93,22 +96,22 @@ const callOf =
 const mainOf = async (
   script: Script,
   options: NestOptions = {},
-  orchestration: OrchestrationOptions = {},
+  delegation: DelegationOptions = {},
 ) => {
   const { harness } = scripted((turn) => script(turn, callOf(turn)));
   const nest = await createNest({
-    harnesses: { near: harness },
-    models: ["near/m"],
+    providers: { near: harness },
+    model: { provider: "near", model: "m" },
     maxPause: 0,
     lease: 1000,
-    agents: [
-      defineAgent({
+    presets: [
+      definePreset({
         name: "lead",
         access: "workspace",
         onInterrupted: "resume",
-        toolkits: { orchestration: { agents: ["worker"], machines: ["box"], ...orchestration } },
+        toolkits: { delegation: { preset: "worker", machines: ["box"], ...delegation } },
       }),
-      defineAgent({ name: "worker" }),
+      definePreset({ name: "worker" }),
     ],
     ...options,
   });
@@ -121,13 +124,12 @@ const adding = (nest: Nest, url: string, name = "box") =>
   nest.machines.add(name, { settings: { url }, token: { secret: "env:NEST_TEST_BOX" } });
 process.env["NEST_TEST_BOX"] = BOX;
 
-/** Starts `message` on the box and ends its turn; the next turn gives the outcomes it was told. */
+/** Hands `task` to the box and ends its turn; the next turn gives the outcomes it was told. */
 const handing =
-  (message: string): Script =>
+  (task: string, mode: "async" | "wait" = "wait"): Script =>
   async (turn, call) => {
     if (lastLine(turn) === "hand it over") {
-      const { run } = await call("start_thread", { agent: "worker", machine: "box", message });
-      await call("wait_children", { runs: [run] });
+      await call("delegate", { machine: "box", task, mode });
       return "waiting";
     }
     return turn.prompt;
@@ -139,8 +141,12 @@ const textOf = async (run: Run) => {
   return settled.status === "succeeded" ? settled.text : "";
 };
 
-const theOnly = async (nest: Nest, agent: string) => {
-  const runs = await nest.runs.list({ agent });
+/** The one run of a preset, or of the job that stands for one elsewhere. */
+const theOnly = async (
+  nest: Nest,
+  which: { readonly preset: string } | { readonly job: string },
+) => {
+  const runs = await nest.runs.list(which);
   assert.strictEqual(runs.length, 1);
   const [run] = runs;
   assert.isDefined(run);
@@ -162,45 +168,68 @@ describe("a child on another machine", { timeout: 30_000 }, () => {
     const text = await textOf(lead);
     assert.include(text, "box: build it");
 
-    const here = await theOnly(nest, "worker@box");
+    const here = await theOnly(nest, { job: "worker@box" });
     assert.strictEqual(here.parentRun, lead.id);
     assert.strictEqual(here.state, "succeeded");
     assert.strictEqual(here.text, "box: build it");
     assert.strictEqual(here.usage?.totalTokens, 120);
     const { rows } = await nest.usage.totals({ rootRun: lead.id });
-    assert.strictEqual(rows.find(({ key }) => key === "far/m")?.totalTokens, 120);
+    assert.strictEqual(
+      rows.find(({ provider, model }) => provider === "far" && model === "m")?.totalTokens,
+      120,
+    );
 
-    // It may do there what its parent may here, though the agent there may do more.
-    const there = await theOnly(box.nest, "worker");
+    // It may do there what its parent may here, though the preset there may do more.
+    const there = await theOnly(box.nest, { preset: "worker" });
     assert.strictEqual(there.ceiling?.level, "workspace");
     assert.strictEqual(box.script.opened[0]?.access.level, "workspace");
     assert.strictEqual(there.origin.kind === "caller" ? there.origin.actor?.id : "", here.id);
   });
 
-  it("goes on in its thread there with the next message", async () => {
+  it("ends or asks as any child does: its parent's thread is told, and answers", async () => {
     const box = await boxed();
     const nest = await mainOf(async (turn, call) => {
-      if (turn.prompt.includes("hand it over")) {
-        const { run, thread } = await call("start_thread", {
-          agent: "worker",
-          machine: "box",
-          message: "first",
+      if (turn.prompt.includes("What you started asks")) {
+        const { questions } = await call("pending_request", {});
+        await call("pending_request", {
+          request: questions[0].request,
+          answers: { colour: "blue" },
         });
-        await call("wait_children", { runs: [run], inlineSeconds: 20 });
-        const next = await call("send_message", { thread, message: "second" });
-        const waited = await call("wait_children", { runs: [next.run], inlineSeconds: 20 });
-        const read = await call("read_thread", { thread });
-        assert.strictEqual(read.runs.length, 2);
-        return String(waited.settled[0].text);
+        return "answered";
       }
-      return "?";
+      return handing("choose", "async")(turn, call);
+    });
+    await adding(nest, box.server.url);
+    const lead = await nest.dispatch("lead", { message: "hand it over", permissions: "ask" });
+    assert.strictEqual(await textOf(lead), "waiting");
+    const runs = await until(
+      () => nest.runs.list({ thread: lead.thread }),
+      (all) => all.length === 3 && all.every(({ state }) => state === "succeeded"),
+    );
+    assert.strictEqual(runs[1]?.text, "answered");
+    assert.include(runs[0]?.text ?? "", "painted blue");
+  });
+
+  it("goes on in its thread there with the next message", async () => {
+    const box = await boxed();
+    let thread = "";
+    const nest = await mainOf(async (turn, call) => {
+      if (turn.prompt.includes("box: second")) {
+        const { transcript } = await call("thread_read", { thread });
+        return `${transcript.length} of them`;
+      }
+      if (turn.prompt.includes("box: first")) {
+        await call("thread_send", { thread, message: "second", reply: "wait" });
+        return "waiting";
+      }
+      ({ thread } = await call("delegate", { machine: "box", task: "first", mode: "wait" }));
+      return "waiting";
     });
     await adding(nest, box.server.url);
     const lead = await nest.dispatch("lead", { message: "hand it over" });
-    assert.strictEqual(await textOf(lead), "box: second");
-    const threads = await box.nest.threads.list({ agent: "worker" });
-    assert.strictEqual(threads.length, 1);
-    assert.strictEqual((await box.nest.runs.list({ agent: "worker" })).length, 2);
+    assert.strictEqual(await textOf(lead), "2 of them");
+    assert.strictEqual((await box.nest.threads.list()).length, 1);
+    assert.strictEqual((await box.nest.runs.list({ preset: "worker" })).length, 2);
   });
 
   it("is waited for through a restart of this Nest, and begun there once", async () => {
@@ -271,7 +300,7 @@ describe("a child on another machine", { timeout: 30_000 }, () => {
     await box.server.stop();
     box.release();
     await until(async () => (await box.nest.runs.list({ states: ["succeeded"] })).length === 1);
-    assert.strictEqual((await theOnly(nest, "worker@box")).state, "running");
+    assert.strictEqual((await theOnly(nest, { job: "worker@box" })).state, "running");
     await box.server.start();
     assert.include(await textOf(lead), "held on");
   });
@@ -326,22 +355,21 @@ describe("a child on another machine", { timeout: 30_000 }, () => {
 
   it("is steered there", async () => {
     const box = await boxed();
-    const nest = await mainOf(async (_turn, call) => {
-      const { run } = await call("start_thread", {
-        agent: "worker",
-        machine: "box",
-        message: "listen",
-      });
+    const nest = await mainOf(async (turn, call) => {
+      if (lastLine(turn) !== "go") {
+        return /heard [^]*/.exec(turn.prompt)?.[0] ?? "";
+      }
+      const { thread } = await call("delegate", { machine: "box", task: "listen", mode: "wait" });
+      const input = { thread, message: "left, not right", mode: "steer" };
       await until(async () => {
-        const steered = await call("steer_run", { run, message: "left, not right" });
-        return steered.outcome === "accepted";
+        const { structured } = await turn.callTool("thread_send", input);
+        return (structured as { readonly outcome?: string } | undefined)?.outcome === "accepted";
       });
-      const waited = await call("wait_children", { runs: [run], inlineSeconds: 20 });
-      return String(waited.settled[0].text);
+      return "waiting";
     });
     await adding(nest, box.server.url);
     const lead = await nest.dispatch("lead", { message: "go" });
-    assert.match(await textOf(lead), /^heard [^]*left, not right$/);
+    assert.match(await textOf(lead), /^heard [^]*left, not right/);
   });
 
   it("fails here as it failed there", async () => {
@@ -350,7 +378,42 @@ describe("a child on another machine", { timeout: 30_000 }, () => {
     await adding(nest, box.server.url);
     const lead = await nest.dispatch("lead", { message: "hand it over" });
     assert.match(await textOf(lead), /On box: Run run_\S+ failed/);
-    assert.strictEqual((await theOnly(nest, "worker@box")).state, "failed");
+    assert.strictEqual((await theOnly(nest, { job: "worker@box" })).state, "failed");
+  });
+
+  it("chooses its model and a worktree there, and has what the host's function gives", async () => {
+    const seen: Array<unknown> = [];
+    const box = await boxed();
+    const nest = await mainOf(
+      async (turn, call) => {
+        if (lastLine(turn) !== "go") {
+          return "heard";
+        }
+        await call("delegate", {
+          machine: "box",
+          task: "build",
+          mode: "wait",
+          target: { provider: "far", model: "m" },
+          access: "none",
+          isolation: "worktree",
+        });
+        return "waiting";
+      },
+      {},
+      {
+        data: (_parent, at) => {
+          seen.push(at);
+          return undefined;
+        },
+      },
+    );
+    await adding(nest, box.server.url);
+    await textOf(await nest.dispatch("lead", { message: "go" }));
+    const there = await theOnly(box.nest, { preset: "worker" });
+    assert.deepStrictEqual(there.models, [{ provider: "far", model: "m" }]);
+    assert.strictEqual(there.access?.level, "none");
+    assert.strictEqual(there.workspace, "worktree");
+    assert.deepStrictEqual(seen, [{ machine: "box" }]);
   });
 
   it("is listed with what each machine has, and refused where the host does not let it", async () => {
@@ -359,48 +422,48 @@ describe("a child on another machine", { timeout: 30_000 }, () => {
     const gone = await boxed();
     const nest = await mainOf(
       async (turn, call) => {
-        const listed = await call("list_agents", {});
+        assert.include(turn.instructions, "With `machine` it works on another machine");
+        const can = await call("capabilities", {});
         const refusals: Array<string> = [];
         for (const input of [
-          { agent: "worker", machine: "other" },
-          { agent: "worker", machine: "nowhere" },
-          { agent: "secret-worker", machine: "box" },
-          { agent: "worker", machine: "box", worktree: true },
-          { agent: "worker", machine: "box", model: "far/m" },
-          { agent: "only-there" },
+          { machine: "other" },
+          { machine: "nowhere" },
+          { machine: "box", base: "main" },
+          { machine: "box", target: { provider: "far", model: "m" } },
+          { machine: "box", isolation: "worktree" },
         ]) {
-          const { isError, text } = await turn.callTool("start_thread", { ...input, message: "x" });
+          const { isError, text } = await turn.callTool("delegate", { ...input, task: "x" });
           assert.isTrue(isError, JSON.stringify(input));
           refusals.push(text);
         }
-        return JSON.stringify({ listed, refusals });
+        return JSON.stringify({ can, refusals });
       },
       {},
-      { agents: ["worker", "only-there"], machines: ["box", "gone"] },
+      { models: [{ provider: "near", model: "m" }], worktrees: false, machines: ["box", "gone"] },
     );
     await adding(nest, box.server.url);
     await adding(nest, other.server.url, "other");
     await adding(nest, gone.server.url, "gone");
     await gone.server.stop();
     const lead = await nest.dispatch("lead", { message: "go" });
-    const { listed, refusals } = JSON.parse(await textOf(lead));
-    assert.deepStrictEqual(listed.machines[0], { machine: "box", agents: ["worker"] });
-    assert.strictEqual(listed.machines[1].machine, "gone");
-    assert.isString(listed.machines[1].problem);
-    assert.strictEqual(listed.machines.length, 2);
+    const { can, refusals } = JSON.parse(await textOf(lead));
+    // It may choose none of the box's own.
+    assert.deepStrictEqual(can.machines[0], { machine: "box", models: [] });
+    assert.strictEqual(can.machines[1].machine, "gone");
+    assert.isString(can.machines[1].problem);
+    assert.strictEqual(can.machines.length, 2);
     assert.match(refusals[0], /may not start anything on other. You may on: box, gone/);
     assert.match(refusals[1], /may not start anything on nowhere/);
-    assert.match(refusals[2], /may not start secret-worker/);
-    assert.match(refusals[3], /worktree/);
-    assert.match(refusals[4], /may not choose the model/);
-    assert.match(refusals[5], /no agent only-there on this machine/);
+    assert.match(refusals[2], /`base`/);
+    assert.match(refusals[3], /may not choose far\/m/);
+    assert.match(refusals[4], /may not give what you start a worktree/);
     assert.strictEqual((await box.nest.runs.list({})).length, 0);
 
-    // It is no agent of this Nest: a client starts nothing on a machine by its name.
+    // It is no preset of this Nest: a client starts nothing on a machine by its name.
     assert.strictEqual(
       (await errorOf(nest.dispatch("worker@box", { message: "x" })))[0],
-      "UnknownAgent",
+      "UnknownPreset",
     );
-    assert.notInclude(nest.agents, "worker@box");
+    assert.notInclude(nest.presets, "worker@box");
   });
 });

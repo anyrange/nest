@@ -283,22 +283,6 @@ importers:
         specifier: 'catalog:'
         version: 7.0.2
 
-  packages/machine-ssh:
-    dependencies:
-      '@nest/core':
-        specifier: workspace:*
-        version: link:../core
-      effect:
-        specifier: 'catalog:'
-        version: 4.2.1
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 26.6.11
-      typescript:
-        specifier: 'catalog:'
-        version: 7.0.2
-
   packages/nest:
     dependencies:
       '@agentclientprotocol/claude-agent-acp':
@@ -323,15 +307,15 @@ importers:
       '@nest/core':
         specifier: workspace:*
         version: link:../core
-      '@nest/machine-ssh':
-        specifier: workspace:*
-        version: link:../machine-ssh
       '@nest/provider-acp':
         specifier: workspace:*
         version: link:../provider-acp
       '@nest/provider-pi':
         specifier: workspace:*
         version: link:../provider-pi
+      '@nest/remote':
+        specifier: workspace:*
+        version: link:../remote
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -374,6 +358,22 @@ importers:
         version: 7.0.2
 
   packages/provider-pi:
+    dependencies:
+      '@nest/core':
+        specifier: workspace:*
+        version: link:../core
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.11
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+
+  packages/remote:
     dependencies:
       '@nest/core':
         specifier: workspace:*

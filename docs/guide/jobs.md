@@ -1,25 +1,23 @@
 # Jobs
 
-A job is work written in code: start an agent, render a file, ask a person, publish. It is an agent
-to everything else in Nest: dispatched, scheduled, cancelled and read as one, with a run and a
-thread of its own. In place of a model, your code runs.
+A job is work written in code: have an agent do something, render a file, ask a person, publish. It is
+dispatched, scheduled, cancelled and read as any run is, with a run and a thread of its own. In place
+of a model, your code runs.
 
 ```ts
-import { createNest, defineAgent, defineJob } from "@anyrange/nest";
+import { createNest, defineJob } from "@anyrange/nest";
 import { sqlite } from "@anyrange/nest/storage/sqlite";
 import { z } from "zod";
-
-const writer = defineAgent({
-  name: "writer",
-  instructions: "Write a script for a short video.",
-  result: z.object({ lines: z.array(z.string()) }),
-});
 
 const produce = defineJob({
   name: "produce",
   runData: z.object({ piece: z.string() }),
   run: async (job) => {
-    const script = await job.agent("write", writer, { message: job.runData.piece });
+    const script = await job.delegate("write", {
+      message: `Write a script for a short video: ${job.runData.piece}`,
+      model: { provider: "claude", model: "claude-opus-5-5" },
+      result: z.object({ lines: z.array(z.string()) }),
+    });
     const video = await job.step("render", ({ signal, progress }) =>
       render(script.output.lines, { signal, onFrame: (frame) => progress(`frame ${frame}`) }),
     );
@@ -44,7 +42,7 @@ const produce = defineJob({
 });
 
 const nest = await createNest({
-  agents: [writer, produce],
+  jobs: [produce],
   storage: sqlite(".nest/nest.db"),
 });
 const run = await nest.dispatch(produce, {
@@ -55,7 +53,7 @@ const settled = await run.wait(); // typed: settled.output is { file, published 
 ```
 
 What each step came to is kept in the store. If the process stops in the middle of `render`, the next
-one starts the code again, gives it the script the writer wrote, and renders again. While the job waits
+one starts the code again, gives it the script the agent wrote, and renders again. While the job waits
 for the review, for a minute or a month, no process holds it.
 
 ## The code runs again from its top
@@ -79,26 +77,27 @@ at once. So:
 - While the run waits, the code is let go of where it is: what it awaits never comes, and neither
   its `catch` nor its `finally` runs. Clean up inside the step that made the mess.
 
-Steps may run side by side (`Promise.all`). Do not call `job.step`, `job.agent`, `job.ask`,
+Steps may run side by side (`Promise.all`). Do not call `job.step`, `job.delegate`, `job.ask`,
 `job.sleep` or `job.wait` inside a step's work.
 
 ## The steps
 
-| Call                              | What it does                                                                                                    |
-| --------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `job.step(name, work, options?)`  | Does something once, and gives what it gave. `work` gets `{ signal, attempt, progress }`                        |
-| `job.agent(name, agent, options)` | Starts an agent or another job as a child run, and gives `{ output, text, run, thread, worktree? }`             |
-| `job.ask(name, { questions, … })` | Asks a person, and gives `{ status: "answered", answers, by? }`, `"declined"` or `"timed_out"`                  |
-| `job.sleep(name, until)`          | Waits so many milliseconds, or until a `Date`                                                                   |
-| `job.wait(name, { signal, … })`   | Waits for a [signal](follows.md#signals), and gives `{ status: "received", payload?, id, at }` or `"timed_out"` |
+| Call                                  | What it does                                                                                                    |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `job.step(name, work, options?)`      | Does something once, and gives what it gave. `work` gets `{ signal, attempt, progress }`                        |
+| `job.delegate(name, options)`         | Has an agent do something, as a child run, and gives `{ output, text, run, thread, worktree? }`                 |
+| `job.delegate(name, preset, options)` | The same with a [preset](presets.md), or another job, by its value or its name                                  |
+| `job.ask(name, { questions, … })`     | Asks a person, and gives `{ status: "answered", answers, by? }`, `"declined"` or `"timed_out"`                  |
+| `job.sleep(name, until)`              | Waits so many milliseconds, or until a `Date`                                                                   |
+| `job.wait(name, { signal, … })`       | Waits for a [signal](follows.md#signals), and gives `{ status: "received", payload?, id, at }` or `"timed_out"` |
 
 Beside them, `job` has `message`, `data` (the thread's), `runData` (this run's), `actor`, `project`,
 `thread`, `run` and `name`.
 
 - **`job.step`**: `signal` is aborted when the run is cancelled; `progress("frame 40")` goes to whoever
   watches now, and is not kept.
-- **`job.agent`** takes a dispatch's options (`message`, `model`, `access`, `key`, `runData`, ...). To go on
-  in an agent's thread, give its `thread` to a later step. A child that does not succeed fails the step.
+- **`job.delegate`** takes a dispatch's options (`message`, `model`, `result`, `access`, `key`, ...). To go on
+  in a child's thread, give its `thread` to a later step. A child that does not succeed fails the step.
 - **`job.ask`** opens a [request](runs-and-threads.md#requests) of kind `question`: it is listed by
   `nest.requests.list()` and answered with `nest.requests.answer(id, { answers })`, from any process or
   over HTTP. The payload's `id` is the step's name. With `timeout` (milliseconds), it comes to
@@ -138,23 +137,25 @@ whichever process is the worker then.
 
 `run.cancel()` stops the step at work, closes the job's open question and cancels the agents it started.
 
-## As an agent
+## Where a job may stand
 
-- **From an agent**: name the job in the [orchestration toolkit](orchestration.md) and an agent
-  starts it with `start_thread`. The job's own agents then have no more access than that agent had. A job
-  with a required `runData` cannot be started this way: take the message, or `data`.
-- **On a schedule**: `nest.schedules.create({ agent: "produce", message: "…", every: "1 day" })`.
-- **In a project**: `agents/<name>/agent.ts` with `export default defineJob({ … })`, and no `instructions.md`.
-- Options only an agent has (`model`, `access`, `workspace`, `instructions`, ...) are refused in a job's
-  dispatch (`InvalidDispatch`, `not_an_agent`), and so is steering it. Give them to its agents. A job
-  has no limit of its own on how many agents it starts; `maxRuns` of an orchestrator in its tree counts
-  the whole tree.
+A job is started by its value or its name wherever a preset is named.
+
+- **From an agent**: with the `schedules` toolkit, where its host names the job
+  ([toolkits.md](toolkits.md#schedules)), or a tool of yours that dispatches it. `delegate` hands out a task
+  for a model, and does not start one.
+- **On a schedule**: `nest.schedules.create({ preset: "produce", message: "…", every: "1 day" })`.
+- **In a project**: `jobs/<name>.ts` with `export default defineJob({ … })`.
+- Options that are for a model (`model`, `access`, `workspace`, `instructions`, ...) are refused in a job's
+  dispatch (`InvalidDispatch`, `is_a_job`), and so is steering it. Give them to `job.delegate`. A job
+  has no limit of its own on how many agents it starts; where an agent in its tree has a
+  `maxRuns`, it counts the whole tree.
 - Your code runs in the worker's process, with that process's rights: a job is not sandboxed.
 
 ## Reading one
 
 A job's thread has a [timeline](runs-and-threads.md#the-timeline) whose items are its steps (`kind: "step"`:
-`name`, `status`, `progress`, `value`, `error`, and `run` for an agent's) and its questions. The events
+`name`, `status`, `progress`, `value`, `error`, and `run` for a child's) and its questions. The events
 are `job.started`, `step.started`, `step.completed`, `step.failed`, and `step.progress` (live only).
 
 ## In Effect
@@ -163,14 +164,14 @@ are `job.started`, `step.started`, `step.completed`, `step.failed`, and `step.pr
 durations as a `Duration.Input`. A step fails with a `JobError`.
 
 ```ts
-import { Job } from "@anyrange/nest/effect";
+import { Job } from "@anyrange/nest/effect"; // and `writer`, a `Preset.make({ ... })`
 
 const produce = Job.make({
   name: "produce",
   runData: Schema.Struct({ piece: Schema.String }),
   run: (job) =>
     Effect.gen(function* () {
-      const script = yield* job.agent("write", writer, { message: job.runData.piece });
+      const script = yield* job.delegate("write", writer, { message: job.runData.piece });
       const file = yield* job.step("render", render(script.output));
       const review = yield* job.ask("review", { questions, timeout: "2 days" });
       return { file, review: review.status };

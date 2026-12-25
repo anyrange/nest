@@ -1,6 +1,6 @@
 // Runs jobs in the worker (`Job.ts` has what one is). A job's code runs from its top each time its
 // run is taken: at first, after a wait, after its worker stopped. Its steps are events of the run,
-// read as it starts: a step that ended is given what it came to, and an agent, a question or a
+// read as it starts: a step that ended is given what it came to, and a run, a question or a
 // sleep that began is waited for, not begun again. While a step works, the run holds its place as
 // any run does. Once all that is left is to wait, the run is suspended in one transaction
 // (`run.waiting`, its lease given up), its code is let go of where it is, and nothing of it is left
@@ -18,8 +18,8 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
-import type * as Agent from "./Agent.ts";
-import * as Agents from "./Agents.ts";
+import type * as Preset from "./Preset.ts";
+import * as Presets from "./Presets.ts";
 import * as Attempt from "./Attempt.ts";
 import * as Commands from "./Commands.ts";
 import { withCauses } from "./errorText.ts";
@@ -31,6 +31,7 @@ import * as Harness from "./Harness.ts";
 import * as History from "./History.ts";
 import * as Job from "./Job.ts";
 import type { Runtime } from "./Runtime.ts";
+import * as Schemas from "./Schemas.ts";
 import * as Store from "./Store.ts";
 
 /**
@@ -164,7 +165,7 @@ interface Wait {
 
 const decodeAnswer = Schema.decodeUnknownOption(Harness.QuestionAnswer);
 
-/** What a job's agent came to, as its step keeps it. */
+/** What a run the job started came to, as its step keeps it. */
 const ChildValue = Schema.Struct({
   run: Schema.String,
   thread: Schema.String,
@@ -180,7 +181,7 @@ const childEnd = (child: Store.Run): End => {
       child.state === "failed"
         ? storedErrorMessage(child.error)
         : `it was ${child.state}${child.cancelReason === undefined ? "" : ` (${child.cancelReason})`}.`;
-    return failed(`run ${child.id} of ${child.agent}: ${why}`);
+    return failed(`run ${child.id} of ${Presets.labelOf(child)}: ${why}`);
   }
   return {
     ok: true,
@@ -341,24 +342,24 @@ export interface Jobs {
   /** Runs a job's code to its end, or until all that is left of it is to wait. */
   readonly execute: (
     run: Store.Run,
-    agent: Agents.Named & { readonly job: Job.Body },
+    job: Presets.Named & { readonly job: Job.Body },
     options: Pick<Attempt.ExecuteOptions, "lost">,
   ) => Effect.Effect<Attempt.Outcome, RunError, Scope.Scope>;
   /** Has the jobs at work here that wait for what an event says look again. */
   readonly noticed: (event: Events.Stored) => Effect.Effect<void>;
 }
 
-/** An agent Nest was given, when it is a job. */
+/** What a run runs with, when it is a job. */
 export const asJob = (
-  agent: Agents.Named | undefined,
-): (Agents.Named & { readonly job: Job.Body }) | undefined => {
-  const job = agent?.job;
-  return agent === undefined || job === undefined ? undefined : { ...agent, job };
+  named: Presets.Named | undefined,
+): (Presets.Named & { readonly job: Job.Body }) | undefined => {
+  const job = named?.job;
+  return named === undefined || job === undefined ? undefined : { ...named, job };
 };
 
 export const make = (
   rt: Omit<Runtime, "local">,
-  /** Nest's runtime once it is made: what a job's agents are dispatched on. */
+  /** Nest's runtime once it is made: what a job's children are dispatched on. */
   full: () => Runtime,
   owner: string,
 ): Jobs => {
@@ -382,7 +383,7 @@ export const make = (
           );
     });
 
-  const execute: Jobs["execute"] = Effect.fnUntraced(function* (run, agent, { lost }) {
+  const execute: Jobs["execute"] = Effect.fnUntraced(function* (run, spec, { lost }) {
     const scope = yield* Effect.scope;
     const fence = Attempt.fenceOf(store, owner, run.id, lost);
     const stream = Events.runStream(run.id);
@@ -390,8 +391,8 @@ export const make = (
     if (thread === undefined) {
       return yield* new ThreadError({ thread: run.thread, reason: "not_found" });
     }
-    const data = yield* Agents.decodeData(agent, thread.id, thread.data);
-    const runData = yield* Agents.decodeRunData(agent, run);
+    const data = yield* Presets.decodeData(spec, thread.id, thread.data);
+    const runData = yield* Presets.decodeRunData(spec, run);
     const journal = journalOf(yield* store.stream(stream));
 
     /** The run's last stored event, which a live one comes after. */
@@ -653,52 +654,50 @@ export const make = (
         }),
       ) as Effect.Effect<A, JobError>;
 
-    const agentStep = (
+    const delegateStep = (
       name: string,
-      given: Agent.Any | string,
-      options: Job.AgentOptions,
-    ): Effect.Effect<Job.AgentResult, JobError> =>
-      stepOf<Job.AgentResult>(name, "agent", (entry) =>
+      first: Preset.Any | string | Job.DelegateOptions | undefined,
+      second?: Job.DelegateOptions,
+    ): Effect.Effect<Job.Delegated, JobError> =>
+      stepOf<Job.Delegated>(name, "delegate", (entry) =>
         Effect.gen(function* () {
-          const wanted = yield* Effect.result(Agents.resolve(rt.agents, given));
-          if (wanted._tag === "Failure") {
-            return yield* failStep(name, { reason: "failed", message: wanted.failure.message }, [
-              Events.encode({ type: "step.started", step: name, kind: "agent" }),
+          const [preset, options] = Commands.argumentsOf<Job.DelegateOptions>(first, second);
+          const refused = (message: string) =>
+            failStep(name, { reason: "failed", message }, [
+              Events.encode({ type: "step.started", step: name, kind: "delegate" }),
             ]);
+          const wanted = yield* Effect.result(answerOf(full(), preset, options));
+          if (wanted._tag === "Failure") {
+            return yield* refused(wanted.failure.message);
           }
-          const child = wanted.success;
-          const read = (value: unknown) => readChild(name, child, value);
+          const read = (value: unknown) => readChild(name, wanted.success, value);
           if (entry?.end !== undefined) {
             return Effect.flatMap(endOf(name, entry.end), read);
           }
           if (entry !== undefined) {
             return Effect.flatMap(yield* waitFor(name, entry), read);
           }
-          const started = yield* startChild(name, child, options).pipe(
-            Effect.catchIf(isRefusal, (error) =>
-              failStep(name, { reason: "failed", message: withCauses(error) }, [
-                Events.encode({ type: "step.started", step: name, kind: "agent" }),
-              ]),
-            ),
+          const started = yield* startChild(name, preset, options).pipe(
+            Effect.catchIf(isRefusal, (error) => refused(withCauses(error))),
           );
           return Effect.flatMap(yield* waitFor(name, { run: started }), read);
         }),
       );
 
-    /** Starts a step's agent, in the transaction that writes the step: once, whatever stops. */
+    /** Starts a step's run, in the transaction that writes the step: once, whatever stops. */
     const startChild = Effect.fnUntraced(function* (
       name: string,
-      child: Agents.Named,
-      options: Job.AgentOptions,
+      preset: Preset.Any | string | undefined,
+      options: Job.DelegateOptions,
     ) {
-      // Whoever started the job with less than its agents have holds them to it too.
+      // Whoever started the job with less than its children's presets have holds them to it too.
       const plan = yield* Commands.prepare(
         full(),
-        child.name,
+        preset,
         {
           ...options,
           project: options.project ?? run.project,
-          actor: { kind: "agent", id: run.id, label: agent.name },
+          actor: { kind: "agent", id: run.id, label: spec.name },
         },
         run.ceiling,
       );
@@ -712,7 +711,7 @@ export const make = (
           if (over_ !== undefined) {
             return yield* new InvalidDispatch({
               reason: "invalid_toolkits",
-              agent: child.name,
+              preset: plan.spec.name,
               issues: over_,
             });
           }
@@ -734,7 +733,7 @@ export const make = (
             Events.encode({
               type: "step.started",
               step: name,
-              kind: "agent",
+              kind: "delegate",
               run: dispatched.id,
             }),
           ]);
@@ -766,7 +765,7 @@ export const make = (
             ]);
           }
           const request = Events.makeId("req");
-          yield* write([
+          const events = [
             Events.encode({
               type: "step.started",
               step: name,
@@ -780,7 +779,10 @@ export const make = (
               kind: "question",
               payload: payload.success,
             }),
-          ]);
+          ];
+          yield* fence((tx) =>
+            Effect.andThen(append(tx, events), Commands.onAsked(tx, run.id, request)),
+          );
           return yield* waitFor(name, { request, until });
         }),
       ) as Effect.Effect<Job.Answer, JobError>;
@@ -875,7 +877,7 @@ export const make = (
       );
 
     const context: Job.JobContext = {
-      name: agent.name,
+      name: spec.name,
       project: run.project,
       thread: run.thread,
       run: run.id,
@@ -884,8 +886,9 @@ export const make = (
       message: History.textOf(run.input),
       actor: run.origin.kind === "caller" ? run.origin.actor : undefined,
       step,
-      // The result is decoded with the schema of the agent given, whose type it is.
-      agent: agentStep as Job.JobContext["agent"],
+      // The result is decoded with the schema of the preset or options given, whose type it is.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- one implementation of the overloads.
+      delegate: delegateStep as Job.JobContext["delegate"],
       ask,
       sleep,
       wait,
@@ -908,7 +911,7 @@ export const make = (
 
     const code = Effect.exit(
       Effect.provideContext(
-        Effect.suspend(() => agent.job(context)),
+        Effect.suspend(() => spec.job(context)),
         rt.services,
       ),
     );
@@ -947,7 +950,7 @@ const isRefusal = <E extends { readonly _tag: string }>(
 const describe = (kind: Events.StepKind): string =>
   ({
     step: "work of its own (`step`)",
-    agent: "an agent (`agent`)",
+    delegate: "a run of its own (`delegate`)",
     ask: "a question (`ask`)",
     sleep: "a wait (`sleep`)",
     wait: "a wait for a signal (`wait`)",
@@ -959,16 +962,40 @@ const toJson = (value: unknown): unknown =>
   // oxlint-disable-next-line unicorn/prefer-structured-clone -- what a store gives back of it, with no `undefined` in it.
   value === undefined ? undefined : (JSON.parse(JSON.stringify(value)) as unknown);
 
-/** What a step's agent came to, its result read with the agent's schema. */
+/** What a run a step starts answers with: its dispatch's own result, else its preset's. */
+const answerOf = Effect.fnUntraced(function* (
+  rt: Runtime,
+  given: Preset.Any | string | undefined,
+  options: { readonly message: string; readonly result?: Schemas.Result | undefined },
+) {
+  const { name, result } = yield* Presets.resolve(rt, given);
+  const { result: asked } = options;
+  return {
+    name,
+    result:
+      asked === undefined
+        ? result
+        : yield* Effect.try({
+            try: () => Schemas.resultCodecOf(asked, "The result"),
+            catch: (error) =>
+              new InvalidDispatch({
+                reason: "invalid_result",
+                issues: error instanceof Error ? error.message : String(error),
+              }),
+          }),
+  };
+});
+
+/** What a step's run came to, its result read with its schema. */
 const readChild = (
   step: string,
-  child: Agents.Named,
+  child: Pick<Presets.Named, "name" | "result">,
   value: unknown,
-): Effect.Effect<Job.AgentResult, JobError> => {
+): Effect.Effect<Job.Delegated, JobError> => {
   const kept = Option.getOrUndefined(decodeChild(value));
   const unread = (detail: string) => new JobError({ reason: "failed", step, detail });
   if (kept === undefined) {
-    return Effect.fail(unread("what was kept of its agent cannot be read."));
+    return Effect.fail(unread("what was kept of its run cannot be read."));
   }
   const { run, thread, text, output, worktree } = kept;
   const rest = { run, thread, text, ...(worktree === undefined ? {} : { worktree }) };

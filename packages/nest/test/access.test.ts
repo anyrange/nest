@@ -7,7 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import * as Access from "@nest/core/Access";
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import { childEnv } from "@nest/core/childEnv";
 import type { PermissionRequest } from "@nest/core/Harness";
 import { InvalidDispatch } from "@nest/core/Errors";
@@ -52,9 +52,8 @@ describe("the access vocabulary", () => {
     );
   });
 
-  it("an agent's access defaults to read, strict, auto", () => {
-    const agent = Agent.make({ name: "a", instructions: "A." });
-    const spec = Agent.specOf(agent);
+  it("a preset's access defaults to read, strict, auto", () => {
+    const spec = Preset.specOf(Preset.make({ name: "a", instructions: "A." }));
     assert.deepInclude(spec, { access: "read", enforce: "strict", permissions: "auto" });
     assert.deepStrictEqual(Policy.accessOf(spec, "ask"), access("read", "ask"));
   });
@@ -483,6 +482,49 @@ describe("each harness's table", () => {
   });
 });
 
+describe("a dispatch that may not raise access", () => {
+  it.live("is refused above its preset's, and above read where it names none", () => {
+    const writer = Preset.make({ name: "writer", access: "workspace", permissions: "ask" });
+    const s = scriptedEffect(() => Effect.succeed("ran"));
+    return Effect.gen(function* () {
+      const nest = yield* Nest.Nest;
+      const given = { message: "go", raiseAccess: false };
+      for (const [preset, more] of [
+        ["writer", { access: "full" }],
+        ["writer", { access: { network: true } }],
+        ["writer", { permissions: "auto" }],
+        [undefined, { access: "workspace" }],
+        [undefined, { access: { network: true } }],
+      ] as const) {
+        const error = yield* Effect.flip(nest.dispatch(preset, { ...given, ...more }));
+        assert.instanceOf(error, InvalidDispatch);
+        assert.strictEqual(error._tag === "InvalidDispatch" ? error.reason : "", "access_raised");
+      }
+      assert.strictEqual(s.prompts.length, 0);
+      // As much, or less, is taken; and without `raiseAccess: false`, more.
+      for (const [preset, more] of [
+        ["writer", { access: "workspace", raiseAccess: false }],
+        ["writer", { access: "none", raiseAccess: false }],
+        [undefined, { access: "read", raiseAccess: false }],
+        [undefined, { access: "workspace" }],
+      ] as const) {
+        const run = yield* nest.dispatch(preset, { message: "go", ...more });
+        yield* run.await;
+        assert.strictEqual((yield* run.status).access?.level, more.access);
+      }
+    }).pipe(
+      Effect.provide(
+        layer({
+          model: { provider: "s", model: "x" },
+          storage: memory(),
+          presets: [writer],
+          providers: { s: s.harness },
+        }),
+      ),
+    );
+  });
+});
+
 describe("dispatching an access a harness cannot hold", () => {
   const holdsNothing = (access: Access.Settings): Access.Holding =>
     Access.isOpen(access) ? Access.held("none") : Access.notHeld("It has no sandbox.");
@@ -490,7 +532,7 @@ describe("dispatching an access a harness cannot hold", () => {
   // Good test. Caught: a refactor changed what the refusal says.
   it.live("strict refuses it at once when no harness of the list can hold it", () => {
     const weak = scriptedEffect(() => Effect.succeed("ran"), { access: holdsNothing });
-    const reader = Agent.make({ name: "reader", instructions: "Read." });
+    const reader = Preset.make({ name: "reader", instructions: "Read." });
     return Effect.gen(function* () {
       const nest = yield* Nest.Nest;
       const error = yield* Effect.flip(nest.dispatch(reader, { message: "go" }));
@@ -504,10 +546,10 @@ describe("dispatching an access a harness cannot hold", () => {
     }).pipe(
       Effect.provide(
         layer({
-          models: ["weak/x"],
+          model: { provider: "weak", model: "x" },
           storage: memory(),
-          agents: [reader],
-          harnesses: { weak: weak.harness },
+          presets: [reader],
+          providers: { weak: weak.harness },
         }),
       ),
     );
@@ -516,13 +558,13 @@ describe("dispatching an access a harness cannot hold", () => {
   it.live("strict skips a harness that cannot hold it, for the next that can", () => {
     const weak = scriptedEffect(() => Effect.succeed("weak"), { access: holdsNothing });
     const strong = scriptedEffect(() => Effect.succeed("strong"));
-    const reader = Agent.make({ name: "reader", instructions: "Read." });
+    const reader = Preset.make({ name: "reader", instructions: "Read." });
     return Effect.gen(function* () {
       const nest = yield* Nest.Nest;
       const run = yield* nest.dispatch(reader, { message: "go" });
       const result = yield* run.await;
       assert.strictEqual(result.text, "strong");
-      assert.strictEqual(result.model, "strong/y");
+      assert.deepStrictEqual(result.model, { provider: "strong", model: "y" });
       assert.strictEqual(weak.prompts.length, 0);
       // The skipped model is in the run's events.
       const skipped = (yield* nest.export({ run: run.id })).filter(
@@ -530,15 +572,18 @@ describe("dispatching an access a harness cannot hold", () => {
       );
       assert.deepStrictEqual(
         skipped.map(({ event }) => [event["model"], event["kind"]]),
-        [["weak/x", "access"]],
+        [[{ provider: "weak", model: "x" }, "access"]],
       );
     }).pipe(
       Effect.provide(
         layer({
-          models: ["weak/x", "strong/y"],
+          model: [
+            { provider: "weak", model: "x" },
+            { provider: "strong", model: "y" },
+          ],
           storage: memory(),
-          agents: [reader],
-          harnesses: { weak: weak.harness, strong: strong.harness },
+          presets: [reader],
+          providers: { weak: weak.harness, strong: strong.harness },
         }),
       ),
     );
@@ -546,7 +591,11 @@ describe("dispatching an access a harness cannot hold", () => {
 
   it.live("best runs it anyway, and the run says what could not be held", () => {
     const weak = scriptedEffect(() => Effect.succeed("ran"), { access: holdsNothing });
-    const reader = Agent.make({ name: "reader", instructions: "Read.", enforce: "best" });
+    const reader = Preset.make({
+      name: "reader",
+      instructions: "Read.",
+      access: { enforce: "best" },
+    });
     return Effect.gen(function* () {
       const nest = yield* Nest.Nest;
       const run = yield* nest.dispatch(reader, { message: "go" });
@@ -564,10 +613,10 @@ describe("dispatching an access a harness cannot hold", () => {
     }).pipe(
       Effect.provide(
         layer({
-          models: ["weak/x"],
+          model: { provider: "weak", model: "x" },
           storage: memory(),
-          agents: [reader],
-          harnesses: { weak: weak.harness },
+          presets: [reader],
+          providers: { weak: weak.harness },
         }),
       ),
     );

@@ -1,4 +1,4 @@
-// What the runs used, summed by model, harness, agent, project, thread or day: its shape, and the
+// What the runs used, summed by model, provider, preset, project, thread or day: its shape, and the
 // sum itself, a fold of the runs a browser may do too. `Usage` reads the runs and the prices.
 import * as Schema from "effect/Schema";
 
@@ -6,7 +6,7 @@ import type * as Events from "./Events.ts";
 import * as Models from "./Models.ts";
 import type * as Store from "./Store.ts";
 
-/** Where the prices set are among the settings, each by its model's ref. */
+/** Where the prices set are among the settings, each by its model (`Models.keyOf`). */
 export const PRICES = "prices/";
 
 const Rate = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
@@ -21,7 +21,14 @@ export const Price = Schema.Struct({
 });
 export type Price = typeof Price.Type;
 
-export const Grouping = Schema.Literals(["model", "harness", "agent", "project", "thread", "day"]);
+export const Grouping = Schema.Literals([
+  "model",
+  "provider",
+  "preset",
+  "project",
+  "thread",
+  "day",
+]);
 export type Grouping = typeof Grouping.Type;
 
 const sums = {
@@ -44,8 +51,16 @@ const sums = {
 export const Sum = Schema.Struct(sums);
 export type Sum = typeof Sum.Type;
 
-/** What was used under one key: a model's ref, an agent's name, a day (`2026-01-31`). */
-export const Row = Schema.Struct({ key: Schema.String, ...sums });
+/**
+ * What was used under one key: a model (`provider/model`, with the two of it beside), a preset's or
+ * a job's name (`default` for runs of neither), a day (`2026-01-31`).
+ */
+export const Row = Schema.Struct({
+  key: Schema.String,
+  provider: Schema.optional(Schema.String),
+  model: Schema.optional(Schema.String),
+  ...sums,
+});
 export type Row = typeof Row.Type;
 
 export const Totals = Schema.Struct({
@@ -113,12 +128,11 @@ const add = (sum: Sum, usage: Events.UsageTotals, cost: number | undefined, runs
 };
 
 /** What each model a run tried used. A run from before Nest kept that has its answer's alone. */
-const usedBy = (run: Store.Run): ReadonlyArray<readonly [string, Events.UsageTotals]> =>
-  run.usageByModel !== undefined
-    ? Object.entries(run.usageByModel)
-    : run.usage === undefined
-      ? []
-      : [[run.model ?? "", run.usage]];
+const usedBy = (run: Store.Run): ReadonlyArray<Events.ModelUsage> =>
+  run.usageByModel ??
+  (run.usage === undefined || run.model === undefined
+    ? []
+    : [{ provider: run.model.provider, model: run.model.model, usage: run.usage }]);
 
 /** Sums runs, by `keyOf` of each with the model. */
 export const sumOf = (
@@ -128,21 +142,25 @@ export const sumOf = (
   dayOf: (at: string) => string,
 ): Totals => {
   let total = EMPTY;
-  const rows = new Map<string, Sum>();
+  const rows = new Map<string, Omit<Row, "key">>();
   for (const run of runs) {
     const seen = new Set<string>();
-    for (const [model, usage] of usedBy(run)) {
+    for (const { provider, model, usage } of usedBy(run)) {
+      const ref = Models.keyOf({ provider, model });
       const key = {
-        model,
-        harness: Models.harnessOf(model),
-        agent: run.agent,
+        model: ref,
+        provider,
+        preset: run.preset ?? run.job ?? "default",
         project: run.project,
         thread: run.thread,
         day: by === "day" ? dayOf(run.createdAt) : "",
       }[by];
-      const cost = costOf(usage, prices.get(model));
+      const cost = costOf(usage, prices.get(ref));
       total = add(total, usage, cost, seen.size === 0 ? 1 : 0);
-      rows.set(key, add(rows.get(key) ?? EMPTY, usage, cost, seen.has(key) ? 0 : 1));
+      rows.set(key, {
+        ...(by === "model" ? { provider, model } : {}),
+        ...add(rows.get(key) ?? EMPTY, usage, cost, seen.has(key) ? 0 : 1),
+      });
       seen.add(key);
     }
   }

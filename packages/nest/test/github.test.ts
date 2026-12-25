@@ -11,7 +11,7 @@ import * as Redacted from "effect/Redacted";
 import * as GitHub from "@nest/channel-github";
 import * as Nest from "@nest/core/Nest";
 import { scriptedEffect } from "../src/testing.ts";
-import issueAgent, { comments } from "./fixtures/project/agents/issue/agent.ts";
+import issueAgent, { comments } from "./fixtures/project/presets/issue/preset.ts";
 import { PROJECT, readJson, serveApp, projectLayer } from "./helpers.ts";
 
 const SECRET = "It's a Secret to Everybody";
@@ -80,7 +80,7 @@ const commenter = () =>
 const nestWith = (harness: ReturnType<typeof commenter>, directory?: string) =>
   projectLayer({
     root: PROJECT,
-    config: { harnesses: { s: harness.harness }, models: ["s"] },
+    config: { providers: { s: harness.harness }, model: { provider: "s", model: "default" } },
     ...(directory === undefined ? {} : { database: join(directory, "nest.db") }),
   });
 
@@ -103,7 +103,7 @@ describe("GitHub channel", () => {
           const first = yield* send(request(body, { delivery }));
           assert.strictEqual(first.status, 200);
           const { run } = yield* readJson(first);
-          const started = Option.getOrThrow(yield* nest.run(run));
+          const started = Option.getOrThrow(yield* nest.runs.handle(run));
           // The tool posted to the issue the delivery named; the model only wrote the body.
           assert.strictEqual((yield* started.await).text, `Commented on acme/nest#${number}.`);
           assert.deepInclude(comments, { repo: "acme/nest", number, body: title });
@@ -122,7 +122,7 @@ describe("GitHub channel", () => {
           const third = yield* send(request(body, { delivery }));
           const { run } = yield* readJson(third);
           assert.strictEqual(run, runId);
-          const started = Option.getOrThrow(yield* nest.run(run));
+          const started = Option.getOrThrow(yield* nest.runs.handle(run));
           assert.strictEqual((yield* started.await).text, `Commented on acme/nest#${number}.`);
           assert.strictEqual(harness.prompts.length, 1);
         }).pipe(Effect.scoped, Effect.provide(nestWith(harness, directory)));

@@ -23,7 +23,7 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
-import * as Agent from "@nest/core/Agent";
+import * as Preset from "@nest/core/Preset";
 import { build, define, HarnessError } from "@nest/core/Harness";
 import type { PermissionRequest } from "@nest/core/Harness";
 import * as Nest from "@nest/core/Nest";
@@ -37,8 +37,13 @@ import { access, git, lastLine, repository, withEnv, withoutTimeLimit } from "./
 
 const scratch = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
 
-const nestOf = (options: Partial<Nest.Options> & Pick<Nest.Options, "agents" | "harnesses">) =>
-  layer({ models: ["s"], storage: memory(), cwd: scratch("nest-cwd-"), ...options });
+const nestOf = (options: Partial<Nest.Options> & Pick<Nest.Options, "presets" | "providers">) =>
+  layer({
+    model: { provider: "s", model: "default" },
+    storage: memory(),
+    cwd: scratch("nest-cwd-"),
+    ...options,
+  });
 
 const Score = Schema.Struct({ score: Schema.Int });
 
@@ -51,8 +56,8 @@ const eventsOf = (run: Nest.Run<unknown>) =>
 
 describe("result checks", () => {
   it.live("a rejected result goes back to the agent; an accepted one may be corrected", () => {
-    const seen: Array<Agent.CheckContext<{ readonly repo: string }>> = [];
-    const graded = Agent.make({
+    const seen: Array<Preset.CheckContext<{ readonly repo: string }>> = [];
+    const graded = Preset.make({
       name: "graded",
       instructions: "Grade it.",
       result: Score,
@@ -61,10 +66,10 @@ describe("result checks", () => {
         Effect.sync(() => {
           seen.push(context);
           return value.score < 0
-            ? Agent.reject(["score must not be negative", `it was ${value.score}`])
+            ? Preset.reject(["score must not be negative", `it was ${value.score}`])
             : value.score > 100
-              ? Agent.accept({ score: 100 })
-              : Agent.accept();
+              ? Preset.accept({ score: 100 })
+              : Preset.accept();
         }),
     });
     const harness = scriptedEffect((turn) =>
@@ -101,24 +106,24 @@ describe("result checks", () => {
           failures: ["score must not be negative", "it was -1"],
         },
       ]);
-    }).pipe(Effect.provide(nestOf({ agents: [graded], harnesses: { s: harness.harness } })));
+    }).pipe(Effect.provide(nestOf({ presets: [graded], providers: { s: harness.harness } })));
   });
 
   it.live("schema and check failures share the retries; the last rejection fails the run", () => {
-    const strict = Agent.make({
+    const strict = Preset.make({
       name: "strict",
       instructions: "Grade it.",
       result: Score,
-      check: () => Effect.succeed(Agent.reject("never good enough")),
+      check: () => Effect.succeed(Preset.reject("never good enough")),
     });
-    const once = Agent.make({
+    const once = Preset.make({
       name: "once",
       instructions: "Grade it.",
       result: Score,
       resultRetries: 0,
-      check: () => Effect.succeed(Agent.reject("no")),
+      check: () => Effect.succeed(Preset.reject("no")),
     });
-    const throws = Agent.make({
+    const throws = Preset.make({
       name: "throws",
       instructions: "Grade it.",
       result: Score,
@@ -160,15 +165,17 @@ describe("result checks", () => {
       assert.strictEqual(broke._tag === "NoResult" && broke.reason, "check_failed");
       assert.match(broke.message, /check/);
     }).pipe(
-      Effect.provide(nestOf({ agents: [strict, once, throws], harnesses: { s: harness.harness } })),
+      Effect.provide(
+        nestOf({ presets: [strict, once, throws], providers: { s: harness.harness } }),
+      ),
     );
   });
 });
 
 describe("problem reports, the time limit and usage", () => {
   it.live("report_problem records a problem and the run goes on", () => {
-    const reporting = Agent.make({ name: "reporting", instructions: "Work." });
-    const quiet = Agent.make({ name: "quiet", instructions: "Work.", reportProblems: false });
+    const reporting = Preset.make({ name: "reporting", instructions: "Work." });
+    const quiet = Preset.make({ name: "quiet", instructions: "Work.", reportProblems: false });
     const harness = scriptedEffect((turn) =>
       Effect.gen(function* () {
         const names = (yield* turn.tools).map(({ name }) => name);
@@ -229,8 +236,8 @@ describe("problem reports, the time limit and usage", () => {
     }).pipe(
       Effect.provide(
         nestOf({
-          agents: [reporting, quiet],
-          harnesses: { s: harness.harness },
+          presets: [reporting, quiet],
+          providers: { s: harness.harness },
           turnTimeout: "10 minutes",
         }),
       ),
@@ -239,11 +246,14 @@ describe("problem reports, the time limit and usage", () => {
 });
 
 describe("effort", () => {
-  it.live("a model entry's effort reaches the harness and the run's log", () => {
-    const thinker = Agent.make({
+  it.live("a model's effort reaches the harness and the run's log", () => {
+    const thinker = Preset.make({
       name: "thinker",
       instructions: "Think.",
-      models: [{ model: "s/deep", effort: "high" }, "s/fast"],
+      model: [
+        { provider: "s", model: "deep", options: { effort: "high" } },
+        { provider: "s", model: "fast" },
+      ],
     });
     const harness = scriptedEffect((turn) => Effect.succeed(`${turn.model} ${turn.effort}`));
     return Effect.gen(function* () {
@@ -251,14 +261,17 @@ describe("effort", () => {
       const result = yield* run.await;
       assert.strictEqual(result.text, "deep high");
       const started = (yield* eventsOf(run)).find((event) => event.type === "run.started");
-      assert.deepStrictEqual(started?.["models"], [{ model: "s/deep", effort: "high" }, "s/fast"]);
-      // A dispatch's own models replace the agent's, effort and all.
+      assert.deepStrictEqual(started?.["models"], [
+        { provider: "s", model: "deep", options: { effort: "high" } },
+        { provider: "s", model: "fast" },
+      ]);
+      // A dispatch's own model replaces the preset's, effort and all.
       const plain = yield* Nest.run(thinker, {
         message: "go",
-        models: ["s/fast"],
+        model: { provider: "s", model: "fast" },
       });
       assert.strictEqual(plain.text, "fast undefined");
-    }).pipe(Effect.provide(nestOf({ agents: [thinker], harnesses: { s: harness.harness } })));
+    }).pipe(Effect.provide(nestOf({ presets: [thinker], providers: { s: harness.harness } })));
   });
 });
 
@@ -280,7 +293,7 @@ describe("skills", () => {
 
   it.live("are listed in the instructions, by folder, and a read-only agent may read them", () => {
     const root = skillsDirectory();
-    const reader = Agent.make({
+    const reader = Preset.make({
       name: "reader",
       instructions: "Review.",
       skills: [root],
@@ -315,12 +328,12 @@ describe("skills", () => {
         harness.opened[0]?.skills.map(({ name }) => name),
         ["run-checks", "unslop"],
       );
-    }).pipe(Effect.provide(nestOf({ agents: [reader], harnesses: { s: harness.harness } })));
+    }).pipe(Effect.provide(nestOf({ presets: [reader], providers: { s: harness.harness } })));
   });
 
   it.live("a harness with skills of its own gets them, not a listing", () => {
     const root = skillsDirectory();
-    const agent = Agent.make({
+    const agent = Preset.make({
       name: "native",
       instructions: "Review.",
       skills: [join(root, "unslop")],
@@ -342,12 +355,12 @@ describe("skills", () => {
           path: join(root, "unslop"),
         },
       ]);
-    }).pipe(Effect.provide(nestOf({ agents: [agent], harnesses: { s: native } })));
+    }).pipe(Effect.provide(nestOf({ presets: [agent], providers: { s: native } })));
   });
 
   it.effect("a path that is not a skill is refused when Nest starts", () =>
     Effect.gen(function* () {
-      const agent = Agent.make({
+      const agent = Preset.make({
         name: "broken",
         instructions: "x",
         skills: ["/nonexistent/skill"],
@@ -355,8 +368,8 @@ describe("skills", () => {
       const exit = yield* Effect.exit(
         Layer.build(
           nestOf({
-            agents: [agent],
-            harnesses: { s: scriptedEffect(() => Effect.succeed("")).harness },
+            presets: [agent],
+            providers: { s: scriptedEffect(() => Effect.succeed("")).harness },
           }),
         ),
       ).pipe(Effect.scoped);
@@ -384,7 +397,7 @@ describe("a worktree at a ref", () => {
       const { work, bare, url } = remote();
       const directory = scratch("nest-trees-");
       const mirrors = scratch("nest-mirrors-");
-      const review = Agent.make({
+      const review = Preset.make({
         name: "review",
         instructions: "Review.",
         access: "read",
@@ -448,7 +461,7 @@ describe("a worktree at a ref", () => {
         // The mirror stays, for the next review of the repository.
         assert.lengthOf(readdirSync(mirrors), 1);
       }).pipe(
-        Effect.provide(nestOf({ agents: [review], harnesses: { s: harness.harness } })),
+        Effect.provide(nestOf({ presets: [review], providers: { s: harness.harness } })),
         Effect.ensuring(Effect.sync(() => execFileSync("rm", ["-rf", directory, mirrors]))),
       );
     },
@@ -458,7 +471,7 @@ describe("a worktree at a ref", () => {
     const { bare, url } = remote();
     const directory = scratch("nest-trees-");
     const mirrors = scratch("nest-mirrors-");
-    const writer = Agent.make({
+    const writer = Preset.make({
       name: "writer",
       instructions: "Write.",
       access: "workspace",
@@ -498,14 +511,14 @@ describe("a worktree at a ref", () => {
       assert.strictEqual(git(mirror, "log", "-1", "--format=%s", branch), "a note");
       assert.strictEqual(git(bare, "rev-parse", "main"), git(mirror, "rev-parse", "origin/main"));
     }).pipe(
-      Effect.provide(nestOf({ agents: [writer], harnesses: { s: harness.harness } })),
+      Effect.provide(nestOf({ presets: [writer], providers: { s: harness.harness } })),
       Effect.ensuring(Effect.sync(() => execFileSync("rm", ["-rf", directory, mirrors]))),
     );
   });
 
   it.live("a URL with a credential in it is refused, before git sees it", () => {
     const directory = scratch("nest-trees-");
-    const review = Agent.make({
+    const review = Preset.make({
       name: "review",
       instructions: "Review.",
       workspace: Workspace.worktree({
@@ -520,7 +533,7 @@ describe("a worktree at a ref", () => {
       assert.match(failed.message, /must not carry a credential/);
       assert.notInclude(failed.message, "secret");
       assert.deepStrictEqual(harness.prompts, []);
-    }).pipe(Effect.provide(nestOf({ agents: [review], harnesses: { s: harness.harness } })));
+    }).pipe(Effect.provide(nestOf({ presets: [review], providers: { s: harness.harness } })));
   });
 
   it("tells a URL from a path, and a credential in it", () => {
@@ -538,12 +551,12 @@ describe("a worktree at a ref", () => {
   });
 
   it.live("a ref needs a worktree", () => {
-    const plain = Agent.make({ name: "plain", instructions: "x" });
+    const plain = Preset.make({ name: "plain", instructions: "x" });
     const harness = scriptedEffect(() => Effect.succeed("x"));
     return Effect.gen(function* () {
       const refused = yield* Effect.flip(Nest.dispatch(plain, { message: "x", ref: "main" }));
       assert.strictEqual(refused._tag, "InvalidDispatch");
-    }).pipe(Effect.provide(nestOf({ agents: [plain], harnesses: { s: harness.harness } })));
+    }).pipe(Effect.provide(nestOf({ presets: [plain], providers: { s: harness.harness } })));
   });
 });
 
@@ -586,7 +599,7 @@ describe("a worktree of a private repository, by its URL", () => {
     const directory = scratch("nest-trees-");
     const mirrors = scratch("nest-mirrors-");
     let asked = 0;
-    const review = Agent.make({
+    const review = Preset.make({
       name: "review",
       instructions: "Review.",
       access: "read",
@@ -661,14 +674,14 @@ describe("a worktree of a private repository, by its URL", () => {
       );
     }).pipe(
       Effect.scoped,
-      Effect.provide(nestOf({ agents: [review], harnesses: { s: harness.harness } })),
+      Effect.provide(nestOf({ presets: [review], providers: { s: harness.harness } })),
     );
   });
 
   it.live("a failed auth fails the run as a WorkspaceError, without its words", () => {
     const directory = scratch("nest-trees-");
     const review = (auth: Workspace.GitAuth, repository = URL_) =>
-      Agent.make({
+      Preset.make({
         name: "review",
         instructions: "Review.",
         access: "read",
@@ -685,11 +698,11 @@ describe("a worktree of a private repository, by its URL", () => {
       `file://${directory}/nowhere.git`,
     );
     const harness = scriptedEffect(() => Effect.succeed("never"));
-    const runOf = (agent: Agent.Agent<string, undefined>) =>
+    const runOf = (agent: Preset.Preset<string, undefined>) =>
       Effect.flip(
         Effect.provide(
           Nest.run(agent, { message: "x" }),
-          nestOf({ agents: [agent], harnesses: { s: harness.harness } }),
+          nestOf({ presets: [agent], providers: { s: harness.harness } }),
         ),
       );
     return Effect.gen(function* () {
@@ -722,7 +735,7 @@ describe("a worktree of a private repository, by its URL", () => {
     const directory = scratch("nest-trees-");
     const mirrors = scratch("nest-mirrors-");
     const review = (mirrorTimeout: Workspace.WorktreeOptions["mirrorTimeout"]) =>
-      Agent.make({
+      Preset.make({
         name: "review",
         instructions: "Review.",
         access: "read",
@@ -741,10 +754,10 @@ describe("a worktree of a private repository, by its URL", () => {
         return "Looked.";
       }),
     );
-    const runOf = (agent: Agent.Agent<string, undefined>) =>
+    const runOf = (agent: Preset.Preset<string, undefined>) =>
       Effect.provide(
         Nest.run(agent, { message: "x", ref: head }),
-        nestOf({ agents: [agent], harnesses: { s: harness.harness } }),
+        nestOf({ presets: [agent], providers: { s: harness.harness } }),
       );
     return Effect.gen(function* () {
       yield* withEnv("PATH", `${bin}:${process.env["PATH"] ?? ""}`);
@@ -805,7 +818,7 @@ describe("tools in the run's workspace", () => {
           return shown.output;
         }),
     });
-    const review = Agent.make({
+    const review = Preset.make({
       name: "review",
       instructions: "Review.",
       access: "read",
@@ -820,7 +833,7 @@ describe("tools in the run's workspace", () => {
     return Effect.gen(function* () {
       const result = yield* Nest.run(review, { message: "x", ref: "main" });
       assert.strictEqual(result.text.trim(), "export const answer = 41;");
-    }).pipe(Effect.provide(nestOf({ agents: [review], harnesses: { s: harness.harness } })));
+    }).pipe(Effect.provide(nestOf({ presets: [review], providers: { s: harness.harness } })));
   });
 });
 
@@ -835,7 +848,7 @@ describe("read access reads only where the agent works", () => {
     const skills = scratch("nest-skills-");
     mkdirSync(join(skills, "unslop"));
     writeFileSync(join(skills, "unslop", "SKILL.md"), "---\ndescription: Plain.\n---\n");
-    const reader = Agent.make({
+    const reader = Preset.make({
       name: "reader",
       instructions: "Review.",
       access: "read",
@@ -884,11 +897,11 @@ describe("read access reads only where the agent works", () => {
     }).pipe(
       Effect.provide(
         layer({
-          models: ["s"],
+          model: { provider: "s", model: "default" },
           storage: memory(),
           cwd,
-          agents: [reader],
-          harnesses: { s: harness.harness },
+          presets: [reader],
+          providers: { s: harness.harness },
         }),
       ),
     );
@@ -950,7 +963,7 @@ describe("a pause until a usage limit resets", () => {
         : Effect.succeed("Back.");
     return scriptedEffect(script);
   };
-  const echo = Agent.make({ name: "echo", instructions: "Echo." });
+  const echo = Preset.make({ name: "echo", instructions: "Echo." });
   const soon = () => Math.ceil(Date.now() / 1000) + 1;
 
   it.live("waits for the reset when every model is cooling, and goes on", () => {
@@ -965,7 +978,7 @@ describe("a pause until a usage limit resets", () => {
       const paused = events.find((event) => event.type === "run.paused");
       assert.strictEqual(paused?.["reason"], "usage_limit");
       assert.isTrue(Date.parse(String(paused?.["until"])) > 0);
-    }).pipe(Effect.provide(nestOf({ agents: [echo], harnesses: { s: harness.harness } })));
+    }).pipe(Effect.provide(nestOf({ presets: [echo], providers: { s: harness.harness } })));
   });
 
   it.live("past maxPause, the run fails for the usage limit", () => {
@@ -976,7 +989,7 @@ describe("a pause until a usage limit resets", () => {
       assert.match(failed.message, /usage_limit/);
     }).pipe(
       Effect.provide(
-        nestOf({ agents: [echo], harnesses: { s: harness.harness }, maxPause: "1 minute" }),
+        nestOf({ presets: [echo], providers: { s: harness.harness }, maxPause: "1 minute" }),
       ),
     );
   });

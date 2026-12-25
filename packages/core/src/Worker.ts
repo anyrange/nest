@@ -1,7 +1,7 @@
 // The worker of a store: the one process that opens sessions and runs runs. It holds the store's
 // worker lease and renews it; it takes queued runs (one at a time per thread, in order), runs the
 // outbox (a cancel for a run it runs, a paused run's resume at its reset), hands steers to the
-// turns they are for (`Steers`), and recovers the runs a dead worker left by their agent's
+// turns they are for (`Steers`), and recovers the runs a dead worker left by their
 // `onInterrupted`. A process that finds a live worker is a client, and becomes the worker when
 // that one's lease runs out (`role: "auto"`).
 import * as Cause from "effect/Cause";
@@ -20,8 +20,8 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import * as Agent from "./Agent.ts";
-import * as Agents from "./Agents.ts";
+import * as Preset from "./Preset.ts";
+import * as Presets from "./Presets.ts";
 import * as Attempt from "./Attempt.ts";
 import * as Commands from "./Commands.ts";
 import * as Delegation from "./Delegation.ts";
@@ -150,6 +150,9 @@ const isLeaseLost = Schema.is(Store.LeaseLost);
 
 /** The worker lease (not a run's) is another process's. */
 const isWorkerLeaseLost = (error: unknown) => isLeaseLost(error) && error.run === undefined;
+
+/** How many ended runs' code is kept for what goes on from them. */
+const KEPT = 256;
 
 const decodeArmed = Schema.decodeUnknownOption(Events.WaitArmed);
 
@@ -528,7 +531,7 @@ export const make = Effect.fnUntraced(function* (
       const done = yield* Deferred.make<void>();
       const entry = { stopped: undefined as Cancel | undefined, lost: false };
       const retained: { id: string | undefined } = { id: undefined };
-      const job = Jobs.asJob(rt.agents.get(run.agent));
+      const job = Jobs.asJob(Presets.baseOf(rt, run));
       const lost = lostRun(run.id);
       const work =
         job === undefined
@@ -546,7 +549,7 @@ export const make = Effect.fnUntraced(function* (
         // Its session, and then the run itself, let go of a harness replaced meanwhile.
         Effect.ensuring(executor.closeRetired),
         Effect.scoped,
-        Effect.withSpan("Nest.run", { attributes: { agent: run.agent, run: run.id } }),
+        Effect.withSpan("Nest.run", { attributes: { of: Presets.labelOf(run), run: run.id } }),
       );
       const fiber = yield* Effect.forkIn(body, runs, { startImmediately: false });
       running.set(run.id, Object.assign(entry, { fiber, done }));
@@ -588,15 +591,14 @@ export const make = Effect.fnUntraced(function* (
     });
 
   /**
-   * A run whose worker died: resumed or reported, by its agent's `onInterrupted`. One whose
+   * A run whose worker died: resumed or reported, by its `onInterrupted`. One whose
    * agent did nothing since it last (re)started (no turn began) is resumed whatever it says:
    * running it again repeats nothing. One to resume waits, as it is, while there is no place.
    */
   const recover = (run: Store.Run) =>
     Effect.gen(function* () {
-      const agent = rt.agents.get(run.agent);
-      const policy =
-        agent === undefined ? "report" : Agent.onInterruptedOf(Agents.effective(agent, run));
+      const spec = Presets.of(rt, run);
+      const policy = spec === undefined ? "report" : Preset.onInterruptedOf(spec);
       const taken = yield* asWorker((tx) =>
         Effect.gen(function* () {
           const current = yield* tx.runs.get(run.id);
@@ -604,7 +606,7 @@ export const make = Effect.fnUntraced(function* (
             return Option.none<{ run: Store.Run; cutOff: boolean }>();
           }
           const { cutOff, armed } = interruptedTurn(yield* tx.stream(Events.runStream(run.id)));
-          const reported = !rt.agents.has(run.agent) || (policy === "report" && cutOff);
+          const reported = spec === undefined || (policy === "report" && cutOff);
           // One to resume waits for a place, and for a rollback that puts its files back.
           if (!reported && (!hasPlace() || (yield* Commands.heldBack(rt, tx, current.value)))) {
             return Option.none<{ run: Store.Run; cutOff: boolean }>();
@@ -614,9 +616,7 @@ export const make = Effect.fnUntraced(function* (
           }
           // Its requests were asked by a turn that is gone; a job's go on waiting for its code.
           const asked =
-            agent?.job === undefined
-              ? yield* tx.requests.list({ run: run.id, status: "open" })
-              : [];
+            run.job === undefined ? yield* tx.requests.list({ run: run.id, status: "open" }) : [];
           for (const request of asked) {
             yield* tx.append(Events.runStream(run.id), [
               Events.encode({
@@ -679,13 +679,16 @@ export const make = Effect.fnUntraced(function* (
           if (!(yield* tx.runs.acquireLease({ run: id, owner, ttl }))) {
             return Option.none<Store.Run>();
           }
-          const isJob = rt.agents.get(current.agent)?.job !== undefined;
+          const isJob = current.job !== undefined;
+          const targets = isJob ? [] : yield* Commands.runsIn(tx, waiting.targets);
           const input = isJob
             ? undefined
-            : Commands.childrenInput(
+            : yield* Commands.childrenInput(
+                tx,
                 waiting.wait,
                 waiting.mode,
-                yield* Commands.runsIn(tx, waiting.targets),
+                targets,
+                yield* Commands.askingOf(tx, id, targets),
               );
           yield* tx.waits.clear(id);
           for (const key of [`wake:${id}`, `children:${id}`]) {
@@ -1037,21 +1040,36 @@ export const make = Effect.fnUntraced(function* (
       );
     });
 
+  /** Lets go of the code of a run that ended, but for that of the last ones. */
+  const keep = (id: string) => {
+    const inline = rt.inline.get(id);
+    if (inline === undefined) {
+      return;
+    }
+    rt.inline.delete(id);
+    rt.kept.set(id, inline);
+    for (const oldest of rt.kept.keys()) {
+      if (rt.kept.size <= KEPT) {
+        break;
+      }
+      rt.kept.delete(oldest);
+    }
+  };
+
   /**
-   * What follows a run's end in the worker, however and wherever it ended: the tools its dispatch
-   * gave go, and each of its toolkits' `release` runs, with the scope of its last turn.
+   * What follows a run's end in the worker, however and wherever it ended: the code its dispatch
+   * gave goes, and each of its toolkits' `release` runs, with the scope of its last turn.
    */
   const release = (id: string) =>
     Effect.gen(function* () {
-      rt.dispatchTools.delete(id);
       const found = yield* store.runs.get(id);
-      const given = Option.isSome(found) ? rt.agents.get(found.value.agent) : undefined;
-      if (Option.isNone(found) || given === undefined) {
+      const spec = Option.isSome(found) ? Presets.of(rt, found.value) : undefined;
+      keep(id);
+      if (Option.isNone(found) || spec === undefined) {
         return;
       }
       const run = found.value;
-      const agent = Agents.effective(given, run);
-      const switched = Delegation.toolkitsOf(agent, run);
+      const switched = Delegation.toolkitsOf(spec, run);
       const kits = full().toolkits;
       const mounted = [...switched].flatMap(([name, kitOptions]) => {
         const kit = kits.get(name);
@@ -1064,10 +1082,10 @@ export const make = Effect.fnUntraced(function* (
       const data =
         thread === undefined
           ? undefined
-          : yield* Agents.decodeData(agent, thread.id, thread.data).pipe(
+          : yield* Presets.decodeData(spec, thread.id, thread.data).pipe(
               Effect.orElseSucceed(() => undefined),
             );
-      const runData = yield* Agents.decodeRunData(agent, run).pipe(
+      const runData = yield* Presets.decodeRunData(spec, run).pipe(
         Effect.orElseSucceed(() => undefined),
       );
       const where =
@@ -1084,18 +1102,18 @@ export const make = Effect.fnUntraced(function* (
       const scope: Toolkit.AgentCaller = {
         kind: "agent",
         project: run.project,
-        agent: agent.name,
+        preset: run.preset,
         thread: run.thread,
         run: run.id,
         turn: 0,
         data,
         runData,
         workspace,
-        access: accessOf(agent, run.permissions),
+        access: accessOf(spec, run.permissions),
         rootRun: run.rootRun,
         depth: run.depth,
-        limits: Delegation.limitsOf(run, switched.get(Delegation.ORCHESTRATION)),
-        actor: { kind: "agent", id: run.id, label: agent.name },
+        limits: Delegation.limitsOf(run, switched.get(Delegation.DELEGATION)),
+        actor: { kind: "agent", id: run.id, label: Presets.labelOf(run) },
       };
       // Each runs whatever came of the others; then a failed one gives the row back, to be tried again.
       const released = yield* Effect.forEach(mounted, ({ kit, options }) =>

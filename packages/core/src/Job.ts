@@ -1,15 +1,15 @@
-// A job is an agent whose work is the host's own code instead of a model's: dispatched, scheduled,
-// cancelled and read as any agent is, with a run and a thread of its own. Its code is written in
+// A job is work of the host's own code instead of a model's: dispatched by its name, scheduled,
+// cancelled and read as any run is, with a thread of its own. Its code is written in
 // steps, each with a name. What a step came to is kept with the run, so a job whose process stopped
 // is started again from its top and given what its finished steps came to, instead of doing them
-// again; and one that waits, for an agent it started, a person's answer or a time, is let go of
+// again; and one that waits, for a run it started, a person's answer or a time, is let go of
 // until then. `Jobs.ts` runs them.
 import * as Predicate from "effect/Predicate";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import * as Agent from "./Agent.ts";
+import * as Preset from "./Preset.ts";
 import type { DispatchOptions } from "./Commands.ts";
 import type { JobError } from "./Errors.ts";
 import type * as Events from "./Events.ts";
@@ -34,7 +34,7 @@ export interface StepOptions {
    * it again, `report` fails it with a `JobError` (`interrupted`), for work that must not be done
    * twice, such as publishing. The job may catch it, and ask a person.
    */
-  readonly onInterrupted?: Agent.OnInterrupted;
+  readonly onInterrupted?: Preset.OnInterrupted;
   /**
    * How often it is begun at most, its process stopping in the middle of it each time, before it
    * fails: a step that takes its process down with it is not done for ever. Default 5.
@@ -42,19 +42,26 @@ export interface StepOptions {
   readonly attempts?: number;
 }
 
-/** What a job starts an agent with: a dispatch's options, but for those that are the job's. */
-export type AgentOptions<D = unknown, E = unknown> = Omit<
-  DispatchOptions<D, E>,
-  "actor" | "budget" | "idempotency" | "idempotencyKey" | "supersede" | "tools"
+/**
+ * What a job starts a run with: a dispatch's options, but for those that are the job's, and for
+ * code, which another process that takes the job up would not have. A preset has that.
+ */
+export type DelegateOptions<
+  D = unknown,
+  E = unknown,
+  R extends Schemas.Result | undefined = Schemas.Result | undefined,
+> = Omit<
+  DispatchOptions<D, E, R>,
+  "actor" | "budget" | "check" | "idempotency" | "idempotencyKey" | "supersede" | "tools"
 >;
 
-/** What an agent a job started came to. */
-export interface AgentResult<A = unknown> {
-  /** The typed result, or the final message for an agent without one. */
+/** What a run a job started came to. */
+export interface Delegated<A = unknown> {
+  /** The typed result, or the final message for a run that asks for none. */
   readonly output: A;
   readonly text: string;
   readonly run: string;
-  /** Its thread: given as `thread`, a later `job.agent` goes on in it. */
+  /** Its thread: given as `thread`, a later `job.delegate` goes on in it. */
   readonly thread: string;
   /** For one in a worktree: the worktree's id, its commits, and what it left uncommitted. */
   readonly worktree?: Events.WorktreeReport | undefined;
@@ -139,16 +146,24 @@ export interface JobContext<D = unknown, E = unknown> extends JobFacts<D, E> {
     options?: StepOptions,
   ) => Effect.Effect<A, JobError>;
   /**
-   * Starts an agent, or another job, as a child of this run, and waits for what it comes to. One
-   * that does not succeed fails the step.
+   * Hands work to a run of its own, a child of this one, and waits for what it comes to: with a
+   * preset, another job, or neither. One that does not succeed fails the step.
    */
-  readonly agent: {
-    <A, D2, I, E2>(
+  readonly delegate: {
+    <A, D2, I, E2, const R extends Schemas.Result | undefined = undefined>(
       name: string,
-      agent: Agent.Agent<A, D2, I, E2>,
-      options: AgentOptions<I, E2>,
-    ): Effect.Effect<AgentResult<A>, JobError>;
-    (name: string, agent: string, options: AgentOptions): Effect.Effect<AgentResult, JobError>;
+      preset: Preset.Preset<A, D2, I, E2>,
+      options: DelegateOptions<I, E2, R>,
+    ): Effect.Effect<Delegated<Preset.ResultOf<R, A>>, JobError>;
+    <const R extends Schemas.Result | undefined = undefined>(
+      name: string,
+      preset: string,
+      options: DelegateOptions<unknown, unknown, R>,
+    ): Effect.Effect<Delegated<Preset.ResultOf<R, unknown>>, JobError>;
+    <const R extends Schemas.Result | undefined = undefined>(
+      name: string,
+      options: DelegateOptions<unknown, unknown, R>,
+    ): Effect.Effect<Delegated<Preset.ResultOf<R>>, JobError>;
   };
   /**
    * Asks a person, and waits for the answer: a request of kind `question`, answered as any is
@@ -173,9 +188,9 @@ type DataOf<D> = [D] extends [undefined] ? undefined : Schemas.TypeOf<D>;
 type InputOf<D> = [D] extends [undefined] ? undefined : Schemas.InputOf<D>;
 
 export interface Options<D extends Schemas.Any | undefined, E extends Schemas.Any | undefined, A> {
-  /** Its name, among the agents': lowercase letters, digits, `-` and `_`. */
+  /** Its name, among the presets': lowercase letters, digits, `-` and `_`. */
   readonly name?: string;
-  /** Shown where agents are listed, and to an agent that may start it. */
+  /** Shown where presets and jobs are listed, and to an agent that may start it. */
   readonly description?: string;
   /** The threads' creation data. */
   readonly data?: D;
@@ -198,7 +213,7 @@ const anyJson: Schemas.Codec = {
 };
 
 /**
- * Defines a job, which goes with the agents Nest is given:
+ * Defines a job, which goes into the `jobs` Nest is given:
  *
  * ```ts
  * const produce = Job.make({
@@ -206,7 +221,7 @@ const anyJson: Schemas.Codec = {
  *   runData: Schema.Struct({ piece: Schema.String }),
  *   run: (job) =>
  *     Effect.gen(function* () {
- *       const script = yield* job.agent("write", writer, { message: job.runData.piece });
+ *       const script = yield* job.delegate("write", writer, { message: job.runData.piece });
  *       const video = yield* job.step("render", render(script.output));
  *       const { status } = yield* job.ask("review", { questions: [approve(video)] });
  *       return { video, status };
@@ -220,22 +235,22 @@ export const make = <
   E extends Schemas.Any | undefined = undefined,
 >(
   options: Options<D, E, A>,
-): Agent.Agent<A, DataOf<D>, InputOf<D>, InputOf<E>> => {
+): Preset.Preset<A, DataOf<D>, InputOf<D>, InputOf<E>> => {
   const { name, description, data, runData, run } = options;
-  const agent = Agent.make<undefined, D, E>({
+  const preset = Preset.make<undefined, D, E>({
     ...(name === undefined ? {} : { name }),
     ...(description === undefined ? {} : { description }),
     ...(data === undefined ? {} : { data }),
     ...(runData === undefined ? {} : { runData }),
-    // No harness runs it. What its own agents may do is theirs, under what the run was given.
+    // No provider runs it. What the runs it starts may do is theirs, under what it was given.
     access: "none",
     onInterrupted: "resume",
   });
-  return Agent.withJob<Agent.Agent<A, DataOf<D>, InputOf<D>, InputOf<E>>>(agent, run, anyJson);
+  return Preset.withJob<Preset.Preset<A, DataOf<D>, InputOf<D>, InputOf<E>>>(preset, run, anyJson);
 };
 
-/** Whether an agent is a job. */
-export const isJob = (agent: Agent.Any): boolean => Agent.specOf(agent).job !== undefined;
+/** Whether a preset is a job. */
+export const isJob = (preset: Preset.Any): boolean => Preset.specOf(preset).job !== undefined;
 
 /** What keeps a value from being kept as JSON, and where in it; `undefined` for one that can be. */
 export const jsonProblem = (value: unknown, path = "it"): string | undefined => {

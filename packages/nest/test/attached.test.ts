@@ -97,7 +97,13 @@ describe("attachments, through a run", () => {
         );
         assert.deepInclude(malformed, { _tag: "InvalidDispatch", reason: "invalid_attachments" });
       }).pipe(
-        Effect.provide(layer({ agents: [echo], harnesses: { s: telling.harness }, models: ["s"] })),
+        Effect.provide(
+          layer({
+            presets: [echo],
+            providers: { s: telling.harness },
+            model: { provider: "s", model: "default" },
+          }),
+        ),
       ),
   );
 
@@ -144,7 +150,13 @@ describe("attachments, through a run", () => {
           { data: base64("Twice."), mediaType: "text/plain", name: "twice.txt" },
         ]);
       }).pipe(
-        Effect.provide(layer({ agents: [echo], harnesses: { s: telling.harness }, models: ["s"] })),
+        Effect.provide(
+          layer({
+            presets: [echo],
+            providers: { s: telling.harness },
+            model: { provider: "s", model: "default" },
+          }),
+        ),
       ),
   );
 });
