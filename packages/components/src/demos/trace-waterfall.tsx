@@ -1,81 +1,54 @@
+import { useState } from "react";
+
+import { SpanDetails } from "@/components/nestcn/span-details";
 import { TraceWaterfall } from "@/components/nestcn/trace-waterfall";
-import type { WaterfallSpan } from "@/components/nestcn/trace-waterfall";
 
-const spans: ReadonlyArray<WaterfallSpan> = [
-  { id: "run", label: "Fix resume bug", kind: "agent", of: "claude", start: 0 },
-  {
-    id: "plan",
-    parent: "run",
-    label: "Plan",
-    kind: "model",
-    of: "claude",
-    detail: "Opus 5.5",
-    start: 0,
-    end: 3800,
-    cost: 0.031,
-    tokens: 9200,
-  },
-  { id: "find", parent: "run", label: "Explore", kind: "agent", start: 3900, end: 9600 },
-  {
-    id: "docs",
-    parent: "find",
-    label: "Search the docs",
-    kind: "retrieval",
-    detail: "42 results",
-    start: 4000,
-    end: 5100,
-  },
-  { id: "read", parent: "find", label: "Read 6 files", kind: "tool", start: 4100, end: 4700 },
-  {
-    id: "sum",
-    parent: "find",
-    label: "Summarize",
-    kind: "model",
-    of: "claude",
-    detail: "Haiku 5.5",
-    start: 5200,
-    end: 9600,
-    cost: 0.004,
-    tokens: 18_400,
-  },
-  {
-    id: "edit",
-    parent: "run",
-    label: "Write the fix",
-    kind: "model",
-    of: "claude",
-    detail: "Opus 5.5",
-    start: 9700,
-    end: 15_800,
-    cost: 0.092,
-    tokens: 31_000,
-  },
-  {
-    id: "check",
-    parent: "run",
-    label: "pnpm typecheck",
-    kind: "tool",
-    start: 15_900,
-    end: 18_700,
-    failed: true,
-  },
-  {
-    id: "again",
-    parent: "run",
-    label: "Fix the types",
-    kind: "model",
-    of: "claude",
-    detail: "Opus 5.5",
-    start: 18_800,
-    end: 21_400,
-    cost: 0.027,
-    tokens: 33_500,
-  },
-  { id: "test", parent: "run", label: "pnpm test core", kind: "tool", start: 21_500 },
-];
+import { large, nanos, now, trace, workflow } from "./telemetry.ts";
 
-const Live = () => (
-  <TraceWaterfall title="Fix resume bug" spans={spans} now={26_400} defaultClosed={["find"]} />
+/** A failover, a child run and an approval that took three hours, with the selected span beside it. */
+function Run() {
+  const [selected, setSelected] = useState(trace[7]?.spanId);
+  const span = trace.find(({ spanId }) => spanId === selected);
+  return (
+    <div className="@container">
+      <div className="grid items-start gap-6 @4xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <TraceWaterfall
+          title="Fix the coupon total"
+          spans={trace}
+          selectedId={selected}
+          onSelect={({ spanId }) => setSelected(spanId)}
+          className="max-h-none"
+        />
+        {span === undefined ? null : (
+          <SpanDetails
+            span={span}
+            traceStartNs={trace[0]?.startNs}
+            className="max-h-[56rem] overflow-y-auto"
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+const Workflow = () => (
+  <TraceWaterfall
+    title="Review pull request 214"
+    spans={workflow}
+    nowNs={nanos(now)}
+    defaultClosed={workflow.flatMap(({ name, spanId }) =>
+      name.startsWith("review ") ? [spanId] : [],
+    )}
+  />
 );
 
-export default { "A run in progress": Live };
+const Large = () => <TraceWaterfall title="Backfill summaries" spans={large} truncated />;
+
+const Empty = () => <TraceWaterfall spans={[]} />;
+
+export default {
+  "A run with a failover and an approval": Run,
+  "A workflow in progress": Workflow,
+  "Thousands of spans": Large,
+  "No spans": Empty,
+};

@@ -103,6 +103,18 @@ Components take plain props and depend on no agent framework.
 - `usage-breakdown`: Table of tokens and cost by model, agent, or project.
 - `activity-grid`: Contribution-style heatmap of daily counts.
 
+## Observability
+
+- `trace-waterfall`: Span tree beside a time axis. Shortens waits, folds, moves by keyboard, and draws only the rows in view.
+- `span-details`: Error with stack, tokens, cost, attributes, events, and links of one span.
+- `span-explorer`: Table of spans with search, filters by attribute value, and load more.
+- `latency-heatmap`: Durations over time on a log scale, with percentiles, errors, and an area to select.
+- `outliers`: Attribute values that set selected spans apart, as paired bars of both shares.
+- `issues-list`: Grouped errors with counts, users, trend, and resolve, reopen, and ignore.
+- `log-explorer`: Logs by severity with search, expandable attributes, and a link to the trace.
+- `live-tail`: Stream of logs, spans, and issues that follows the end and pauses on scroll.
+- `service-map`: Layered graph of services, models, and tools with calls, errors, and latency.
+
 ## Loading
 
 - `working`: Running indicator with shimmer text, animated dots, and an elapsed timer.
@@ -115,7 +127,6 @@ Components take plain props and depend on no agent framework.
 
 - `agent-tree`: An agent and the agents it started, as cards joined by connectors. Branches collapse.
 - `agent-timeline`: Lanes of parallel agents on one clock, with handoffs, a scrubber, and playback.
-- `trace-waterfall`: Collapsible span tree with bars by kind, durations, cost, and totals.
 - `context-map`: Treemap of a context window by tokens, with the free space.
 - `context-bar`: Segmented context window by source, with the compaction threshold and pinned sources.
 
@@ -137,6 +148,13 @@ Components take plain props and depend on no agent framework.
 - `shell-args`: Splits a line into a command's arguments, and joins them back. Source: `src/lib/shell-args.ts`
 - `agent-format`: Formatters for durations, relative time, tokens, and cost. Source: `src/lib/agent-format.ts`
 - `use-now`: Current time on an interval. Source: `src/hooks/use-now.ts`
+- `span-icon`: Icon, color, and label for a kind of span: run, model, tool, step, wait, other.
+- `list-state`: Loading, error, empty, and load more under a list.
+- `telemetry`: Types of spans and logs, and helpers for nanosecond times and kinds of span. Source: `src/lib/telemetry.ts`
+- `trace-layout`: Span tree from a flat list, and a time axis that shortens idle stretches. Source: `src/lib/trace-layout.ts`
+- `use-tail`: The last rows of a stream, bounded, gathered between draws, and paused. Source: `src/hooks/use-tail.ts`
+- `use-size`: Inner size of an element. Source: `src/hooks/use-size.ts`
+- `use-visible-rows`: Range of equal-height rows a scroller shows. Source: `src/hooks/use-visible-rows.ts`
 - `tokens`: CSS variables for messages and states, and the keyframes the components use. Source: `src/styles/agent.css`
 - `syntax-tokens`: CSS variables and classes for highlighted code. Source: `src/styles/agent.css`
 - `series-tokens`: CSS variables for six colors that tell things apart. Source: `src/styles/agent.css`

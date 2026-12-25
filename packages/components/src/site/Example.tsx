@@ -11,8 +11,9 @@ import type { Entry } from "./demos";
 /** Blocks that fill the height they are given. */
 const screens = new Set(["agent-workspace", "agent-chat", "thread-sidebar"]);
 
-/** Blocks that are a whole page themselves, and are laid out by the room they have. */
-const pages: ReadonlySet<string> = new Set(["providers-settings"]);
+/** Blocks that are a whole page themselves, and charts: laid out by the room they have. */
+const isPage = ({ name, group }: Entry["item"]): boolean =>
+  name === "providers-settings" || group === "Observability";
 
 const views = ["Preview", "Code"] as const;
 
@@ -84,7 +85,7 @@ export function Example({
                     <div
                       className={cn(
                         "mx-auto w-full min-w-0",
-                        pages.has(item.name) ? "max-w-5xl" : "max-w-[40rem]",
+                        isPage(item) ? "max-w-5xl" : "max-w-[40rem]",
                       )}
                     >
                       {/* Clocks and streams, which would not match a page rendered ahead. */}
