@@ -286,6 +286,26 @@ describe("cli", () => {
         }),
       );
 
+      it.effect("refuses options that contradict each other, or are not NAME=value, once", () =>
+        Effect.gen(function* () {
+          const root = ["--root", PROJECT];
+          const both = yield* Effect.flip(
+            run(["run", "hi", "--worktree=main", "--workspace=/tmp", ...root]),
+          );
+          assert.match(String(both), /--worktree or --workspace, not both/);
+          const folder = yield* Effect.flip(
+            run(["machine", "add", "box", "--url=https://x", "--directory=/a", ...root]),
+          );
+          assert.match(String(folder), /--directory goes with --ssh/);
+          yield* Effect.flip(run(["provider", "add", "p", "--kind=pi", "--env=nothing", ...root]));
+          const lines = (yield* TestConsole.errorLines).map(String);
+          assert.lengthOf(
+            lines.filter((line) => line.includes("NAME=")),
+            1,
+          );
+        }),
+      );
+
       it.effect("serve reads PORT as config, and refuses one that is not a port", () =>
         Effect.gen(function* () {
           const error = yield* Effect.flip(
@@ -336,15 +356,13 @@ describe("cli", () => {
         }),
       );
 
-      it.effect("serve takes NEST_TOKEN, or its old name NEST_MCP_TOKEN with a warning", () =>
+      it.effect("serve takes NEST_TOKEN, and does not print it", () =>
         Effect.gen(function* () {
           const port = yield* freePort;
           const server = yield* Effect.forkChild(
             run(["serve", "--root", PROJECT, "--port", String(port)]).pipe(
               Effect.provide(
-                ConfigProvider.layer(
-                  ConfigProvider.fromEnv({ env: { NEST_MCP_TOKEN: "old-secret" } }),
-                ),
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: { NEST_TOKEN: "old-secret" } })),
               ),
             ),
           );
@@ -365,9 +383,6 @@ describe("cli", () => {
           });
           assert.strictEqual(response.status, 404);
           const lines = (yield* TestConsole.errorLines).map(String);
-          assert.isTrue(
-            lines.some((line) => line.includes("NEST_MCP_TOKEN is read as NEST_TOKEN")),
-          );
           assert.isFalse(lines.some((line) => line.includes("old-secret")));
           yield* Fiber.interrupt(server);
         }),

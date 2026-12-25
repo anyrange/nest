@@ -1,6 +1,5 @@
-// `nest catalog`, `nest model`, `nest run`, `nest serve`, `nest mcp`, `nest thread`, `nest cancel`, `nest answer`, `nest steer`,
-// `nest export` and `nest workspace`, on a project directory (`nest/project`), whose store is
-// SQLite in `.nest/nest.db` unless its config says otherwise. `run`, `serve` and `mcp` work runs
+// The `nest` CLI, on a project directory (`nest/project`), whose store is SQLite in
+// `.nest/nest.db` unless its config says otherwise. `run`, `serve` and `mcp` work runs
 // when no other process does (they are the store's worker); the rest are clients of the store,
 // which change it through commands the worker reads. Activity goes to stderr, the result to
 // stdout. Exit codes: 0 answered, 1 failed, 130 interrupted (a cancelled run counts as
@@ -15,10 +14,12 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as References from "effect/References";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as Struct from "effect/Struct";
 import { Argument, Command, Flag } from "effect/cli";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
@@ -61,6 +62,12 @@ const text = (event: Events.Fields, field: string): string | undefined => {
   return typeof value === "string" ? value : undefined;
 };
 
+/** A text field of a value inside an event. */
+const textIn = (value: unknown, field: string): string | undefined =>
+  Predicate.hasProperty(value, field) && typeof value[field] === "string"
+    ? value[field]
+    : undefined;
+
 const actorName = (actor: Events.Actor | undefined) =>
   actor === undefined ? "" : ` by ${actor.label ?? `${actor.kind} ${actor.id}`}`;
 
@@ -68,7 +75,7 @@ const actorName = (actor: Events.Actor | undefined) =>
  * Writes a run's activity as lines through the `Console` in context, so a test's `TestConsole`
  * takes them. The agent's text is written a line at a time.
  */
-export const activity = (console: Console.Console) => {
+const activity = (console: Console.Console) => {
   let partial = "";
   /** The subagents it has told of, by their IDs, with their titles. */
   const subagents = new Map<string, string>();
@@ -105,10 +112,7 @@ export const activity = (console: Console.Console) => {
       case "attempt.skipped":
         return line(`[nest] skipped ${text(event, "model") ?? ""}: ${text(event, "reason") ?? ""}`);
       case "attempt.failed": {
-        const error = event["error"];
-        const message = Schema.is(Schema.Struct({ message: Schema.String }))(error)
-          ? error.message
-          : "";
+        const message = textIn(event["error"], "message") ?? "";
         return line(`[nest] ${text(event, "model") ?? ""} failed: ${message.split("\n")[0]}`);
       }
       case "subagent.updated": {
@@ -148,26 +152,17 @@ export const activity = (console: Console.Console) => {
       case "step.progress":
         return line(`[step] ${text(event, "step") ?? ""}: ${text(event, "message") ?? ""}`);
       case "step.failed": {
-        const error = event["error"];
-        const message = Schema.is(Schema.Struct({ message: Schema.String }))(error)
-          ? error.message
-          : "";
+        const message = textIn(event["error"], "message") ?? "";
         return line(`[step] ${text(event, "step") ?? ""} failed: ${message.split("\n")[0]}`);
       }
-      case "request.opened": {
-        const payload = event["payload"];
-        const title = Schema.is(Schema.Struct({ title: Schema.String }))(payload)
-          ? payload.title
-          : "";
-        return line(`[nest] ${text(event, "request") ?? ""} asks: ${title}`);
-      }
-      case "request.resolved": {
-        const response = event["response"];
-        const outcome = Schema.is(Schema.Struct({ outcome: Schema.String }))(response)
-          ? response.outcome
-          : "answered";
-        return line(`[nest] ${text(event, "request") ?? ""}: ${outcome}`);
-      }
+      case "request.opened":
+        return line(
+          `[nest] ${text(event, "request") ?? ""} asks: ${textIn(event["payload"], "title") ?? ""}`,
+        );
+      case "request.resolved":
+        return line(
+          `[nest] ${text(event, "request") ?? ""}: ${textIn(event["response"], "outcome") ?? "answered"}`,
+        );
       case "session.updated": {
         const notice = text(event, "notice");
         const model = text(event, "modelName") ?? text(event, "model");
@@ -190,11 +185,8 @@ export const activity = (console: Console.Console) => {
           `[nest] result ${String(event["attempt"])} rejected (${String(event["by"])})${list.length === 0 ? "" : `: ${list.join("; ")}`}`,
         );
       }
-      case "turn.steered": {
-        const input = event["input"];
-        const said = Schema.is(Schema.Struct({ text: Schema.String }))(input) ? input.text : "";
-        return line(`[nest] steered: ${said}`);
-      }
+      case "turn.steered":
+        return line(`[nest] steered: ${textIn(event["input"], "text") ?? ""}`);
       case "problem.reported":
         return line(`[nest] problem: ${text(event, "problem") ?? ""}`);
       case "run.paused":
@@ -212,6 +204,9 @@ const optional = (name: string, description: string) =>
   Flag.String(name).pipe(Flag.withDescription(description), Flag.optional);
 const optionalInt = (name: string, description: string) =>
   Flag.Int(name).pipe(Flag.withDescription(description), Flag.optional);
+
+/** What a command's flags come to, by their names. */
+type Given<F> = { readonly [K in keyof F]: F[K] extends Flag.Flag<infer A> ? A : never };
 
 /** A flag as an option of that name, when it was given. */
 const given = <K extends string, A>(name: K, flag: Option.Option<A>) =>
@@ -271,6 +266,15 @@ class BadData extends Schema.TaggedError<BadData>()("BadData", {
   }
 }
 
+/** A command was given flags that do not go together, or a value it cannot take. */
+class BadOptions extends Schema.TaggedError<BadOptions>()("BadOptions", {
+  issue: Schema.String,
+}) {
+  override get message(): string {
+    return this.issue;
+  }
+}
+
 class BadExport extends Schema.TaggedError<BadExport>()("BadExport", {}) {
   override get message(): string {
     return "Give --thread or --run, one of them.";
@@ -315,13 +319,9 @@ const accessFlags = {
 };
 
 /** The access flags as a dispatch's `access` (`{ level?, network?, shell?, enforce? }`) and `permissions`. */
-const accessOfFlags = (input: {
-  readonly access: Option.Option<Access.Level>;
-  readonly noShell: boolean;
-  readonly noNetwork: boolean;
-  readonly enforce: Option.Option<Access.Enforce>;
-  readonly permissions: Option.Option<Access.Permissions>;
-}): { readonly access?: Events.RunAccess; readonly permissions?: Access.Permissions } => {
+const accessOfFlags = (
+  input: Given<typeof accessFlags>,
+): { readonly access?: Events.RunAccess; readonly permissions?: Access.Permissions } => {
   const limited =
     Option.isSome(input.access) || input.noShell || input.noNetwork || Option.isSome(input.enforce);
   return {
@@ -366,15 +366,18 @@ const agentAndWords = (
     : [Agents.DEFAULT, message];
 };
 
+/** The `[agent] message` of `run` and `schedule add`. */
+const agentMessage = Argument.String("message").pipe(
+  Argument.withDescription(
+    "[agent] message: the message, its words joined with spaces; a first word that names one of the project's agents (and is not the whole message) is that agent. Default: Nest's own agent.",
+  ),
+  Argument.variadic({ min: 1 }),
+);
+
 const runCommand = Command.make(
   "run",
   {
-    message: Argument.String("message").pipe(
-      Argument.withDescription(
-        "[agent] message: the message, its words joined with spaces; a first word that names one of the project's agents (and is not the whole message) is that agent. Default: Nest's own agent.",
-      ),
-      Argument.variadic({ min: 1 }),
-    ),
+    message: agentMessage,
     agent: optional("agent", "The agent, by name. Default: the first word, or Nest's own."),
     thread: optional("thread", "Go on with this thread, by its id. Default: a new one."),
     key: optional("key", "Go on with the agent's thread of this key, or start one with it."),
@@ -417,6 +420,9 @@ const runCommand = Command.make(
       const path = yield* Path.Path;
       const nest = yield* Nest.Nest;
       const log = activity(yield* Console.Console);
+      if (Option.isSome(input.worktree) && Option.isSome(input.workspace)) {
+        return yield* new BadOptions({ issue: "Give --worktree or --workspace, not both." });
+      }
       const workspace = Option.isSome(input.worktree)
         ? { worktree: input.worktree.value }
         : Option.isSome(input.workspace)
@@ -449,7 +455,7 @@ const runCommand = Command.make(
         ...(Option.isSome(input.runData)
           ? { runData: yield* parseData(input.runData.value, "--run-data") }
           : {}),
-        actor: { kind: "user", id: "cli" },
+        actor: CLI,
       });
       yield* Console.error(
         `[nest] ${started.agent}, thread ${started.thread}, run ${started.id}${(yield* nest.role) === "client" ? " (run by the store's worker)" : ""}`,
@@ -508,15 +514,6 @@ const runCommand = Command.make(
   ),
 ).pipe(Command.withDescription("Send an agent one message and print its answer."));
 
-/** `nest serve` was given flags it cannot serve with. */
-class ServeOptionsError extends Schema.TaggedError<ServeOptionsError>()("ServeOptionsError", {
-  issue: Schema.String,
-}) {
-  override get message(): string {
-    return this.issue;
-  }
-}
-
 /** Whether a host the server binds is every address (`0.0.0.0`, `::`), not one name. */
 const isWildcard = (host: string) => host === "0.0.0.0" || host === "::" || host === "[::]";
 
@@ -570,32 +567,26 @@ const serveCommand = Command.make(
     const loopback = Http.isLoopback(bound.replace(/^\[(.*)\]$/, "$1"));
     if (input.noAuth && Option.isSome(input.token)) {
       return yield* report(
-        Effect.fail(new ServeOptionsError({ issue: "Give --token or --no-auth, not both." })),
+        Effect.fail(new BadOptions({ issue: "Give --token or --no-auth, not both." })),
       );
     }
     if (input.noAuth && !loopback) {
       return yield* report(
         Effect.fail(
-          new ServeOptionsError({
+          new BadOptions({
             issue: `--no-auth serves only a loopback host (127.0.0.1, localhost, ::1), not ${input.host}: give a token instead.`,
           }),
         ),
       );
     }
-    const fromEnv = yield* Config.option(Config.Redacted("NEST_TOKEN"));
-    const legacy = yield* Config.option(Config.Redacted(McpServer.LEGACY_TOKEN_VARIABLE));
-    if (Option.isNone(fromEnv) && Option.isSome(legacy)) {
-      yield* Console.error(
-        `[nest] ${McpServer.LEGACY_TOKEN_VARIABLE} is read as NEST_TOKEN, which now guards every route; rename it.`,
-      );
-    }
+    const fromEnv = yield* Config.option(McpServer.TOKEN);
     const given = Option.isSome(input.token)
       ? Option.some(Redacted.make(input.token.value))
-      : Option.orElse(fromEnv, () => legacy);
-    if (!input.noAuth && Option.isSome(given) && String(Redacted.value(given.value)) === "") {
+      : fromEnv;
+    if (!input.noAuth && Option.isSome(given) && Redacted.value(given.value) === "") {
       return yield* report(
         Effect.fail(
-          new ServeOptionsError({
+          new BadOptions({
             issue:
               "The configured bearer token is empty: give a non-empty token (--token / NEST_TOKEN) or unset it to generate one.",
           }),
@@ -1158,11 +1149,7 @@ const scheduleFlags = {
 };
 
 /** The flags as `Schedules` takes them, with only what was given. */
-const settingsOfFlags = Effect.fnUntraced(function* (input: {
-  readonly [K in keyof typeof scheduleFlags]: (typeof scheduleFlags)[K] extends Flag.Flag<infer A>
-    ? A
-    : never;
-}) {
+const settingsOfFlags = Effect.fnUntraced(function* (input: Given<typeof scheduleFlags>) {
   const path = yield* Path.Path;
   if (Option.isSome(input.retryDelay) && Option.isNone(input.retries)) {
     return yield* new BadSchedule({ problem: "--retry-delay goes with --retries." });
@@ -1217,12 +1204,7 @@ const settingsOfFlags = Effect.fnUntraced(function* (input: {
 const scheduleAdd = Command.make(
   "add",
   {
-    message: Argument.String("message").pipe(
-      Argument.withDescription(
-        "[agent] message: the message, its words joined with spaces; a first word that names one of the project's agents (and is not the whole message) is that agent. Default: Nest's own agent.",
-      ),
-      Argument.variadic({ min: 1 }),
-    ),
+    message: agentMessage,
     agent: optional("agent", "The agent, by name. Default: the first word, or Nest's own."),
     project: optional("project", "The project, for a schedule with no thread."),
     ...scheduleFlags,
@@ -1280,25 +1262,7 @@ const scheduleUpdate = Command.make(
   {
     id: scheduleId,
     message: optional("message", "The message, instead of the one it has."),
-    clear: Flag.Literals("clear", [
-      "model",
-      "name",
-      "timezone",
-      "until",
-      "max-executions",
-      "overlap",
-      "misfire",
-      "retries",
-      "suspend-after",
-      "notify",
-      "effort",
-      "instructions",
-      "workspace",
-      "ref",
-      "timeout",
-      "access",
-      "permissions",
-    ]).pipe(
+    clear: Flag.Literals("clear", ["model", ...Struct.keys(CLEARS)]).pipe(
       Flag.withDescription("Takes a setting away, by its flag's name; repeat for more."),
       Flag.atLeast(0),
     ),
@@ -1449,9 +1413,7 @@ const signalCommand = Command.make(
     const nest = yield* Nest.Nest;
     const payload = Option.isNone(input.payload)
       ? undefined
-      : yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown))(
-          input.payload.value,
-        );
+      : yield* parseData(input.payload.value, "The payload");
     const sent = yield* nest.signal(input.name, {
       ...(payload === undefined ? {} : { payload }),
       project: Option.getOrUndefined(input.project),
@@ -1470,7 +1432,7 @@ const signalCommand = Command.make(
 // --- the catalog -------------------------------------------------------------------------------
 
 /** A catalog entry in a few lines, for a person: availability, models, efforts, access. */
-export const describeEntry = (entry: Catalog.Entry): Array<string> => {
+const describeEntry = (entry: Catalog.Entry): Array<string> => {
   const head = [
     `${entry.name} (${entry.label}${entry.version === undefined ? "" : ` ${entry.version}`})`,
     entry.available ? "available" : `unavailable: ${entry.unavailable?.message ?? ""}`,
@@ -1580,11 +1542,7 @@ const pairsOf = (flag: string, given: ReadonlyArray<string>) =>
   Effect.forEach(given, (pair) => {
     const at = pair.indexOf("=");
     return at <= 0
-      ? report(
-          Effect.fail(
-            new ServeOptionsError({ issue: `--${flag} takes NAME=value, not "${pair}".` }),
-          ),
-        )
+      ? Effect.fail(new BadOptions({ issue: `--${flag} takes NAME=value, not "${pair}".` }))
       : Effect.succeed([pair.slice(0, at), pair.slice(at + 1)] as const);
   });
 
@@ -1620,37 +1578,34 @@ const providerFlags = {
     Flag.atLeast(0),
   ),
   unset: Flag.String("unset").pipe(
-    Flag.withDescription("A variable, or a setting (command, home, ...), to take away."),
+    Flag.withDescription(
+      "A variable, or a setting by its flag's name (label, command, arg, home, account-home, sign-in-method, color, model-order), to take away.",
+    ),
     Flag.atLeast(0),
   ),
 };
 
-const SETTINGS = new Set([
-  "label",
-  "command",
-  "args",
-  "home",
-  "accountHome",
-  "signInMethod",
-  "color",
-  "modelOrder",
-  "hiddenModels",
-  "customModels",
+/** What `--unset` takes away of a provider beside its variables: by a flag's name, or its own. */
+const SETTINGS = new Map([
+  ...[
+    "label",
+    "command",
+    "args",
+    "home",
+    "accountHome",
+    "signInMethod",
+    "color",
+    "modelOrder",
+    "hiddenModels",
+    "customModels",
+  ].map((name) => [name, name] as const),
+  ["arg", "args"],
+  ["account-home", "accountHome"],
+  ["sign-in-method", "signInMethod"],
+  ["model-order", "modelOrder"],
 ]);
 
-const changesOf = Effect.fnUntraced(function* (input: {
-  readonly label: Option.Option<string>;
-  readonly command: Option.Option<string>;
-  readonly arg: ReadonlyArray<string>;
-  readonly home: Option.Option<string>;
-  readonly accountHome: Option.Option<string>;
-  readonly signInMethod: Option.Option<string>;
-  readonly color: Option.Option<string>;
-  readonly modelOrder: ReadonlyArray<string>;
-  readonly env: ReadonlyArray<string>;
-  readonly secret: ReadonlyArray<string>;
-  readonly unset: ReadonlyArray<string>;
-}) {
+const changesOf = Effect.fnUntraced(function* (input: Given<typeof providerFlags>) {
   const env: Record<string, ProviderRecord.EnvInput | null> = {};
   for (const [name, value] of yield* pairsOf("env", input.env)) {
     env[name] = value;
@@ -1663,7 +1618,10 @@ const changesOf = Effect.fnUntraced(function* (input: {
   }
   const changes: ProviderRecord.Changes = {
     ...Object.fromEntries(
-      input.unset.filter((each) => SETTINGS.has(each)).map((name) => [name, null]),
+      input.unset.flatMap((each) => {
+        const setting = SETTINGS.get(each);
+        return setting === undefined ? [] : [[setting, null]];
+      }),
     ),
     ...given("label", input.label),
     ...given("command", input.command),
@@ -2119,12 +2077,6 @@ const machineName = Argument.String("name").pipe(
 const describeMachine = ({ id, name, kind, settings = {} }: Machine.Machine) =>
   [name, id, kind, ...Object.values(settings)].join("  ");
 
-class BadMachine extends Schema.TaggedError<BadMachine>()("BadMachine", {}) {
-  override get message(): string {
-    return "Give --ssh or --url, one of them.";
-  }
-}
-
 const onProgress = (message: string) => void process.stderr.write(`[nest] ${message}\n`);
 
 const machineAdd = Command.make(
@@ -2149,7 +2101,10 @@ const machineAdd = Command.make(
   Effect.fnUntraced(function* (input) {
     const nest = yield* Nest.Nest;
     if (Option.isSome(input.url) === Option.isSome(input.ssh)) {
-      return yield* new BadMachine();
+      return yield* new BadOptions({ issue: "Give --ssh or --url, one of them." });
+    }
+    if (Option.isSome(input.directory) && Option.isNone(input.ssh)) {
+      return yield* new BadOptions({ issue: "--directory goes with --ssh." });
     }
     const added = yield* nest.machines.add(
       input.name,

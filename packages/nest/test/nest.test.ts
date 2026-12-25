@@ -206,6 +206,15 @@ describe("loading a project", () => {
     }),
   );
 
+  it.live("says that nest.config.ts has no default export, rather than leave it out", () =>
+    Effect.gen(function* () {
+      const root = mkdtempSync(join(tmpdir(), "nest-config-"));
+      writeFileSync(join(root, "nest.config.ts"), "export const config = {};\n");
+      const error = yield* Effect.flip(Project.loadConfig(root));
+      assert.deepInclude(error, { reason: "bad_config", file: "nest.config.ts" });
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.live("loads nest.config.ts", () =>
     Effect.gen(function* () {
       const { output } = yield* Nest.run("echo", { key: thread(), message: "hi" });

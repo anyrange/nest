@@ -45,16 +45,8 @@ export const route = (
     ),
   ).pipe(Layer.provide(Http.guard({ ...options, token })));
 
-/** The variable an old `nest serve` read its token from; `NEST_TOKEN` is read first. */
-export const LEGACY_TOKEN_VARIABLE = "NEST_MCP_TOKEN";
-
-/**
- * The token `nest serve` reads, for `/mcp` and Nest's other routes alike: `NEST_TOKEN`, else
- * `NEST_MCP_TOKEN` (its old name).
- */
-export const TOKEN = Config.Redacted("NEST_TOKEN").pipe(
-  Config.orElse(() => Config.Redacted(LEGACY_TOKEN_VARIABLE)),
-);
+/** The token `nest serve` reads, for `/mcp` and Nest's other routes alike: `NEST_TOKEN`. */
+export const TOKEN = Config.Redacted("NEST_TOKEN");
 
 /**
  * `/mcp` when a token is configured (by default `NEST_TOKEN`), and nothing otherwise: the
@@ -67,7 +59,7 @@ export const routes = (
   Layer.unwrap(
     Effect.gen(function* () {
       const configured = yield* Config.option(token);
-      return Option.isSome(configured) && String(Redacted.value(configured.value)) !== ""
+      return Option.isSome(configured) && Redacted.value(configured.value) !== ""
         ? route(configured.value, options)
         : Layer.empty;
     }),

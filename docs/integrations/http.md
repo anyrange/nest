@@ -407,8 +407,7 @@ attachment store), which a client is not told. The full error is in the server's
 ## Serving with the CLI
 
 `nest serve` serves `Http.routes`, `/mcp` and your `app.ts` if there is one. It takes the token
-from `--token`, else `NEST_TOKEN` (`NEST_MCP_TOKEN`, its old name, is still read, with a
-warning), else generates one and prints it with how to call it:
+from `--token`, else `NEST_TOKEN`, else generates one and prints it with how to call it:
 
 ```text
 $ nest serve --port 4317

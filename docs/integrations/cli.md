@@ -173,6 +173,8 @@ The [providers](../guide/harnesses.md#providers-a-person-sets-up) kept in the pr
 NAME=env:VARIABLE` (repeat: a variable of Nest's environment, or a reference of the config's
 `secrets`), `--color <#rrggbb>`, `--model-order <model>` (repeat, first to last),
 `--account-home` (Codex) and `--sign-in-method` (Antigravity). A secret's value is not taken here, where a shell would keep it.
+`--unset` takes a variable away by its name, or a setting by its flag's: `label`, `command`, `arg`
+(all of them), `home`, `account-home`, `sign-in-method`, `color` or `model-order`.
 
 ```sh
 nest provider add claude-work --kind claude --home ~/.claude-work --secret API_TOKEN=env:WORK_TOKEN
@@ -225,9 +227,8 @@ nest serve [--port 3000] [--host 127.0.0.1] [--root .] [--token <token> | --no-a
 ```
 
 - `--port` falls back to `$PORT`, then `3000`.
-- The token is `--token`, else `$NEST_TOKEN` (`$NEST_MCP_TOKEN`, its old name, is read with a
-  warning), else one generated for this process and printed on stderr with a `curl` that uses
-  it. Every request sends it as `Authorization: Bearer <token>`.
+- The token is `--token`, else `$NEST_TOKEN`, else one generated for this process and printed on
+  stderr with a `curl` that uses it. Every request sends it as `Authorization: Bearer <token>`.
 - `--no-auth` takes requests with no token, on a loopback `--host` only; it refuses any other.
 - `--allowed-host` adds a `Host` requests may name, beside the loopback ones and `--host`;
   `--allowed-origin` lets a browser page at that origin call it (none by default);

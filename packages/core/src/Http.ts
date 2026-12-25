@@ -641,7 +641,7 @@ export const carriesToken = (
   request: HttpServerRequest.HttpServerRequest,
   token: Redacted.Redacted,
 ): boolean => {
-  const expected = String(Redacted.value(token));
+  const expected = Redacted.value(token);
   const given = bearerOf(request);
   if (expected === "" || given === "") {
     return false;
@@ -765,7 +765,7 @@ export const refusal = (
   if (allowances.client !== true) {
     if (
       options.token === undefined ||
-      (options.token !== false && String(Redacted.value(options.token)) === "")
+      (options.token !== false && Redacted.value(options.token) === "")
     ) {
       return refuse(
         401,

@@ -105,14 +105,14 @@ const result =
 
 Subpaths that offer both APIs export both from one module:
 
-| Subpath                         | Plain API                    | Effect API                                     |
-| ------------------------------- | ---------------------------- | ---------------------------------------------- |
-| `@anyrange/nest/github`         | `handler`                    | `webhook`                                      |
-| `@anyrange/nest/mcp`            | `handler`, `serveStdio`      | `route`, `routes`, `stdio`, `tools`, `toolSet` |
-| `@anyrange/nest/project`        | `loadProject`                | `load`, `loadApp`, `loadAgents`, `loadConfig`  |
-| `@anyrange/nest/storage/memory` | `memory()`                   | `layer`                                        |
-| `@anyrange/nest/storage/sqlite` | `sqlite(file)`               | `layer({ filename })`                          |
-| `@anyrange/nest/testing`        | `scripted`, `HarnessFailure` | `scriptedEffect`, `layer`, `projectLayer`      |
+| Subpath                         | Plain API                    | Effect API                                    |
+| ------------------------------- | ---------------------------- | --------------------------------------------- |
+| `@anyrange/nest/github`         | `handler`                    | `webhook`                                     |
+| `@anyrange/nest/mcp`            | `handler`, `serveStdio`      | `route`, `routes`, `stdio`, `toolSet`         |
+| `@anyrange/nest/project`        | `loadProject`                | `load`, `loadApp`, `loadAgents`, `loadConfig` |
+| `@anyrange/nest/storage/memory` | `memory()`                   | `layer`                                       |
+| `@anyrange/nest/storage/sqlite` | `sqlite(file)`               | `layer({ filename })`                         |
+| `@anyrange/nest/testing`        | `scripted`, `HarnessFailure` | `scriptedEffect`, `layer`, `projectLayer`     |
 
 See [testing.md](testing.md#effect-api-scriptedeffect) for testing with `@effect/vitest`.
 
