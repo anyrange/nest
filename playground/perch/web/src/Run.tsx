@@ -41,6 +41,7 @@ import { ToolCall } from "@/components/nestcn/tool-call";
 import { Working } from "@/components/nestcn/working";
 import { countLines, diffTexts } from "@/lib/patch";
 import { cn } from "@/lib/utils";
+import { WorkflowView } from "./Workflow.tsx";
 
 const isPermission = Schema.is(PermissionRequest);
 const isQuestion = Schema.is(QuestionRequest);
@@ -290,7 +291,12 @@ const isWork = (item: TimelineItem): item is Work =>
   item.kind === "tool" || item.kind === "reasoning";
 
 /** The items with each stretch of thought and tool calls as one. */
-const blocksOf = (items: ReadonlyArray<TimelineItem>): ReadonlyArray<Block> => {
+const blocksOf = (given: ReadonlyArray<TimelineItem>): ReadonlyArray<Block> => {
+  // A workflow says all that the call that launched it does.
+  const launches = new Set(
+    given.flatMap((item) => (item.kind === "workflow" ? [item.workflow.launch] : [])),
+  );
+  const items = given.filter((item) => item.kind !== "tool" || !launches.has(item.tool.id));
   const blocks: Array<Block> = [];
   let work: Array<Work> | undefined;
   for (const item of items) {
@@ -407,6 +413,8 @@ const Item = memo(function Item({
         />
       );
     }
+    case "workflow":
+      return <WorkflowView workflow={item.workflow} />;
     case "step": {
       const { name, status, progress, error, startedAt, completedAt } = item.step;
       return (

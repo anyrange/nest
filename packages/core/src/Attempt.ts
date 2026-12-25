@@ -261,12 +261,48 @@ interface LiveTurn {
 
 /**
  * When a session's harness last said anything, and how many waits it is in that are not its own
- * (an approval, one of Nest's tools): the idle timer counts neither.
+ * (an approval, one of Nest's tools): the idle timer counts neither. Nor does it count the time
+ * a workflow of its agent's works, whose agents may say nothing for long.
  */
 interface Activity {
   last: number;
   busy: number;
+  /** The workflows at work in the turn, since when one is, and for how long one was before. */
+  readonly workflows: Set<string>;
+  since: number;
+  worked: number;
 }
+
+/** What a turn's event says of its workflows. */
+const noteWorkflow = (activity: Activity, event: Harness.WorkflowUpdated, now: number) => {
+  const { workflows } = activity;
+  const before = workflows.size;
+  if (event.state === "running") {
+    workflows.add(event.workflow);
+    activity.since = before === 0 ? now : activity.since;
+  } else if (event.state !== undefined && workflows.delete(event.workflow)) {
+    activity.worked += workflows.size === 0 ? now - activity.since : 0;
+  }
+};
+
+/**
+ * Waits until a turn has taken `timeoutMillis`, without the time its workflows worked, of which
+ * no more than `MAX_BACKGROUND` is let off.
+ */
+const turnLimit = (activity: Activity, timeoutMillis: number) =>
+  Effect.gen(function* () {
+    const began = yield* Clock.currentTimeMillis;
+    for (;;) {
+      const now = yield* Clock.currentTimeMillis;
+      const working = activity.workflows.size > 0;
+      const worked = activity.worked + (working ? now - activity.since : 0);
+      const left = timeoutMillis - (now - began - Math.min(worked, MAX_BACKGROUND));
+      if (left <= 0) {
+        return;
+      }
+      yield* Effect.sleep(Duration.millis(working ? Math.max(left, 1000) : left));
+    }
+  });
 
 /** Runs `effect` as a wait that is not the harness's: the idle timer stops until it ends. */
 const busyWhile = <A, E, R>(activity: Activity, effect: Effect.Effect<A, E, R>) =>
@@ -292,7 +328,7 @@ const idleWatch = (activity: Activity, idleMillis: number, harness: string) =>
   Effect.gen(function* () {
     for (;;) {
       const now = yield* Clock.currentTimeMillis;
-      const quiet = activity.busy > 0 ? 0 : now - activity.last;
+      const quiet = activity.busy > 0 || activity.workflows.size > 0 ? 0 : now - activity.last;
       if (quiet >= idleMillis) {
         return yield* new Harness.HarnessError({
           kind: "idle",
@@ -1381,7 +1417,7 @@ export const make = Effect.fnUntraced(function* (
     yield* closeLive(run.thread);
 
     let entry: LiveSession | undefined;
-    const activity: Activity = { last: 0, busy: 0 };
+    const activity: Activity = { last: 0, busy: 0, workflows: new Set(), since: 0, worked: 0 };
     const { own, set } = yield* toolsFor(setup, native, activity, () => entry);
     const toolSet = ToolHost.dynamicToolSet(set);
     const names = set.list.map((tool) => tool.name);
@@ -1966,6 +2002,9 @@ export const make = Effect.fnUntraced(function* (
           Effect.flatMap(Clock.currentTimeMillis, (now) => {
             const event = numbered(given);
             activity.last = now;
+            if (event.type === "workflow.updated") {
+              noteWorkflow(activity, event, now);
+            }
             if (event.type === "session.updated") {
               entry.said = Events.settingsAfter(entry.said, event);
             }
@@ -2134,24 +2173,32 @@ export const make = Effect.fnUntraced(function* (
           begun = undefined;
           const turned = Harness.runTurn(events, observe);
           // A turn whose harness goes quiet is stopped too, unless the idle time is 0.
-          return Effect.flatMap(Clock.currentTimeMillis, (now) => {
+          const watched = Effect.flatMap(Clock.currentTimeMillis, (now) => {
             activity.last = now;
+            activity.workflows.clear();
+            activity.worked = 0;
             return idleMillis > 0
               ? Effect.raceFirst(turned, idleWatch(activity, idleMillis, model.ref))
               : turned;
-          }).pipe(
-            Effect.timeoutOrElse({
-              duration: Duration.millis(timeoutMillis),
-              orElse: () =>
-                Effect.fail(
-                  new Harness.HarnessError({
-                    kind: "timeout",
-                    harness: model.ref,
-                    reason: "timeout",
-                    timeoutMillis,
-                  }),
-                ),
-            }),
+          });
+          // Nest's own limit leaves out the time a workflow works; one the dispatch gave holds.
+          const late =
+            run.turnTimeout === undefined
+              ? turnLimit(activity, timeoutMillis)
+              : Effect.sleep(Duration.millis(timeoutMillis));
+          return Effect.raceFirst(
+            watched,
+            Effect.flatMap(late, () =>
+              Effect.fail(
+                new Harness.HarnessError({
+                  kind: "timeout",
+                  harness: model.ref,
+                  reason: "timeout",
+                  timeoutMillis,
+                }),
+              ),
+            ),
+          ).pipe(
             Effect.catch((error) =>
               Effect.flatMap(
                 error.kind === "usage_limit"

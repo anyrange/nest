@@ -152,6 +152,7 @@ const decodeMessage = Schema.decodeUnknownOption(Harness.MessageCompleted);
 const decodeToolStarted = Schema.decodeUnknownOption(Harness.ToolStarted);
 const decodeToolCompleted = Schema.decodeUnknownOption(Harness.ToolCompleted);
 const decodeSubagent = Schema.decodeUnknownOption(Harness.SubagentUpdated);
+const decodeWorkflow = Schema.decodeUnknownOption(Harness.WorkflowUpdated);
 const decodeUsage = Schema.decodeUnknownOption(Harness.Usage);
 
 /**
@@ -251,6 +252,25 @@ const parse = (run: Store.Run, events: ReadonlyArray<Events.Stored>): Parsed => 
             title: title ?? known?.title ?? "",
             running: state === undefined ? (known?.running ?? true) : state === "running",
             stopReason: stopReason ?? known?.stopReason,
+            error: error ?? known?.error,
+          });
+        });
+        break;
+      // Told in a line, as a subagent is.
+      case "workflow.updated":
+        Option.map(decodeWorkflow(event), ({ workflow, title, state, error }) => {
+          const known = turn?.subagents.get(workflow);
+          turn?.subagents.set(workflow, {
+            title: title === undefined ? (known?.title ?? "") : `workflow ${title}`,
+            running: state === undefined ? (known?.running ?? true) : state === "running",
+            stopReason:
+              state === undefined || state === "running"
+                ? known?.stopReason
+                : state === "completed"
+                  ? "end_turn"
+                  : state === "failed"
+                    ? "error"
+                    : "cancelled",
             error: error ?? known?.error,
           });
         });

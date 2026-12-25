@@ -166,6 +166,24 @@ export type TimelineSubagent = {
   readonly items: ReadonlyArray<TimelineItem>;
 };
 
+/** A workflow the harness ran, with all of its agents by their `index`. */
+export const TimelineWorkflow = Schema.Struct({
+  id: Schema.String,
+  /** The tool call that launched it. */
+  launch: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  phases: Schema.Array(Harness.WorkflowPhase),
+  agents: Schema.Array(Harness.WorkflowAgent),
+  state: Harness.WorkflowState,
+  error: Schema.optional(Schema.String),
+  tokens: Schema.optional(Schema.Number),
+  toolCalls: Schema.optional(Schema.Number),
+  startedAt: Schema.String,
+  completedAt: Schema.optional(Schema.String),
+});
+export type TimelineWorkflow = typeof TimelineWorkflow.Type;
+
 /**
  * One thing of a run, under its kind's name: a tool call and a request have a `kind` of their own.
  * An item keeps its place in its list, and is replaced, never changed, when it goes on.
@@ -175,6 +193,7 @@ export type TimelineItem =
   | { readonly kind: "reasoning"; readonly reasoning: TimelineReasoning }
   | { readonly kind: "tool"; readonly tool: TimelineToolCall }
   | { readonly kind: "subagent"; readonly subagent: TimelineSubagent }
+  | { readonly kind: "workflow"; readonly workflow: TimelineWorkflow }
   | { readonly kind: "plan"; readonly plan: TimelinePlan }
   | { readonly kind: "request"; readonly request: TimelineRequest }
   | { readonly kind: "compaction"; readonly compaction: TimelineCompaction }
@@ -201,6 +220,7 @@ export const TimelineItem: Schema.Codec<TimelineItem> = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("reasoning"), reasoning: TimelineReasoning }),
   Schema.Struct({ kind: Schema.Literal("tool"), tool: TimelineToolCall }),
   Schema.Struct({ kind: Schema.Literal("subagent"), subagent: TimelineSubagent }),
+  Schema.Struct({ kind: Schema.Literal("workflow"), workflow: TimelineWorkflow }),
   Schema.Struct({ kind: Schema.Literal("plan"), plan: TimelinePlan }),
   Schema.Struct({ kind: Schema.Literal("request"), request: TimelineRequest }),
   Schema.Struct({ kind: Schema.Literal("compaction"), compaction: TimelineCompaction }),
@@ -309,6 +329,7 @@ const TimelineEvent = Schema.Union([
   Harness.ToolOutputDelta,
   Harness.ToolCompleted,
   Harness.SubagentUpdated,
+  Harness.WorkflowUpdated,
   Harness.PlanUpdated,
   Harness.PermissionRequested,
   Harness.PermissionResolved,
@@ -556,6 +577,55 @@ const writeSubagent = (items: Items, event: Of<"subagent.updated">): Items => {
   );
 };
 
+/** A workflow's agents with those an event has in their places, by `index`. */
+const mergeAgents = (
+  known: TimelineWorkflow["agents"],
+  changed: TimelineWorkflow["agents"],
+): TimelineWorkflow["agents"] => {
+  const agents = new Map(known.map((agent) => [agent.index, agent]));
+  for (const agent of changed) {
+    agents.set(agent.index, agent);
+  }
+  return [...agents.values()].sort((one, other) => one.index - other.index);
+};
+
+/** A workflow that ended: none of its agents works on. */
+const endWorkflow = (
+  workflow: TimelineWorkflow,
+  state: TimelineWorkflow["state"],
+  at: string,
+): TimelineWorkflow => ({
+  ...workflow,
+  state,
+  agents: workflow.agents.map((agent) =>
+    agent.state === "running" || agent.state === "queued"
+      ? { ...agent, state: "cancelled" }
+      : agent,
+  ),
+  completedAt: at,
+});
+
+const writeWorkflow = (items: Items, event: Of<"workflow.updated">, at: string): Items => {
+  const { type: _type, workflow: id, phases, agents = [], state, ...said } = event;
+  const write = (known: TimelineWorkflow): TimelineItem => {
+    const next = {
+      ...known,
+      ...said,
+      phases: phases ?? known.phases,
+      agents: mergeAgents(known.agents, agents),
+    };
+    return {
+      kind: "workflow",
+      workflow: state === undefined || state === "running" ? next : endWorkflow(next, state, at),
+    };
+  };
+  return (
+    replaceLast(items, (item) =>
+      item.kind === "workflow" && item.workflow.id === id ? write(item.workflow) : undefined,
+    ) ?? [...items, write({ id, phases: [], agents: [], state: "running", startedAt: at })]
+  );
+};
+
 /** Each agent has one plan, where it first gave it. */
 const writePlan = (items: Items, event: Of<"plan.updated">, at: string): Items => {
   const { type: _type, agent, ...said } = event;
@@ -691,6 +761,10 @@ const endItem = (item: TimelineItem, ended: "turn" | "run", at: string): Timelin
         ? item
         : { kind: "subagent", subagent: { ...subagent, items } };
     }
+    case "workflow":
+      return item.workflow.state === "running"
+        ? { kind: "workflow", workflow: endWorkflow(item.workflow, "cancelled", at) }
+        : item;
     case "request":
       return item.request.status === "open" && (ended === "run" || !isStored(item.request))
         ? { kind: "request", request: { ...item.request, status: "cancelled", resolvedAt: at } }
@@ -852,6 +926,8 @@ const writeItems = (items: Items, event: TimelineEvent, at: string): Items => {
       return writeTool(items, event, at, (known) => completeTool(known, event, at));
     case "subagent.updated":
       return writeSubagent(items, event);
+    case "workflow.updated":
+      return writeWorkflow(items, event, at);
     case "plan.updated":
       return writePlan(items, event, at);
     case "permission.requested":

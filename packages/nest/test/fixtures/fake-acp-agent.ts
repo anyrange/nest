@@ -517,6 +517,95 @@ acp
       return { stopReason: "end_turn" };
     }
 
+    // As the Claude adapter does with a workflow (`workflow 50`, milliseconds): its call completes
+    // and the prompt is answered while its agents work, which the SDK's messages tell of; once it
+    // ends the agent answers it in a turn no prompt asked for. A cancel stops it, and nothing
+    // answers it then. `workflow 50 lost` never answers it.
+    const workflow = /(?:^|\n)workflow (\d+) ?(\w*)$/.exec(text);
+    if (workflow !== null) {
+      const toolCallId = `call-wf-${++next}`;
+      const task = { task_id: `task-${next}`, run_id: `run-${next}`, tool_use_id: toolCallId };
+      const sdk = (subtype: string, fields: Record<string, unknown>) =>
+        context.client.notify("_claude/sdkMessage", {
+          sessionId,
+          message: { type: "system", subtype, ...fields },
+        });
+      const phases = ["Count", "Sum"].map((title, at) => ({
+        type: "workflow_phase",
+        index: at + 1,
+        title,
+      }));
+      const agent = (index: number, state: string, more: Record<string, unknown> = {}) => ({
+        type: "workflow_agent",
+        index,
+        label: ["", "two", "three", "sum"][index],
+        phaseIndex: index === 3 ? 2 : 1,
+        state,
+        model: "claude-haiku-5-5",
+        promptPreview: `Do ${index}`,
+        ...more,
+      });
+      const progress = (tokens: number, ...agents: ReadonlyArray<unknown>) =>
+        sdk("task_progress", {
+          ...task,
+          description: "Count",
+          usage: { total_tokens: tokens, tool_uses: 1, duration_ms: 1 },
+          workflow_progress: [...phases, ...agents],
+        });
+      const done = (index: number) =>
+        agent(index, "done", { startedAt: 5, durationMs: 9, resultPreview: String(index) });
+      let stopped = false;
+      session.cancelled = () => {
+        stopped = true;
+      };
+      await update({ sessionUpdate: "tool_call", toolCallId, title: "Workflow", kind: "other" });
+      await sdk("background_tasks_changed", { tasks: [{ task_id: task.task_id }] });
+      // Another task of the session's, which is no workflow.
+      await sdk("task_started", { task_id: "bash", task_type: "local_bash", description: "ls" });
+      await sdk("task_started", {
+        ...task,
+        task_type: "local_workflow",
+        workflow_name: "probe",
+        description: "Two small phases",
+      });
+      await update({ sessionUpdate: "tool_call_update", toolCallId, status: "completed" });
+      await progress(0, agent(1, "start", { startedAt: 5 }), agent(2, "start"));
+      await say("It runs.");
+      void (async () => {
+        await progress(10, agent(1, "progress", { startedAt: 5, tokens: 10 }), agent(2, "start"));
+        await progress(20, done(1), agent(2, "done", { cached: true, resultPreview: "3" }));
+        for (let waited = 0; waited < Number(workflow[1]) && !stopped; waited += 10) {
+          await sleep(10);
+        }
+        session.cancelled = undefined;
+        const last = agent(3, stopped ? "error" : "done", stopped ? { error: "Stopped" } : {});
+        await sdk("task_notification", {
+          ...task,
+          status: stopped ? "stopped" : "completed",
+          summary: "Two small phases",
+          usage: { total_tokens: 30, tool_uses: 2, duration_ms: 2 },
+          workflow_progress: [...phases, done(1), done(2), last],
+        });
+        await sdk("background_tasks_changed", { tasks: [] });
+        if (stopped || workflow[2] === "lost") {
+          return;
+        }
+        await sleep(20);
+        await say("The sum ");
+        await sleep(20);
+        await say("is 5.");
+        session.spent += 0.5;
+        await update({
+          sessionUpdate: "usage_update",
+          used: 100,
+          size: 1000,
+          cost: { amount: session.spent, currency: "USD" },
+          _meta: { "_claude/origin": { kind: "task-notification", runId: task.run_id } },
+        });
+      })();
+      return { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 } };
+    }
+
     // As the adapters do: a compaction is a command, told of by `compaction_update`, its summary
     // in chunks. `/compact refuse` is refused by the model; `/compact quiet` says nothing of one.
     if (text.startsWith("/compact")) {

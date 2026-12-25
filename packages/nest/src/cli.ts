@@ -125,6 +125,17 @@ export const activity = (console: Console.Console) => {
         }
         return;
       }
+      case "workflow.updated": {
+        const id = text(event, "workflow") ?? "";
+        const known = subagents.get(id);
+        const title = text(event, "title") ?? known ?? "";
+        subagents.set(id, title);
+        const state = text(event, "state");
+        if (known === undefined || (state !== undefined && state !== "running")) {
+          line(`[workflow] ${title}${known === undefined ? "" : ` (${state})`}`);
+        }
+        return;
+      }
       case "tool.started":
         return line(`[tool] ${text(event, "title") ?? text(event, "tool") ?? ""}`);
       case "tool.completed":

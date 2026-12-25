@@ -72,6 +72,7 @@ import * as CodexUsage from "./CodexUsage.ts";
 import * as JsonRpc from "./JsonRpc.ts";
 import * as LaunchArgs from "./LaunchArgs.ts";
 import * as Stderr from "./Stderr.ts";
+import * as Workflows from "./Workflows.ts";
 import { effortLabel, findable, onPath } from "./Paths.ts";
 
 export interface AcpOptions {
@@ -363,7 +364,16 @@ const decodeExit = Schema.decodeUnknownOption(
   Schema.Struct({ terminal_exit: Schema.Struct({ terminal_id: Schema.String }) }),
 );
 const decodeTurnOrigin = Schema.decodeUnknownOption(
-  Schema.Struct({ "_claude/origin": Schema.Struct({ kind: Schema.String }) }),
+  Schema.Struct({
+    "_claude/origin": Schema.Struct({
+      kind: Schema.String,
+      /** The run of the task the turn is about. */
+      runId: Schema.optional(Schema.String),
+    }),
+  }),
+);
+const decodeSdkMessage = Schema.decodeUnknownOption(
+  Schema.Struct({ sessionId: Schema.String, message: Schema.Unknown }),
 );
 const decodeMonitor = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -374,6 +384,9 @@ const decodeMonitor = Schema.decodeUnknownOption(
 
 /** How long a request made in a turn the agent began by itself waits for one of Nest's to take it. */
 const ADOPT_WAIT = "30 seconds";
+
+/** How long a turn whose workflow ended waits for the agent to begin its answer to it. */
+const ANSWER_WAIT = 30_000;
 
 /** How long Claude Code's `Monitor` watches when it is not told. */
 const MONITOR_TIMEOUT = 300_000;
@@ -826,6 +839,8 @@ const OPTION_KINDS: Readonly<Record<Decision["outcome"], ReadonlyArray<string>>>
 interface Route {
   /** An update of the session, or of its subagent `agent`'s session. */
   readonly update: (update: Update, agent: string | undefined) => void;
+  /** A message of the Claude Agent SDK, as the Claude adapter passes it on. */
+  readonly sdk: (message: unknown) => void;
   readonly permit: SessionOptions["permit"];
   readonly ask: SessionOptions["ask"];
   readonly access: Access.Settings;
@@ -1549,6 +1564,25 @@ const HELD_MODES = new Set(["plan", "ask", "architect", "default", "readonly"]);
 const allowsMode = (mode: string, access: Access.Settings): boolean =>
   (access.level === "full" && access.permissions === "auto") || HELD_MODES.has(plain(mode));
 
+/**
+ * What a turn whose prompt was answered goes on for: the workflows its agent launched, what the
+ * agent says once each ends, and the answers to what it was sent since.
+ */
+interface Staying {
+  /** The runs of the workflows that ended and that the agent has yet to answer. */
+  readonly owed: Set<string>;
+  /** Whether the agent has begun a turn of its own, and until when that is waited for. */
+  begun: boolean;
+  until: number;
+  /** How many prompts it was sent since that it has not answered, and the answers. */
+  asked: number;
+  readonly answers: Array<Exit.Exit<typeof PromptResult.Type, HarnessError>>;
+  /** Sends it a prompt that is part of the turn. */
+  readonly send: (input: Input) => Effect.Effect<void>;
+  /** Done when any of it changes. */
+  changed: Deferred.Deferred<void>;
+}
+
 /** A turn as it ends: whether it was asked to, and the plan it was to make. */
 interface Ending {
   readonly asked: Deferred.Deferred<void>;
@@ -1556,7 +1590,41 @@ interface Ending {
   plan: string | undefined;
   /** Whether the plan was turned down, so that the agent stopped with it. */
   kept: boolean;
+  /** Whether it is being stopped, however. */
+  stopping: boolean;
+  staying: Staying | undefined;
 }
+
+const wake = (staying: Staying | undefined) => {
+  if (staying !== undefined) {
+    const { changed } = staying;
+    staying.changed = Deferred.makeUnsafe<void>();
+    Deferred.doneUnsafe(changed, Effect.void);
+  }
+};
+
+/** Two prompts' answers as one turn's: the later one's end, and the tokens of both. */
+const joinResults = (
+  one: typeof PromptResult.Type,
+  other: typeof PromptResult.Type,
+): typeof PromptResult.Type => {
+  const [a, b] = [one.usage, other.usage];
+  if (a === null || a === undefined || b === null || b === undefined) {
+    return { ...other, usage: b ?? a };
+  }
+  const sum = (x: number | null | undefined, y: number | null | undefined) => (x ?? 0) + (y ?? 0);
+  return {
+    ...other,
+    usage: {
+      inputTokens: sum(a.inputTokens, b.inputTokens),
+      outputTokens: sum(a.outputTokens, b.outputTokens),
+      cachedReadTokens: sum(a.cachedReadTokens, b.cachedReadTokens),
+      cachedWriteTokens: sum(a.cachedWriteTokens, b.cachedWriteTokens),
+      thoughtTokens: sum(a.thoughtTokens, b.thoughtTokens),
+      totalTokens: sum(a.totalTokens, b.totalTokens),
+    },
+  };
+};
 
 const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(function* (
   options: AcpOptions,
@@ -1749,6 +1817,13 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           const status = decodeAuthStatus(params);
           if (Option.isSome(status)) {
             pushedAuth = status.value.state;
+          }
+          return;
+        }
+        if (method === Workflows.SDK_MESSAGE) {
+          const said = decodeSdkMessage(params);
+          if (Option.isSome(said)) {
+            routes.get(said.value.sessionId)?.sdk(said.value.message);
           }
           return;
         }
@@ -2062,6 +2137,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         // What the agent says its mode is as it sets it; nothing said, it took the one asked.
         let said: string | undefined;
         routes.set(id, {
+          sdk: () => undefined,
           update: (update) => {
             if (update.sessionUpdate === "current_mode_update" && update.currentModeId) {
               said = update.currentModeId;
@@ -2343,6 +2419,44 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       own?.updates.push([update, agent]);
     };
 
+    /** The workflows its agent launched. */
+    const workflows = Workflows.make();
+    const tellWorkflows = () => {
+      if (current !== undefined) {
+        for (const event of workflows.news(Date.now())) {
+          current.emit(event);
+        }
+      }
+    };
+
+    /** What an update of the agent's says of the turn of its own that a turn of Nest's waits for. */
+    const updateStaying = (update: Update) => {
+      const staying = ending?.staying;
+      if (staying === undefined) {
+        return;
+      }
+      const origin = Option.getOrUndefined(decodeTurnOrigin(update._meta))?.["_claude/origin"];
+      if (update.sessionUpdate === "usage_update" && origin !== undefined) {
+        if (origin.kind === "human") {
+          return;
+        }
+        // It ended: the next thing the agent says is another message.
+        current?.endText();
+        over = [];
+        if (origin.runId === undefined) {
+          staying.owed.clear();
+        } else {
+          staying.owed.delete(origin.runId);
+        }
+        staying.begun = false;
+        staying.until = Date.now() + ANSWER_WAIT;
+        wake(staying);
+      } else if (!staying.begun && staying.asked === 0 && BEGINS.has(update.sessionUpdate)) {
+        staying.begun = true;
+        wake(staying);
+      }
+    };
+
     /** Says it in the turn in progress, or in the next one. */
     const tell = (event: SessionEvent) => {
       if (current === undefined) {
@@ -2437,6 +2551,9 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           updateSession(update);
         }
         onUpdate?.(update, agent);
+        if (agent === undefined) {
+          updateStaying(update);
+        }
         const origin = Option.getOrUndefined(decodeTurnOrigin(update._meta));
         if (
           ownEnds !== undefined &&
@@ -2446,6 +2563,18 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         ) {
           Deferred.doneUnsafe(ownEnds, Effect.void);
           ownEnds = undefined;
+        }
+      },
+      sdk: (message) => {
+        const ended = workflows.read(message);
+        tellWorkflows();
+        const staying = ending?.staying;
+        if (staying !== undefined) {
+          for (const { run } of ended) {
+            staying.owed.add(run);
+            staying.until = Date.now() + ANSWER_WAIT;
+          }
+          wake(staying);
         }
       },
       adopted: Effect.suspend(() =>
@@ -2932,8 +3061,76 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       );
 
     /**
+     * Goes on with a turn whose prompt was answered while workflows its agent launched work: the
+     * agent answers each once it ends, in a turn of its own, which is part of this one. What the
+     * agent is sent meanwhile (`steer`) is too.
+     */
+    const stay = Effect.fnUntraced(function* (
+      first: typeof PromptResult.Type,
+      turn: Turn,
+      end: Ending,
+    ) {
+      if (first.stopReason !== "end_turn" || workflows.running().length === 0) {
+        return first;
+      }
+      turn.endText();
+      const scope = yield* Effect.scope;
+      const staying: Staying = {
+        owed: new Set(),
+        begun: false,
+        until: 0,
+        asked: 0,
+        answers: [],
+        send: (input) =>
+          Effect.suspend(() => {
+            staying.asked += 1;
+            return request("session/prompt", { sessionId: id, prompt: contentOf(input) }).pipe(
+              Effect.flatMap(decode(PromptResult, "session/prompt")),
+              Effect.exit,
+              Effect.map((answer) => {
+                staying.asked -= 1;
+                staying.answers.push(answer);
+                staying.begun = false;
+                staying.until = Date.now() + ANSWER_WAIT;
+                turn.endText();
+                wake(staying);
+              }),
+              Effect.forkIn(scope),
+              Effect.asVoid,
+            );
+          }),
+        changed: Deferred.makeUnsafe<void>(),
+      };
+      end.staying = staying;
+      let result = first;
+      for (;;) {
+        for (const answer of staying.answers.splice(0)) {
+          result = joinResults(result, yield* answer);
+          if (result.stopReason !== "end_turn") {
+            return result;
+          }
+        }
+        const { changed } = staying;
+        const isWorking = workflows.running().length > 0 || staying.asked > 0;
+        if (!isWorking && end.stopping) {
+          return { ...result, stopReason: "cancelled" };
+        }
+        if (isWorking || (staying.owed.size > 0 && staying.begun)) {
+          yield* Deferred.await(changed);
+          continue;
+        }
+        const left = staying.until - Date.now();
+        if (staying.owed.size === 0 || left <= 0) {
+          return result;
+        }
+        yield* Effect.timeoutOption(Deferred.await(changed), left);
+      }
+    });
+
+    /**
      * A turn that ends as `asking` does: the prompt's answer, or the end of the turn the agent
-     * began by itself. What the agent had said of one of those by then is the turn's.
+     * began by itself, and then with the workflows its agent launched (`stay`). What the agent had
+     * said of one of those by then is the turn's.
      */
     const turnUntil = (asking: Effect.Effect<unknown, HarnessError>) =>
       turn(
@@ -2945,6 +3142,8 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
               interrupted: false,
               plan: undefined,
               kept: false,
+              stopping: false,
+              staying: undefined,
             };
             yield* idle.withPermits(1)(
               Effect.sync(() => {
@@ -2975,10 +3174,16 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
               }
               yield* Deferred.succeed(taken, undefined);
             }
+            workflows.retell();
+            tellWorkflows();
             // The prompt runs in a fiber of the turn's own, so that interrupting the turn can
             // tell the agent to stop and wait for it to answer `cancelled`, as ACP asks: what
             // the agent says until then is this turn's, not the next one's.
-            const prompting = yield* Effect.forkScoped(asking);
+            const prompting = yield* asking.pipe(
+              Effect.flatMap(decode(PromptResult, "session/prompt")),
+              Effect.flatMap((answer) => Effect.raceFirst(stay(answer, current_, end), exited)),
+              Effect.forkScoped,
+            );
             /** Whether the agent did not answer the cancel `interrupt` sent it in time. */
             let unanswered = false;
             const result = yield* Effect.raceFirst(
@@ -2992,21 +3197,21 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
                     unanswered = true;
                   }),
                 ),
-                Effect.as({ stopReason: "cancelled" }),
+                Effect.as<typeof PromptResult.Type>({ stopReason: "cancelled" }),
               ),
             ).pipe(
               Effect.catchIf(
                 (error) => end.interrupted && error.kind === "cancelled",
-                () => Effect.succeed({ stopReason: "cancelled" }),
+                () => Effect.succeed<typeof PromptResult.Type>({ stopReason: "cancelled" }),
               ),
               Effect.onInterrupt(() =>
                 cancel.pipe(
                   // ACP: requests still waiting for an answer are answered `cancelled`.
                   Effect.andThen(current_.release),
+                  Effect.andThen(stopStaying(end)),
                   Effect.andThen(stopped(prompting)),
                 ),
               ),
-              Effect.flatMap(decode(PromptResult, "session/prompt")),
             );
             if (unanswered) {
               yield* Fiber.interrupt(prompting);
@@ -3062,6 +3267,13 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         ),
       );
 
+    /** The turn was cancelled: it waits for its workflows to stop, and for no answer to them. */
+    const stopStaying = (end: Ending) =>
+      Effect.sync(() => {
+        end.stopping = true;
+        wake(end.staying);
+      });
+
     const prompt = (input: Input) =>
       turnUntil(
         Effect.suspend(() => request("session/prompt", { sessionId: id, prompt: firstOf(input) })),
@@ -3073,6 +3285,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         const now = Date.now();
         return [
           ...[...left.values()].flatMap(({ title, until }) => (until > now ? [title] : [])),
+          ...workflows.running(),
           ...(own === undefined ? [] : ["a turn of its own"]),
         ];
       },
@@ -3094,7 +3307,8 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
      * Adds to the turn in progress through the steering extension. With `promptRequired` the agent
      * leaves an idle session alone, so a steer that comes too late is declined, for Nest to send
      * as the next message; one the agent answers with an error is declined too. With no answer that
-     * can be read (its process ended first), the turn may have it.
+     * can be read (its process ended first), the turn may have it. A turn that goes on for its
+     * workflows has an idle agent: it is sent a prompt, which is part of the turn.
      */
     const steer = (input: Input) =>
       Effect.gen(function* () {
@@ -3118,9 +3332,15 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           SteerResult,
           STEER_METHOD,
         )(answered.success).pipe(
-          Effect.map((answer) =>
-            answer.outcome === "promptRequired" ? ("declined" as const) : ("accepted" as const),
-          ),
+          Effect.flatMap((answer) => {
+            if (answer.outcome !== "promptRequired") {
+              return Effect.succeed("accepted" as const);
+            }
+            const staying = ending?.stopping === true ? undefined : ending?.staying;
+            return staying === undefined
+              ? Effect.succeed("declined" as const)
+              : Effect.as(staying.send(input), "accepted" as const);
+          }),
           Effect.orElseSucceed(() => "uncertain" as const),
         );
       });
@@ -3264,6 +3484,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           // ACP: requests still waiting for an answer are answered `cancelled`.
           Effect.andThen(turn.release),
           Effect.andThen(Deferred.succeed(end.asked, undefined)),
+          Effect.andThen(stopStaying(end)),
           Effect.asVoid,
         );
       });
@@ -3636,9 +3857,12 @@ export const claude = ({
         },
         {
           meta: (session) =>
-            launchArgs.length === 0
-              ? sessionMeta(session)
-              : Claude.withExtraArgs(sessionMeta(session), extraArgs),
+            Claude.withWorkflows(
+              session,
+              launchArgs.length === 0
+                ? sessionMeta(session)
+                : Claude.withExtraArgs(sessionMeta(session), extraArgs),
+            ),
           ...refusing(label, () => wrong),
           allowsMode: Claude.allowsMode,
           subagents: Claude.hasSubagents,

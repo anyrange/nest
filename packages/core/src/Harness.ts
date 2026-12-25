@@ -752,6 +752,61 @@ export const SubagentUpdated = Schema.Struct({
   error: Schema.optional(Schema.String),
 });
 
+/** An agent a workflow runs, by its `index` in it. */
+export const WorkflowAgent = Schema.Struct({
+  index: Schema.Number,
+  label: Schema.String,
+  /** The `index` of the phase it is in. */
+  phase: Schema.optional(Schema.Number),
+  state: Schema.Literals(["queued", "running", "completed", "failed", "cancelled"]),
+  /** Its answer is one an earlier run of the workflow kept. */
+  cached: Schema.optional(Schema.Boolean),
+  model: Schema.optional(Schema.String),
+  /** How often it was begun, where more than once. */
+  attempt: Schema.optional(Schema.Number),
+  /** The start of what it was asked, of what it answered, and why it failed. */
+  prompt: Schema.optional(Schema.String),
+  result: Schema.optional(Schema.String),
+  error: Schema.optional(Schema.String),
+  /** The last tool it called, with what it was called for. */
+  latest: Schema.optional(Schema.String),
+  tokens: Schema.optional(Schema.Number),
+  toolCalls: Schema.optional(Schema.Number),
+  /** Unix milliseconds. */
+  startedAt: Schema.optional(Schema.Number),
+  durationMs: Schema.optional(Schema.Number),
+});
+export type WorkflowAgent = typeof WorkflowAgent.Type;
+
+export const WorkflowPhase = Schema.Struct({ index: Schema.Number, title: Schema.String });
+export type WorkflowPhase = typeof WorkflowPhase.Type;
+
+/** How a workflow goes, or ended. */
+export const WorkflowState = Schema.Literals(["running", "completed", "failed", "cancelled"]);
+
+/**
+ * A workflow the session's agent launched (Claude Code's `Workflow` tool): a script that runs many
+ * agents in phases. A later one replaces the fields it has; of `agents` it has only those that
+ * changed, each whole. The turn goes on until its workflows end and its agent has answered them.
+ * One still `running` when its turn or run ends is written `cancelled` by the store.
+ */
+export const WorkflowUpdated = Schema.Struct({
+  type: Schema.Literal("workflow.updated"),
+  workflow: Schema.String,
+  /** The tool call that launched it. */
+  launch: Schema.optional(Schema.String),
+  title: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  phases: Schema.optional(Schema.Array(WorkflowPhase)),
+  agents: Schema.optional(Schema.Array(WorkflowAgent)),
+  state: Schema.optional(WorkflowState),
+  error: Schema.optional(Schema.String),
+  /** What its agents used together. */
+  tokens: Schema.optional(Schema.Number),
+  toolCalls: Schema.optional(Schema.Number),
+});
+export type WorkflowUpdated = typeof WorkflowUpdated.Type;
+
 /** The agent asked leave for something, and waits for the answer. */
 export const PermissionRequested = Schema.Struct({
   type: Schema.Literal("permission.requested"),
@@ -852,6 +907,7 @@ export const SessionEvent = Schema.Union([
   CommandsUpdated,
   CompactionCompleted,
   SubagentUpdated,
+  WorkflowUpdated,
   PermissionRequested,
   PermissionResolved,
   PermissionCancelled,

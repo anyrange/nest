@@ -46,6 +46,7 @@ export {
   TimelineSteer,
   TimelineSubagent,
   TimelineToolCall,
+  TimelineWorkflow,
 } from "./Timeline.ts";
 
 /**

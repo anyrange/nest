@@ -331,6 +331,12 @@ Checked with Claude Code 2.1.346 on macOS, with the options Nest starts it with,
 - The kinds those files define, `Explore`, a fork and an isolated subagent were refused, and no worktree was made.
 - With the shell, a subagent's command could not write in the workspace at `read`, and at `workspace` wrote only there and reached no host.
 
+### Workflows
+
+At `full`, Claude Code can also run a workflow: a script of its own that runs many agents in phases, in the background. The run goes on until its workflows end and the agent has answered them, so its reply is the one after them. Nest's own turn and idle limits leave out the time a workflow works, up to 12 hours; a `turnTimeout` given on the dispatch holds. Cancelling or interrupting the run stops its workflows.
+
+What one does is in the run's events (`workflow.updated`) and its timeline (a `workflow` item): its phases, and each agent with its state, model, latest tool, tokens and answer. `subagents: false` takes workflows away.
+
 ### What the sandboxes do not hold
 
 Checked live (Claude Code 2.1.337 and Codex 0.174.0 on macOS), with a command run at `read`:

@@ -23,6 +23,7 @@ import * as JsonLines from "@nest/core/JsonLines";
 
 import * as ClaudeUsage from "./ClaudeUsage.ts";
 import { effortLabel, onPath } from "./Paths.ts";
+import { MESSAGES } from "./Workflows.ts";
 
 // --- access ------------------------------------------------------------------------------------
 
@@ -406,6 +407,26 @@ export const withExtraArgs = (
 ): object => ({
   claudeCode: { options: { ...meta?.claudeCode.options, extraArgs } },
 });
+
+/**
+ * A session's `_meta` that has the adapter pass on what the Agent SDK says of its workflows, for a
+ * session whose agent may launch one: at `full`, unless it was given no subagents.
+ */
+export const withWorkflows = (
+  session: Pick<SessionOptions, "access" | "subagents">,
+  meta: object | undefined,
+): object | undefined =>
+  session.access.level !== "full" || session.subagents === false
+    ? meta
+    : {
+        ...meta,
+        claudeCode: {
+          ...(Predicate.hasProperty(meta, "claudeCode") && Predicate.isObject(meta.claudeCode)
+            ? meta.claudeCode
+            : {}),
+          emitRawSDKMessages: MESSAGES,
+        },
+      };
 
 // --- discovery ---------------------------------------------------------------------------------
 

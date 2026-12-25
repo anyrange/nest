@@ -477,7 +477,7 @@ shows it, from the stored events (and, read in the worker's process during a tur
 has said so far of a message, reasoning or a tool's output the store does not have yet): its runs,
 oldest first, each with its prompt and attachments,
 its state, model, effort and mode, its usage, and its `items` in order: `message`, `reasoning`,
-`tool` (with its output, locations, diffs and content), `subagent`, `plan`, `request`,
+`tool` (with its output, locations, diffs and content), `subagent`, `workflow`, `plan`, `request`,
 `compaction`, `checkpoint`, `steer`, `handoff`, `problem` and, for a [job](jobs.md), `step`. Runs taken back by a rollback are
 left out.
 

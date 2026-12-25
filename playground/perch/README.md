@@ -24,7 +24,7 @@ pnpm --filter perch dev      # the window, with the page reloading as you edit
 pnpm --filter perch serve    # the backend alone; open the URL it prints in a browser
 ```
 
-The machine needs Node.js 22.18+ and at least one harness CLI signed in. Without one, the built-in `demo` harness answers with scripted runs. Put `/edit`, `/plan`, `/run`, `/ask`, `/children 2` or `/slow` in a message to see each kind of run.
+The machine needs Node.js 22.18+ and at least one harness CLI signed in. Without one, the built-in `demo` harness answers with scripted runs. Put `/edit`, `/plan`, `/run`, `/ask`, `/children 2`, `/workflow` or `/slow` in a message to see each kind of run.
 
 Data lives in Electron's user data folder (`PERCH_DATA` overrides it; `serve` uses `.perch/`).
 

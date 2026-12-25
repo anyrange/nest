@@ -36,6 +36,7 @@ import {
 import * as Claude from "@nest/provider-acp/Claude";
 import * as JsonLines from "@nest/core/JsonLines";
 import { RpcError } from "@nest/provider-acp/JsonRpc";
+import * as Workflows from "@nest/provider-acp/Workflows";
 import * as ToolHost from "@nest/core/ToolHost";
 import {
   access,
@@ -292,7 +293,9 @@ describe("acp harness", () => {
             assert.deepStrictEqual(json((yield* reply(resumed, "again")).text)["meta"], restricted);
 
             const full = yield* harness.open(sessionOptions({ access: access("full") }));
-            assert.isNull(json((yield* reply(full, "hi")).text)["meta"]);
+            assert.deepStrictEqual(json((yield* reply(full, "hi")).text)["meta"], {
+              claudeCode: { emitRawSDKMessages: Workflows.MESSAGES },
+            });
             // At full with no shell: no settings file (so no hook runs a command) and no MCP
             // server but Nest's (so none a checkout brings runs one).
             const noShell = yield* harness.open(
@@ -305,6 +308,7 @@ describe("acp harness", () => {
                   strictMcpConfig: true,
                   disallowedTools: [...Claude.SHELL_TOOLS],
                 },
+                emitRawSDKMessages: Workflows.MESSAGES,
               },
             });
             // Below full, no MCP server but Nest's either.

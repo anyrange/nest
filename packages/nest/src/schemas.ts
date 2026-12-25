@@ -91,6 +91,9 @@ export {
   ToolOutputDelta,
   Usage,
   UsageWindow,
+  WorkflowAgent,
+  WorkflowPhase,
+  WorkflowUpdated,
 } from "@nest/core/Harness";
 export {
   Answer as AuthAnswer,
@@ -155,6 +158,7 @@ export {
   TimelineSteer,
   TimelineSubagent,
   TimelineToolCall,
+  TimelineWorkflow,
   type ApplyOptions as TimelineApplyOptions,
   type BuildInput as TimelineBuildInput,
 } from "@nest/core/Timeline";

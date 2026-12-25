@@ -1379,7 +1379,7 @@ const jsonFields = (fields: Events.Fields): Events.Fields => {
   return read;
 };
 
-/** After these, no subagent of the run's harness works: its turn, or the run, has ended. */
+/** After these, no subagent or workflow of the run's harness works: its turn, or the run, has ended. */
 const ENDS_SUBAGENTS: ReadonlySet<string> = new Set([
   "turn.completed",
   "attempt.failed",
@@ -1388,9 +1388,9 @@ const ENDS_SUBAGENTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * What ends the subagents that a run's last events left running, written before `event` where
- * no subagent works after it: however the turn or the run ended (a cancel, a worker that died),
- * none of them looks as if it ran on.
+ * What ends the subagents and workflows that a run's last events left running, written before
+ * `event` where none works after it: however the turn or the run ended (a cancel, a worker that
+ * died), none of them looks as if it ran on.
  */
 const subagentEnds = (
   ops: Ops,
@@ -1403,17 +1403,28 @@ const subagentEnds = (
   const running = new Map<unknown, boolean>();
   const told = ops.events({
     run: stream.id,
-    types: ["subagent.updated"],
+    types: ["subagent.updated", "workflow.updated"],
     after: 0,
     limit: Number.MAX_SAFE_INTEGER,
   });
+  const workflows = new Map<unknown, unknown>();
   for (const { event: earlier } of told) {
+    if (earlier.type === "workflow.updated") {
+      const { workflow, state } = earlier;
+      workflows.set(workflow, state ?? workflows.get(workflow) ?? "running");
+      continue;
+    }
     const { agent, state } = earlier;
     running.set(agent, state === undefined ? (running.get(agent) ?? true) : state !== "idle");
   }
-  return [...running].flatMap(([agent, still]) =>
-    still ? [{ type: "subagent.updated", agent, state: "idle", stopReason: "cancelled" }] : [],
-  );
+  return [
+    ...[...running].flatMap(([agent, still]) =>
+      still ? [{ type: "subagent.updated", agent, state: "idle", stopReason: "cancelled" }] : [],
+    ),
+    ...[...workflows].flatMap(([workflow, state]) =>
+      state === "running" ? [{ type: "workflow.updated", workflow, state: "cancelled" }] : [],
+    ),
+  ];
 };
 
 /**

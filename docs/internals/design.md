@@ -133,7 +133,7 @@ The `Store` service is the record of everything: there is no other state on disk
   The harness's own events are stored as given; Nest's are decoded with `Events.Event`.
 - **Projections** (threads, runs, requests, steers) are folded from the events (`Projection.ts`, one fold
   for both stores) in the transaction that appends them, and can be rebuilt from them.
-- A harness's subagents end with their turn. The store writes the end of each one still running
+- A harness's subagents and workflows end with their turn. The store writes the end of each one still running
   before the event that ends its turn or its run, so it holds whichever code ended it: the
   worker, a cancel from another process, or the next worker after one that died.
 - **Operational state** is written in the same transaction as the events that cause it and is not
