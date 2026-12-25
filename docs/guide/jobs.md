@@ -49,7 +49,7 @@ const run = await nest.dispatch(produce, {
   message: "The video on cats",
   runData: { piece: "cats" },
 });
-const settled = await run.wait(); // typed: settled.output is { file, published }
+const result = await run.wait(); // typed: result.output is { file, published }
 ```
 
 What each step came to is kept in the store. If the process stops in the middle of `render`, the next

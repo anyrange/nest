@@ -10,8 +10,8 @@ pnpm --filter minimal-example start "Name three rivers"
 
 ```ts
 const nest = await createNest();
-const settled = await nest.run({ message: "Name three rivers" });
-if (settled.status === "succeeded") console.log(settled.output);
+const result = await nest.run({ message: "Name three rivers" });
+if (result.status === "succeeded") console.log(result.output);
 await nest.close();
 ```
 

@@ -41,7 +41,7 @@ import { z } from "zod";
 const nest = await createNest();
 
 try {
-  const settled = await nest.run({
+  const result = await nest.run({
     message: "It crashes on start, with no --root. What kind of report is this?",
     model: { provider: "claude", model: "claude-opus-5-5", options: { effort: "medium" } },
     result: z.object({
@@ -49,10 +49,10 @@ try {
     }),
   });
 
-  if (settled.status === "succeeded") {
-    console.log(settled.output.labels);
+  if (result.status === "succeeded") {
+    console.log(result.output.labels);
   } else {
-    console.error(settled);
+    console.error(result);
   }
 } finally {
   await nest.close();
@@ -108,7 +108,7 @@ const triage = definePreset({
 });
 
 const nest = await createNest({ presets: [triage] });
-const settled = await nest.run(triage, { key: "issue-42", message: "It crashes on start" });
+const result = await nest.run(triage, { key: "issue-42", message: "It crashes on start" });
 ```
 
 More of them: [presets.md](presets.md).

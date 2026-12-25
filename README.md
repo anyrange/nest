@@ -17,14 +17,14 @@ import { z } from "zod";
 
 const nest = await createNest();
 
-const settled = await nest.run({
+const result = await nest.run({
   message: "Which parts of this repository have no tests?",
   model: { provider: "claude", model: "claude-opus-5-5", options: { effort: "medium" } },
   result: z.object({ files: z.array(z.string()) }),
 });
 
-if (settled.status === "succeeded") {
-  console.log(settled.output.files);
+if (result.status === "succeeded") {
+  console.log(result.output.files);
 }
 
 await nest.close();
@@ -222,10 +222,10 @@ const cook = definePreset({
 });
 
 const nest = await createNest({ presets: [cook] });
-const settled = await nest.run(cook, { message: "Pancakes?" });
+const result = await nest.run(cook, { message: "Pancakes?" });
 
-if (settled.status === "succeeded") {
-  console.log(settled.output.ok);
+if (result.status === "succeeded") {
+  console.log(result.output.ok);
 }
 ```
 

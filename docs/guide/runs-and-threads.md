@@ -52,17 +52,17 @@ const run = await nest.dispatch({
 run.id; // "run_KZ0qg3MI8D4H"
 run.thread; // "thr_..."
 
-const settled = await run.wait();
+const result = await run.wait();
 
-switch (settled.status) {
+switch (result.status) {
   case "succeeded":
-    console.log(settled.output, settled.text, settled.model, settled.usage);
+    console.log(result.output, result.text, result.model, result.usage);
     break;
   case "failed":
-    console.error(settled.reason, settled.message, settled.attempts);
+    console.error(result.reason, result.message, result.attempts);
     break;
   case "cancelled":
-    console.error("cancelled", settled.by, settled.reason, settled.supersededBy);
+    console.error("cancelled", result.by, result.reason, result.supersededBy);
     break;
   case "interrupted":
     console.error("its worker stopped while it ran");

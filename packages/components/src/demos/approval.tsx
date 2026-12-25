@@ -28,13 +28,13 @@ function Edit() {
   return decision === undefined ? (
     <Approval title="Edit a file outside the workspace" onDecide={setDecision}>
       <EditDiff
-        path="~/.config/nest/config.json"
+        path="~/.claude/settings.json"
         before={`{\n  "model": "sonnet"\n}`}
         after={`{\n  "model": "opus"\n}`}
       />
     </Approval>
   ) : (
-    <ApprovalOutcome outcome={decision} title="~/.config/nest/config.json" />
+    <ApprovalOutcome outcome={decision} title="~/.claude/settings.json" />
   );
 }
 
