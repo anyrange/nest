@@ -1,4 +1,4 @@
-import "./console.css";
+import "./viewer.css";
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -7,8 +7,8 @@ import { App } from "./App.tsx";
 import { keepToken, keptToken, takeToken } from "./token.ts";
 import type { Page } from "./token.ts";
 
-// The page is at `console/` of the Nest it asks.
-const nest = new URL("..", document.baseURI);
+// The server of the page passes on what it asks of the Nest, from beside the page.
+const nest = new URL(".", document.baseURI);
 nest.search = "";
 nest.hash = "";
 

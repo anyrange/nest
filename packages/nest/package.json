@@ -124,7 +124,7 @@
     "provenance": true
   },
   "scripts": {
-    "build": "pnpm --filter @nest/console run build && vp pack && node ../../scripts/check-dist.ts dist",
+    "build": "vp pack && node ../../scripts/check-dist.ts dist",
     "prepack": "pnpm run build && node ../../scripts/package-readme.ts && cp ../../LICENSE .",
     "test": "vp test",
     "typecheck": "tsc --noEmit"
@@ -138,7 +138,6 @@
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@nest/channel-github": "workspace:*",
-    "@nest/console": "workspace:*",
     "@nest/core": "workspace:*",
     "@nest/observability": "workspace:*",
     "@nest/provider-acp": "workspace:*",

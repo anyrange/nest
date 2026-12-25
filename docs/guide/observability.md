@@ -98,25 +98,10 @@ for await (const event of telemetry.live({ status: "error" }, { signal })) {
 }
 ```
 
-### See it
+### Look at it
 
-`nest serve --ui` keeps telemetry as `--observability` does, and has a page to read it on at `/console/`:
-what models and tools did and cost, traces, issues, logs, metrics, a live tail and a map of what calls
-what. It prints the address with the token in it, which the page takes out at once and keeps for that
-tab. In code it is an option of the routes:
-
-```ts
-const nest = await createNest({
-  observability: observability(),
-  http: { token, ui: true },
-});
-// nest.fetch answers GET /console/
-```
-
-The page is static, and is served to anyone who reaches the server: what it reads needs a token, for
-which `read` is enough, and `use` to resolve an issue (`nest token add console --access read`). It
-loads nothing from any other host. Behind a proxy that changes `Host`, name the page's origin in
-`allowedOrigins`.
+Nest has no page of its own. [`apps/viewer`](../../apps/viewer) is one to host beside it, as a service that
+reads the routes above with a token. To have it in the tools you run already, use `otlp()`.
 
 ### Its limits
 
@@ -204,7 +189,7 @@ Without an SDK registered it does nothing. The active span needs a context manag
 registers; with a provider made by hand, call `context.setGlobalContextManager` too.
 
 A trace the SDK's sampler drops is dropped whole, from `observability()` beside it as well. Nest's logs are
-not sent this way: they are on the console, or in `observability()`. `otlp()` and `opentelemetry()` are two
+not sent this way: they are printed, or in `observability()`. `otlp()` and `opentelemetry()` are two
 ways to send the same spans, so a Nest takes one of them.
 
 ## With Grafana

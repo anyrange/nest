@@ -1,6 +1,6 @@
 // `@nest/observability`: OpenTelemetry's traces, logs and metrics, taken in, kept and answered by
 // Nest itself. `open` gives the pieces a Nest is wired with: what this process tells of itself, the
-// routes others send to and those a console asks, and the toolkit agents read it with.
+// routes others send to and those a client asks, and the toolkit agents read it with.
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
@@ -15,7 +15,6 @@ import * as Http from "./Http.ts";
 import * as Ingest from "./Ingest.ts";
 import * as LocalSink from "./LocalSink.ts";
 import * as Scrub from "./Scrub.ts";
-import * as Page from "./Page.ts";
 import * as Memory from "./storage/memory.ts";
 import * as Sqlite from "./storage/sqlite.ts";
 import { TelemetryError } from "./TelemetryStore.ts";
@@ -54,8 +53,6 @@ export interface Opened {
   readonly ingestRoutes: Layer.Layer<never, never, HttpRouter.HttpRouter>;
   /** `/telemetry/*`, unguarded. */
   readonly routes: Layer.Layer<never, never, HttpRouter.HttpRouter>;
-  /** `/console/*`: the page that reads it, which needs no guard. */
-  readonly page: Layer.Layer<never, never, HttpRouter.HttpRouter>;
   /** The read-only toolkit `observability`. */
   readonly toolkit: Toolkit.Toolkit;
   /** Writes all that waits. */
@@ -129,7 +126,6 @@ export const open: (options: OpenOptions) => Effect.Effect<Opened, TelemetryErro
       local: LocalSink.layer(ingest, options.service ?? "nest"),
       ingestRoutes: Http.ingestRoutes(http),
       routes: Http.routes(http),
-      page: Page.routes,
       toolkit: Tools.make(store, ingest),
       flush: ingest.flush,
     };

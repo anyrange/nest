@@ -627,12 +627,6 @@ const serveCommand = Command.make(
       ),
       Flag.withDefault(false),
     ),
-    ui: Flag.Boolean("ui").pipe(
-      Flag.withDescription(
-        "Serve a page that reads the telemetry, at /console/. It keeps telemetry, as --observability.",
-      ),
-      Flag.withDefault(false),
-    ),
     root,
   },
   // Untraced: a span that lasts the whole process would parent everything the server does.
@@ -682,7 +676,6 @@ const serveCommand = Command.make(
       allowedOrigins: input.allowedOrigin,
       raiseAccess: input.raiseAccess,
       manage: input.manage,
-      ui: input.ui,
     };
     // app.ts is the project's route layer, imported at run time: that it is a layer is all that
     // can be checked of it.
@@ -698,7 +691,7 @@ const serveCommand = Command.make(
         ? own
         : Layer.mergeAll(own, app.pipe(Layer.provide(Http.guard(options, "boundary"))));
     const server = Http.serve(routes, { port, host: input.host }).pipe(
-      Layer.provide(nestLayer(directory, "auto", { observed: input.observability || input.ui })),
+      Layer.provide(nestLayer(directory, "auto", { observed: input.observability })),
     );
     const url = `http://${input.host.includes(":") && !input.host.startsWith("[") ? `[${input.host}]` : input.host}:${port}`;
     yield* Console.error(
@@ -716,12 +709,6 @@ const serveCommand = Command.make(
       }
       yield* Console.error(
         `[nest] call it with: curl -H "Authorization: Bearer $NEST_TOKEN" -H "content-type: application/json" -d '{"message":"hello"}' ${url}/dispatch`,
-      );
-    }
-    if (input.ui) {
-      // After a `#`, a token is sent to no server; one that was given is not printed.
-      yield* Console.error(
-        `[nest] console: ${url}/console/${token === false || Option.isSome(given) ? "" : `#token=${Redacted.value(token)}`}`,
       );
     }
     if (isWildcard(bound) && input.allowedHost.length === 0) {
