@@ -9,7 +9,6 @@ export const Project = Schema.Struct({
   name: Schema.String,
   path: Schema.String,
   git: Schema.Boolean,
-  addedAt: Schema.String,
 });
 export type Project = typeof Project.Type;
 
@@ -40,6 +39,15 @@ export const AddProjectBody = Schema.Union([
   Schema.Struct({ clone: Schema.String, parent: Schema.optional(Schema.String) }),
 ]);
 export type AddProjectBody = typeof AddProjectBody.Type;
+
+/** The folder a clone of `url` (or GitHub's `owner/repo`) gets: its last part without `.git`. */
+export const cloneName = (url: string) =>
+  url
+    .replace(/\/+$/, "")
+    .split(/[/:]/)
+    .at(-1)
+    ?.replace(/\.git$/, "") ?? "";
+
 /** Where a new or cloned project goes unless told otherwise. */
 export const Places = Schema.Struct({ parent: Schema.String });
 export type Places = typeof Places.Type;
@@ -54,24 +62,17 @@ export const GitInfo = Schema.Struct({
   repo: Schema.Boolean,
   branch: Schema.optional(Schema.String),
   head: Schema.optional(Schema.String),
-  /** Files changed and not committed. */
-  dirty: Schema.Number,
   branches: Schema.Array(Schema.String),
   /** Branches of its remotes, as `origin/name`, newest first. */
   remotes: Schema.optional(Schema.Array(Schema.String)),
 });
 export type GitInfo = typeof GitInfo.Type;
 
-export const FileHits = Schema.Struct({
-  files: Schema.Array(Schema.String),
-  truncated: Schema.Boolean,
-});
+export const FileHits = Schema.Struct({ files: Schema.Array(Schema.String) });
 export type FileHits = typeof FileHits.Type;
 
 export const Boot = Schema.Struct({
-  version: Schema.String,
   dataDir: Schema.String,
-  home: Schema.String,
   fake: Schema.Boolean,
   agent: Schema.String,
 });
@@ -79,6 +80,5 @@ export type Boot = typeof Boot.Type;
 
 export const ApiError = Schema.Struct({
   error: Schema.String,
-  tag: Schema.optional(Schema.String),
   reason: Schema.optional(Schema.String),
 });

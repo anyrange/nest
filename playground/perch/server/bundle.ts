@@ -1,6 +1,6 @@
 // This backend as files another machine can run on a bare Node: `server/main.ts` with Nest and all
 // it imports in one directory. Made when a machine is first set up or updated, from the sources.
-import { cp, mkdir, writeFile } from "node:fs/promises";
+import { cp, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import * as NodePath from "node:path";
 
@@ -34,7 +34,6 @@ export const bundle = async (into: string): Promise<void> => {
     // Vite is for a window's page, which a machine does not serve.
     deps: { alwaysBundle: [/^(?!node:)/], neverBundle: [/^vite-plus/], onlyBundle: false },
   });
-  await mkdir(into, { recursive: true });
   await Promise.all(
     SCRIPTS.map((script) =>
       cp(NodePath.join(nest, "../..", script), NodePath.join(into, NodePath.basename(script))),

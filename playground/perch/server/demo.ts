@@ -105,20 +105,22 @@ const itemId = (kind: string) =>
 const stream = async (turn: Turn, text: string, delay: number): Promise<string> => {
   const words = text.split(/(?<=\s)/);
   let said = "";
-  let steer: string | undefined;
-  void turn.steered().then(
-    (input) => {
-      steer = input.text;
-    },
-    () => {},
-  );
+  const steers: Array<string> = [];
+  const listen = () =>
+    void turn.steered().then(
+      (input) => {
+        steers.push(input.text);
+        listen();
+      },
+      () => {},
+    );
+  listen();
   for (const word of words) {
     if (turn.signal.aborted) {
       throw new HarnessFailure("cancelled");
     }
-    if (steer !== undefined) {
+    for (const steer of steers.splice(0)) {
       const noted = `\n\n> Noted: “${steer}”. Taking that into account.\n\n`;
-      steer = undefined;
       turn.say(noted);
       said += noted;
     }

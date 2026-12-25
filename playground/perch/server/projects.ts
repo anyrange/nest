@@ -2,15 +2,13 @@
 // in. They are Perch's own records, not Nest's, so the list is a JSON file beside the store
 // (FINDINGS.md, "No place for an app's own records").
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import * as NodePath from "node:path";
-import { promisify } from "node:util";
 
 import * as Schema from "effect/Schema";
 
-import { Project } from "../shared/api.ts";
-import { gitRoot } from "./git.ts";
+import { cloneName, Project } from "../shared/api.ts";
+import { git, gitRoot } from "./git.ts";
 
 const ProjectsFile = Schema.Struct({ projects: Schema.Array(Project) });
 const decodeFile = Schema.decodeUnknownSync(Schema.fromJsonString(ProjectsFile));
@@ -43,8 +41,6 @@ export interface Projects {
   remove(id: string): Promise<void>;
 }
 
-const run = promisify(execFile);
-
 const exists = (path: string) =>
   stat(path).then(
     () => true,
@@ -56,14 +52,6 @@ export const cloneUrl = (given: string) => {
   const trimmed = given.trim().replace(/\/+$/, "");
   return /^[\w.-]+\/[\w.-]+$/.test(trimmed) ? `https://github.com/${trimmed}.git` : trimmed;
 };
-
-/** The folder a clone of `url` gets: its last part without `.git`. */
-export const cloneName = (url: string) =>
-  url
-    .replace(/\/+$/, "")
-    .split(/[/:]/)
-    .at(-1)
-    ?.replace(/\.git$/, "") ?? "";
 
 export const openProjects = async (dataDir: string, home: string): Promise<Projects> => {
   const file = NodePath.join(dataDir, "projects.json");
@@ -124,17 +112,16 @@ export const openProjects = async (dataDir: string, home: string): Promise<Proje
     create: async (name, given) => {
       const path = await target(name, given);
       await mkdir(path, { recursive: true });
-      await run("git", ["init", "--quiet"], { cwd: path });
+      await git(path, ["init", "--quiet"]);
       return self.add(path);
     },
     clone: async (given, into) => {
       const url = cloneUrl(given);
       const path = await target(cloneName(url), into);
-      await mkdir(NodePath.dirname(path), { recursive: true });
+      const folder = NodePath.dirname(path);
+      await mkdir(folder, { recursive: true });
       try {
-        await run("git", ["clone", "--quiet", "--", url, path], {
-          env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-        });
+        await git(folder, ["clone", "--quiet", "--", url, path]);
       } catch (error) {
         const said =
           error instanceof Error && "stderr" in error && typeof error.stderr === "string"
@@ -159,7 +146,6 @@ export const openProjects = async (dataDir: string, home: string): Promise<Proje
         name: NodePath.basename(path),
         path,
         git: (await gitRoot(path)) !== undefined,
-        addedAt: new Date().toISOString(),
       };
       projects = [...projects, project];
       await save();
