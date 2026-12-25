@@ -130,7 +130,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line) as {
     id?: number;
     method: string;
-    params?: { type: string; apiKey?: string };
+    params?: { type: string; apiKey?: string; cursor?: string };
   };
   note({ method: message.method });
   if (message.id === undefined) {
@@ -139,8 +139,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (message.method === "initialize") {
     write({ id: message.id, result: { userAgent: "codex/0.0.0", codexHome: "/nowhere" } });
   } else if (message.method === "model/list") {
-    const { cursor } = (message as { params?: { cursor?: string } }).params ?? {};
-    write({ id: message.id, result: PAGES[cursor ?? "first"] });
+    write({ id: message.id, result: PAGES[message.params?.cursor ?? "first"] });
   } else if (message.method === "config/read") {
     write({
       id: message.id,

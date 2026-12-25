@@ -388,15 +388,13 @@ process.stdin.on("data", (chunk: string) => {
           });
           dialogs.set("ui-pre", (answer) => {
             respond({ disposition: "started" });
-            void (async () => {
-              send({ type: "agent_start" });
-              say(
-                answer["cancelled"] === true
-                  ? "preflight cancelled"
-                  : `preflight confirmed: ${String(answer["confirmed"])}`,
-              );
-              send({ type: "agent_settled" });
-            })();
+            send({ type: "agent_start" });
+            say(
+              answer["cancelled"] === true
+                ? "preflight cancelled"
+                : `preflight confirmed: ${String(answer["confirmed"])}`,
+            );
+            send({ type: "agent_settled" });
           });
           break;
         }
