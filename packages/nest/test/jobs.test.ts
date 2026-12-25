@@ -243,7 +243,14 @@ describe("a step that fails", () => {
         name: "picky",
         run: (job) =>
           Effect.gen(function* () {
-            seen.push(yield* reasonOf(job.step("odd", Effect.succeed(() => 1))));
+            seen.push(
+              yield* reasonOf(
+                job.step(
+                  "odd",
+                  Effect.succeed(() => 1),
+                ),
+              ),
+            );
             yield* job.sleep("rest", "20 millis");
           }),
       });

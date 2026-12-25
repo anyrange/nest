@@ -576,9 +576,9 @@ export const modelsOf = (
   };
 };
 
-const failed = (message: string, installed: boolean, version?: string): Discovery => ({
-  installed,
-  ...(version === undefined ? {} : { version }),
+/** What is found of a `claude` that is there and did not say what it has. */
+const failed = (message: string): Discovery => ({
+  installed: true,
   auth: "unknown",
   unavailable: { reason: "failed", message },
   models: [],
@@ -629,11 +629,11 @@ export const discover = (
     ).pipe(Effect.option);
     if (Option.isNone(answer) || !answer.value.ok) {
       const given = args.length === 0 ? "" : `, started with ${args.join(" ")}`;
-      return failed(`${label} did not start to say what it has${given}.`, true);
+      return failed(`${label} did not start to say what it has${given}.`);
     }
     const initialized = decodeInitialized(answer.value.value);
     if (Option.isNone(initialized)) {
-      return failed(`${label} answered with something Nest cannot read.`, true);
+      return failed(`${label} answered with something Nest cannot read.`);
     }
     const { claude_code_version: version, models = [], account } = initialized.value;
     const auth = signedInBy(account)

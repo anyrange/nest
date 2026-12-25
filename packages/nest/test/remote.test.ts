@@ -408,6 +408,10 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
     const { total } = await the().usage.totals({ since: 60_000, thread: run.thread });
     assert.include(total, { runs: 1, inputTokens: 5 });
     assert.strictEqual((await the().usage.totals({ thread: "thr_none" })).total.runs, 0);
+    // Since ever, and since before any date there is.
+    for (const since of [Infinity, 1e30]) {
+      assert.include((await the().usage.totals({ since, thread: run.thread })).total, { runs: 1 });
+    }
     assert.isNotEmpty(await the().usage.limits());
     // What the test of a usage limit left.
     const waiting = await the().cooldowns.list();
@@ -622,6 +626,31 @@ describe("a connection", () => {
     await other.close();
   });
 
+  it("tells a proxy before the server its headers, and only a known server its token", async () => {
+    const lacking: Array<string> = [];
+    const asked: Array<string | null> = [];
+    const remote = await connectNest({
+      url: server.url,
+      token: TOKEN,
+      environment: box.environment.id,
+      headers: { "x-gate": "open" },
+      fetch: async (input, init) => {
+        const { headers, url } = new Request(input, init);
+        if (headers.get("x-gate") !== "open") {
+          lacking.push(url);
+          return new Response("no", { status: 403 });
+        }
+        asked.push(headers.get("authorization"));
+        return fetch(input, init);
+      },
+    });
+    assert.deepStrictEqual(asked, [null, `Bearer ${TOKEN}`]);
+    const run = await remote.dispatch({ message: "hello" });
+    assert.include(await run.wait(), { status: "succeeded", output: "hello" });
+    assert.isEmpty(lacking);
+    await remote.close();
+  });
+
   it("says so where no Nest it can speak to answers", async () => {
     const page = await serve(async () => new Response("<html>hi</html>"));
     const newer = await serve(async () =>
@@ -664,6 +693,10 @@ describe("a connection", () => {
       refused = error;
     });
     assert.instanceOf(refused, TypeError);
+    // Where they are under a path of their own, its last slash may be left out.
+    const under = await connectNest({ url: server.url, token: TOKEN, app: `${server.url}/api` });
+    assert.strictEqual((await under.fetch("/projects")).status, 401);
+    await under.close();
   });
 
   it("refuses to send what only code beside the agent can be given", async () => {

@@ -87,6 +87,10 @@ const script = async (turn: Turn) => {
   if (command === "edit") {
     return (await turn.ask({ kind: "edit", title: "Edit README.md" }))?.outcome ?? "released";
   }
+  if (command === "submit") {
+    await turn.callTool("submit_result", { verdict: "approve", score: 3 });
+    return "Looks good.";
+  }
   if (command === "review") {
     const names = (await turn.tools()).map(({ name }) => name);
     const found = await turn.callTool("look_up", { word: "nest" });
@@ -223,6 +227,37 @@ describe("the plain API", () => {
     if (settled.status === "cancelled") {
       assert.deepStrictEqual(settled.by, { kind: "system", id: "nest" });
     }
+  });
+
+  it("cancels a run whose signal aborts before its dispatch has come back", async () => {
+    const controller = new AbortController();
+    const dispatched = nest.dispatch(echo, { message: "wait", signal: controller.signal });
+    controller.abort();
+    assert.strictEqual((await (await dispatched).wait()).status, "cancelled");
+  });
+
+  it("tells what the host's own schema threw as a result is read again", async () => {
+    let broken = false;
+    const agent = defineAgent({
+      name: "breaking",
+      instructions: "Review.",
+      result: Review.refine(() => {
+        if (broken) {
+          throw new TypeError("the schema broke");
+        }
+        return true;
+      }),
+    });
+    const own = await createNest({ harnesses: { s: scripted(script).harness }, agents: [agent] });
+    const run = await own.dispatch(agent, { message: "submit" });
+    assert.strictEqual((await run.wait()).status, "succeeded");
+    broken = true;
+    const again = await (await own.run(run.id))?.wait();
+    assert.strictEqual(again?.status, "failed");
+    if (again?.status === "failed") {
+      assert.match(again.message, /the schema broke/);
+    }
+    await own.close();
   });
 
   it("stops waiting, not the run, when wait's own signal aborts", async () => {

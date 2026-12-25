@@ -411,7 +411,7 @@ export const usageOf = (events: ReadonlyArray<Events.Stored>): Events.UsageTotal
   let totals: Events.UsageTotals | undefined;
   for (const { event } of events) {
     if (event.type === "compaction.completed" && typeof event["afterTokens"] === "number") {
-      totals = { ...totals, contextUsed: event["afterTokens"] };
+      totals = Events.addUsage(totals, { contextUsed: event["afterTokens"] });
     }
     if (event.type !== "usage") {
       continue;

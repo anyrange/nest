@@ -953,7 +953,7 @@ const opsOf = (c: Connection): Store.Ops => ({
       .map(settingOf),
   putSetting: ({ key, value }) => {
     upsert(c, "settings", {
-      key: key,
+      key,
       doc: json(value),
     });
   },

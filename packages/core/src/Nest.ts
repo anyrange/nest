@@ -887,10 +887,10 @@ export class Nest extends Context.Service<
 >()("nest/Nest") {}
 
 /** The agent and options of a dispatch's arguments: `(agent, options)`, or `(options)`. */
-export const argumentsOf = (
-  first: Agent.Any | string | Commands.DispatchOptions,
-  second: Commands.DispatchOptions | undefined,
-): readonly [Agent.Any | string | undefined, Commands.DispatchOptions] =>
+export const argumentsOf = <O extends Pick<Commands.DispatchOptions, "message">>(
+  first: Agent.Any | string | O,
+  second: O | undefined,
+): readonly [Agent.Any | string | undefined, O | { readonly message: string }] =>
   typeof first === "string" || Agent.isAgent(first)
     ? [first, second ?? { message: "" }]
     : [undefined, first];

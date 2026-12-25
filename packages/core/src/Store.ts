@@ -1356,6 +1356,7 @@ const viewOf = (ops: Ops): Projection.View => ({
 
 /** An event's fields as JSON: what a backend stores, the same in each. */
 const jsonFields = (fields: Events.Fields): Events.Fields => {
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- not a copy, but the fields as JSON has them: no `undefined`, a date as its text.
   const read: unknown = JSON.parse(JSON.stringify(fields));
   if (!Events.isFields(read)) {
     throw new Failure("invalid", "an event is not JSON");
@@ -2355,7 +2356,7 @@ const makeMemoryDriver = (): Driver => {
           steers,
         ];
         for (const table of projected) {
-          for (const { id } of [...view(table).values()]) {
+          for (const { id } of view(table).values()) {
             table.delete(id);
           }
         }
