@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 
 import { withCauses } from "./errorText.ts";
 import type { Outcome } from "./Harness.ts";
+import * as Metrics from "./Metrics.ts";
 import type * as Schemas from "./Schemas.ts";
 import { outcomeOf } from "./Tool.ts";
 import * as Tracing from "./Tracing.ts";
@@ -41,5 +42,6 @@ export const answerCall = (
         isError: true,
       });
     }),
+    Metrics.tool(tool.name),
     Tracing.toolSpan(tool.name, input),
   );

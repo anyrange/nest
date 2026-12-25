@@ -43,6 +43,7 @@ import type * as Limits from "@nest/core/Limits";
 import * as Models from "@nest/core/Models";
 import type * as Machine from "@nest/core/Machine";
 import * as Nest from "@nest/core/Nest";
+import * as Observability from "@nest/core/Observability";
 import type * as ProviderRecord from "@nest/core/ProviderRecord";
 import * as Schedules from "@nest/core/Schedules";
 import type * as Store from "@nest/core/Store";
@@ -231,6 +232,9 @@ const root = Flag.String("root").pipe(
   Flag.withDefault("."),
 );
 
+/** The variables of OpenTelemetry's that say where telemetry goes. */
+const EXPORTS = /^OTEL_EXPORTER_OTLP_(?:[A-Z]+_)?ENDPOINT$/;
+
 /**
  * Nest for `root`, on Node's services and `fetch`. `auto`: the store's worker when no other
  * process is; `client`: never, for a command that only reads or changes the store.
@@ -239,12 +243,24 @@ const nestLayer = (root: string, role: Nest.Role, options: { readonly observed?:
   Layer.unwrap(
     Effect.gen(function* () {
       const project = yield* Project.load(root);
-      if (options.observed !== true || project.observability !== undefined) {
-        return Builtins.layer({ ...project, role });
+      const given = Observability.listOf(project.observability);
+      const has = (kind: Observability.Kind) =>
+        given.some((one) => Observability.backendOf(one)?.kind === kind);
+      const more: Array<Observability.Observability> = [];
+      // Each is loaded where it is asked for: no other command has a use for it.
+      if (options.observed === true && !has("store")) {
+        const { observability } = yield* Effect.promise(() => import("./observability/index.ts"));
+        more.push(observability());
       }
-      // Loaded where it is asked for: no other command has a use for it.
-      const { observability } = yield* Effect.promise(() => import("./observability/index.ts"));
-      return Builtins.layer({ ...project, role, observability: observability() });
+      if (
+        role === "auto" &&
+        !has("exporter") &&
+        Object.keys(process.env).some((name) => EXPORTS.test(name))
+      ) {
+        const { isConfigured, otlp } = yield* Effect.promise(() => import("./otlp.ts"));
+        more.push(...(isConfigured() ? [otlp()] : []));
+      }
+      return Builtins.layer({ ...project, role, observability: [...given, ...more] });
     }),
   ).pipe(Layer.provideMerge(FetchHttpClient.layer));
 

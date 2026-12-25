@@ -34,7 +34,8 @@
     "./remote": "./src/remote.ts",
     "./remote/ssh": "./src/remote/ssh.ts",
     "./observability": "./src/observability/index.ts",
-    "./observability/remote": "./src/observability/remote.ts"
+    "./observability/remote": "./src/observability/remote.ts",
+    "./otlp": "./src/otlp.ts"
   },
   "publishConfig": {
     "bin": {
@@ -108,6 +109,10 @@
       "./observability/remote": {
         "types": "./dist/observability/remote.d.ts",
         "default": "./dist/observability/remote.js"
+      },
+      "./otlp": {
+        "types": "./dist/otlp.d.ts",
+        "default": "./dist/otlp.js"
       }
     },
     "access": "public",

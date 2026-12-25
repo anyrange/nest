@@ -35,7 +35,11 @@ const recorder = () => {
       return span;
     },
   });
-  const named = (name: string) => spans.filter((span) => span.name === name);
+  /** By a span's name, or by its operation, which its name has more after. */
+  const named = (name: string) =>
+    spans.filter(
+      (span) => span.name === name || span.attributes.get("gen_ai.operation.name") === name,
+    );
   return {
     spans,
     layer: Layer.succeed(Tracer.Tracer, tracer),
@@ -92,6 +96,7 @@ const agents = scriptedEffect((turn) =>
       inputTokens: 10,
       outputTokens: 3,
       cachedReadTokens: 4,
+      totalTokens: 13,
       cost: { amount: 0.25, currency: "USD" },
     });
     return `did ${lastLine(turn.prompt)}`;
@@ -164,6 +169,7 @@ describe("a run's spans", () => {
       };
       const kept = yield* spansWith({});
       const chat = kept.one("chat");
+      assert.strictEqual(chat.name, "chat big");
       for (const [key, value] of Object.entries({
         "gen_ai.operation.name": "chat",
         "gen_ai.provider.name": "s",
@@ -171,12 +177,13 @@ describe("a run's spans", () => {
         "nest.model.options.effort": "high",
         "gen_ai.usage.input_tokens": 10,
         "gen_ai.usage.output_tokens": 3,
-        "gen_ai.usage.cached_tokens": 4,
+        "gen_ai.usage.cache_read.input_tokens": 4,
         "gen_ai.usage.cost": 0.25,
       })) {
         assert.strictEqual(get(chat, key), value, key);
       }
       const tool = kept.one("execute_tool");
+      assert.strictEqual(tool.name, "execute_tool Read");
       assert.strictEqual(get(tool, "gen_ai.tool.name"), "Read");
       assert.strictEqual(parentOf(tool), chat.spanId);
       assert.isTrue(failed(tool));

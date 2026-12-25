@@ -78,62 +78,63 @@ the package manager.
 
 ### The core's modules
 
-| Module                                                | What it is                                                                                                                 |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `Nest.ts`                                             | The `Nest` service and its layer: options, the role, and each method as a call into the modules below                      |
-| `Runtime.ts`                                          | What the modules share: the store, the harnesses, the presets, the live feed, this process's sessions                      |
-| `Commands.ts`                                         | What any process may write, each one transaction: dispatch, cancel, interrupt, answer, steer, thread and workspace changes |
-| `Queries.ts`                                          | What any process may read: runs, threads, transcripts, timelines, the event feed, export                                   |
-| `Threads.ts`                                          | A thread's operations over its session and files: fork, compact, rollback, diffs, and removal with its checkpoints         |
-| `Timeline.ts`                                         | A thread as a chat shows it, folded from its events (`buildTimeline`, `applyEvent`). Pure, and no Node                     |
-| `Attachments.ts`                                      | The bytes messages carry, by id: in memory, or in a directory. No Node until a directory is used                           |
-| `Checkpoints.ts`                                      | A working tree's files as a commit under `refs/nest/checkpoints/<id>`: capture, restore, diff                              |
-| `Snapshots.ts`                                        | The schemas of a diff and a checkpoint, with nothing of Node, for a client                                                 |
-| `Steers.ts`                                           | A steer as a stored operation: asking for one, the worker's delivery, and each way it settles                              |
-| `Worker.ts`                                           | The worker: its lease, taking queued runs, the outbox, recovery                                                            |
-| `Attempt.ts`                                          | Running one run: its workspace, models in order, sessions, turns, results, failover and pauses                             |
-| `Presets.ts`                                          | A run's options resolved over its preset's and Nest's: models, access, tools, workspace                                    |
-| `Handoff.ts`                                          | The session a run goes on in, and what it is told of the thread it missed                                                  |
-| `History.ts`                                          | A turn's input as text, and a thread's title                                                                               |
-| `Policy.ts`                                           | The access policy that answers permission requests in `auto` mode                                                          |
-| `Errors.ts`, `errorText.ts`                           | The tagged errors; an error's message with its causes, never for an HTTP body                                              |
-| `Workspace.ts`                                        | Workspaces: choices, worktrees and their mirrors, `exec` on the host, `diff`                                               |
-| `Store.ts`, `Events.ts`, `Projection.ts`              | The store's contract, the events, and the fold from events to threads, runs, requests and steers                           |
-| `storage/memory.ts`, `storage/sqlite.ts`              | The two stores                                                                                                             |
-| `storage/modelFirst.ts`                               | The migration of a store from before models, presets and jobs were said as they are now                                    |
-| `Storage.ts`                                          | A store as the value given to Nest                                                                                         |
-| `Auth.ts`, `SignIns.ts`                               | The sign-in contract (`Harness.auth`) and its schemas; the sign-ins under way, one for each harness                        |
-| `Harness.ts`, `Harnesses.ts`                          | The harness contract; Nest's harnesses by name, each built on first use, changed live                                      |
-| `JsonLines.ts`, `childEnv.ts`                         | A child process that speaks JSON lines, for the harnesses; the environment a child gets, less Nest's own credentials       |
-| `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts` | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds                  |
-| `Providers.ts`, `ProviderRecord.ts`                   | The providers a person set up: kept in the store, made real in each process over those the host gave; their schemas        |
-| `ProvidersPage.ts`                                    | What a settings page of providers shows, whole, and the changes it makes, as data: pure, for a client too                  |
-| `Installs.ts`                                         | Installing and updating the programs of providers, one at a time, and adding agents of a registry; the host gives how      |
-| `Lineups.ts`, `Settings.ts`                           | The lists of models saved by a name, and favourites; what people set, read from the store through a schema                 |
-| `Tracing.ts`, `Redact.ts`                             | A run as spans, and the trace a tree of runs is; what looks like a credential, taken out                                   |
-| `Observability.ts`                                    | What keeping telemetry gives a Nest: its sink, routes and toolkit. The value of the option, and nothing that keeps it      |
-| `Cooldowns.ts`, `Limits.ts`                           | What is passed over after a usage limit, and ending it; every plan's usage, kept a minute                                  |
-| `UsageReport.ts`, `Usage.ts`                          | What the runs used, summed (pure, and no Node); reading it from the store, and the prices of models                        |
-| `Changes.ts`                                          | Which of the things a settings page shows changed                                                                          |
-| `Preset.ts`, `Tool.ts`, `ToolHost.ts`, `Skills.ts`    | Presets and run options, tools, serving tools to a session, skills                                                         |
-| `Schemas.ts`                                          | What Nest needs of a schema, Effect's or a Standard Schema: its JSON Schema, decoding, encoding                            |
-| `Toolkit.ts`, `Toolkits.ts`                           | The toolkit contract and the caller's scope; the built-in `delegation` and `schedules` toolkits, and their client tools    |
-| `Delegation.ts`                                       | What an agent inside a run may reach and start, its tree's limits, suspending a run that waits, telling a thread           |
-| `Elsewhere.ts`                                        | Child runs on other machines: the job that stands for one here                                                             |
-| `Job.ts`                                              | What a job is: a run whose work is the host's code, its context and its steps                                              |
-| `Jobs.ts`                                             | Runs jobs in the worker: replays the finished steps, writes each new one, suspends a run whose steps all wait              |
-| `Schedules.ts`                                        | Schedules: making, changing, pausing, resuming, triggering and reading them                                                |
-| `Recurrence.ts`                                       | When one fires: intervals, cron on a zone's clock, and what missed times come to. Pure                                     |
-| `Firing.ts`                                           | The worker's part: firing a due one, starting what waited, telling its `notify` thread                                     |
-| `Executions.ts`                                       | What follows a scheduled run's end: its execution, a retry, the failures counted, a schedule's stop                        |
-| `Follows.ts`                                          | When runs, threads and signals a follow waits for have come: the rules, run in the transactions that make it so            |
-| `Following.ts`                                        | Follows and signals as any process asks for them, and the worker's part: telling a follow's thread                         |
-| `Budget.ts`                                           | Whether a tree of runs has used what it may, or has `maxRuns` of them: asked before a run joins it, and before each turn   |
-| `Http.ts`                                             | The HTTP routes and their helpers                                                                                          |
-| `Remote.ts`, `connect.ts`                             | The client of those routes: a Nest on another machine, in Effect and in Promises                                           |
-| `Environment.ts`, `Tokens.ts`                         | Which Nest a store is, and the routes' version; the tokens of clients, kept as hashes                                      |
-| `Machine.ts`, `Machines.ts`                           | What is told of another machine, and what a token may do (schemas, no Node); keeping machines and passing requests on      |
-| `plain.ts`                                            | What the two plain APIs share: `NestError`, and an Effect as a Promise. No Node                                            |
+| Module                                                | What it is                                                                                                                                   |
+| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Nest.ts`                                             | The `Nest` service and its layer: options, the role, and each method as a call into the modules below                                        |
+| `Runtime.ts`                                          | What the modules share: the store, the harnesses, the presets, the live feed, this process's sessions                                        |
+| `Commands.ts`                                         | What any process may write, each one transaction: dispatch, cancel, interrupt, answer, steer, thread and workspace changes                   |
+| `Queries.ts`                                          | What any process may read: runs, threads, transcripts, timelines, the event feed, export                                                     |
+| `Threads.ts`                                          | A thread's operations over its session and files: fork, compact, rollback, diffs, and removal with its checkpoints                           |
+| `Timeline.ts`                                         | A thread as a chat shows it, folded from its events (`buildTimeline`, `applyEvent`). Pure, and no Node                                       |
+| `Attachments.ts`                                      | The bytes messages carry, by id: in memory, or in a directory. No Node until a directory is used                                             |
+| `Checkpoints.ts`                                      | A working tree's files as a commit under `refs/nest/checkpoints/<id>`: capture, restore, diff                                                |
+| `Snapshots.ts`                                        | The schemas of a diff and a checkpoint, with nothing of Node, for a client                                                                   |
+| `Steers.ts`                                           | A steer as a stored operation: asking for one, the worker's delivery, and each way it settles                                                |
+| `Worker.ts`                                           | The worker: its lease, taking queued runs, the outbox, recovery                                                                              |
+| `Attempt.ts`                                          | Running one run: its workspace, models in order, sessions, turns, results, failover and pauses                                               |
+| `Presets.ts`                                          | A run's options resolved over its preset's and Nest's: models, access, tools, workspace                                                      |
+| `Handoff.ts`                                          | The session a run goes on in, and what it is told of the thread it missed                                                                    |
+| `History.ts`                                          | A turn's input as text, and a thread's title                                                                                                 |
+| `Policy.ts`                                           | The access policy that answers permission requests in `auto` mode                                                                            |
+| `Errors.ts`, `errorText.ts`                           | The tagged errors; an error's message with its causes, never for an HTTP body                                                                |
+| `Workspace.ts`                                        | Workspaces: choices, worktrees and their mirrors, `exec` on the host, `diff`                                                                 |
+| `Store.ts`, `Events.ts`, `Projection.ts`              | The store's contract, the events, and the fold from events to threads, runs, requests and steers                                             |
+| `storage/memory.ts`, `storage/sqlite.ts`              | The two stores                                                                                                                               |
+| `storage/modelFirst.ts`                               | The migration of a store from before models, presets and jobs were said as they are now                                                      |
+| `Storage.ts`                                          | A store as the value given to Nest                                                                                                           |
+| `Auth.ts`, `SignIns.ts`                               | The sign-in contract (`Harness.auth`) and its schemas; the sign-ins under way, one for each harness                                          |
+| `Harness.ts`, `Harnesses.ts`                          | The harness contract; Nest's harnesses by name, each built on first use, changed live                                                        |
+| `JsonLines.ts`, `childEnv.ts`                         | A child process that speaks JSON lines, for the harnesses; the environment a child gets, less Nest's own credentials                         |
+| `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts` | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds                                    |
+| `Providers.ts`, `ProviderRecord.ts`                   | The providers a person set up: kept in the store, made real in each process over those the host gave; their schemas                          |
+| `ProvidersPage.ts`                                    | What a settings page of providers shows, whole, and the changes it makes, as data: pure, for a client too                                    |
+| `Installs.ts`                                         | Installing and updating the programs of providers, one at a time, and adding agents of a registry; the host gives how                        |
+| `Lineups.ts`, `Settings.ts`                           | The lists of models saved by a name, and favourites; what people set, read from the store through a schema                                   |
+| `Tracing.ts`, `Redact.ts`                             | A run as spans, and the trace a tree of runs is; what looks like a credential, taken out                                                     |
+| `Metrics.ts`                                          | What Nest counts, and its names: turns, tools, tokens, cost, runs, waits, failovers                                                          |
+| `Observability.ts`                                    | Where telemetry goes: a store's sink, routes and toolkit, or an exporter's sink. The value of the option, and nothing that keeps or sends it |
+| `Cooldowns.ts`, `Limits.ts`                           | What is passed over after a usage limit, and ending it; every plan's usage, kept a minute                                                    |
+| `UsageReport.ts`, `Usage.ts`                          | What the runs used, summed (pure, and no Node); reading it from the store, and the prices of models                                          |
+| `Changes.ts`                                          | Which of the things a settings page shows changed                                                                                            |
+| `Preset.ts`, `Tool.ts`, `ToolHost.ts`, `Skills.ts`    | Presets and run options, tools, serving tools to a session, skills                                                                           |
+| `Schemas.ts`                                          | What Nest needs of a schema, Effect's or a Standard Schema: its JSON Schema, decoding, encoding                                              |
+| `Toolkit.ts`, `Toolkits.ts`                           | The toolkit contract and the caller's scope; the built-in `delegation` and `schedules` toolkits, and their client tools                      |
+| `Delegation.ts`                                       | What an agent inside a run may reach and start, its tree's limits, suspending a run that waits, telling a thread                             |
+| `Elsewhere.ts`                                        | Child runs on other machines: the job that stands for one here                                                                               |
+| `Job.ts`                                              | What a job is: a run whose work is the host's code, its context and its steps                                                                |
+| `Jobs.ts`                                             | Runs jobs in the worker: replays the finished steps, writes each new one, suspends a run whose steps all wait                                |
+| `Schedules.ts`                                        | Schedules: making, changing, pausing, resuming, triggering and reading them                                                                  |
+| `Recurrence.ts`                                       | When one fires: intervals, cron on a zone's clock, and what missed times come to. Pure                                                       |
+| `Firing.ts`                                           | The worker's part: firing a due one, starting what waited, telling its `notify` thread                                                       |
+| `Executions.ts`                                       | What follows a scheduled run's end: its execution, a retry, the failures counted, a schedule's stop                                          |
+| `Follows.ts`                                          | When runs, threads and signals a follow waits for have come: the rules, run in the transactions that make it so                              |
+| `Following.ts`                                        | Follows and signals as any process asks for them, and the worker's part: telling a follow's thread                                           |
+| `Budget.ts`                                           | Whether a tree of runs has used what it may, or has `maxRuns` of them: asked before a run joins it, and before each turn                     |
+| `Http.ts`                                             | The HTTP routes and their helpers                                                                                                            |
+| `Remote.ts`, `connect.ts`                             | The client of those routes: a Nest on another machine, in Effect and in Promises                                                             |
+| `Environment.ts`, `Tokens.ts`                         | Which Nest a store is, and the routes' version; the tokens of clients, kept as hashes                                                        |
+| `Machine.ts`, `Machines.ts`                           | What is told of another machine, and what a token may do (schemas, no Node); keeping machines and passing requests on                        |
+| `plain.ts`                                            | What the two plain APIs share: `NestError`, and an Effect as a Promise. No Node                                                              |
 
 ## The store
 

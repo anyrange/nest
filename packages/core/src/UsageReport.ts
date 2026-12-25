@@ -71,11 +71,8 @@ export const Totals = Schema.Struct({
 });
 export type Totals = typeof Totals.Type;
 
-/** The cost of what a model used, by its price, else as its harness told it. */
-const costOf = (usage: Events.UsageTotals, price: Price | undefined): number | undefined => {
-  if (price === undefined) {
-    return usage.cost?.currency === "USD" ? usage.cost.amount : undefined;
-  }
+/** What went into a model, by where it came from: `fresh` is what no cache had. */
+const inputOf = (usage: Events.UsageTotals) => {
   const read = usage.cachedReadTokens ?? 0;
   const write = usage.cachedWriteTokens ?? 0;
   const input = usage.inputTokens ?? 0;
@@ -83,10 +80,27 @@ const costOf = (usage: Events.UsageTotals, price: Price | undefined): number | u
   // Some harnesses count what was cached in the input, some beside it: their total tells which.
   const inside =
     read + write > 0 && usage.totalTokens !== undefined && usage.totalTokens <= input + output;
-  const fresh = inside ? Math.max(0, input - read - write) : input;
+  return { read, write, fresh: inside ? Math.max(0, input - read - write) : input };
+};
+
+/** All the tokens that went into a model, cached or not, whichever way its harness counts. */
+export const allInputOf = (usage: Events.UsageTotals): number | undefined => {
+  if (usage.inputTokens === undefined) {
+    return undefined;
+  }
+  const { fresh, read, write } = inputOf(usage);
+  return fresh + read + write;
+};
+
+/** The cost of what a model used, by its price, else as its harness told it. */
+const costOf = (usage: Events.UsageTotals, price: Price | undefined): number | undefined => {
+  if (price === undefined) {
+    return usage.cost?.currency === "USD" ? usage.cost.amount : undefined;
+  }
+  const { fresh, read, write } = inputOf(usage);
   return (
     (fresh * price.input +
-      output * price.output +
+      (usage.outputTokens ?? 0) * price.output +
       read * (price.cachedRead ?? price.input) +
       write * (price.cachedWrite ?? price.input)) /
     1_000_000

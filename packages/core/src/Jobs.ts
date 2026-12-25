@@ -19,6 +19,7 @@ import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
 import type * as Preset from "./Preset.ts";
+import * as Metrics from "./Metrics.ts";
 import * as Presets from "./Presets.ts";
 import * as Attempt from "./Attempt.ts";
 import * as Commands from "./Commands.ts";
@@ -483,6 +484,9 @@ export const make = (
                 : new Tracing.Failed({ kind: "step_failed", message: end.error.message }),
             }),
           );
+          if (wait.request !== undefined) {
+            yield* Metrics.requestSince("question", wait.at);
+          }
           yield* Deferred.completeWith(wait.ended, endOf(wait.step, end));
         }
         // The code may have nothing to go on with until the rest is met too.

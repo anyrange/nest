@@ -5,7 +5,7 @@ runs it hands work to, the jobs they are part of and what they wait for are one 
 process or machine did the work.
 
 Nest can keep them itself, with nothing else to run ([below](#keep-them-in-nest)), or send them to
-any OpenTelemetry backend, or both.
+any OpenTelemetry backend ([further on](#send-it-to-a-collector)), or both.
 
 ## Keep them in Nest
 
@@ -98,9 +98,39 @@ for await (const event of telemetry.live({ status: "error" }, { signal })) {
 - `live` tells what its own process wrote. What another process on the same file writes is in the
   lists alone.
 
-## Send the spans somewhere
+## Send it to a collector
 
-Spans go to the `Tracer` in context. With Effect's own exporter, that is any OTLP endpoint:
+`otlp()` sends traces, metrics and logs to an OpenTelemetry collector, or to any backend that takes OTLP
+over HTTP (Grafana, Honeycomb, Datadog, the `/otlp` of another Nest):
+
+```ts
+import { otlp } from "@anyrange/nest/otlp";
+
+const nest = await createNest({
+  observability: otlp({ url: "http://localhost:4318", service: "my-app" }),
+});
+```
+
+| Option       | Default                 | Over the variable             | What it is                                           |
+| ------------ | ----------------------- | ----------------------------- | ---------------------------------------------------- |
+| `url`        | `http://localhost:4318` | `OTEL_EXPORTER_OTLP_ENDPOINT` | Where `/v1/traces`, `/v1/metrics` and `/v1/logs` are |
+| `headers`    |                         | `OTEL_EXPORTER_OTLP_HEADERS`  | Sent with each request, such as what signs it in     |
+| `service`    | `nest`                  | `OTEL_SERVICE_NAME`           | What this process goes by                            |
+| `attributes` |                         | `OTEL_RESOURCE_ATTRIBUTES`    | More of what it is                                   |
+| `protocol`   | `protobuf`              | `OTEL_EXPORTER_OTLP_PROTOCOL` | Or `json`. gRPC is not spoken                        |
+
+OpenTelemetry's other variables hold as well: an endpoint for one signal, `OTEL_TRACES_SAMPLER`,
+`OTEL_METRICS_EXPORTER=none`, `OTEL_SDK_DISABLED`. The CLI needs no config for it: `nest serve`, `nest run`
+and `nest mcp` send their telemetry where `OTEL_EXPORTER_OTLP_ENDPOINT` says, once it is set.
+
+To keep it in Nest and send it too, give both. They have each span by the same ids:
+
+```ts
+createNest({ observability: [observability(), otlp()] });
+```
+
+A host in Effect with an exporter of its own needs neither: spans go to the `Tracer` in context, and
+the metrics are Effect's.
 
 ```ts
 import * as Layer from "effect/Layer";
@@ -116,18 +146,21 @@ const Telemetry = Otlp.layerJson({
 const App = layer().pipe(Layer.provideMerge(Telemetry));
 ```
 
-A Nest with both `observability` and a tracer of the host's tells each of every span, by the same ids.
-With neither, a run has its trace recorded and nothing more is done.
+### With Grafana
 
-## What there is
+[`apps/telemetry`](../../apps/telemetry) is a stack to start from: a collector, Tempo, Prometheus, Loki and
+Grafana, with a dashboard of Nest's runs, cost, latency, tools and failovers, and links between a trace and
+its logs. It has scenarios to fill it with, on scripted agents, and a check that what they did is in it.
+
+## Spans
 
 | Span                                                          | What it is of                                                                                                         |
 | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `nest.run`                                                    | A run, from when a worker takes it to when it ends or begins to wait. One that waits has one for each time it goes on |
 | `nest.wait`                                                   | What the run waited for before it went on: `runs`, `request`, `signal`, `time` or `limit`                             |
 | `nest.attempt`                                                | The run on one model: a failover has one for each                                                                     |
-| `chat`                                                        | A turn of the agent, with its tokens and cost                                                                         |
-| `execute_tool`                                                | A call of a tool, the harness's own or Nest's                                                                         |
+| `chat <model>`                                                | A turn of the agent, with its tokens and cost                                                                         |
+| `execute_tool <tool>`                                         | A call of a tool, the harness's own or Nest's                                                                         |
 | `nest.delegate`                                               | A child run being started, beneath the call that asked for it                                                         |
 | `nest.request.wait`                                           | An approval or a question that holds a turn up                                                                        |
 | `nest.job.step`                                               | A step of a job, with all the time it waited                                                                          |
@@ -137,6 +170,27 @@ With neither, a run has its trace recorded and nothing more is done.
 Each has `nest.run.id`, `nest.project`, `gen_ai.conversation.id` (the thread) and, when a user
 dispatched the run, `user.id`. A model is `gen_ai.provider.name`, `gen_ai.request.model` and its
 settings as `nest.model.options.*`; usage is `gen_ai.usage.*`, on `chat` alone, so a sum counts it once.
+`gen_ai.usage.input_tokens` is all that went in, the cached with it, whichever way the harness counts.
+
+## Metrics
+
+They are counted in every Nest, with a tracer or without. In Prometheus their names have `_` for `.`, and
+the unit or `_total` after: `gen_ai_client_operation_duration_seconds`, `nest_runs_total`.
+
+| Metric                             | What it is                                                                                   | By                                                                                                          |
+| ---------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `gen_ai.client.operation.duration` | How long a turn (`chat`) or a tool's call (`execute_tool`) took. A histogram, as those below | `gen_ai.operation.name`, `gen_ai.provider.name`, `gen_ai.request.model` or `gen_ai.tool.name`, `error.type` |
+| `gen_ai.client.token.usage`        | Tokens a turn used                                                                           | `gen_ai.token.type` (`input`, `output`), provider, model                                                    |
+| `nest.cost`                        | What turns cost, in US dollars, where the harness says. A counter                            | Provider, model                                                                                             |
+| `nest.runs`                        | Runs that ended. A counter                                                                   | `nest.run.state`, `nest.project`, `nest.preset`, `nest.job`, `error.type`                                   |
+| `nest.run.duration`                | How long a run took, with all it waited                                                      | The same, but for the error                                                                                 |
+| `nest.run.queue.duration`          | How long a run waited to be started                                                          | `nest.project`, `nest.preset`, `nest.job`                                                                   |
+| `nest.request.duration`            | How long an approval or a question waited for its answer                                     | `nest.request.kind`                                                                                         |
+| `nest.runs.running`                | Runs this process works on now. A gauge                                                      |                                                                                                             |
+| `nest.failovers`                   | Models that failed, or were passed over while they cooled                                    | Provider, model, `nest.failover.reason`                                                                     |
+
+None has a run, a thread or a user, which would each be a series of its own: those are on spans. A run
+cancelled before a worker had it is in none of them.
 
 ## One trace
 

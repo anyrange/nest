@@ -212,7 +212,10 @@ export { audio, content, image, resource, resourceLink, result, text } from "./T
 export type HarnessDefinition = Harness.Definition;
 /** Where the store is, as `memory()` from `nest/storage/memory` or `sqlite()` from `nest/storage/sqlite` make one. */
 export type Storage = Storages.Storage;
-/** Where telemetry is kept, as `observability()` from `nest/observability` makes one. */
+/**
+ * Where telemetry goes: `observability()` from `nest/observability` keeps it, `otlp()` from
+ * `nest/otlp` sends it on.
+ */
 export type Observability = Observabilities.Observability;
 
 /**

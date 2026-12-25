@@ -48,13 +48,16 @@ export const observability = (options: ObservabilityOptions = {}): Observability
       `observability() has no option ${unknown}: it takes ${Object.keys(OPTIONS).join(", ")}.`,
     );
   }
-  return make(({ captureContent, directory }) => {
+  return make("store", ({ captureContent, directory }) => {
     const given =
       options.file ?? (directory === undefined ? undefined : join(directory, "telemetry.db"));
     const file = given === undefined ? undefined : resolve(given);
-    return Effect.map(open({ ...options, file, captureContent }), (opened) => ({
-      ...opened,
-      ownedPaths: file === undefined ? [] : BESIDE.map((suffix) => `${file}${suffix}`),
+    return Effect.map(open({ ...options, file, captureContent }), ({ local, ...kept }) => ({
+      local,
+      kept: {
+        ...kept,
+        ownedPaths: file === undefined ? [] : BESIDE.map((suffix) => `${file}${suffix}`),
+      },
     }));
   });
 };

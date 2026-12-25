@@ -1,0 +1,54 @@
+# OpenTelemetry's collector, and behind it Tempo for traces, Prometheus for metrics, Loki for logs,
+# and Grafana to look at them. Nothing here is Nest's: it is what a team may already run.
+# Every port is on this machine alone.
+name: nest-telemetry
+
+services:
+  collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0
+    command: ["--config=/etc/collector.yaml"]
+    volumes: ["./collector.yaml:/etc/collector.yaml:ro"]
+    ports: ["127.0.0.1:4318:4318"]
+    depends_on: [tempo, prometheus, loki]
+
+  tempo:
+    image: grafana/tempo:3.1.2
+    command: ["-config.file=/etc/tempo.yaml"]
+    volumes: ["./tempo.yaml:/etc/tempo.yaml:ro"]
+    ports: ["127.0.0.1:3200:3200"]
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    command:
+      - --config.file=/etc/prometheus.yaml
+      # The collector sends it OTLP, and Tempo the metrics it makes of spans.
+      - --web.enable-otlp-receiver
+      - --web.enable-remote-write-receiver
+    volumes: ["./prometheus.yaml:/etc/prometheus.yaml:ro"]
+    # It is not root, whose a tmpfs is.
+    tmpfs: ["/prometheus:mode=1777"]
+    ports: ["127.0.0.1:9090:9090"]
+
+  loki:
+    image: grafana/loki:3.7.11
+    ports: ["127.0.0.1:3100:3100"]
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/nest.json
+    volumes:
+      - ./grafana/datasources.yaml:/etc/grafana/provisioning/datasources/nest.yaml:ro
+      - ./grafana/dashboards.yaml:/etc/grafana/provisioning/dashboards/nest.yaml:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:3001:3000"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/health || exit 1"]
+      interval: 2s
+      retries: 60
+    depends_on: [tempo, prometheus, loki]

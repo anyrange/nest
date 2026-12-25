@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 
 import { withCauses } from "./errorText.ts";
 import { HarnessError } from "./Harness.ts";
+import * as Metrics from "./Metrics.ts";
 import * as Models from "./Models.ts";
 import * as Store from "./Store.ts";
 
@@ -49,7 +50,7 @@ const make = (cooldownMillis: number) =>
           ),
         );
 
-    const run = Effect.fn("Failover.run")(function* <M extends Models.ModelRef, A, E, R>(
+    const run = Effect.fnUntraced(function* <M extends Models.ModelRef, A, E, R>(
       models: ReadonlyArray<M>,
       attempt: (model: M) => Effect.Effect<A, E | HarnessError, R>,
     ): Effect.fn.Return<A, E | HarnessError | Models.ModelsExhausted, R> {
@@ -65,11 +66,16 @@ const make = (cooldownMillis: number) =>
         .toArray();
       /** The providers whose account hit its limit in this run: their other models wait too. */
       const spent = new Map<string, number>();
+      yield* Effect.forEach(attempts, Metrics.failover, { discard: true });
+      const passOver = (passed: Models.Attempt) => {
+        attempts.push(passed);
+        return Metrics.failover(passed);
+      };
 
       for (const model of order) {
         const spentUntil = spent.get(model.provider);
         if (spentUntil !== undefined) {
-          attempts.push(skippedOf(model, spentUntil));
+          yield* passOver(skippedOf(model, spentUntil));
           continue;
         }
         const outcome = yield* Effect.result(attempt(model));
@@ -96,7 +102,7 @@ const make = (cooldownMillis: number) =>
             ...(window === undefined ? {} : { window }),
           });
         }
-        attempts.push({
+        yield* passOver({
           model: Models.selectionOf(model),
           kind: error.kind,
           reason: error.message,

@@ -59,6 +59,7 @@ export default defineConfig({
       {
         // Printing is their job: the examples' command-line output and the repository scripts.
         files: [
+          "apps/telemetry/**",
           "examples/**",
           "scripts/**",
           "packages/*/scripts/**",
@@ -92,6 +93,7 @@ export default defineConfig({
   test: {
     include: [
       "packages/*/test/**/*.test.{ts,tsx}",
+      "apps/*/test/**/*.test.ts",
       "examples/*/test/**/*.test.ts",
       "playground/*/test/**/*.test.ts",
     ],

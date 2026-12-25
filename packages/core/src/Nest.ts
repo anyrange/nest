@@ -235,11 +235,12 @@ export interface Options {
    */
   readonly checkpoints?: boolean;
   /**
-   * Keeps the telemetry of this Nest, and of what sends it some over OTLP, to look at and to ask:
-   * `observability()` of `nest/observability`. Its routes are among Nest's own. Default: none is
-   * kept, and spans go to the `Tracer` in context.
+   * Where the telemetry of this Nest goes. `observability()` of `nest/observability` keeps it, and
+   * that of what sends it some over OTLP, to look at and to ask: its routes are among Nest's own.
+   * `otlp()` of `nest/otlp` sends it to a collector. A list has both. Default: none is kept, and
+   * spans go to the `Tracer` in context.
    */
-  readonly observability?: Observability.Observability;
+  readonly observability?: Observability.Observability | ReadonlyArray<Observability.Observability>;
   /**
    * Whether spans hold what was said: messages, and what tools were given and answered. `redacted`
    * takes out what looks like a credential, `full` nothing. Default `none`.
@@ -1616,35 +1617,49 @@ const toolkitsOf = (
     return kits;
   });
 
-/** Opens the telemetry a Nest is to keep, beside its store's file. */
+const badObservability = (problem: string) =>
+  new InvalidOptions({ reason: "bad_observability", problem });
+/**
+ * Opens where a Nest's telemetry goes. A store is given the exporter's tracer as the one of its
+ * host, and tells it of every span: both have them by the same ids.
+ */
 const telemetryOf = Effect.fnUntraced(function* ({
   captureContent,
   observability,
   storage,
 }: Options) {
-  if (observability === undefined) {
-    return undefined;
-  }
-  const backend = Observability.backendOf(observability);
-  if (backend === undefined) {
-    return yield* new InvalidOptions({
-      reason: "bad_observability",
-      problem: "make it with observability() of nest/observability.",
-    });
+  const made: { [K in Observability.Kind]?: Observability.Backend } = {};
+  for (const one of Observability.listOf(observability)) {
+    const found = Observability.backendOf(one);
+    if (found === undefined) {
+      return yield* badObservability(
+        "make it with observability() of nest/observability, or otlp() of nest/otlp.",
+      );
+    }
+    if (made[found.kind] !== undefined) {
+      return yield* badObservability(`it takes one ${found.kind}, and has two.`);
+    }
+    made[found.kind] = found.backend;
   }
   const file = storage?.ownedPaths[0];
-  return yield* backend({
+  const host: Observability.Host = {
     directory: file === undefined ? undefined : dirname(file),
     captureContent: captureContent ?? "none",
-  }).pipe(
-    Effect.mapError(
-      (error) =>
-        new InvalidOptions({
-          reason: "bad_observability",
-          problem: `it could not be opened: ${withCauses(error)}`,
-        }),
-    ),
-  );
+  };
+  const openOne = (backend: Observability.Backend) =>
+    backend(host).pipe(
+      Effect.mapError((error) => badObservability(`it could not be opened: ${withCauses(error)}`)),
+    );
+  const exporter = made.exporter === undefined ? undefined : yield* openOne(made.exporter);
+  const store = made.store === undefined ? undefined : yield* openOne(made.store);
+  const kept = store?.kept;
+  return {
+    kept,
+    local: Layer.mergeAll(
+      store?.local ?? Layer.empty,
+      kept === undefined ? Layer.empty : Layer.succeed(Observability.Telemetry, kept),
+    ).pipe(Layer.provideMerge(exporter?.local ?? Layer.empty)),
+  };
 });
 
 /**
@@ -1716,24 +1731,28 @@ export const layer = (
         (storage === undefined ? undefined : Storage.backendOf(storage)) ?? Store.layerMemory();
       const telemetry = yield* telemetryOf(options);
       const toolkits = yield* toolkitsOf(
-        [...(options.toolkits ?? []), ...(telemetry === undefined ? [] : [telemetry.toolkit])],
+        [
+          ...(options.toolkits ?? []),
+          ...(telemetry.kept === undefined ? [] : [telemetry.kept.toolkit]),
+        ],
         presets,
       );
       const made = Layer.effect(
         Nest,
-        make(options, root, presets, definitions, toolkits, attachments, telemetry?.ownedPaths),
+        make(
+          options,
+          root,
+          presets,
+          definitions,
+          toolkits,
+          attachments,
+          telemetry.kept?.ownedPaths,
+        ),
       ).pipe(
         Layer.provide([ToolHost.layer, Failover.layer(options.cooldownMillis)]),
         Layer.provide(backend),
       );
       // What is done with the Nest is told with what it does itself: the host's own spans too.
-      return telemetry === undefined
-        ? made
-        : made.pipe(
-            Layer.provideMerge([
-              telemetry.local,
-              Layer.succeed(Observability.Telemetry, telemetry),
-            ]),
-          );
+      return made.pipe(Layer.provideMerge(telemetry.local));
     }),
   );
