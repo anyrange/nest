@@ -162,7 +162,7 @@ const allInside = (
  */
 export const isOurs = (
   names: ReadonlyArray<string>,
-  request: Harness.PermissionRequest,
+  request: Pick<Harness.PermissionRequest, "tool" | "title">,
 ): boolean => {
   const label = request.tool !== undefined && request.tool !== "" ? request.tool : request.title;
   return names.some(

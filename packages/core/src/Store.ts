@@ -204,6 +204,8 @@ export const Run = Schema.Struct({
   state: Events.RunState,
   previousRun: Schema.optional(Schema.String),
   origin: Events.Origin,
+  /** Where its spans belong; none in a run from before Nest kept it. */
+  trace: Schema.optional(Events.Trace),
   /** For a child: the run that started it, and the root of its tree. A root is its own root. */
   parentRun: Schema.optional(Schema.String),
   rootRun: Schema.String,

@@ -671,6 +671,9 @@ const baseOf = (given: string | URL): Effect.Effect<URL, RemoteError> =>
       }),
   });
 
+/** Where a trace's headers would be one more thing for a preflight to refuse. */
+const IN_BROWSER = "document" in globalThis || "WorkerGlobalScope" in globalThis;
+
 /** The caller's own headers, with nothing that lets this client in. */
 const bareHeadersOf = ({ headers = {} }: Options): Record<string, string> =>
   Object.fromEntries(
@@ -694,11 +697,10 @@ export const connect: (
 ) => Effect.Effect<Remote, RemoteError, HttpClient.HttpClient> = Effect.fn("Nest.connect")(
   function* (options: Options) {
     const init = Option.getOrUndefined(yield* Effect.serviceOption(FetchHttpClient.RequestInit));
-    // A trace's headers would be refused by a browser's preflight.
     const given = yield* HttpClient.HttpClient;
     const http = HttpClient.transformResponse(given, (response) =>
       response.pipe(
-        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        Effect.provideService(HttpClient.TracerPropagationEnabled, !IN_BROWSER),
         // Followed, a redirect would take the headers to another address, and may make a `GET` of
         // a call that changes something.
         Effect.provideService(FetchHttpClient.RequestInit, { ...init, redirect: "manual" }),

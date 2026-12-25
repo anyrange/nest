@@ -24,6 +24,7 @@ import type * as Scope from "effect/Scope";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as HttpIncomingMessage from "effect/http/HttpIncomingMessage";
+import * as HttpMiddleware from "effect/http/HttpMiddleware";
 import * as HttpServerError from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -58,9 +59,7 @@ export const toolSet = (
       if (tool === undefined) {
         return Effect.succeed({ text: `There is no tool named ${name}.`, isError: true });
       }
-      return answerCall(tool, input, (value) => provide(tool.run(value))).pipe(
-        Effect.withSpan(`Tool.${name}`),
-      );
+      return answerCall(tool, input, (value) => provide(tool.run(value)));
     },
   };
 };
@@ -178,7 +177,7 @@ export const respond: (
   HttpServerResponse.HttpServerResponse,
   never,
   HttpServerRequest.HttpServerRequest
-> = Effect.fn("ToolHost.respond")(function* (tools: ToolSet) {
+> = Effect.fnUntraced(function* (tools: ToolSet) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (request.method !== "POST") {
     return HttpServerResponse.empty({ status: 405 });
@@ -299,7 +298,10 @@ const make = Effect.gen(function* () {
     return yield* respond(tools);
   });
 
-  yield* server.serve(handle);
+  // An agent's calls are spans of its run, beneath its turn: not of a request of its harness.
+  yield* server
+    .serve(handle)
+    .pipe(Effect.provideService(HttpMiddleware.TracerDisabledWhen, () => true));
 
   return ToolHost.of({
     mount: (tools) =>

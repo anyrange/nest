@@ -21,6 +21,7 @@ import type * as Providers from "./Providers.ts";
 import type * as Store from "./Store.ts";
 import type * as Timeline from "./Timeline.ts";
 import type * as Toolkit from "./Toolkit.ts";
+import type * as Tracing from "./Tracing.ts";
 import type * as Workspace from "./Workspace.ts";
 
 /** The services Nest runs harnesses and tools with. */
@@ -56,6 +57,8 @@ export interface Config {
   readonly maxLiveSessions: number;
   /** What every run's session is given, beneath its preset's and its dispatch's. */
   readonly session: Presets.SessionDefaults;
+  /** Whether spans hold what was said. */
+  readonly captureContent: Tracing.CaptureContent;
 }
 
 /** A cancel: who, why, and the run that replaced it for a supersede. */
