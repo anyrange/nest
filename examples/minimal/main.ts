@@ -13,11 +13,11 @@ export const ask = async (message: string, options?: NestOptions) => {
 };
 
 if (import.meta.filename === process.argv[1]) {
-  const settled = await ask(process.argv[2] ?? "Say hello in one line.");
-  if (settled.status === "succeeded") {
-    console.log(settled.output);
+  const result = await ask(process.argv[2] ?? "Say hello in one line.");
+  if (result.status === "succeeded") {
+    console.log(result.output);
   } else {
-    console.error(settled.status === "failed" ? settled.message : `The run was ${settled.status}.`);
+    console.error(result.status === "failed" ? result.message : `The run was ${result.status}.`);
     process.exitCode = 1;
   }
 }

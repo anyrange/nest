@@ -4,7 +4,7 @@ A run is what its dispatch says: a message, and as much about how to work on it 
 is defined first.
 
 ```ts
-const settled = await nest.run({
+const result = await nest.run({
   message: "Review the change on this branch.",
   model: { provider: "claude", model: "claude-opus-5-5", options: { effort: "high" } },
   instructions: "Report only what you can quote.",
@@ -72,7 +72,7 @@ const review = definePreset({
 });
 
 const nest = await createNest({ presets: [review] });
-const settled = await nest.run(review, { message: "Review the last commit." });
+const result = await nest.run(review, { message: "Review the last commit." });
 ```
 
 A dispatch names a preset by its value, which types its `output` and `data`, or by its name

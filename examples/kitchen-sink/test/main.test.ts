@@ -91,8 +91,8 @@ describe("kitchen sink", () => {
     const nest = await nestOf();
     try {
       const { io, sink } = recorder();
-      const settled = await research(nest, sink, "What is Lantern?");
-      assert.deepInclude(settled, {
+      const result = await research(nest, sink, "What is Lantern?");
+      assert.deepInclude(result, {
         status: "succeeded",
         output: { summary: "A synced SQLite store.", parts: 2 },
       });
@@ -109,8 +109,8 @@ describe("kitchen sink", () => {
     const nest = await nestOf();
     try {
       const dropped = recorder(async () => ({ answers: { keep: "no" } }));
-      const settled = await writeBrief(nest, dropped.sink, "Does Lantern sync?");
-      assert.deepInclude(settled, {
+      const result = await writeBrief(nest, dropped.sink, "Does Lantern sync?");
+      assert.deepInclude(result, {
         status: "succeeded",
         output: { answer: "Every five minutes." },
       });
@@ -141,8 +141,8 @@ describe("kitchen sink", () => {
         asked.push(request);
         return { outcome: "allow_once" };
       });
-      const settled = await edit(nest, sink, "Add a CHANGELOG entry", { cwd: repo });
-      assert.deepInclude(settled, { status: "succeeded", output: "Added the entry." });
+      const result = await edit(nest, sink, "Add a CHANGELOG entry", { cwd: repo });
+      assert.deepInclude(result, { status: "succeeded", output: "Added the entry." });
       assert.deepInclude(asked[0]?.payload, { title: "edit CHANGELOG.md" });
       assert.include(io.notes.join("\n"), "CHANGELOG.md +3 -0");
     } finally {

@@ -191,10 +191,10 @@ await nest.cooldowns.clear({ provider: "claude" }); // go on now
 With `maxPause: 0`, or a reset further away than it allows, the run fails with `models_exhausted`, and its `attempts` say `until` when each model is passed over: the reset, or `cooldownMillis` from then where the provider gave none. To go on later all the same, for one a person asks for after the fact, schedule the thread's next message:
 
 ```ts
-const settled = await run.wait();
+const result = await run.wait();
 
-if (settled.status === "failed") {
-  const [at] = settled.attempts.flatMap(({ until }) => until ?? []).toSorted();
+if (result.status === "failed") {
+  const [at] = result.attempts.flatMap(({ until }) => until ?? []).toSorted();
   if (at !== undefined) {
     await nest.schedules.create({
       name: "Continue",
@@ -266,7 +266,7 @@ What a run actually ran on is in `run.status().settings` (`{ model?, modelName?,
 
 ## Usage tracking
 
-Providers emit `usage` events during a turn with tokens, context size, cost, and rate-limit status. When a run succeeds, `settled.usage` (and `run.status().usage`) contains the summed token counts and cost across all turns.
+Providers emit `usage` events during a turn with tokens, context size, cost, and rate-limit status. When a run succeeds, `result.usage` (and `run.status().usage`) contains the summed token counts and cost across all turns.
 
 `run.status().usageByModel` has what each model of the run used (`[{ provider, model, usage }]`), a failed attempt's too, in whatever state the run is.
 

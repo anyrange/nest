@@ -107,36 +107,36 @@ export const ask = async (nest: Nest, io: Io, question: string, key?: string) =>
     ...(key === undefined ? {} : { key }),
     ...chosen,
   });
-  const settled = await follow(run, io);
-  if (settled.status === "succeeded") {
+  const result = await follow(run, io);
+  if (result.status === "succeeded") {
     // Typed from the Zod schema: { answer: string; sources: string[] }.
-    io.out(`${settled.output.answer} [${settled.output.sources.join(", ")}]\n`);
+    io.out(`${result.output.answer} [${result.output.sources.join(", ")}]\n`);
   }
   io.note(`thread ${run.thread}`);
-  return settled;
+  return result;
 };
 
 /** `research`: the lead, and the researcher runs it started. */
 export const research = async (nest: Nest, io: Io, question: string) => {
   const run = await nest.dispatch(lead, { message: question, ...chosen });
-  const settled = await follow(run, io);
+  const result = await follow(run, io);
   for (const child of await nest.runs.children(run.id)) {
     io.note(`  child ${child.id} (${child.preset ?? "default"}): ${child.state}`);
   }
-  if (settled.status === "succeeded") {
-    io.out(`${settled.output.summary}\n`);
+  if (result.status === "succeeded") {
+    io.out(`${result.output.summary}\n`);
   }
-  return settled;
+  return result;
 };
 
 /** `brief`: the job, whose one question is yours to answer. */
 export const writeBrief = async (nest: Nest, io: Io, question: string) => {
   const run = await nest.dispatch(brief, { message: question });
-  const settled = await follow(run, io);
-  if (settled.status === "succeeded") {
-    io.out(`${settled.output.file ?? "Not kept."}\n`);
+  const result = await follow(run, io);
+  if (result.status === "succeeded") {
+    io.out(`${result.output.file ?? "Not kept."}\n`);
   }
-  return settled;
+  return result;
 };
 
 /** `edit`: the editor in its worktree; what it changed is a diff of the run. */
@@ -153,15 +153,15 @@ export const edit = async (
     ...(options.cwd === undefined ? {} : { workspace: { path: options.cwd } }),
     ...chosen,
   });
-  const settled = await follow(run, io);
+  const result = await follow(run, io);
   const diff = await nest.runs.diff(run.id);
   for (const file of diff.files) {
     io.note(`  ${file.status} ${file.path} +${file.additions} -${file.deletions}`);
   }
-  if (settled.status === "succeeded" && settled.worktree !== undefined) {
-    io.note(`worktree ${settled.worktree.worktree} on ${settled.worktree.branch ?? "no branch"}`);
+  if (result.status === "succeeded" && result.worktree !== undefined) {
+    io.note(`worktree ${result.worktree.worktree} on ${result.worktree.branch ?? "no branch"}`);
   }
-  return settled;
+  return result;
 };
 
 /** `threads`: the store's threads, most recently changed first. */
@@ -300,7 +300,7 @@ if (import.meta.filename === process.argv[1]) {
     const nest = await start();
     const io = terminal();
     try {
-      const settled =
+      const result =
         command === "ask"
           ? await ask(nest, io, text, key)
           : command === "research"
@@ -312,9 +312,9 @@ if (import.meta.filename === process.argv[1]) {
                 : command === "threads"
                   ? await threads(nest, io)
                   : await models(nest, io);
-      if (settled !== undefined && settled.status !== "succeeded") {
+      if (result !== undefined && result.status !== "succeeded") {
         console.error(
-          settled.status === "failed" ? settled.message : `The run was ${settled.status}.`,
+          result.status === "failed" ? result.message : `The run was ${result.status}.`,
         );
         process.exitCode = 1;
       }
