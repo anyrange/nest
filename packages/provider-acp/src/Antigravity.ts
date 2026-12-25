@@ -104,8 +104,9 @@ export const profileOf = (options: {
       ...Object.fromEntries(REMOVED.map((name) => [name, undefined])),
       ...given,
       GEMINI_HOME: options.directory,
-      // Its sign-in goes in the profile, and not in the keychain, where it takes itself to be
-      // run from another machine; it then opens no browser on this one either.
+      // Its sign-in goes in the profile, and not in the keychain. One before 1.5.16 did so where it
+      // took itself to be run from another machine; it then opens no browser on this one either.
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
       SSH_CONNECTION: process.env["SSH_CONNECTION"] ?? "127.0.0.1 0 127.0.0.1 0",
       AGY_ACP_FORCE_FILE_STORAGE: "1",
       AGY_CLI_DISABLE_AUTO_UPDATE: "true",
