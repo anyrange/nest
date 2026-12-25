@@ -11,13 +11,13 @@ nest serve --observability                                  # the Nest, wherever
 nest token add viewer --access read                         # a token to sign in with
 
 pnpm --filter @nest/viewer build
-node apps/viewer/server.ts --nest http://127.0.0.1:3000     # http://127.0.0.1:3080
+node playground/viewer/server.ts --nest http://127.0.0.1:3000     # http://127.0.0.1:3080
 ```
 
 Or in a container, of the page as it was built:
 
 ```sh
-docker build -t nest-viewer apps/viewer
+docker build -t nest-viewer playground/viewer
 docker run -p 127.0.0.1:3080:3080 -e NEST_URL=http://nest.internal:3000 nest-viewer
 ```
 

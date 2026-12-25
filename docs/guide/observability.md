@@ -100,7 +100,7 @@ for await (const event of telemetry.live({ status: "error" }, { signal })) {
 
 ### Look at it
 
-Nest has no page of its own. [`apps/viewer`](../../apps/viewer) is one to host beside it, as a service that
+Nest has no page of its own. [`playground/viewer`](../../playground/viewer) is one to host beside it, as a service that
 reads the routes above with a token. To have it in the tools you run already, use `otlp()`.
 
 ### Its limits
@@ -194,7 +194,7 @@ ways to send the same spans, so a Nest takes one of them.
 
 ## With Grafana
 
-[`apps/telemetry`](../../apps/telemetry) is a stack to start from: a collector, Tempo, Prometheus, Loki and
+[`playground/telemetry`](../../playground/telemetry) is a stack to start from: a collector, Tempo, Prometheus, Loki and
 Grafana, with a dashboard of Nest's runs, cost, latency, tools and failovers, and links between a trace and
 its logs. It has scenarios to fill it with, on scripted agents, and a check that what they did is in it.
 
