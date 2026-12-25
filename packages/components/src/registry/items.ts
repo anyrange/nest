@@ -15,7 +15,7 @@ export const groups = [
 ] as const;
 export type Group = (typeof groups)[number];
 
-/** Where a group is on the site's page of them all: `#/section/<this>`. */
+/** Where a group is on the site's page of them all: `/#<this>`. */
 export const sectionOf = (group: Group): string => group.toLowerCase();
 
 export interface Item {

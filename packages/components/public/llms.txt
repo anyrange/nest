@@ -10,6 +10,7 @@ Components take plain props and depend on no agent framework.
 
 - Source of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/nestcn/<name>.tsx
 - Source of a block: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/components/blocks/<name>.tsx
+- Source of a helper, a hook or a set of tokens: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/<path>, by the path beside it
 - Example of a component: https://raw.githubusercontent.com/anyrange/nest/main/packages/components/src/demos/<name>.tsx
 
 ## Blocks
@@ -123,23 +124,23 @@ Components take plain props and depend on no agent framework.
 - `code-block`: Highlighted code with a file name, copy button, and folding for long files.
 - `redacted-text`: Text blurred until it is pressed, such as an email. Hidden, it is not in the page.
 - `copy-button`: Icon button that copies text and confirms.
-- `patch`: Parses git patches and computes line diffs.
-- `markdown-blocks`: Splits growing Markdown into blocks that parse apart.
-- `ansi`: Parses ANSI escape sequences into styled spans.
-- `use-microphone`: Microphone stream and input level while enabled.
+- `patch`: Parses git patches and computes line diffs. Source: `src/lib/patch.ts`
+- `markdown-blocks`: Splits growing Markdown into blocks that parse apart. Source: `src/lib/markdown-blocks.ts`
+- `ansi`: Parses ANSI escape sequences into styled spans. Source: `src/lib/ansi.ts`
+- `use-microphone`: Microphone stream and input level while enabled. Source: `src/hooks/use-microphone.ts`
 - `fold`: Animated collapsible used by the other components.
 - `row-link`: List row that is a link when it has an address and a button when not.
 - `scroll-box`: Scroll area that fades at an edge with more content.
 - `reorder-grip`: Handle that moves a row of a list, by dragging or arrow keys.
-- `use-reorder`: List order set by dragging a handle or with arrow keys.
-- `providers-page`: Types of a providers settings page and its changes as plain data, with an optimistic reducer.
-- `shell-args`: Splits a line into a command's arguments, and joins them back.
-- `agent-format`: Formatters for durations, relative time, tokens, and cost.
-- `use-now`: Current time on an interval.
-- `tokens`: CSS variables for messages and states, and the keyframes the components use.
-- `syntax-tokens`: CSS variables and classes for highlighted code.
-- `series-tokens`: CSS variables for six colors that tell things apart.
+- `use-reorder`: List order set by dragging a handle or with arrow keys. Source: `src/hooks/use-reorder.ts`
+- `providers-page`: Types of a providers settings page and its changes as plain data, with an optimistic reducer. Source: `src/lib/providers-page.ts`
+- `shell-args`: Splits a line into a command's arguments, and joins them back. Source: `src/lib/shell-args.ts`
+- `agent-format`: Formatters for durations, relative time, tokens, and cost. Source: `src/lib/agent-format.ts`
+- `use-now`: Current time on an interval. Source: `src/hooks/use-now.ts`
+- `tokens`: CSS variables for messages and states, and the keyframes the components use. Source: `src/styles/agent.css`
+- `syntax-tokens`: CSS variables and classes for highlighted code. Source: `src/styles/agent.css`
+- `series-tokens`: CSS variables for six colors that tell things apart. Source: `src/styles/agent.css`
 - `highlight`: Syntax-highlighted code with TanStack Highlight. Synchronous, SSR-safe, themed with CSS classes.
-- `series`: Categorical colors in a fixed, color-blind-safe order.
-- `context-layout`: Squarified treemap and proportional cell allocation.
+- `series`: Categorical colors in a fixed, color-blind-safe order. Source: `src/lib/series.ts`
+- `context-layout`: Squarified treemap and proportional cell allocation. Source: `src/lib/context-layout.ts`
 - `environment-icon`: Icon for a laptop, desktop, server, cloud environment, browser, or app.

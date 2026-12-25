@@ -24,29 +24,17 @@ export const fileOf = (item: Item): string => {
   }
 };
 
-const targetOf = (item: Item) => {
-  switch (item.kind) {
-    case "block":
-      return { type: "registry:component", target: `@components/blocks/${item.name}.tsx` };
-    case "lib":
-      return { type: "registry:lib", target: `@lib/${item.name}.ts` };
-    case "hook":
-      return { type: "registry:hook", target: `@hooks/${item.name}.ts` };
-    default:
-      return { type: "registry:component", target: `@components/nestcn/${item.name}.tsx` };
-  }
-};
-
 // Up to the statement's end, so a `from` in a string or a comment is not one.
 const IMPORT = /^(?:import|export)\s[^;"]*?from "([^"]+)"/gm;
 
 /** The items whose tokens a file draws with: those shadcn's own theme does not have. */
 const tokensOf = (source: string): ReadonlyArray<string> => [
-  ...(/agent-(?:shimmer|pulse|reveal|rise|orbit|angle)/.test(source) ? ["tokens"] : []),
+  ...(/agent-(?:shimmer|pulse|reveal|orbit|angle)/.test(source) ? ["tokens"] : []),
   ...(source.includes("`th-") ? ["syntax-tokens"] : []),
   ...(source.includes("--series-") ? ["series-tokens"] : []),
   ...Object.keys(light).flatMap((token) =>
-    new RegExp(`(?:-|--)${token}(?:-foreground)?(?![a-z-])`).test(source)
+    // `aria-live` is no color.
+    new RegExp(`(?<!aria)(?:-|--)${token}(?:-foreground)?(?![a-z-])`).test(source)
       ? [itemOfToken(token)]
       : [],
   ),
@@ -98,13 +86,14 @@ const itemJson = (item: Item, read: (path: string) => string) => {
   }
   const path = fileOf(item);
   const { packages, registry } = dependenciesOf(read(path));
-  const { type, target } = targetOf(item);
+  const type =
+    item.kind === "lib" || item.kind === "hook" ? `registry:${item.kind}` : "registry:component";
   return {
     ...base,
     type: item.kind === "block" ? "registry:block" : type,
     ...(packages.length === 0 ? {} : { dependencies: packages }),
     ...(registry.length === 0 ? {} : { registryDependencies: registry }),
-    files: [{ path, type, target }],
+    files: [{ path, type, target: path.replace("src/", "@") }],
   };
 };
 
