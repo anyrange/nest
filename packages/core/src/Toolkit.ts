@@ -12,7 +12,7 @@ import * as Option from "effect/Option";
 import type * as Layer from "effect/Layer";
 
 import type * as Access from "./Access.ts";
-import { withCauses } from "./errorText.ts";
+import { answerCall } from "./answerCall.ts";
 import type * as Events from "./Events.ts";
 import type { Descriptor, Outcome, ToolSet } from "./Harness.ts";
 import * as Schemas from "./Schemas.ts";
@@ -148,7 +148,10 @@ export interface Toolkit<Options = unknown, R = never> {
     | undefined;
   /** Checks an agent's or a dispatch's options for it: a problem, in words, or `undefined`. */
   readonly check?: ((options: unknown, context: CheckContext) => string | undefined) | undefined;
-  /** Runs when a run that had it mounted ends, however it ended. */
+  /**
+   * Runs when a run that had it mounted ends, however it ended. One that dies is logged and run
+   * again, later and later, a few times.
+   */
   readonly release?:
     | ((scope: AgentCaller, options: Options) => Effect.Effect<void, never, R>)
     | undefined;
@@ -236,9 +239,7 @@ export const define = <Options = unknown>(
   const instructions = definition.instructions;
   const release = definition.release;
   return make<Options>({
-    name: definition.name,
-    description: definition.description,
-    check: definition.check,
+    ...definition,
     instructions:
       typeof instructions === "function"
         ? (scope, options) => instructions(plainAgent(scope), options)
@@ -247,17 +248,12 @@ export const define = <Options = unknown>(
       release === undefined
         ? undefined
         : (scope, options) =>
-            Effect.tryPromise(() => release(plainAgent(scope), options)).pipe(Effect.ignore),
+            // A failure is a defect, as the type has none: the worker logs it, and tries again.
+            Effect.promise(() => release(plainAgent(scope), options)),
     tools: definition.tools.map((each) => {
       const enabled = each.enabled;
       return {
-        name: each.name,
-        description: each.description,
-        input: each.input,
-        output: each.output,
-        audience: each.audience,
-        effect: each.effect,
-        annotations: each.annotations,
+        ...each,
         enabled:
           enabled === undefined
             ? undefined
@@ -300,13 +296,6 @@ export interface KitTool<Rt = unknown> {
   readonly run: (input: unknown, call: Call, rt: Rt) => Effect.Effect<unknown, unknown>;
 }
 
-/** A built-in tool, which runs on Nest's own runtime. */
-export interface BuiltinTool<Rt> extends Omit<ToolDefinition, "run" | "input" | "output"> {
-  readonly input: Schemas.Any;
-  readonly output?: Schemas.Any | undefined;
-  readonly run: (input: never, call: Call, rt: Rt) => Effect.Effect<unknown, unknown>;
-}
-
 /** Defines a built-in tool, typed by its schema. */
 export const builtin = <S extends Schemas.Any, Rt>(definition: {
   readonly name: string;
@@ -325,23 +314,17 @@ export const builtin = <S extends Schemas.Any, Rt>(definition: {
 const kitTool = <Rt>(
   definition: Omit<ToolDefinition, "run">,
   run: KitTool<Rt>["run"],
-): KitTool<Rt> => {
-  const enabled = definition.enabled;
-  return {
-    name: definition.name,
-    description: definition.description,
-    input: Schemas.codecOf(definition.input, `Tool ${definition.name}'s input`),
-    output:
-      definition.output === undefined
-        ? undefined
-        : Schemas.codecOf(definition.output, `Tool ${definition.name}'s output`),
-    audience: definition.audience,
-    effect: definition.effect,
-    annotations: { readOnlyHint: definition.effect === "read", ...definition.annotations },
-    enabled: enabled === undefined ? () => true : enabled,
-    run,
-  };
-};
+): KitTool<Rt> => ({
+  ...definition,
+  input: Schemas.inputCodecOf(definition.input, `Tool ${definition.name}'s input`),
+  output:
+    definition.output === undefined
+      ? undefined
+      : Schemas.codecOf(definition.output, `Tool ${definition.name}'s output`),
+  annotations: { readOnlyHint: definition.effect === "read", ...definition.annotations },
+  enabled: definition.enabled ?? (() => true),
+  run,
+});
 
 /** A host's toolkit as Nest runs it, with the services its layer gave. */
 export const kitOf = <Rt>(toolkit: Any, services: Context.Context<never>): Kit<Rt> => {
@@ -394,7 +377,7 @@ const descriptorOf = <Rt>(each: KitTool<Rt>): Descriptor => ({
   name: each.name,
   description: each.description,
   inputSchema: Schemas.objectSchemaOf(each.input),
-  ...(each.output === undefined ? {} : { outputSchema: each.output.outputJsonSchema }),
+  ...Schemas.outputSchemaOf(each.output),
   annotations: each.annotations,
 });
 
@@ -405,24 +388,7 @@ export const callTool = <Rt>(
   call: Call,
   rt: Rt,
 ): Effect.Effect<Outcome> =>
-  each.input.decode(input).pipe(
-    Effect.mapError((issues) => `The input does not match the tool's schema:\n${issues}`),
-    Effect.flatMap((decoded) =>
-      each.run(decoded.value, call, rt).pipe(Effect.mapError((error) => withCauses(error))),
-    ),
-    Effect.flatMap((value) => Tool.outcomeOf(each.name, value, each.output)),
-    Effect.catchCause((cause) => {
-      if (Cause.hasInterruptsOnly(cause)) {
-        return Effect.interrupt;
-      }
-      const failure = Cause.findErrorOption(cause);
-      return Effect.succeed<Outcome>({
-        text: Option.isSome(failure)
-          ? failure.value
-          : `${each.name} failed: ${withCauses(Cause.squash(cause))}`,
-        isError: true,
-      });
-    }),
+  answerCall(each, input, (value) => each.run(value, call, rt)).pipe(
     Effect.withSpan(`Toolkit.${each.name}`),
   );
 

@@ -10,44 +10,6 @@ import * as Schema from "effect/Schema";
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "effect/StandardSchema";
 
 export type { StandardSchemaV1 } from "effect/StandardSchema";
-// The schemas a host and a harness share, for whoever writes a tool, a client or a harness.
-export {
-  Attachment,
-  CompactionResult,
-  ContentBlock,
-  McpServerConfig,
-  PlanStep,
-  QuestionAnswer,
-  QuestionItem,
-  QuestionOption,
-  QuestionRequest,
-  RequestAnswer,
-  SlashCommand,
-  ToolDiff,
-  ToolLocation,
-} from "./Harness.ts";
-export { AttachmentMeta } from "./Attachments.ts";
-export { Entry as CatalogEntry } from "./Catalog.ts";
-export { AttemptFailed, AttemptSkipped, ContextHandoff, TurnSteered, WaitArmed } from "./Events.ts";
-export { CheckpointEntry, CheckpointSnapshot, DiffFile, DiffResult } from "./Snapshots.ts";
-export {
-  ThreadTimeline,
-  TimelineCheckpoint,
-  TimelineCompaction,
-  TimelineHandoff,
-  TimelineItem,
-  TimelineMessage,
-  TimelinePlan,
-  TimelineProblem,
-  TimelineReasoning,
-  TimelineRequest,
-  TimelineRun,
-  TimelineStep,
-  TimelineSteer,
-  TimelineSubagent,
-  TimelineToolCall,
-  TimelineWorkflow,
-} from "./Timeline.ts";
 
 /**
  * A schema whose decoding and encoding need no services, which is what Nest can decode a model's
@@ -217,6 +179,129 @@ export const codecOf = (schema: Any, what: string): Codec => {
   throw new SchemaProblem(`${what}: not a schema. Give an Effect Schema or a Standard Schema.`);
 };
 
-/** The JSON Schema of a tool's input as MCP wants it, whose `type` is `object`. */
+/** The definition a schema is a `$ref` to, in its place; `undefined` for one that is not there. */
+const dereferenced = (schema: unknown, definitions: unknown): JsonSchema.JsonSchema | undefined => {
+  let current = schema;
+  for (const seen = new Set<string>(); Predicate.isObject(current);) {
+    const { $ref, ...rest } = current;
+    if (typeof $ref !== "string") {
+      return current;
+    }
+    const name = $ref
+      .replace(/^#\/\$defs\//, "")
+      .replaceAll("~1", "/")
+      .replaceAll("~0", "~");
+    if (seen.has(name) || !Predicate.hasProperty(definitions, name)) {
+      return undefined;
+    }
+    seen.add(name);
+    const target = definitions[name];
+    current = Predicate.isObject(target) ? { ...target, ...rest } : undefined;
+  }
+  return undefined;
+};
+
+/**
+ * A schema as one whose `type` is `object`, or `undefined` when it is for something else. A union
+ * of objects, or an intersection, becomes one object with the fields of them all: Claude's API
+ * takes no `anyOf`, `oneOf` or `allOf` at the top of a tool's input, and refuses the whole
+ * request for one. Which fields go together is in its description, and the codec still checks it.
+ */
+const asObject = (given: unknown, definitions: unknown): JsonSchema.JsonSchema | undefined => {
+  const schema = dereferenced(given, definitions);
+  if (schema === undefined || schema["type"] === "object") {
+    return schema;
+  }
+  const { anyOf, oneOf, allOf, ...rest } = schema;
+  const parts = anyOf ?? oneOf ?? allOf;
+  if (!Array.isArray(parts) || parts.length === 0) {
+    return undefined;
+  }
+  const objects: Array<JsonSchema.JsonSchema> = [];
+  for (const part of parts) {
+    const object = asObject(part, definitions);
+    if (object === undefined) {
+      return undefined;
+    }
+    objects.push(object);
+  }
+  const all = parts === allOf;
+  const fields = new Map<string, Map<string, unknown>>();
+  for (const { properties } of objects) {
+    for (const [name, field] of Object.entries(Predicate.isObject(properties) ? properties : {})) {
+      const known = fields.get(name) ?? new Map<string, unknown>();
+      fields.set(name, known.set(JSON.stringify(field), field));
+    }
+  }
+  const required = objects.map((object) =>
+    Array.isArray(object["required"]) ? object["required"].map(String) : [],
+  );
+  return {
+    ...rest,
+    type: "object",
+    properties: Object.fromEntries(
+      [...fields].map(([name, known]) => {
+        const schemas = [...known.values()];
+        return [name, schemas.length === 1 ? schemas[0] : { [all ? "allOf" : "anyOf"]: schemas }];
+      }),
+    ),
+    required: [...new Set(required.flat())].filter(
+      (name) => all || required.every((names) => names.includes(name)),
+    ),
+    ...(all
+      ? {}
+      : {
+          description: [
+            ...(typeof rest["description"] === "string" ? [rest["description"]] : []),
+            `One of these: ${JSON.stringify(objects)}`,
+          ].join("\n"),
+        }),
+  };
+};
+
+const objectOf = (schema: JsonSchema.JsonSchema): JsonSchema.JsonSchema | undefined => {
+  const definitions = schema["$defs"];
+  const object = asObject(schema, definitions);
+  return object === undefined || definitions === undefined
+    ? object
+    : { ...object, $defs: definitions };
+};
+
+const isAnything = (schema: JsonSchema.JsonSchema): boolean =>
+  Object.keys(schema).length === 0 || JSON.stringify(schema) === `{"not":{"type":"null"}}`;
+
+/**
+ * The JSON Schema of what an agent writes as a tool's input, whose `type` MCP wants to be
+ * `object`. One that takes anything (`Schema.Struct({})`, `Schema.Unknown`) is any object.
+ */
+const inputSchemaOf = (schema: JsonSchema.JsonSchema): JsonSchema.JsonSchema | undefined =>
+  isAnything(schema) ? { type: "object", properties: {} } : objectOf(schema);
+
+/**
+ * The codec of what an agent writes as a tool's input: the tool's, or its typed result. A schema
+ * that is not one of an object is refused, as no agent could be told of it.
+ */
+export const inputCodecOf = (schema: Any, what: string): Codec => {
+  const codec = codecOf(schema, what);
+  if (inputSchemaOf(codec.jsonSchema) === undefined) {
+    throw new SchemaProblem(
+      `${what}: an agent writes it as an object with named fields, and this schema is for something else. Put it in a field, such as { items: [...] } for a list.`,
+    );
+  }
+  return codec;
+};
+
+/** The JSON Schema an agent is shown for a codec `inputCodecOf` made. */
 export const objectSchemaOf = (codec: Codec): JsonSchema.JsonSchema =>
-  codec.jsonSchema["type"] === "object" ? codec.jsonSchema : { type: "object", properties: {} };
+  inputSchemaOf(codec.jsonSchema) ?? { type: "object", properties: {} };
+
+/**
+ * The JSON Schema of a tool's output as MCP wants it, for a tool's descriptor: none for one that is not
+ * an object's, whose answer is told as text alone.
+ */
+export const outputSchemaOf = (
+  codec: Codec | undefined,
+): { readonly outputSchema?: JsonSchema.JsonSchema } => {
+  const outputSchema = codec === undefined ? undefined : objectOf(codec.outputJsonSchema);
+  return outputSchema === undefined ? {} : { outputSchema };
+};

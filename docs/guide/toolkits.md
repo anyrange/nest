@@ -222,4 +222,6 @@ const browser = Toolkit.make<{ url: string }, Browser>({
 - `release` runs after every end of a run that had the toolkit: an answer, an error, a cancel
   (also while it waited or was paused), an interruption. The run's end adds an outbox row, and
   whichever process is the store's worker then runs it, with the run's scope; it is not waited
-  for by `run.wait()`. It runs at least once: write it so a second call is harmless.
+  for by `run.wait()`. It runs at least once: write it so a second call is harmless. One that
+  fails is logged and tried again, later and later, up to ten times, with the run's other
+  toolkits' releases.

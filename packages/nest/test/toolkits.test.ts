@@ -171,6 +171,44 @@ describe("a host's toolkit, plainly", () => {
     }
   });
 
+  it("a release that fails is run again, and does not keep another toolkit's from running", async () => {
+    let tries = 0;
+    const ran = Promise.withResolvers<void>();
+    const again = Promise.withResolvers<void>();
+    const flaky = defineToolkit({
+      name: "flaky",
+      tools: [],
+      release: async () => {
+        tries += 1;
+        if (tries === 1) {
+          throw new Error("the network is down");
+        }
+        again.resolve();
+      },
+    });
+    const steady = defineToolkit({ name: "steady", tools: [], release: async () => ran.resolve() });
+    const nest = await createNest({
+      agents: [
+        defineAgent({
+          name: "both",
+          instructions: "Go.",
+          toolkits: { flaky: true, steady: true },
+        }),
+      ],
+      harnesses: { s: scripted(async () => "Done.").harness },
+      models: ["s"],
+      toolkits: [flaky, steady],
+    });
+    try {
+      await (await nest.dispatch("both", { message: "go" })).wait();
+      await ran.promise;
+      await again.promise;
+      assert.strictEqual(tries, 2);
+    } finally {
+      await nest.close();
+    }
+  });
+
   it("refuses to start with a toolkit whose name is taken, or an agent's options it refuses", async () => {
     const harness = scripted(async () => "never");
     await rejects(

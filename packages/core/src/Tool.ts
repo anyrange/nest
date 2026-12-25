@@ -195,9 +195,6 @@ export interface Spec extends Tool {
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- every tool is made by `build`, as a Spec.
 export const specOf = (tool: Tool): Spec => tool as Spec;
 
-export const isTool = (value: unknown): value is Tool =>
-  typeof value === "object" && value !== null && TypeId in value;
-
 const build = (
   name: string,
   description: string,
@@ -209,7 +206,7 @@ const build = (
   [TypeId]: undefined as never,
   name,
   description,
-  input: Schemas.codecOf(input, `Tool ${name}'s input`),
+  input: Schemas.inputCodecOf(input, `Tool ${name}'s input`),
   output: output === undefined ? undefined : Schemas.codecOf(output, `Tool ${name}'s output`),
   run,
 });
@@ -358,14 +355,7 @@ export const define = <S extends InputSchema, O extends InputSchema | undefined 
         try: (signal) =>
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the input was decoded with `definition.input`.
           definition.run(input as Schemas.TypeOf<S>, {
-            agent: context.agent,
-            project: context.project,
-            thread: context.thread,
-            run: context.run,
-            turn: context.turn,
-            actor: context.actor,
-            data: context.data,
-            runData: context.runData,
+            ...context,
             signal,
             workspace: plainWorkspace(context.workspace, signal),
           }),

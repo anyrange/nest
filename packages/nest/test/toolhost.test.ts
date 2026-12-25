@@ -221,6 +221,37 @@ describe("tools", () => {
         }),
       );
 
+      it.effect("an output that is no object is told as text alone, as MCP has it", () =>
+        Effect.gen(function* () {
+          const tools = ToolHost.toolSet(
+            [
+              Tool.make("names", {
+                description: "Names",
+                input: Schema.Struct({}),
+                output: Schema.Array(Schema.String),
+                run: () => Effect.succeed(["a", "b"]),
+              }),
+              Tool.make("count", {
+                description: "Counts",
+                input: Schema.Struct({}),
+                output: Schema.Struct({ count: Schema.Int }).annotate({ identifier: "Count" }),
+                run: () => Effect.succeed({ count: 2 }),
+              }),
+            ],
+            <A, E>(effect: Effect.Effect<A, E, unknown>) => effect as Effect.Effect<A, E>,
+          );
+          const host = yield* ToolHost.ToolHost;
+          const client = yield* mcpClient(yield* host.mount(tools));
+          const [names, count] = yield* client.tools;
+          assert.notProperty(names, "outputSchema");
+          assert.strictEqual(count?.outputSchema?.["type"], "object");
+          const answer = yield* client.callTool("names", {});
+          assert.deepStrictEqual(JSON.parse(answer.text), ["a", "b"]);
+          assert.notProperty(answer, "structured");
+          assert.deepStrictEqual((yield* client.callTool("count", {})).structured, { count: 2 });
+        }),
+      );
+
       it.effect("the stdio bridge carries MCP to the HTTP endpoint", () =>
         Effect.gen(function* () {
           const host = yield* ToolHost.ToolHost;
