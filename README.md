@@ -39,8 +39,6 @@ if (result.status === "succeeded") {
 await nest.close();
 ```
 
-Claude Code leads the run, [delegates](docs/guide/delegation.md) child runs to Antigravity and Codex, and waits for both before returning the typed result.
-
 A **model** belongs to a **provider** (Claude Code, Codex, Antigravity, Pi, or any ACP agent). Each message starts a **run** on a **thread**; threads span multiple turns and can switch models between runs. Nothing needs to be configured up front, and [presets](docs/guide/presets.md) save reusable run options under a name.
 
 Embed Nest in your product for anything from in-app AI workflows to a full agentic development environment (ADE). [Project mode](#project-mode) adds a folder convention for presets, jobs, and skills. A [CLI](#cli) is included for dispatching runs, inspecting providers, and serving HTTP or MCP.
