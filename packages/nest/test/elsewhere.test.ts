@@ -1,6 +1,7 @@
 // Child runs on other machines: an agent of the main Nest hands work to a preset of a box, waits
 // for it, answers it, steers it and cancels it, while connections drop and processes stop. Both Nests are
 // served on ports of this machine. The plain API: no Effect import here.
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -383,7 +384,13 @@ describe("a child on another machine", { timeout: 30_000 }, () => {
 
   it("chooses its model and a worktree there, and has what the host's function gives", async () => {
     const seen: Array<unknown> = [];
-    const box = await boxed();
+    // A repository of its own: the worktree would be one of Nest's else.
+    const repo = await mkdtemp(join(tmpdir(), "nest-box-"));
+    ending.push(() => rm(repo, { recursive: true, force: true }));
+    const identity = ["-c", "user.name=t", "-c", "user.email=t@t"];
+    execFileSync("git", ["init", "-q", repo]);
+    execFileSync("git", ["-C", repo, ...identity, "commit", "-q", "--allow-empty", "-m", "one"]);
+    const box = await boxed({ cwd: repo });
     const nest = await mainOf(
       async (turn, call) => {
         if (lastLine(turn) !== "go") {
