@@ -11,13 +11,29 @@ import { cn } from "@/lib/utils";
 
 const isObject = (value: unknown): value is object => typeof value === "object" && value !== null;
 
-const toJson = (value: unknown): string => {
-  try {
-    return JSON.stringify(value, null, 2) ?? String(value);
-  } catch {
-    // One that holds itself, or a bigint.
-    return String(value);
-  }
+/** What is copied: a bigint as text, and a note where a value holds itself. */
+export const toJson = (value: unknown): string => {
+  const path: Array<unknown> = [];
+  const written = JSON.stringify(
+    value,
+    function (this: unknown, _key, each: unknown) {
+      if (typeof each === "bigint") {
+        return String(each);
+      }
+      if (!isObject(each)) {
+        return each;
+      }
+      // `this` is what holds it: what the path has after that was written already.
+      path.length = path.indexOf(this) + 1;
+      if (path.includes(each)) {
+        return "[itself again]";
+      }
+      path.push(each);
+      return each;
+    },
+    2,
+  );
+  return written ?? String(value);
 };
 
 /** How many entries of one list show: more would be drawn to be scrolled past. */
@@ -27,7 +43,11 @@ const MOST = 100;
 const opens = (value: unknown, within: ReadonlyArray<object>): value is object =>
   isObject(value) && !within.includes(value) && Object.keys(value).length > 0;
 
+/** A value with nothing inside it to open. */
 function Scalar({ value }: { readonly value: unknown }) {
+  if (isObject(value)) {
+    return <span className="text-muted-foreground">{Array.isArray(value) ? "[]" : "{}"}</span>;
+  }
   if (typeof value === "string") {
     return <span className="break-words whitespace-pre-wrap">{value === "" ? '""' : value}</span>;
   }
@@ -67,10 +87,8 @@ function Entry({
       <div className={cn("flex min-w-0 gap-2 py-0.5", beside && "pl-5")}>
         {key}
         <span className="min-w-0">
-          {isObject(value) ? (
-            <span className="text-muted-foreground">
-              {within.includes(value) ? "itself again" : Array.isArray(value) ? "[]" : "{}"}
-            </span>
+          {isObject(value) && within.includes(value) ? (
+            <span className="text-muted-foreground">itself again</span>
           ) : (
             <Scalar value={value} />
           )}
@@ -79,9 +97,7 @@ function Entry({
     );
   }
   const entries = Object.entries(value);
-  const size = Array.isArray(value)
-    ? plural(entries.length, "item")
-    : plural(entries.length, "field");
+  const size = plural(entries.length, Array.isArray(value) ? "item" : "field");
   return (
     <Fold defaultOpen={depth < openTo}>
       <FoldTrigger className="w-full py-0.5">
@@ -147,7 +163,7 @@ export function DataView({
         <CopyButton text={toJson(value)} />
       </div>
       <ScrollBox className="max-h-96 px-3.5 pb-2.5 font-mono leading-5">
-        {isObject(value) ? (
+        {opens(value, []) ? (
           <Entries entries={Object.entries(value)} depth={1} openTo={openTo} within={[value]} />
         ) : (
           <Scalar value={value} />

@@ -97,12 +97,15 @@ export function AgentTimeline({
   }, [playing, speed, total]);
 
   const ended = at >= total;
-  const running = playing && !ended;
+  if (playing && ended) {
+    setPlaying(false);
+    setHead(undefined);
+  }
   const toggle = () => {
     if (ended) {
       setHead(0);
     }
-    setPlaying(!running);
+    setPlaying(!playing);
   };
 
   const percent = (ms: number) => `${(ms / total) * 100}%`;
@@ -122,10 +125,10 @@ export function AgentTimeline({
             type="button"
             size="icon-sm"
             variant="ghost"
-            aria-label={running ? "Pause" : "Play"}
+            aria-label={playing ? "Pause" : "Play"}
             onClick={toggle}
           >
-            {running ? <PauseIcon /> : <PlayIcon />}
+            {playing ? <PauseIcon /> : <PlayIcon />}
           </Button>
           <Button
             type="button"

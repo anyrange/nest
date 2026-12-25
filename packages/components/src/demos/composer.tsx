@@ -5,7 +5,7 @@ import {
   PlusIcon,
   SlashIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { AccessPicker } from "@/components/nestcn/access-picker";
 import type { Access } from "@/components/nestcn/access-picker";
@@ -74,6 +74,16 @@ function Full() {
     { id: "1", kind: "image", name: "branches.png", url: graph },
     { id: "2", kind: "file", name: "trace.log", detail: "84 KB" },
   ]);
+  const attached = useRef(attachments.length);
+  const attach = (files: ReadonlyArray<File>) => {
+    const next = files.map((file) => ({
+      id: `${++attached.current}`,
+      kind: file.type.startsWith("image/") ? ("image" as const) : ("file" as const),
+      name: file.name,
+      url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+    }));
+    setAttachments((was) => [...was, ...next]);
+  };
   return (
     <Composer
       value={text}
@@ -82,17 +92,7 @@ function Full() {
         setText("");
         setAttachments([]);
       }}
-      onFiles={(files) =>
-        setAttachments((was) => [
-          ...was,
-          ...files.map((file, index) => ({
-            id: `${file.name}-${was.length + index}`,
-            kind: file.type.startsWith("image/") ? ("image" as const) : ("file" as const),
-            name: file.name,
-            url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-          })),
-        ])
-      }
+      onFiles={attach}
       sendable={text.trim() !== "" || attachments.length > 0}
       triggers={triggers}
       placeholder="Ask for something, @ a file, or / a command"

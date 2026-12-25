@@ -31,7 +31,8 @@ export function useSmoothText(text: string, streaming: boolean): string {
     let part = 0;
     const step = (time: number) => {
       // A tenth of what is left in each 16 ms, and at least 60 characters a second.
-      const passed = Math.min(64, time - last);
+      // A frame may have begun before this was asked for it.
+      const passed = Math.min(64, Math.max(0, time - last));
       last = time;
       part += Math.max((passed * 60) / 1000, ((target.current - at.current) * passed) / 160);
       const whole = Math.floor(part);

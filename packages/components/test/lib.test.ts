@@ -19,8 +19,9 @@ import { countFile, diffTexts, parsePatch } from "../src/lib/patch.ts";
 
 describe("agent-format", () => {
   it("writes durations", () => {
-    expect([840, 4200, 59_700, 78_000, 7_500_000, 90_000_000].map(formatDuration)).toEqual([
+    expect([840, 999.6, 4200, 59_700, 78_000, 7_500_000, 90_000_000].map(formatDuration)).toEqual([
       "840ms",
+      "1.0s",
       "4.2s",
       "1m",
       "1m 18s",
@@ -78,6 +79,29 @@ describe("patch", () => {
     });
   });
 
+  it("keeps a blank last line of a file, and reads the names git quotes", () => {
+    const files = parsePatch(
+      [
+        String.raw`diff --git "a/caf\303\251.txt" "b/a \"b\"\t\303\251.txt"`,
+        String.raw`rename from "caf\303\251.txt"`,
+        "@@ -1,2 +1,2 @@",
+        "-a",
+        "+b",
+        " ",
+        "diff --git a/b.txt b/b.txt",
+        "@@ -1 +1,2 @@",
+        " a",
+        "+b",
+        "",
+      ].join("\n"),
+    );
+    expect(files.map(({ path, oldPath }) => [path, oldPath])).toEqual([
+      ['a "b"\té.txt', "café.txt"],
+      ["b.txt", undefined],
+    ]);
+    expect(files.map(({ hunks }) => hunks[0]?.lines.length)).toEqual([3, 2]);
+  });
+
   it("puts what was removed before what took its place", () => {
     const { lines } = diffTexts("a\nb\nc", "a\nB\nc");
     expect(lines.map(({ kind, text }) => `${kind} ${text}`)).toEqual([
@@ -91,10 +115,23 @@ describe("patch", () => {
 
 describe("ansi", () => {
   it("keeps the text and the colors, and drops every other escape", () => {
-    const spans = parseAnsi("\u001B[2K\u001B[32mok\u001B[0m done");
-    const flat = spans.flat();
-    expect(JSON.stringify(flat)).not.toContain("\u001B");
-    expect(JSON.stringify(flat)).toContain("green");
+    expect(parseAnsi("\u001B[2K\u001B[32mok\u001B[0m done\u001B(B\u001B7.")).toEqual([
+      [{ text: "ok", color: "green" }, { text: " done" }, { text: "." }],
+    ]);
+  });
+
+  it("takes gray as a color, which another or the default ends", () => {
+    const [line = []] = parseAnsi(
+      "\u001B[90ma\u001B[39mb\u001B[90mc\u001B[31md\u001B[90me\u001B[38;5;208mf",
+    );
+    expect(line.map(({ text, color, dim }) => [text, color, dim])).toEqual([
+      ["a", "gray", undefined],
+      ["b", undefined, undefined],
+      ["c", "gray", undefined],
+      ["d", "red", undefined],
+      ["e", "gray", undefined],
+      ["f", undefined, undefined],
+    ]);
   });
 });
 
@@ -147,6 +184,7 @@ describe("markdown-blocks", () => {
     "```ts\nconst a = 1;\n\nconst b = 2;\n```\n\nText\n\n~~~\nplain\n\n```\nin it\n~~~\n\nMore",
     "| a | b |\n| --- | --- |\n| 1 | 2 |\n\nAfter | it\n\n> quote\n\n> another\n\nText\n===\n\n---\n\nEnd",
     "See [this] and a note[^1].\n\nMore.\n\n[this]: https://example.com\n\n[^1]: Said here.\n",
+    "```md\nIn it:\n\n    ```\n\nstill in it\n```\n\nAfter",
     "Text\n\n<!-- a\n\ncomment -->\n\n    indented\n\n    code\n\nEnd\n\n\n\nof it",
   ];
 

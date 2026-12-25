@@ -35,7 +35,7 @@ export function ActivityGrid({
   unit?: string | undefined;
 }) {
   const [over, setOver] = useState<ActivityDay>();
-  const most = Math.max(1, ...days.map((day) => day.count));
+  const most = Math.max(0, ...days.map((day) => day.count));
   const total = days.reduce((sum, day) => sum + day.count, 0);
   const first = days[0];
   // Weeks begin on Monday: what comes before the first day is left empty.
