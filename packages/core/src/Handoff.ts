@@ -13,7 +13,7 @@ import { storedErrorMessage } from "./Errors.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as History from "./History.ts";
-import type * as Models from "./Models.ts";
+import * as Models from "./Models.ts";
 import type * as Store from "./Store.ts";
 
 // --- budget ------------------------------------------------------------------------------------
@@ -320,7 +320,7 @@ export const threadOf = (store: Store.Reads, run: Store.Run): Thread => {
   });
   return {
     run,
-    row: Effect.suspend(() => rowOf(run.thread)),
+    row: rowOf(run.thread),
     at: Effect.fnUntraced(function* (index: number) {
       while (chain.length <= index) {
         const last = chain.at(-1) ?? run;
@@ -362,9 +362,6 @@ export interface Held {
   /** Tokens in its context, as it last said. */
   readonly used: number | undefined;
 }
-
-const harnessOf = (ref: string): string => ref.split("/", 1)[0] ?? ref;
-const refOf = (entry: Models.Entry): string => (typeof entry === "string" ? entry : entry.model);
 
 /**
  * The last session `model`'s harness had on the thread, when it can be gone on with. It cannot:
@@ -413,7 +410,7 @@ const lastHeld = Effect.fnUntraced(function* (
       if (
         held !== undefined ||
         copy === undefined ||
-        harnessOf(copy.model) !== model.harness ||
+        Models.harnessOf(copy.model) !== model.harness ||
         (session !== undefined && session !== copy.id) ||
         (model.model === undefined && copy.model !== model.ref)
       ) {
@@ -422,11 +419,11 @@ const lastHeld = Effect.fnUntraced(function* (
       const { segments, last } = yield* thread.read(run);
       return { session: copy.id, index, seen: last, used: segments.at(-1)?.used };
     }
-    if (!run.models.some((entry) => harnessOf(refOf(entry)) === model.harness)) {
+    if (!run.models.some((entry) => Models.harnessOf(Models.refOf(entry)) === model.harness)) {
       continue;
     }
     for (const segment of (yield* thread.read(run)).segments.toReversed()) {
-      if (harnessOf(segment.model) !== model.harness) {
+      if (Models.harnessOf(segment.model) !== model.harness) {
         continue;
       }
       if (session === undefined) {

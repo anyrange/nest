@@ -65,7 +65,10 @@ const leadWith = (orchestration: Agent.OrchestrationOptions) =>
   Agent.make({
     name: "lead",
     instructions: "ROLE:lead",
-    toolkits: { orchestration: { agents: ["worker", "pinned", "listed"], ...orchestration } },
+    toolkits: {
+      schedules: true,
+      orchestration: { agents: ["worker", "pinned", "listed"], ...orchestration },
+    },
   });
 
 const isLead = (turn: ScriptedTurn) => turn.instructions.includes("ROLE:lead");
@@ -146,6 +149,8 @@ describe("a child's model", () => {
         seen.effort = yield* turn.callTool("start_thread", { ...start, effort: "high" });
         seen.worktree = yield* turn.callTool("start_thread", { ...start, worktree: true });
         seen.list = yield* turn.callTool("list_agents", {});
+        seen.threads = yield* turn.callTool("list_threads", { project: "theirs" });
+        seen.schedules = yield* turn.callTool("list_schedules", { project: "theirs" });
         return "done";
       }),
     );
@@ -156,6 +161,8 @@ describe("a child's model", () => {
       assert.match(seen.effort?.text ?? "", /^Refused: you may not choose the model or effort/);
       assert.match(seen.worktree?.text ?? "", /^Refused: you may not give/);
       assert.notProperty(answered(seen.list as Outcome), "models");
+      assert.match(seen.threads?.text ?? "", /^Refused: you reach project/);
+      assert.match(seen.schedules?.text ?? "", /^Refused: you reach project/);
     }).pipe(Effect.provide(nest));
   });
 
@@ -290,7 +297,7 @@ describe('message: "project"', () => {
     Effect.gen(function* () {
       const open = yield* Deferred.make<void>();
       const working = yield* Deferred.make<void>();
-      const targets = { idle: "", busy: "", far: "", lead: "" };
+      const targets = { idle: "", busy: "", far: "", lead: "", schedule: "" };
       const seen: Record<string, Outcome> = {};
       const { harness, layer: nest } = nestOf(
         { message: "project" },
@@ -303,6 +310,10 @@ describe('message: "project"', () => {
               thread: targets.idle,
               message: "more",
             });
+            // The run is its own; the thread, and what else is on it, is not.
+            const own = answered(seen.idle).run;
+            seen.read = yield* turn.callTool("read_run", { run: own });
+            seen.pause = yield* turn.callTool("pause_schedule", { schedule: targets.schedule });
             seen.steer = yield* turn.callTool("steer_run", { run: targets.busy, message: "left" });
             seen.far = yield* turn.callTool("send_message", {
               thread: targets.far,
@@ -335,7 +346,14 @@ describe('message: "project"', () => {
         yield* Effect.all([idle.await, far.await, lead.await]);
         const busy = yield* service.dispatch("worker", { message: "busy", project });
         yield* Deferred.await(working);
+        const { id } = yield* service.schedules.create({
+          agent: "worker",
+          thread: idle.thread,
+          message: "daily",
+          every: "1 day",
+        });
         Object.assign(targets, {
+          schedule: id,
           idle: idle.thread,
           busy: busy.id,
           far: far.thread,
@@ -349,6 +367,8 @@ describe('message: "project"', () => {
         );
         assert.strictEqual(next.thread, idle.thread);
         assert.strictEqual(next.parentRun, run.id);
+        assert.strictEqual(answered(seen.read as Outcome).run, next.id);
+        assert.match(seen.pause?.text ?? "", /^Refused: schedule/);
         assert.strictEqual(answered(seen.steer as Outcome).outcome, "accepted");
         assert.include(harness.steers.join("\n"), "left");
         assert.strictEqual(seen.far?.text, `There is no thread ${far.thread}.`);

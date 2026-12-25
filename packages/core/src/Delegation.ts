@@ -24,7 +24,7 @@ import * as Elsewhere from "./Elsewhere.ts";
 import * as Events from "./Events.ts";
 import type * as Harness from "./Harness.ts";
 import * as Lineups from "./Lineups.ts";
-import type * as Models from "./Models.ts";
+import * as Models from "./Models.ts";
 import { accessOf } from "./Policy.ts";
 import type { ArmedWait, Runtime } from "./Runtime.ts";
 import * as Steers from "./Steers.ts";
@@ -106,18 +106,8 @@ const isOrchestration = Schema.is(OrchestrationShape);
 const isSchedules = Schema.is(SchedulesShape);
 
 /** The orchestration options as given, read; none valid gives none to start. */
-export const orchestrationOf = (raw: unknown): Orchestration => {
-  if (!isOrchestration(raw)) {
-    return {
-      agents: new Map(),
-      ...DEFAULT_LIMITS,
-      read: "started",
-      message: "started",
-      models: [],
-      worktrees: false,
-      machines: [],
-    };
-  }
+export const orchestrationOf = (given: unknown): Orchestration => {
+  const raw = isOrchestration(given) ? given : {};
   const agents = new Map<string, DataFor | undefined>();
   for (const entry of raw.agents ?? []) {
     if (typeof entry === "string") {
@@ -168,12 +158,6 @@ export const DEFAULT_MIN_EVERY_SECONDS = 60;
 export const minEveryOf = (raw: unknown): number =>
   isSchedules(raw) ? (raw.minEverySeconds ?? DEFAULT_MIN_EVERY_SECONDS) : DEFAULT_MIN_EVERY_SECONDS;
 
-/**
- * Whether `child` may do more than `parent`: a higher level, or the network or a shell it does
- * not have.
- */
-export const exceeds = Access.exceeds;
-
 /** Checks orchestration options: the agents are known, and none may do more than the agent. */
 export const checkOrchestration = (
   raw: unknown,
@@ -196,7 +180,7 @@ export const checkOrchestration = (
       return `the data for ${name} is a function of this agent's thread data.`;
     }
     const child = context.access(name);
-    if (own !== undefined && child !== undefined && exceeds(child, own)) {
+    if (own !== undefined && child !== undefined && Access.exceeds(child, own)) {
       return `it may start ${name}, whose access (${Access.describe(child)}) is above its own (${Access.describe(own)}): a child never has more.`;
     }
   }
@@ -333,7 +317,7 @@ export const causedOptions = (
           Agents.ceilingOf(named, named.permissions, []),
         );
   const capped = Agents.capped(own, ceiling);
-  const settings = Agents.settingsOf(capped, ceiling.permissions);
+  const settings = accessOf(capped, ceiling.permissions);
   return {
     access: {
       level: settings.level,
@@ -459,12 +443,31 @@ const messageableThread = (
     return thread;
   });
 
-/** A run an agent may reach: one on a thread it may reach. */
+/** Whether `run` was started by a run of `ancestor`, or by one that run started, and so on. */
+const runDescends = Effect.fnUntraced(function* (rt: Runtime, ancestor: string, run: Store.Run) {
+  let parent = run.parentRun;
+  for (let step = 0; step < MAX_CHAIN && parent !== undefined; step++) {
+    const above = Option.getOrUndefined(yield* rt.store.runs.get(parent));
+    if (above?.thread === ancestor) {
+      return true;
+    }
+    parent = above?.parentRun;
+  }
+  return false;
+});
+
+/**
+ * A run an agent may reach: one on a thread it may reach, or one that came of its own message to
+ * another's thread.
+ */
 export const reachRun = (rt: Runtime, scope: Toolkit.AgentCaller, id: string) =>
   Effect.gen(function* () {
     const run = Option.getOrUndefined(yield* rt.store.runs.get(id));
     if (run === undefined) {
       return yield* Effect.fail(`There is no run ${id}.`);
+    }
+    if (run.thread !== scope.thread && (yield* runDescends(rt, scope.thread, run))) {
+      return run;
     }
     yield* reachThread(rt, scope, run.thread).pipe(
       Effect.mapError((refusal) =>
@@ -494,7 +497,12 @@ export const reachableThreads = (rt: Runtime, scope: Toolkit.AgentCaller) =>
             }
             seen.add(child.thread);
             const thread = Option.getOrUndefined(yield* rt.store.threads.get(child.thread));
-            if (thread !== undefined && thread.deletedAt === undefined) {
+            // A message to a thread does not make it one's own.
+            if (
+              thread?.origin.kind === "agent" &&
+              thread.origin.parentThread === id &&
+              thread.deletedAt === undefined
+            ) {
               reached.push(thread);
               next.push(thread.id);
             }
@@ -512,7 +520,7 @@ export const reachableThreads = (rt: Runtime, scope: Toolkit.AgentCaller) =>
 
 /** An agent's access held to its parent's: the lower level, and the network and shell both have. */
 const clampedAccess = (agent: Agent.Spec, parent: Harness.Access): Events.RunAccess => {
-  const own = Agents.settingsOf(agent, "auto");
+  const own = accessOf(agent, "auto");
   const level = Access.lower(own.level, parent.level);
   return {
     level,
@@ -520,9 +528,6 @@ const clampedAccess = (agent: Agent.Spec, parent: Harness.Access): Events.RunAcc
     shell: level !== "none" && own.shell && parent.shell,
   };
 };
-
-/** A model entry's model, with no effort. */
-const nameOf = (entry: Models.Entry) => (typeof entry === "string" ? entry : entry.model);
 
 /**
  * The models a child takes from its parent: the parent's list, the model it runs on now first,
@@ -532,7 +537,7 @@ const modelsOf = (parent: Store.Run): ReadonlyArray<Models.Entry> | undefined =>
   if (parent.models.length === 0) {
     return undefined;
   }
-  const current = parent.models.find((entry) => nameOf(entry) === parent.model);
+  const current = parent.models.find((entry) => Models.refOf(entry) === parent.model);
   return current === undefined
     ? parent.models
     : [current, ...parent.models.filter((entry) => entry !== current)];
@@ -601,7 +606,7 @@ const ownModels = (
     ? Effect.succeed(agent.models ?? [])
     : Effect.map(Lineups.read(rt.store, agent.models), (saved) =>
         Option.getOrElse(saved, (): ReadonlyArray<Models.Entry> => []).filter(
-          (entry) => rt.harnesses.current(nameOf(entry).split("/", 1)[0] ?? "") !== undefined,
+          (entry) => rt.harnesses.current(Models.harnessOf(Models.refOf(entry))) !== undefined,
         ),
       );
 
@@ -620,9 +625,9 @@ const inheritedFrom = (
   if (agent.job !== undefined) {
     return undefined;
   }
-  const own = models.map(nameOf);
+  const own = models.map(Models.refOf);
   if (last !== undefined && last.models.length > 0) {
-    const names = last.models.map(nameOf);
+    const names = last.models.map(Models.refOf);
     if (own.length !== names.length || own.some((name, index) => name !== names[index])) {
       return last;
     }
@@ -750,8 +755,11 @@ const planElsewhere = Effect.fnUntraced(function* (
   );
 });
 
-/** Fenced on the calling run's lease: a worker that lost the run does nothing more for it. */
-const isLive = Effect.fnUntraced(function* (tx: Store.Tx, rt: Runtime, run: string) {
+/**
+ * Fenced on the calling run's lease: a worker that lost the run, or a cancelled run, does nothing
+ * more for it.
+ */
+export const checkLive = Effect.fnUntraced(function* (tx: Store.Tx, rt: Runtime, run: string) {
   const live = yield* tx.runs.get(run);
   const lease = yield* tx.runs.lease(run);
   if (
@@ -795,7 +803,7 @@ export const startChild = (
     const plan = yield* planOf(rt, scope, orchestration, request, parent);
     return yield* rt.store.transaction((tx) =>
       Effect.gen(function* () {
-        yield* isLive(tx, rt, scope.run);
+        yield* checkLive(tx, rt, scope.run);
         const children = yield* tx.runs.count({ parentRun: scope.run });
         if (children >= orchestration.maxChildren) {
           return yield* Effect.fail(
@@ -820,9 +828,7 @@ export const startChild = (
         return dispatched.run;
       }),
     );
-  }).pipe(
-    Effect.catch((error) => (typeof error === "string" ? Effect.fail(error) : failWith(error))),
-  );
+  }).pipe(Effect.catch(failWith));
 
 /** What to dispatch for a child, once everything it asks for is found to be allowed. */
 const planOf = Effect.fnUntraced(function* (
@@ -880,7 +886,7 @@ const planOf = Effect.fnUntraced(function* (
   const permissions = parent.permissions === "ask" ? "ask" : named.permissions;
   // A child never has more access than its parent: an agent whose own is above it runs with
   // the parent's instead, as its ceiling holds it, rather than being refused.
-  const clamped = exceeds(accessOf(named, permissions), scope.access)
+  const clamped = Access.exceeds(accessOf(named, permissions), scope.access)
     ? clampedAccess(named, scope.access)
     : undefined;
   if (request.thread === undefined) {
@@ -900,7 +906,9 @@ const planOf = Effect.fnUntraced(function* (
   const models =
     effort === undefined || request.model !== undefined
       ? base
-      : (base ?? own).map((entry, index) => (index > 0 ? entry : { model: nameOf(entry), effort }));
+      : (base ?? own).map((entry, index) =>
+          index > 0 ? entry : { model: Models.refOf(entry), effort },
+        );
   const workspace =
     request.worktree === true
       ? yield* worktreeFor(rt, named, data, scope.workspace.path, request.base)
@@ -950,7 +958,7 @@ const steerRefusal = (rt: Runtime, scope: Toolkit.AgentCaller, run: Store.Run) =
   }
   // One on another machine was started by an agent, so under no more than that one's access.
   if (Elsewhere.partsOf(run.agent) !== undefined) {
-    return run.ceiling === undefined || exceeds(run.ceiling, scope.access)
+    return run.ceiling === undefined || Access.exceeds(run.ceiling, scope.access)
       ? `Refused: run ${run.id} may do more than you.`
       : Access.fewerApprovals(run.ceiling.permissions, scope.access.permissions)
         ? `Refused: run ${run.id} answers its own approvals, and yours are asked for.`
@@ -959,8 +967,8 @@ const steerRefusal = (rt: Runtime, scope: Toolkit.AgentCaller, run: Store.Run) =
   if (named.job !== undefined) {
     return `Refused: ${run.agent} is a job, which has no turn to steer. Steer a run it started: list_threads has their threads.`;
   }
-  const access = Agents.settingsOf(Agents.effective(named, run), run.permissions);
-  if (exceeds(access, scope.access)) {
+  const access = accessOf(Agents.effective(named, run), run.permissions);
+  if (Access.exceeds(access, scope.access)) {
     return `Refused: run ${run.id} has access ${Access.describe(access)}, above your own (${Access.describe(scope.access)}).`;
   }
   if (Access.fewerApprovals(access.permissions, scope.access.permissions)) {
@@ -1045,7 +1053,7 @@ export const steer = (
       return yield* Effect.fail(refusal);
     }
     if (Elsewhere.partsOf(run.agent) !== undefined) {
-      yield* rt.store.transaction((tx) => isLive(tx, rt, scope.run));
+      yield* rt.store.transaction((tx) => checkLive(tx, rt, scope.run));
       return yield* Elsewhere.steer(rt, run, {
         message: request.message,
         idempotencyKey: yield* steerKey(rt, scope, run.id, request),
@@ -1057,11 +1065,9 @@ export const steer = (
       by: scope.actor,
       idempotencyKey: yield* steerKey(rt, scope, run.id, request),
       queue: false,
-      guard: (tx) => isLive(tx, rt, scope.run),
+      guard: (tx) => checkLive(tx, rt, scope.run),
     });
-  }).pipe(
-    Effect.catch((error) => (typeof error === "string" ? Effect.fail(error) : failWith(error))),
-  );
+  }).pipe(Effect.catch(failWith));
 
 // --- waiting -------------------------------------------------------------------------------------
 

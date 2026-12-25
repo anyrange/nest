@@ -153,11 +153,8 @@ const standInOf = (agents: ReadonlyMap<string, Named>, given: Agent.Any): Named 
 /** The agent by its name, or by the value (or a copy of it); the default one for none. */
 export const resolve = (
   agents: ReadonlyMap<string, Named>,
-  agentOrName: Agent.Any | string | undefined,
+  agentOrName: Agent.Any | string = DEFAULT,
 ): Effect.Effect<Named, UnknownAgent> => {
-  if (agentOrName === undefined) {
-    agentOrName = DEFAULT;
-  }
   const found =
     typeof agentOrName === "string"
       ? // One that stands for an agent of another machine (`Elsewhere`) is no name to dispatch by.
@@ -194,7 +191,7 @@ export const parseModels = (
               new InvalidDispatch({
                 reason: "invalid_model",
                 agent,
-                model: typeof entry === "string" ? entry : entry.model,
+                model: Models.refOf(entry),
                 cause,
               }),
           ),
@@ -270,13 +267,27 @@ export const modelsFor = Effect.fnUntraced(function* (
   const { options } = choice;
   const effort = options?.effort;
   const withEffort = (entry: Models.Entry): Models.Entry => {
-    if (effort === undefined) {
-      return entry;
-    }
-    return typeof entry === "string"
-      ? { model: entry, effort }
-      : { model: entry.model, effort: entry.effort ?? effort };
+    return effort === undefined ? entry : { model: Models.refOf(entry), effort };
   };
+  /** Each checked. As in a saved list, one that does not take the dispatch's settings is passed over. */
+  const chosen = Effect.fnUntraced(function* (entries: ReadonlyArray<Models.Entry>) {
+    const listed = yield* modelsOn(harnesses, agent.name, entries.map(withEffort));
+    const tried = yield* Effect.forEach(listed, (model) =>
+      Effect.result(checkModel(catalog, agent.name, model, options)),
+    );
+    const models = tried.flatMap((each) => (each._tag === "Success" ? [each.success] : []));
+    for (const each of tried) {
+      if (
+        each._tag === "Failure" &&
+        (options === undefined ||
+          models.length === 0 ||
+          each.failure.reason !== "invalid_model_options")
+      ) {
+        return yield* each.failure;
+      }
+    }
+    return { models, options };
+  });
   const lists: ReadonlyArray<Models.List | undefined> =
     choice.model !== undefined
       ? [[choice.model]]
@@ -286,13 +297,7 @@ export const modelsFor = Effect.fnUntraced(function* (
       continue;
     }
     if (typeof list !== "string") {
-      const models = yield* modelsOn(harnesses, agent.name, list.map(withEffort));
-      return {
-        models: yield* Effect.forEach(models, (model) =>
-          checkModel(catalog, agent.name, model, options),
-        ),
-        options,
-      };
+      return yield* chosen(list);
     }
     yield* checkListName(agent.name, list);
     const kept = yield* saved(list);
@@ -307,13 +312,7 @@ export const modelsFor = Effect.fnUntraced(function* (
       continue;
     }
     if (entry.available) {
-      const models = yield* modelsOn(harnesses, agent.name, [withEffort(defaultRef(entry))]);
-      return {
-        models: yield* Effect.forEach(models, (model) =>
-          checkModel(catalog, agent.name, model, options),
-        ),
-        options,
-      };
+      return yield* chosen([defaultRef(entry)]);
     }
     unavailable.push(
       `  ${entry.name} (${entry.label}): ${entry.unavailable?.message ?? "unavailable"}`,
@@ -576,18 +575,9 @@ export const effective = <A extends Agent.Spec>(
   return run.ceiling === undefined ? named : capped(named, run.ceiling);
 };
 
-/** The agent's access as a whole, with these permissions: the network and shell resolved. */
-export const settingsOf = (agent: Agent.Spec, permissions: Harness.Permissions): Access.Settings =>
-  Access.settings({
-    level: agent.access,
-    permissions,
-    network: agent.network,
-    shell: agent.shell,
-  });
-
 /** An agent held under a ceiling: never more access than it, nor a looser `enforce`. */
 export const capped = <A extends Agent.Spec>(agent: A, ceiling: Events.Ceiling): A => {
-  const own = settingsOf(agent, "auto");
+  const own = accessOf(agent, "auto");
   const level = Access.lower(own.level, ceiling.level);
   return {
     ...agent,
@@ -607,7 +597,7 @@ export const ceilingOf = (
   permissions: Harness.Permissions,
   toolkits: Iterable<string>,
 ): Events.Ceiling => {
-  const settings = settingsOf(agent, permissions);
+  const settings = accessOf(agent, permissions);
   return {
     level: settings.level,
     network: settings.network,
@@ -641,9 +631,9 @@ export const raisedBy = (
   },
 ): string | undefined => {
   const name = agent.name ?? "the agent";
-  const own = settingsOf(agent, agent.permissions);
+  const own = accessOf(agent, agent.permissions);
   const wanted = effective(agent, { access: asked.access });
-  const settings = settingsOf(wanted, asked.permissions ?? agent.permissions);
+  const settings = accessOf(wanted, asked.permissions ?? agent.permissions);
   if (Access.exceeds(settings, own)) {
     return `access ${Access.describe(settings)} is above ${name}'s own (${Access.describe(own)}).`;
   }
@@ -698,11 +688,7 @@ export const raisedOver = (
     readonly access?: Events.RunAccess | undefined;
     readonly permissions?: Access.Permissions | undefined;
   },
-): string | undefined =>
-  (given.access === undefined && given.permissions === undefined
-    ? undefined
-    : raisedBy(named, { access: given.access, permissions: given.permissions })) ??
-  reachRaised(agent, named, given);
+): string | undefined => raisedBy(named, given) ?? reachRaised(agent, named, given);
 
 /**
  * Why a steer of `run` would reach more than a dispatch of its agent could, for a caller that may
@@ -745,31 +731,24 @@ export const checkAccess = Effect.fnUntraced(function* (
     return;
   }
   const access = accessOf(agent, permissions);
-  const holdings: Array<{ model: Models.ModelRef; holding: Access.Holding | undefined }> = [];
+  const reasons: Array<string> = [];
   for (const model of models) {
-    holdings.push({
-      model,
-      // None for a harness removed since: the run says so, when it starts.
-      holding: yield* harnesses.use(model.harness).pipe(
-        Effect.map(({ harness }) => holdingOf(harness, access)),
-        Effect.scoped,
-        Effect.orElseSucceed(() => undefined),
-      ),
-    });
-  }
-  if (holdings.every(({ holding }) => holding !== undefined && !holding.held)) {
-    return yield* Effect.fail(
-      new InvalidDispatch({
-        reason: "access_not_held",
-        agent: agent.name,
-        issues: holdings
-          .map(({ model, holding }) =>
-            holding === undefined ? model.ref : unheldReason(model, access, holding),
-          )
-          .join("; "),
-      }),
+    // None for a harness removed since: the run says so, when it starts.
+    const holding = yield* harnesses.use(model.harness).pipe(
+      Effect.map(({ harness }) => holdingOf(harness, access)),
+      Effect.scoped,
+      Effect.orElseSucceed(() => undefined),
     );
+    if (holding === undefined || holding.held) {
+      return;
+    }
+    reasons.push(unheldReason(model, access, holding));
   }
+  return yield* new InvalidDispatch({
+    reason: "access_not_held",
+    agent: agent.name,
+    issues: reasons.join("; "),
+  });
 });
 
 /** The creation data as JSON, checked against the agent's schema, for a new thread. */

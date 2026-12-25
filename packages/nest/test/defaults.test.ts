@@ -193,6 +193,34 @@ describe("the model a dispatch runs on", () => {
     }
   });
 
+  it("puts the dispatch's effort before the one in the agent's list", async () => {
+    const thinker = defineAgent({
+      name: "thinker",
+      instructions: "Think.",
+      models: [{ model: "a/slow-thinks", effort: "low" }, "b/other"],
+    });
+    const { harness } = recording(listing(["fast", "slow-thinks"]));
+    const nest = await withBuiltins(
+      { a: harness, b: recording(listing(["other"])).harness },
+      { agents: [thinker] },
+    );
+    try {
+      const said = async (options: DispatchOptions) => {
+        const settled = await (await nest.dispatch(thinker, options)).wait();
+        return settled.status === "succeeded" ? settled.text : settled.status;
+      };
+      assert.strictEqual(await said({ message: "x" }), "slow-thinks low");
+      assert.strictEqual(
+        await said({ message: "x", options: { effort: "high" } }),
+        "slow-thinks high",
+      );
+      // Passed over: the other of the list says nothing of an effort.
+      assert.strictEqual(await said({ message: "x", options: { effort: "max" } }), "other max");
+    } finally {
+      await nest.close();
+    }
+  });
+
   it("refuses a harness Nest lacks, or a model the catalog knows its harness lacks", async () => {
     const { nest } = await make();
     try {

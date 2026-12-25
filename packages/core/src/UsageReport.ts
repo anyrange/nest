@@ -3,6 +3,7 @@
 import * as Schema from "effect/Schema";
 
 import type * as Events from "./Events.ts";
+import * as Models from "./Models.ts";
 import type * as Store from "./Store.ts";
 
 /** Where the prices set are among the settings, each by its model's ref. */
@@ -133,7 +134,7 @@ export const sumOf = (
     for (const [model, usage] of usedBy(run)) {
       const key = {
         model,
-        harness: model.split("/", 1)[0] ?? model,
+        harness: Models.harnessOf(model),
         agent: run.agent,
         project: run.project,
         thread: run.thread,

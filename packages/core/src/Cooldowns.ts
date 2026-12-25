@@ -23,10 +23,8 @@ export const Cooldown = Schema.Struct({
 });
 export type Cooldown = typeof Cooldown.Type;
 
-const harnessOf = (ref: string) => ref.split("/", 1)[0] ?? ref;
-
 const publicOf = ({ model, until, reason, window }: Store.Cooldown): Cooldown => {
-  const harness = harnessOf(model);
+  const harness = Models.harnessOf(model);
   const account = model === Models.accountRef(harness);
   return {
     ref: account ? harness : model,
@@ -50,7 +48,7 @@ export const clear = Effect.fn("Nest.cooldowns.clear")(function* (
   ref?: string,
 ) {
   const taken = (model: string) =>
-    ref === undefined || (ref.includes("/") ? model === ref : harnessOf(model) === ref);
+    ref === undefined || (ref.includes("/") ? model === ref : Models.harnessOf(model) === ref);
   const ended = yield* rt.store.transaction((tx) =>
     Effect.gen(function* () {
       const over = (yield* tx.cooldowns.list).filter(({ model }) => taken(model));
@@ -60,13 +58,9 @@ export const clear = Effect.fn("Nest.cooldowns.clear")(function* (
       for (const { model } of over) {
         yield* tx.cooldowns.clear(model);
       }
-      const harnesses = new Set(over.map(({ model }) => harnessOf(model)));
+      const harnesses = new Set(over.map(({ model }) => Models.harnessOf(model)));
       for (const run of yield* tx.runs.list({ states: ["paused"] })) {
-        if (
-          !run.models.some((entry) =>
-            harnesses.has(harnessOf(typeof entry === "string" ? entry : entry.model)),
-          )
-        ) {
+        if (!run.models.some((entry) => harnesses.has(Models.harnessOf(Models.refOf(entry))))) {
           continue;
         }
         const dedupeKey = `resume:${run.id}`;

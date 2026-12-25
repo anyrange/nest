@@ -18,6 +18,8 @@ or a failover list, each entry with its own effort (`models: ["claude/claude-opu
 4. the saved list `default` (`nest.models`, or its first alone through `nest.defaultModel` and `nest model set`), with the dispatch's effort in place of the saved one if it gave one;
 5. else the default model of the first harness the catalog finds available, in Nest's order (yours, then `claude`, `codex`, `antigravity`, `pi`), with the dispatch's effort if it gave one.
 
+A dispatch that gives `options` and no model has its effort before those of whichever list it runs on. A model of the list that does not take it is passed over while another is left.
+
 `model` and `models` together are refused; so are `options` beside `models`. Each named model is checked against the catalog when the run is dispatched:
 
 - a harness Nest does not have fails with `InvalidDispatch` (`unknown_harness`), listing Nest's harnesses;

@@ -99,8 +99,14 @@ export interface ModelRef {
   readonly effort: string | undefined;
 }
 
+/** An entry's `harness/model`, without its effort. */
+export const refOf = (entry: Entry): string => (typeof entry === "string" ? entry : entry.model);
+
+/** The harness a ref names: what is before its `/`, or all of it. */
+export const harnessOf = (ref: string): string => ref.split("/", 1)[0] ?? ref;
+
 export const parse = (entry: Entry): Effect.Effect<ModelRef, InvalidModel> => {
-  const ref = typeof entry === "string" ? entry : entry.model;
+  const ref = refOf(entry);
   const effort = typeof entry === "string" ? undefined : entry.effort;
   const slash = ref.indexOf("/");
   if (ref.trim() === "" || slash === 0) {
