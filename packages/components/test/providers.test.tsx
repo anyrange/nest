@@ -1,9 +1,9 @@
-import type { ReactNode } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToStaticMarkup as html } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
 
 import { colorOf } from "../src/components/nestcn/accent-color.tsx";
 import { stepTo } from "../src/components/blocks/add-provider.tsx";
+import { DataView, toJson } from "../src/components/nestcn/data-view.tsx";
 import { EnvEditor } from "../src/components/nestcn/env-editor.tsx";
 import { ProviderForm } from "../src/components/nestcn/provider-form.tsx";
 import { ProviderModels } from "../src/components/nestcn/provider-models.tsx";
@@ -19,13 +19,21 @@ import {
   orderWith,
   providerId,
   resetOf,
+  savedModels,
   updatesOf,
 } from "../src/lib/providers-page.ts";
-import type { ProvidersChange, SignInState } from "../src/lib/providers-page.ts";
+import type { ProvidersChange, ProvidersPage, SignInState } from "../src/lib/providers-page.ts";
 import { joinArgs, splitArgs } from "../src/lib/shell-args.ts";
 
-const html = (node: ReactNode) => renderToStaticMarkup(node);
 const nothing = () => {};
+
+const named = ({ providers }: ProvidersPage, id: string) => {
+  const provider = providers.find((each) => each.id === id);
+  if (provider === undefined) {
+    throw new Error(`The page has no provider ${id}.`);
+  }
+  return provider;
+};
 
 const after = (...changes: ReadonlyArray<ProvidersChange>) =>
   changes.reduce(applyChange, samplePage);
@@ -84,15 +92,12 @@ describe("a page of providers while a change is made", () => {
       { type: "update", id: "claude", changes: { hiddenModels: null } },
       { type: "update", id: "codex", changes: { env: { TOKEN: { secretValue: "x" } } } },
     );
-    const [claude, work, codex] = page.providers;
-    if (claude === undefined || work === undefined || codex === undefined) {
-      throw new Error("The sample has too few providers.");
-    }
+    const claude = named(page, "claude");
     expect(resetOf({ ...claude, color: undefined }, page)).toBeUndefined();
     expect(resetOf({ ...claude, name: "Mine" }, page)).toBeDefined();
     // One that was added has no default.
-    expect(resetOf(work, page)).toBeUndefined();
-    const changes = resetOf(codex, page);
+    expect(resetOf(named(page, "claude-work"), page)).toBeUndefined();
+    const changes = resetOf(named(page, "codex"), page);
     expect(changes).toMatchObject({ home: null, env: { TOKEN: null } });
     const reset = applyChange(page, { type: "update", id: "codex", changes: changes ?? {} });
     expect(reset.providers[2]).toMatchObject({ home: undefined, env: {}, enabled: true });
@@ -106,8 +111,7 @@ describe("a page of providers while a change is made", () => {
     };
     const page = after({ type: "update", id: "codex", changes: settings });
     expect(page.providers[2]).toMatchObject(settings);
-    const [, , codex] = page.providers;
-    const changes = codex === undefined ? undefined : resetOf(codex, page);
+    const changes = resetOf(named(page, "codex"), page);
     expect(changes).toMatchObject({
       color: null,
       accountHome: null,
@@ -123,13 +127,35 @@ describe("a page of providers while a change is made", () => {
     });
   });
 
+  it("keeps the models that are saved and not listed now", () => {
+    const page: ProvidersPage = {
+      ...samplePage,
+      providers: [
+        {
+          ...named(samplePage, "claude"),
+          status: "checking",
+          models: [],
+          hiddenModels: ["old"],
+          customModels: [{ id: "mine" }],
+        },
+      ],
+    };
+    const before = named(page, "claude");
+    expect(savedModels(before)).toEqual({ hidden: ["old"], custom: [{ id: "mine" }] });
+    expect(resetOf({ ...before, color: undefined }, page)).toBeDefined();
+    const customModels = [...savedModels(before).custom, { id: "next" }];
+    const added = applyChange(page, { type: "update", id: "claude", changes: { customModels } });
+    expect(savedModels(named(added, "claude"))).toEqual({ hidden: ["old"], custom: customModels });
+    // An older host says of neither: they are read from what is listed.
+    expect(savedModels(named(samplePage, "claude"))).toEqual({
+      hidden: ["claude-haiku-5-5"],
+      custom: [],
+    });
+  });
+
   it("asks a host that has not heard of a setting for none", () => {
-    const [claude] = samplePage.providers;
-    if (claude === undefined) {
-      throw new Error("The sample has no provider.");
-    }
     const { takes: _takes, ...older } = samplePage;
-    const changes = resetOf({ ...claude, name: "Mine" }, older);
+    const changes = resetOf({ ...named(samplePage, "claude"), name: "Mine" }, older);
     expect(Object.keys(changes ?? {}).toSorted()).toEqual([
       "args",
       "command",
@@ -142,10 +168,7 @@ describe("a page of providers while a change is made", () => {
   });
 
   it("has its models in the order given, and keeps it as one is added", () => {
-    const [claude] = samplePage.providers;
-    if (claude === undefined) {
-      throw new Error("The sample has no provider.");
-    }
+    const claude = named(samplePage, "claude");
     const modelOrder = orderWith(claude, "claude/claude-haiku-5-5", -1);
     expect(modelOrder).toEqual(["claude-opus-5-5", "claude-haiku-5-5", "claude-sonnet-5-5"]);
     expect(orderWith(claude, "claude/claude-opus-5-5", -1)).toBeUndefined();
@@ -163,16 +186,12 @@ describe("a page of providers while a change is made", () => {
   });
 
   it("updates each program once, and none that is off", () => {
-    const [claude, , , , pi] = samplePage.providers;
-    if (claude === undefined || pi === undefined) {
-      throw new Error("The sample has too few providers.");
-    }
-    const behind = { ...claude, update: "3" };
+    const behind = { ...named(samplePage, "claude"), update: "3" };
     const updates = updatesOf([
       behind,
       { ...behind, id: "claude-work" },
       { ...behind, id: "claude-own", command: "~/claude" },
-      { ...pi, update: "2" },
+      { ...named(samplePage, "pi"), update: "2" },
     ]);
     expect(updates.map(({ id }) => id)).toEqual(["claude", "claude-own"]);
   });
@@ -196,6 +215,12 @@ describe("arguments on one line", () => {
       'my "own" work',
       "a b",
       "",
+    ]);
+    expect(splitArgs(`--config="my dir/a.toml" -c 'a b'"c" it's`)).toEqual([
+      "--config=my dir/a.toml",
+      "-c",
+      "a bc",
+      "it's",
     ]);
     const args = ["--dir", String.raw`C:\my files`, `it's`, 'say "hi"', ""];
     expect(splitArgs(joinArgs(args))).toEqual(args);
@@ -360,18 +385,9 @@ describe("the page of providers", () => {
   });
 
   it("names the model a provider runs on by itself, with no list saved", () => {
-    const [claude] = samplePage.providers;
-    if (claude === undefined) {
-      throw new Error("The sample has no provider.");
-    }
-    const page = {
-      ...samplePage,
-      lineups: [],
-      providers: [{ ...claude, models: claude.models, defaultModel: "claude/claude-opus-5-5" }],
-    };
     expect(
       html(
-        <ProvidersSettings.Root {...page} onChange={nothing}>
+        <ProvidersSettings.Root {...samplePage} lineups={[]} onChange={nothing}>
           <ProvidersSettings.Lineups />
         </ProvidersSettings.Root>,
       ),
@@ -395,5 +411,25 @@ describe("the page of providers", () => {
     expect(html(<ProvidersSettings {...samplePage} onChange={nothing} />)).not.toContain(
       "ada@example.com",
     );
+  });
+});
+
+describe("a value as a tree", () => {
+  it("copies whole, with a note where it holds itself", () => {
+    const shared = { a: 1 };
+    const value: Record<string, unknown> = { big: 10n, one: shared, two: [shared] };
+    value["self"] = value;
+    expect(JSON.parse(toJson(value))).toEqual({
+      big: "10",
+      one: { a: 1 },
+      two: [{ a: 1 }],
+      self: "[itself again]",
+    });
+    expect(toJson(undefined)).toBe("undefined");
+  });
+
+  it("shows an empty one as it is", () => {
+    expect(html(<DataView value={{}} />)).toContain("{}");
+    expect(html(<DataView value={[]} />)).toContain("[]");
   });
 });

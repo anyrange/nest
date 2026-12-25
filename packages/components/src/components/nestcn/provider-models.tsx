@@ -94,7 +94,8 @@ function Root({
 /** A search, once there are many, and a switch for all it found. */
 function Search({ className, ...props }: Omit<ComponentProps<"div">, "children">) {
   const { models, total, query, setQuery, onShownChange } = useModels();
-  if (total <= MANY) {
+  // It stays while there is something in it to clear.
+  if (total <= MANY && query === "") {
     return null;
   }
   const shown = models.some(({ hidden }) => hidden !== true);
