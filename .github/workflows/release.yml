@@ -62,6 +62,8 @@ jobs:
       id-token: write # npm trusted publishing and provenance
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the tags, and the commit a version was set at
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v7
         with:
@@ -86,16 +88,21 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           # npm authenticates this workflow by trusted publishing (OIDC): no token.
 
-      # `changeset publish` tags what it published, in this checkout: push those tags and make
-      # their GitHub releases, with the version's section of the changelog as the notes.
-      - name: Push tags and create GitHub releases
+      # The GitHub release of the version `package.json` has on main (the action may have checked out
+      # its version branch), with its section of the changelog as the notes. `changeset publish` has
+      # just tagged it here; where an earlier run failed to push the tag or to make the release, this
+      # one does it, at the commit that set the version. A version npm does not have is not published.
+      - name: Push the tag and create the GitHub release
         run: |
-          for tag in $(git tag --points-at HEAD); do
-            git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null && continue
-            git push origin "refs/tags/$tag"
-            version="${tag##*@}"
-            awk -v v="$version" '$0 == "## " v {on=1; next} /^## / {on=0} on' packages/nest/CHANGELOG.md > notes.md
-            gh release create "$tag" --title "$tag" --notes-file notes.md --verify-tag
-          done
+          version=$(git show "$GITHUB_SHA:packages/nest/package.json" | jq -r .version)
+          tag="@anyrange/nest@$version"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          if ! git rev-parse --quiet --verify "refs/tags/$tag" >/dev/null; then
+            if [ -z "$(npm view "@anyrange/nest@$version" version 2>/dev/null)" ]; then exit 0; fi
+            git tag "$tag" "$(git log -1 --format=%H -S"\"version\": \"$version\"" "$GITHUB_SHA" -- packages/nest/package.json)"
+          fi
+          git push origin "refs/tags/$tag"
+          awk -v v="$version" '$0 == "## " v {on=1; next} /^## / {on=0} on' packages/nest/CHANGELOG.md > notes.md
+          gh release create "$tag" --title "$tag" --notes-file notes.md --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}
