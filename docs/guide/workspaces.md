@@ -116,8 +116,6 @@ await nest.dispatch(review, {
   `refs/pull/<n>/head`. A branch name (`main`) or `HEAD` is the remote's. The worktrees' own
   branches (`nest/<id>`) are the mirror's only `refs/heads/*`, which no fetch touches, so a
   thread's commits stay on its branch while other threads fetch the same URL.
-- A mirror an older Nest made with `clone --mirror` (whose `fetch --prune` deleted the worktrees'
-  branches) is moved to this layout at its next fetch, keeping the `nest/*` branches it still has.
 - From the CLI: `nest run --ref <ref>`.
 
 ### Private repositories (`auth`)
