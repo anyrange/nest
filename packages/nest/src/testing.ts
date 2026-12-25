@@ -3,7 +3,6 @@
 // `scripted` takes an async script, for tests of the plain API; `scriptedEffect` an Effect one,
 // with `layer` to run Nest on it. Either harness goes to either API.
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import type * as JsonSchema from "effect/JsonSchema";
@@ -716,24 +715,20 @@ const isFailureKind = Schema.is(FailureKind);
 export const scripted = (script: AsyncScript, options: ScriptedOptions = {}): Scripted =>
   scriptedEffect(
     (turn) =>
-      Effect.contextWith((context: Context.Context<never>) =>
-        Effect.tryPromise({
-          try: (signal) =>
-            script({
-              ...turn,
-              signal,
-              tools: () => runStandalone(turn.tools),
-              // In the turn's context, so that what the tool does is in the run's trace.
-              callTool: (name, input) =>
-                runStandalone(Effect.provideContext(turn.callTool(name, input), context)),
-              steered: () => runStandalone(turn.steered),
-              ask: (request) => runStandalone(turn.ask(request)),
-              question: (request) => runStandalone(turn.question(request)),
-              interrupted: () => runStandalone(turn.interrupted, { signal }),
-            }),
-          catch: (error) => error,
-        }),
-      ).pipe(
+      Effect.tryPromise({
+        try: (signal) =>
+          script({
+            ...turn,
+            signal,
+            tools: () => runStandalone(turn.tools),
+            callTool: (name, input) => runStandalone(turn.callTool(name, input)),
+            steered: () => runStandalone(turn.steered),
+            ask: (request) => runStandalone(turn.ask(request)),
+            question: (request) => runStandalone(turn.question(request)),
+            interrupted: () => runStandalone(turn.interrupted, { signal }),
+          }),
+        catch: (error) => error,
+      }).pipe(
         Effect.catch((error) =>
           isHarnessFailure(error) && isFailureKind(error.kind)
             ? Effect.fail(

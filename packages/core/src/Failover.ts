@@ -50,7 +50,7 @@ const make = (cooldownMillis: number) =>
           ),
         );
 
-    const run = Effect.fn("Failover.run")(function* <M extends Models.ModelRef, A, E, R>(
+    const run = Effect.fnUntraced(function* <M extends Models.ModelRef, A, E, R>(
       models: ReadonlyArray<M>,
       attempt: (model: M) => Effect.Effect<A, E | HarnessError, R>,
     ): Effect.fn.Return<A, E | HarnessError | Models.ModelsExhausted, R> {

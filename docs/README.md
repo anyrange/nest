@@ -48,4 +48,5 @@ Importing `@anyrange/nest` loads the core and the definitions of the built-in pr
 | `@anyrange/nest/remote`               | `connectNest()`, `Remote`, `PROTOCOL`: a Nest on another machine (browser-safe, no Node)                                        |
 | `@anyrange/nest/observability`        | `observability()`: traces, logs, metrics and errors kept by Nest, and taken in by OTLP                                          |
 | `@anyrange/nest/observability/remote` | `connectTelemetry()`, `TelemetryRemote`, `TelemetrySchemas`: a client of it (browser-safe, no Node)                             |
+| `@anyrange/nest/otlp`                 | `otlp()`: telemetry sent to an OpenTelemetry collector                                                                          |
 | `@anyrange/nest/remote/ssh`           | `ssh()`: machines reached over SSH, with your app's own server put there                                                        |

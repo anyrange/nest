@@ -1982,7 +1982,7 @@ export const make = Effect.fnUntraced(function* (
             return reply;
           }).pipe(
             Effect.ensuring(Effect.suspend(() => spans?.end ?? Effect.void)),
-            Tracing.withSpan("chat", {
+            Tracing.withSpan(`chat ${model.model ?? model.provider}`, {
               "gen_ai.operation.name": "chat",
               ...Tracing.modelAttributes(model),
               "nest.turn": turnIndex,

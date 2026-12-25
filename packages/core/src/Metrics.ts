@@ -15,6 +15,7 @@ import * as Predicate from "effect/Predicate";
 import type * as Harness from "./Harness.ts";
 import * as Models from "./Models.ts";
 import type * as Store from "./Store.ts";
+import * as UsageReport from "./UsageReport.ts";
 
 type Labels = Readonly<Record<string, string>>;
 
@@ -65,7 +66,7 @@ const running = Metric.gauge("nest.runs.running", {
   attributes: { unit: "{run}" },
 });
 const requestDuration = Metric.histogram("nest.request.duration", {
-  description: "How long an approval or a question held a turn up",
+  description: "How long an approval or a question waited for its answer",
   attributes: { unit: "seconds" },
   boundaries: SECONDS,
 });
@@ -138,14 +139,14 @@ export const turnMeter = (
     const open = new Map<string, { readonly name: string; readonly at: bigint }>();
     let usage: Partial<typeof Harness.Usage.Type> = {};
     const used = Effect.suspend(() => {
-      const { inputTokens: input, outputTokens: output, cost } = usage;
+      const { outputTokens: output, cost } = usage;
       const ofType = (type: string, count: number | undefined) =>
         count === undefined
           ? Effect.void
           : add(tokens, { ...labels, "gen_ai.token.type": type }, count);
       return Effect.all(
         [
-          ofType("input", input),
+          ofType("input", UsageReport.allInputOf(usage)),
           ofType("output", output),
           cost?.currency === "USD" ? add(costs, modelLabels(model), cost.amount) : Effect.void,
         ],
@@ -228,6 +229,12 @@ export const runsRunning = (count: number): Effect.Effect<void> => Metric.update
 /** Times an approval, or a question, that holds a turn up. */
 export const request = (kind: string) =>
   timed(requestDuration, () => ({ "nest.request.kind": kind }));
+
+/** The same of one that was waited for with no process held: `since` is when it was asked. */
+export const requestSince = (kind: string, since: number): Effect.Effect<void> =>
+  Effect.flatMap(Clock.currentTimeMillis, (now) =>
+    add(requestDuration, { "nest.request.kind": kind }, Math.max(0, now - since) / 1000),
+  );
 
 /** A model that was not the one to answer: `kind` is why, as `Models.Attempt` has it. */
 export const failover = (attempt: Models.Attempt): Effect.Effect<void> =>

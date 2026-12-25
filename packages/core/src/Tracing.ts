@@ -20,6 +20,7 @@ import type * as Harness from "./Harness.ts";
 import * as Models from "./Models.ts";
 import { redact } from "./Redact.ts";
 import type * as Store from "./Store.ts";
+import * as UsageReport from "./UsageReport.ts";
 
 /**
  * Whether spans hold what was said: messages, and what tools were given and answered. `none` keeps
@@ -65,15 +66,18 @@ export const annotate = (attributes: Attributes): Effect.Effect<void> =>
     Effect.annotateCurrentSpan({ ...subject.attributes, ...attributes }),
   );
 
-/** What has another fiber's work traced as if it were done here. */
+/**
+ * What has another fiber's work traced as if it were done here, whatever runtime it is in: a
+ * harness may answer from one of its own, which has not this one's tracer.
+ */
 export const within = Effect.gen(function* () {
+  const tracer = yield* Tracer.Tracer;
   const span = yield* Effect.option(Effect.currentParentSpan);
   const subject = yield* Subject;
   return <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
-    Effect.provideService(
-      Option.isNone(span) ? effect : Effect.withParentSpan(effect, span.value),
-      Subject,
-      subject,
+    (Option.isNone(span) ? effect : Effect.withParentSpan(effect, span.value)).pipe(
+      Effect.provideService(Subject, subject),
+      Effect.provideService(Tracer.Tracer, tracer),
     );
 });
 
@@ -146,7 +150,7 @@ export const toolSpan =
         }
         return outcome;
       }).pipe(
-        withSpan("execute_tool", {
+        withSpan(`execute_tool ${tool}`, {
           "gen_ai.operation.name": "execute_tool",
           "gen_ai.tool.name": tool,
         }),
@@ -390,7 +394,7 @@ export const turnSpans = (
     const tools = new Map<string, { readonly span: Tracer.Span; input: unknown }>();
     const agents = new Map<string, Tracer.Span>();
     const workflows = new Map<string, OpenWorkflow>();
-    let usage: Attributes = {};
+    let usage: Partial<typeof Harness.Usage.Type> = {};
 
     const begin = (name: string, parent: Tracer.AnySpan, at: bigint, own: Attributes) =>
       spanOf(tracer, name, Option.some(parent), at, { ...attributes, ...own });
@@ -485,9 +489,10 @@ export const turnSpans = (
           if (isOurs(event)) {
             return;
           }
-          const span = begin("execute_tool", parentOf(event.agent), at, {
+          const tool = event.tool ?? event.kind;
+          const span = begin(`execute_tool ${tool}`, parentOf(event.agent), at, {
             "gen_ai.operation.name": "execute_tool",
-            "gen_ai.tool.name": event.tool ?? event.kind,
+            "gen_ai.tool.name": tool,
             "gen_ai.tool.call.id": event.item,
           });
           tools.set(event.item, { span, input: event.input });
@@ -557,7 +562,7 @@ export const turnSpans = (
           return;
         }
         case "usage":
-          usage = { ...usage, ...usageAttributes(event) };
+          usage = { ...usage, ...event };
           return;
         default:
           return;
@@ -580,19 +585,19 @@ export const turnSpans = (
           end(span, at);
         }
         agents.clear();
-        return Effect.annotateCurrentSpan(usage);
+        return Effect.annotateCurrentSpan(usageAttributes(usage));
       }),
     };
   });
 
-const usageAttributes = (event: typeof Harness.Usage.Type): Attributes => {
-  const { inputTokens, outputTokens, cachedReadTokens, cachedWriteTokens, reasoningTokens, cost } =
-    event;
+/** Its input has the cached in it, as OpenTelemetry says, whichever way its harness counts. */
+const usageAttributes = (usage: Partial<typeof Harness.Usage.Type>): Attributes => {
+  const { outputTokens, cachedReadTokens, cachedWriteTokens, reasoningTokens, cost } = usage;
   return Object.fromEntries(
     Object.entries({
-      "gen_ai.usage.input_tokens": inputTokens,
+      "gen_ai.usage.input_tokens": UsageReport.allInputOf(usage),
       "gen_ai.usage.output_tokens": outputTokens,
-      "gen_ai.usage.cached_tokens": cachedReadTokens,
+      "gen_ai.usage.cache_read.input_tokens": cachedReadTokens,
       "gen_ai.usage.cache_creation.input_tokens": cachedWriteTokens,
       "gen_ai.usage.reasoning.output_tokens": reasoningTokens,
       "gen_ai.usage.cost": cost?.currency === "USD" ? cost.amount : undefined,

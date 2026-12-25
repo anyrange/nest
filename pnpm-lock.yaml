@@ -97,6 +97,28 @@ importers:
         specifier: 'catalog:'
         version: 1.10.0(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2)(jiti@2.7.0)(typescript@7.0.2)(yaml@2.9.1)
 
+  apps/telemetry:
+    dependencies:
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
+      nest:
+        specifier: workspace:@anyrange/nest@*
+        version: link:../../packages/nest
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.11
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.10.0(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2)(jiti@2.7.0)(typescript@7.0.2)(yaml@2.9.1)
+
   examples/kitchen-sink:
     dependencies:
       nest:

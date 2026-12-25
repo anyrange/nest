@@ -88,7 +88,7 @@ describe("otlp()", () => {
       .map(({ text }) => text)
       .join("\n");
     assert.include(spans, '"nest.run"');
-    assert.include(spans, '"chat"');
+    assert.include(spans, '"chat m1"');
     assert.include(spans, id);
     assert.include(spans, '"shop"');
     assert.include(spans, "deployment.environment.name");
@@ -127,7 +127,7 @@ describe("otlp()", () => {
     });
     // Written a moment after it is told.
     const items = await vi.waitFor(async () => {
-      const found = (await telemetry.spans({ name: "chat" })).items;
+      const found = (await telemetry.spans({ operation: "chat" })).items;
       assert.strictEqual(found.length, 1);
       return found;
     });

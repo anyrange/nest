@@ -1,0 +1,6 @@
+global:
+  scrape_interval: 15s
+
+otlp:
+  # `service.name` is `job` already.
+  promote_resource_attributes: [deployment.environment.name]

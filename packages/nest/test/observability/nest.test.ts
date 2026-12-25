@@ -27,6 +27,10 @@ const { harness: agent } = scripted(async (turn) => {
   if (turn.prompt.includes("look")) {
     return JSON.stringify(await turn.callTool("issues_list", {}));
   }
+  if (turn.prompt.includes("edit")) {
+    const decision = await turn.ask({ kind: "edit", title: "edit a.ts" });
+    return decision?.outcome ?? "none";
+  }
   if (turn.prompt.includes("lead")) {
     await turn.callTool("delegate", { task: "paint it", mode: "wait" });
     return "handed out";
@@ -138,6 +142,27 @@ describe("a Nest's own telemetry", () => {
     assert.deepInclude(model, { inputTokens: 200, outputTokens: 40, cost: 1 });
     // What was said is not kept unless the Nest is told to.
     assert.notInclude(JSON.stringify(trace), "paint it");
+  });
+
+  it("has the wait for an approval in the turn that asked, whatever runtime the harness is in", async () => {
+    const { nest, telemetry } = await make();
+    const run = await nest.dispatch({
+      message: "edit",
+      model: { provider: "agent", model: "m1" },
+      permissions: "ask",
+    });
+    for await (const { event } of run.events()) {
+      if (event.type === "request.opened") {
+        await run.requests.answer(String(event["request"]), { outcome: "allow_once" });
+      }
+    }
+    const { items } = await eventually(
+      () => telemetry.spans({ name: "nest.request.wait" }),
+      (page) => page.items.length > 0,
+    );
+    const trace = await telemetry.trace(items[0]!.traceId);
+    const chat = trace?.spans.find(({ name }) => name.startsWith("chat"));
+    assert.strictEqual(items[0]?.parentSpanId, chat?.spanId);
   });
 
   it("counts what broke a run once, though it went through each of its spans", async () => {

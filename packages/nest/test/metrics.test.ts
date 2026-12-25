@@ -35,8 +35,11 @@ const agents = scriptedEffect((turn) =>
     turn.emit({ type: "usage", inputTokens: 5, outputTokens: 1 });
     turn.emit({
       type: "usage",
-      inputTokens: 10,
+      // As Claude Code counts: what was cached is beside the input.
+      inputTokens: 2,
+      cachedReadTokens: 8,
       outputTokens: 3,
+      totalTokens: 13,
       cost: { amount: 0.25, currency: "USD" },
     });
     return "ok";
@@ -69,7 +72,10 @@ describe("Nest's metrics", () => {
       const publish = Job.make({
         name: "publish",
         data: Schema.Struct({}),
-        run: () => Effect.succeed("done"),
+        run: (job) =>
+          job
+            .ask("approve", { questions: [{ id: "ok", prompt: "Publish?" }] })
+            .pipe(Effect.map(({ status }) => status)),
       });
       const nest = yield* open(
         layer({
@@ -93,7 +99,13 @@ describe("Nest's metrics", () => {
       yield* Effect.exit(
         (yield* nest.dispatch({ message: "b", project: "shop", model: model("down") })).await,
       );
-      yield* (yield* nest.dispatch("publish", { data: {}, message: "x", project: "shop" })).await;
+      const job = yield* nest.dispatch("publish", { data: {}, message: "x", project: "shop" });
+      const [request] = yield* until(
+        nest.requests.list({ run: job.id }),
+        (asked) => asked.length === 1,
+      );
+      yield* nest.requests.answer(request!.id, { answers: { ok: "yes" } });
+      yield* job.await;
 
       // Counted once its end is written, which is a moment after who waits for it hears.
       const all = yield* until(
@@ -151,6 +163,8 @@ describe("Nest's metrics", () => {
         },
         { labels: { ...shop, "nest.job": "publish", "nest.run.state": "succeeded" }, value: 1 },
       ]);
+      const [asked] = seriesOf(all, "nest.request.duration");
+      assert.deepInclude(asked, { labels: { "nest.request.kind": "question" }, value: 1 });
       assert.strictEqual(
         seriesOf(all, "nest.run.queue.duration").reduce((sum, { value }) => sum + value, 0),
         4,

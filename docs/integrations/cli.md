@@ -240,6 +240,9 @@ nest serve [--port 3000] [--host 127.0.0.1] [--root .] [--token <token> | --no-a
 - `--observability` [keeps traces, logs, metrics and errors](../guide/observability.md#keep-them-in-nest) in
   `.nest/telemetry.db`, and takes in what other programs send to `/otlp`. `observability` in
   `nest.config.ts` says how.
+- `OTEL_EXPORTER_OTLP_ENDPOINT` in the environment has `serve`, `run` and `mcp`
+  [send their telemetry there](../guide/observability.md#send-it-to-a-collector), as OpenTelemetry's other
+  variables say.
 
 See [http.md](http.md#who-may-call-them).
 
