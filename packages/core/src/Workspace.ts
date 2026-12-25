@@ -16,6 +16,7 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -399,6 +400,13 @@ export const GIT_ENV: Readonly<Record<string, string>> = {
   SSH_ASKPASS_REQUIRE: "never",
 };
 
+/**
+ * A worktree another process is adding at this moment (`git worktree add` is outside the
+ * mirror's lock) has a `HEAD` of no commit yet, and a fetch refuses the whole repository for it.
+ */
+const isHalfMade = (error: WorkspaceError) =>
+  error.cause instanceof Error && /bad object worktrees\//.test(error.cause.message);
+
 /** A repository given as a URL (to clone), not as a path. */
 export const isUrl = (repository: string): boolean =>
   /^[a-z][a-z0-9+.-]*:\/\//i.test(repository) || /^[^/\\]+@[^/:]+:/.test(repository);
@@ -674,7 +682,9 @@ export const makeWorktrees: Effect.Effect<
         yield* git(id, target, ["config", "--add", "remote.origin.fetch", refspec]);
       }
     }
-    yield* git(id, target, ["fetch", "--prune", "--quiet", "origin"], env, timeout);
+    yield* git(id, target, ["fetch", "--prune", "--quiet", "origin"], env, timeout).pipe(
+      Effect.retry({ while: isHalfMade, schedule: Schedule.spaced("100 millis"), times: 50 }),
+    );
     // Keep `refs/remotes/origin/HEAD` resolving to a commit: map the mirror's own `HEAD` during
     // migration if that remote branch exists, and ask the remote (`remote set-head --auto`)
     // whenever `refs/remotes/origin/HEAD` is missing or broken (e.g. default branch renamed).

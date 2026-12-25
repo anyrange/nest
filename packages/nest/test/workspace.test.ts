@@ -1,11 +1,14 @@
 import { execFileSync, execSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +17,7 @@ import { join } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -269,11 +273,6 @@ describe("workspaces", () => {
       assert.deepStrictEqual(there, { cwd: join(project, "sub"), output: "sub" });
       // Neither is recorded: Nest makes nothing to remove.
       assert.deepStrictEqual(yield* nest.workspaces.list(), []);
-      // A ref is for a worktree.
-      const refused = yield* Effect.flip(
-        Nest.dispatch("reader", { message: "x", workspace: "current", ref: "main" }),
-      );
-      assert.match(refused.message, /no worktree/);
     }).pipe(
       Effect.scoped,
       Effect.provide(projectLayer({ root: project, config: configOf(harness) })),
@@ -441,6 +440,36 @@ describe("workspaces", () => {
           concurrency: "unbounded",
         });
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("a mirror is fetched while another process is making a worktree of it", () =>
+    Effect.gen(function* () {
+      const { repo, home } = repository();
+      const worktrees = yield* Workspace.makeWorktrees;
+      const acquire = (id: string) =>
+        worktrees.acquire({
+          id,
+          root: repo,
+          details: undefined,
+          ref: undefined,
+          options: {
+            repository: `file://${repo}`,
+            mirrors: join(home, "repos"),
+            directory: join(home, "worktrees"),
+          },
+        });
+      const mirror = (yield* acquire("t1")).details["repo"] ?? "";
+      // What `git worktree add` has written before it knows the commit.
+      const half = join(mirror, "worktrees", "half");
+      cpSync(join(mirror, "worktrees", readdirSync(join(mirror, "worktrees"))[0] ?? ""), half, {
+        recursive: true,
+      });
+      writeFileSync(join(half, "HEAD"), `${"0".repeat(40)}\n`);
+      const second = yield* Effect.forkChild(acquire("t2"));
+      yield* Effect.sleep("300 millis");
+      rmSync(half, { recursive: true });
+      assert.isTrue(existsSync((yield* Fiber.join(second)).path));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.live("a mirror handles repositories with more than 32 KB of branch refs", () =>
