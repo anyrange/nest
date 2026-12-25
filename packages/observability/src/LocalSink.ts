@@ -210,6 +210,8 @@ type SpanOptions = Parameters<Tracer.Tracer["span"]>[0];
 class LocalSpan extends Tracer.NativeSpan {
   private readonly ended: (span: LocalSpan) => void;
   readonly host: Tracer.Span | undefined;
+  /** As the host's tracer decides, where there is one: a trace is kept whole, or in neither. */
+  override readonly sampled: boolean;
   constructor(
     options: SpanOptions,
     ended: (span: LocalSpan) => void,
@@ -225,6 +227,7 @@ class LocalSpan extends Tracer.NativeSpan {
         isLocal(parent) ? (parent.host ?? parent) : parent,
       ),
     });
+    this.sampled = this.host?.sampled ?? options.sampled;
     if (this.host !== undefined) {
       this._traceId = this.host.traceId;
       this._spanId = this.host.spanId;
@@ -266,7 +269,11 @@ const tracer = (
   const ended = (span: LocalSpan) => {
     ingest.tell(() => recordOf(span, resource));
   };
-  return Tracer.make({ span: (options) => new LocalSpan(options, ended, hosts) });
+  return Tracer.make({
+    span: (options) => new LocalSpan(options, ended, hosts),
+    // The host's may have what an Effect calls know the span it is in.
+    ...(hosts?.context === undefined ? {} : { context: hosts.context }),
+  });
 };
 
 const SEVERITIES: Readonly<Record<LogLevel.LogLevel, number>> = {

@@ -214,7 +214,7 @@ export type HarnessDefinition = Harness.Definition;
 export type Storage = Storages.Storage;
 /**
  * Where telemetry goes: `observability()` from `nest/observability` keeps it, `otlp()` from
- * `nest/otlp` sends it on.
+ * `nest/otlp` sends it on, and `opentelemetry()` from `nest/opentelemetry` tells the host's own SDK.
  */
 export type Observability = Observabilities.Observability;
 

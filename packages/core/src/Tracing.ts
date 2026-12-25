@@ -18,6 +18,7 @@ import * as Tracer from "effect/Tracer";
 import * as Events from "./Events.ts";
 import type * as Harness from "./Harness.ts";
 import * as Models from "./Models.ts";
+import { Recorder } from "./Observability.ts";
 import { redact } from "./Redact.ts";
 import type * as Store from "./Store.ts";
 import * as UsageReport from "./UsageReport.ts";
@@ -74,10 +75,12 @@ export const within = Effect.gen(function* () {
   const tracer = yield* Tracer.Tracer;
   const span = yield* Effect.option(Effect.currentParentSpan);
   const subject = yield* Subject;
+  const recorder = yield* Recorder;
   return <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     (Option.isNone(span) ? effect : Effect.withParentSpan(effect, span.value)).pipe(
       Effect.provideService(Subject, subject),
       Effect.provideService(Tracer.Tracer, tracer),
+      Effect.provideService(Recorder, recorder),
     );
 });
 

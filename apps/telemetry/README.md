@@ -5,11 +5,13 @@ Nest that sends it everything with [`otlp()`](../../docs/guide/observability.md#
 It needs Docker, and no login: the agents are scripted.
 
 ```sh
-pnpm --filter @nest/telemetry-stack up            # the stack, on this machine alone
-pnpm --filter @nest/telemetry-stack start         # each scenario once; --for 60 goes on for a minute
-pnpm --filter @nest/telemetry-stack check         # is all that they did in it?
+pnpm --filter @nest/telemetry-stack up              # the stack, on this machine alone
+pnpm --filter @nest/telemetry-stack start --for 60  # the scenarios, over and over for a minute; without it, once
+pnpm --filter @nest/telemetry-stack check           # is all that they did in it?
 pnpm --filter @nest/telemetry-stack down
 ```
+
+The check needs that minute: a rate is made of two exports of one process, and a single round has one.
 
 Then open the dashboard, <http://localhost:3001/d/nest>, or a trace from it. `start --real` adds a turn of
 Claude Code's cheapest model, on your own sign-in.

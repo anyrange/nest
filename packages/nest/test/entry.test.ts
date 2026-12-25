@@ -137,6 +137,20 @@ describe("entries", () => {
     }
   });
 
+  it("nest/opentelemetry alone loads OpenTelemetry's API, and no more of it", () => {
+    const own = graphOf(`${SRC}opentelemetry.ts`);
+    assert.deepStrictEqual(packagesOf(own), ["core", "nest"]);
+    assert.include(own, "pkg:@opentelemetry/api");
+    assert.deepStrictEqual(own.filter(heavy), []);
+    for (const entry of ["index.ts", "effect.ts", "otlp.ts", "observability/index.ts"]) {
+      const graph = graphOf(`${SRC}${entry}`);
+      assert.isFalse(
+        graph.some((module) => module.startsWith("pkg:@opentelemetry/")),
+        entry,
+      );
+    }
+  });
+
   it("nest/schemas and nest/remote load no module of Node's, and nothing that does", () => {
     for (const [entry, modules] of [
       ["schemas.ts", ["core/Events.ts", "core/Store.ts", "core/Harness.ts"]],
