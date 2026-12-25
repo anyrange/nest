@@ -105,10 +105,12 @@ export function WorkflowView({ workflow }: { readonly workflow: TimelineWorkflow
   const known = new Set(phases.map(({ index }) => index));
   const loose = agents.filter(({ phase }) => phase === undefined || !known.has(phase));
   const working = agents.filter((agent) => agent.state === "running").length;
+  const failed = agents.filter((agent) => agent.state === "failed").length;
   const summary = [
     plural(agents.length, "agent"),
     ...(working === 0 ? [] : [`${working} working`]),
     `${agents.filter((agent) => agent.state === "completed").length} done`,
+    ...(failed === 0 ? [] : [`${failed} failed`]),
     ...(workflow.tokens === undefined ? [] : [`${formatTokens(workflow.tokens)} tokens`]),
     ...(state === "failed" || state === "cancelled"
       ? [statusLabel(state === "failed" ? "failed" : "stopped")]
