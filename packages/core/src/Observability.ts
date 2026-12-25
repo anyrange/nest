@@ -1,11 +1,12 @@
 // Where a Nest's telemetry goes: a value given to Nest as `observability`, as a store is given as
 // `storage`. A `store` keeps it, of the Nest and of what sends it some, to be read there; an
-// `exporter` sends it on. The core has this contract and no more: they are `nest/observability` and
-// `nest/otlp`, which nothing here loads.
+// `exporter` tells another of it. The core has this contract and no more: they are
+// `nest/observability`, and `nest/otlp` and `nest/opentelemetry`, which nothing here loads.
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
+import type * as Tracer from "effect/Tracer";
 import type * as HttpRouter from "effect/http/HttpRouter";
 
 import type * as Toolkit from "./Toolkit.ts";
@@ -37,7 +38,31 @@ export interface Opened {
   readonly local: Layer.Layer<never>;
   /** For a store. */
   readonly kept?: Kept;
+  /** The span the host is in as it calls Nest, where it is one Nest's own tracer has not made. */
+  readonly active?: () => Tracer.AnySpan | undefined;
 }
+
+/** Something Nest counts, by OpenTelemetry's names for it. */
+export interface Instrument {
+  readonly name: string;
+  readonly kind: "counter" | "gauge" | "histogram";
+  readonly unit: string;
+  readonly description: string;
+  /** Of a histogram. */
+  readonly boundaries?: ReadonlyArray<number>;
+}
+
+/** What is told of each value Nest counts, beside Effect's own metrics: nothing, unless given. */
+export const Recorder = Context.Reference<
+  | ((instrument: Instrument, value: number, attributes: Readonly<Record<string, string>>) => void)
+  | undefined
+>("nest/Observability/Recorder", { defaultValue: () => undefined });
+
+/** `Opened.active` of the Nest in context. */
+export const Active = Context.Reference<() => Tracer.AnySpan | undefined>(
+  "nest/Observability/Active",
+  { defaultValue: () => () => undefined },
+);
 
 export type Kind = "store" | "exporter";
 

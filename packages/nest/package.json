@@ -35,7 +35,8 @@
     "./remote/ssh": "./src/remote/ssh.ts",
     "./observability": "./src/observability/index.ts",
     "./observability/remote": "./src/observability/remote.ts",
-    "./otlp": "./src/otlp.ts"
+    "./otlp": "./src/otlp.ts",
+    "./opentelemetry": "./src/opentelemetry.ts"
   },
   "publishConfig": {
     "bin": {
@@ -113,6 +114,10 @@
       "./otlp": {
         "types": "./dist/otlp.d.ts",
         "default": "./dist/otlp.js"
+      },
+      "./opentelemetry": {
+        "types": "./dist/opentelemetry.d.ts",
+        "default": "./dist/opentelemetry.js"
       }
     },
     "access": "public",
@@ -139,6 +144,10 @@
     "@nest/provider-acp": "workspace:*",
     "@nest/provider-pi": "workspace:*",
     "@nest/remote": "workspace:*",
+    "@opentelemetry/api": "1.10.0",
+    "@opentelemetry/context-async-hooks": "3.2.0",
+    "@opentelemetry/sdk-metrics": "3.2.0",
+    "@opentelemetry/sdk-trace": "3.2.0",
     "@types/node": "catalog:",
     "effect": "catalog:",
     "typescript": "catalog:",
@@ -149,7 +158,13 @@
   },
   "peerDependencies": {
     "@effect/platform-node": "^4.2.1",
+    "@opentelemetry/api": "^1.9.0",
     "effect": "^4.2.1"
+  },
+  "peerDependenciesMeta": {
+    "@opentelemetry/api": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=22.18"

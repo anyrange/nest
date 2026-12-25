@@ -237,7 +237,8 @@ export interface Options {
   /**
    * Where the telemetry of this Nest goes. `observability()` of `nest/observability` keeps it, and
    * that of what sends it some over OTLP, to look at and to ask: its routes are among Nest's own.
-   * `otlp()` of `nest/otlp` sends it to a collector. A list has both. Default: none is kept, and
+   * `otlp()` of `nest/otlp` sends it to a collector, and `opentelemetry()` of `nest/opentelemetry`
+   * tells the SDK the host has. A list has a store and one of the two. Default: none is kept, and
    * spans go to the `Tracer` in context.
    */
   readonly observability?: Observability.Observability | ReadonlyArray<Observability.Observability>;
@@ -1633,7 +1634,7 @@ const telemetryOf = Effect.fnUntraced(function* ({
     const found = Observability.backendOf(one);
     if (found === undefined) {
       return yield* badObservability(
-        "make it with observability() of nest/observability, or otlp() of nest/otlp.",
+        "make it with observability() of nest/observability, otlp() of nest/otlp or opentelemetry() of nest/opentelemetry.",
       );
     }
     if (made[found.kind] !== undefined) {
@@ -1658,6 +1659,9 @@ const telemetryOf = Effect.fnUntraced(function* ({
     local: Layer.mergeAll(
       store?.local ?? Layer.empty,
       kept === undefined ? Layer.empty : Layer.succeed(Observability.Telemetry, kept),
+      exporter?.active === undefined
+        ? Layer.empty
+        : Layer.succeed(Observability.Active, exporter.active),
     ).pipe(Layer.provideMerge(exporter?.local ?? Layer.empty)),
   };
 });

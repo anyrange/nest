@@ -15,6 +15,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as Redacted from "effect/Redacted";
+import type * as Tracer from "effect/Tracer";
 
 import type * as Preset from "./Preset.ts";
 import type * as Attachments from "./Attachments.ts";
@@ -42,6 +43,7 @@ import type * as Page from "./ProvidersPage.ts";
 import type * as Providers from "./Providers.ts";
 import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
+import { Active } from "./Observability.ts";
 import type { StandardSchemaV1 } from "./Schemas.ts";
 import type * as Store from "./Store.ts";
 import * as Tool from "./Tool.ts";
@@ -1262,9 +1264,27 @@ export const internalsOf = (nest: Nest): Internals => {
   return internals;
 };
 
-/** Runs an Effect on a plain Nest's runtime. */
-export const runOn = <A, E>(nest: Nest, effect: Effect.Effect<A, E, Provided>): Promise<A> =>
-  internalsOf(nest).runtime.runPromiseExit(effect).then(settle);
+/** Runs an Effect on a plain Nest's runtime, beneath the span the host calls it in. */
+export const runOn = <A, E>(nest: Nest, effect: Effect.Effect<A, E, Provided>): Promise<A> => {
+  const { context, runtime } = internalsOf(nest);
+  const span = Context.get(context, Active)();
+  return runtime
+    .runPromiseExit(span === undefined ? effect : Effect.withParentSpan(effect, span))
+    .then(settle);
+};
+
+/**
+ * A request that says which span of the host it is answered in. A host whose server is traced has
+ * one for the request, and Nest's belongs beneath it, not beside it under the caller's.
+ */
+const inSpan = (request: Request, span: Tracer.AnySpan | undefined): Request => {
+  if (span === undefined) {
+    return request;
+  }
+  const headers = new Headers(request.headers);
+  headers.set("traceparent", `00-${span.traceId}-${span.spanId}-${span.sampled ? "01" : "00"}`);
+  return new Request(request, { headers });
+};
 
 // --- jobs --------------------------------------------------------------------------------------
 
@@ -1666,7 +1686,7 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
     },
     fetch: (request) => {
       routes ??= handler(Http.routes(httpOptionsOf(http)));
-      return routes(request);
+      return routes(inSpan(request, Context.get(context, Active)()));
     },
     close,
     [Symbol.asyncDispose]: close,

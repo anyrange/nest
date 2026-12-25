@@ -4,8 +4,16 @@ Nest tells what its runs do as OpenTelemetry spans, by the conventions for `gen_
 runs it hands work to, the jobs they are part of and what they wait for are one trace, whichever
 process or machine did the work.
 
-Nest can keep them itself, with nothing else to run ([below](#keep-them-in-nest)), or send them to
-any OpenTelemetry backend ([further on](#send-it-to-a-collector)), or both.
+Where they go is the `observability` option:
+
+| What you have                       | What to give it                                                                           |
+| ----------------------------------- | ----------------------------------------------------------------------------------------- |
+| Nothing                             | [`observability()`](#keep-them-in-nest): Nest keeps them, to be read there                |
+| A collector, or a backend           | [`otlp()`](#send-it-to-a-collector): Nest sends them, with no SDK                         |
+| OpenTelemetry's SDK in your program | [`opentelemetry()`](#with-your-own-opentelemetry): they are in your traces, by your rules |
+| A program in Effect with a tracer   | [Nothing](#in-effect): they go to it                                                      |
+
+`observability()` goes beside either of the other two, in a list.
 
 ## Keep them in Nest
 
@@ -149,7 +157,9 @@ To keep it in Nest and send it too, give both. They have each span by the same i
 createNest({ observability: [observability(), otlp()] });
 ```
 
-A host in Effect with an exporter of its own needs neither: spans go to the `Tracer` in context, and
+### In Effect
+
+A host in Effect with an exporter of its own needs no option: spans go to the `Tracer` in context, and
 the metrics are Effect's.
 
 ```ts
@@ -166,7 +176,38 @@ const Telemetry = Otlp.layerJson({
 const App = layer().pipe(Layer.provideMerge(Telemetry));
 ```
 
-### With Grafana
+## With your own OpenTelemetry
+
+A program that has OpenTelemetry's SDK already, by `NodeSDK` or another way, has Nest in it with one
+value. Install `@opentelemetry/api` (1.9 or later), which the SDK needs anyway:
+
+```ts
+import { opentelemetry } from "@anyrange/nest/opentelemetry";
+
+const nest = await createNest({ observability: opentelemetry() });
+```
+
+It uses the tracer and the meter that are registered, so what you set up for the rest of the program
+(exporters, sampling, the resource, a Prometheus endpoint) holds for Nest. The traces are one:
+
+- A run is beneath the span that is active where it is dispatched: the request it came of, a queue's
+  message. `nest.fetch` answers beneath the active span too.
+- What a tool, a check or a job's step does is beneath its span. `trace.getActiveSpan()` is that one, and
+  the libraries you have instrumented (a database, `fetch`, the AI SDK) are in the trace with no more.
+
+| Option   | Default                                               | What it is              |
+| -------- | ----------------------------------------------------- | ----------------------- |
+| `tracer` | `trace.getTracer("nest")` of the provider registered  | Where spans are started |
+| `meter`  | `metrics.getMeter("nest")` of the provider registered | What counts the metrics |
+
+Without an SDK registered it does nothing. The active span needs a context manager, which `NodeSDK`
+registers; with a provider made by hand, call `context.setGlobalContextManager` too.
+
+A trace the SDK's sampler drops is dropped whole, from `observability()` beside it as well. Nest's logs are
+not sent this way: they are on the console, or in `observability()`. `otlp()` and `opentelemetry()` are two
+ways to send the same spans, so a Nest takes one of them.
+
+## With Grafana
 
 [`apps/telemetry`](../../apps/telemetry) is a stack to start from: a collector, Tempo, Prometheus, Loki and
 Grafana, with a dashboard of Nest's runs, cost, latency, tools and failovers, and links between a trace and
@@ -195,7 +236,8 @@ settings as `nest.model.options.*`; usage is `gen_ai.usage.*`, on `chat` alone, 
 ## Metrics
 
 They are counted in every Nest, with a tracer or without. In Prometheus their names have `_` for `.`, and
-the unit or `_total` after: `gen_ai_client_operation_duration_seconds`, `nest_runs_total`.
+the unit or `_total` after: `gen_ai_client_operation_duration_seconds`, `nest_runs_total`. The SDK's own Prometheus
+exporter leaves the unit out (`nest_run_duration_count`).
 
 | Metric                             | What it is                                                                                   | By                                                                                                          |
 | ---------------------------------- | -------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |

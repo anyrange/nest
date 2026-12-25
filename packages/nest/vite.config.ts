@@ -23,6 +23,7 @@ export default defineConfig({
       "src/observability/index.ts",
       "src/observability/remote.ts",
       "src/otlp.ts",
+      "src/opentelemetry.ts",
       "src/bin.ts",
     ],
     dts: true,

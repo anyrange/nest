@@ -1,11 +1,12 @@
 // What Nest counts, for a dashboard or an alert: OpenTelemetry's metrics for `gen_ai`, and Nest's
 // own beside them. They are Effect's `Metric`s, which cost next to nothing where nobody reads them;
 // a host exports them with Effect's `OtlpMetrics` or `PrometheusMetrics`, or keeps them in Nest
-// (`nest/observability`).
+// (`nest/observability`). A `Recorder` in context is told of each too: a meter of the host's own.
 //
 // An attribute here is one of few: a provider, a model, a tool, a preset. Never a run, a thread or
 // what an error said, each of which would be a series of its own.
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Metric from "effect/Metric";
@@ -15,6 +16,8 @@ import * as Predicate from "effect/Predicate";
 import type * as Harness from "./Harness.ts";
 import * as Models from "./Models.ts";
 import type * as Store from "./Store.ts";
+import { Recorder } from "./Observability.ts";
+import type { Instrument } from "./Observability.ts";
 import * as UsageReport from "./UsageReport.ts";
 
 type Labels = Readonly<Record<string, string>>;
@@ -29,55 +32,105 @@ const TOKENS = [
   67_108_864,
 ];
 
+/** One of Effect's metrics, and what another is told of it by. */
+interface Measure {
+  readonly metric: Metric.Metric<number, unknown>;
+  readonly instrument: Instrument;
+}
+
+const measure = (instrument: Instrument): Measure => {
+  const { name, kind, description, unit, boundaries = [] } = instrument;
+  // Effect's exporters have a unit's name where OpenTelemetry has its sign.
+  const options = { description, attributes: { unit: unit === "s" ? "seconds" : unit } };
+  return {
+    instrument,
+    metric:
+      kind === "histogram"
+        ? Metric.histogram(name, { ...options, boundaries })
+        : kind === "gauge"
+          ? Metric.gauge(name, options)
+          : Metric.counter(name, { ...options, incremental: true }),
+  };
+};
+
 /** How long a turn (`chat`) and a tool's call (`execute_tool`) took. */
-const operations = Metric.histogram("gen_ai.client.operation.duration", {
+const operations = measure({
+  name: "gen_ai.client.operation.duration",
+  kind: "histogram",
+  unit: "s",
   description: "How long a turn of a model, or a call of a tool, took",
-  attributes: { unit: "seconds" },
   boundaries: SECONDS,
 });
 /** By `gen_ai.token.type`: `input` and `output`, which hold the cached and the reasoning ones. */
-const tokens = Metric.histogram("gen_ai.client.token.usage", {
+const tokens = measure({
+  name: "gen_ai.client.token.usage",
+  kind: "histogram",
+  unit: "{token}",
   description: "Tokens a turn used",
-  attributes: { unit: "{token}" },
   boundaries: TOKENS,
 });
-const costs = Metric.counter("nest.cost", {
+const costs = measure({
+  name: "nest.cost",
+  kind: "counter",
+  unit: "{USD}",
   description: "What turns cost, in US dollars, where the harness says",
-  attributes: { unit: "{USD}" },
-  incremental: true,
 });
-const runs = Metric.counter("nest.runs", {
+const runs = measure({
+  name: "nest.runs",
+  kind: "counter",
+  unit: "{run}",
   description: "Runs that ended, by how",
-  attributes: { unit: "{run}" },
-  incremental: true,
 });
-const runDuration = Metric.histogram("nest.run.duration", {
+const runDuration = measure({
+  name: "nest.run.duration",
+  kind: "histogram",
+  unit: "s",
   description: "How long a run took from its start to its end, with all it waited",
-  attributes: { unit: "seconds" },
   boundaries: SECONDS,
 });
-const queueDuration = Metric.histogram("nest.run.queue.duration", {
+const queueDuration = measure({
+  name: "nest.run.queue.duration",
+  kind: "histogram",
+  unit: "s",
   description: "How long a run waited to be started",
-  attributes: { unit: "seconds" },
   boundaries: SECONDS,
 });
-const running = Metric.gauge("nest.runs.running", {
+const running = measure({
+  name: "nest.runs.running",
+  kind: "gauge",
+  unit: "{run}",
   description: "Runs this process works on now",
-  attributes: { unit: "{run}" },
 });
-const requestDuration = Metric.histogram("nest.request.duration", {
+const requestDuration = measure({
+  name: "nest.request.duration",
+  kind: "histogram",
+  unit: "s",
   description: "How long an approval or a question waited for its answer",
-  attributes: { unit: "seconds" },
   boundaries: SECONDS,
 });
-const failovers = Metric.counter("nest.failovers", {
+const failovers = measure({
+  name: "nest.failovers",
+  kind: "counter",
+  unit: "{attempt}",
   description: "Models that failed in a way another is tried after, or that were passed over",
-  attributes: { unit: "{attempt}" },
-  incremental: true,
 });
 
-const add = <I, S>(metric: Metric.Metric<I, S>, labels: Labels, value: I): Effect.Effect<void> =>
-  Metric.update(Metric.withAttributes(metric, labels), value);
+const addUnsafe = (
+  { metric, instrument }: Measure,
+  labels: Labels,
+  value: number,
+  context: Context.Context<never>,
+): void => {
+  Metric.withAttributes(metric, labels).updateUnsafe(value, context);
+  Context.get(context, Recorder)?.(instrument, value, labels);
+};
+
+const add = (measured: Measure, labels: Labels, value: number): Effect.Effect<void> =>
+  Effect.contextWith((context: Context.Context<never>) =>
+    Effect.sync(() => {
+      addUnsafe(measured, labels, value, context);
+    }),
+  );
 
 const modelLabels = (model: Models.ModelRef | Models.ModelSelection): Labels => ({
   "gen_ai.provider.name": model.provider,
@@ -108,12 +161,12 @@ const secondsBetween = (from: string, to: number): number =>
 
 /** Runs an effect, and records how long it took by what it came to. */
 const timed =
-  <B>(metric: Metric.Metric<number, unknown>, labels: (exit: Exit.Exit<B, unknown>) => Labels) =>
+  <B>(measured: Measure, labels: (exit: Exit.Exit<B, unknown>) => Labels) =>
   <A extends B, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
     Effect.flatMap(Clock.currentTimeNanos, (from) =>
       Effect.onExit(effect, (exit) =>
         Effect.flatMap(Clock.currentTimeNanos, (to) =>
-          add(metric, labels(exit), secondsOf(to - from)),
+          add(measured, labels(exit), secondsOf(to - from)),
         ),
       ),
     );
@@ -166,10 +219,7 @@ export const turnMeter = (
           if (call !== undefined) {
             open.delete(event.item);
             const took = secondsOf(clock.currentTimeNanosUnsafe() - call.at);
-            Metric.withAttributes(
-              operations,
-              toolLabels(call.name, event.status === "failed"),
-            ).updateUnsafe(took, context);
+            addUnsafe(operations, toolLabels(call.name, event.status === "failed"), took, context);
           }
         }
       },
@@ -224,7 +274,7 @@ export const runEnded = (run: Store.Run): Effect.Effect<void> => {
 };
 
 /** How many runs this process works on. */
-export const runsRunning = (count: number): Effect.Effect<void> => Metric.update(running, count);
+export const runsRunning = (count: number): Effect.Effect<void> => add(running, {}, count);
 
 /** Times an approval, or a question, that holds a turn up. */
 export const request = (kind: string) =>
