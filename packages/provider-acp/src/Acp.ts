@@ -3262,7 +3262,22 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
 
     const prompt = (input: Input) =>
       turnUntil(
-        Effect.suspend(() => request("session/prompt", { sessionId: id, prompt: firstOf(input) })),
+        Effect.suspend(() => {
+          const owed = { preface, context };
+          return request("session/prompt", { sessionId: id, prompt: firstOf(input) }).pipe(
+            // A prompt the agent answered with an error did not end as a turn: what led it is
+            // owed to the next prompt, so a session whose first prompt failed keeps its
+            // instructions. One that was cancelled may have been read, and is not sent again.
+            Effect.tapError((error) =>
+              Effect.sync(() => {
+                if (error.kind !== "cancelled") {
+                  preface ??= owed.preface;
+                  context ??= owed.context;
+                }
+              }),
+            ),
+          );
+        }),
       );
 
     /** The agent's own turn, from its start to the end the adapter tells, or its process's. */
