@@ -41,11 +41,7 @@ await nest.close();
 
 A **model** belongs to a **provider** (Claude Code, Codex, Antigravity, Pi, or any ACP agent). Each message starts a **run** on a **thread**; threads span multiple turns and can switch models between runs. Nothing needs to be configured up front, and [presets](docs/guide/presets.md) save reusable run options under a name.
 
-Embed Nest in your product for anything from in-app AI workflows to a full agentic development environment (ADE). [Project mode](#project-mode) adds a folder convention for presets, jobs, and skills. A [CLI](#cli) is included for dispatching runs, inspecting providers, and serving HTTP or MCP.
-
-## nestcn
-
-[nestcn](https://nestcn.anyranges.workers.dev) is a shadcn registry of agent UI components: transcripts, tool calls, approvals, composers, model pickers, usage, and traces. It works with or without Nest.
+Embed Nest in your product for anything from in-app AI workflows to a full agentic development environment (ADE). For the UI, you can use [nestcn](https://nestcn.anyranges.workers.dev), a shadcn registry of agent components (transcripts, approvals, composers) that works with or without Nest. [Project mode](#project-mode) adds a folder convention for presets, jobs, and skills. A [CLI](#cli) is included for dispatching runs, inspecting providers, and serving HTTP or MCP.
 
 ## Install
 
