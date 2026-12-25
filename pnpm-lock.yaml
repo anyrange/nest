@@ -307,6 +307,9 @@ importers:
       '@nest/core':
         specifier: workspace:*
         version: link:../core
+      '@nest/observability':
+        specifier: workspace:*
+        version: link:../observability
       '@nest/provider-acp':
         specifier: workspace:*
         version: link:../provider-acp
@@ -337,6 +340,22 @@ importers:
       zod:
         specifier: 'catalog:'
         version: 4.6.7
+
+  packages/observability:
+    dependencies:
+      '@nest/core':
+        specifier: workspace:*
+        version: link:../core
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.1
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.11
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
 
   packages/provider-acp:
     dependencies:

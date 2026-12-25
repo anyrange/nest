@@ -229,6 +229,36 @@ A body that is not what its route takes is refused in words that quote none of i
 
 A flag in a query is `true` or `1`, `false` or `0`; a count is a whole number, 1 or more.
 
+### Telemetry
+
+A Nest that [keeps its telemetry](../guide/observability.md#keep-them-in-nest) has these as well. The
+first takes any token but one that only reads; to read, `read` is enough.
+
+| Route                                                      | Takes                                                                      | Answers                                                                 |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `POST /otlp/v1/traces`, `/logs`, `/metrics`                | OTLP, as JSON or protobuf, plain or gzip, up to 20 MiB                     | As OTLP says; `429` with `Retry-After` while too much waits             |
+| `GET /telemetry/spans`                                     | A filter (below), with `limit` (50, at most 500) and `cursor`              | `{ items, next? }`, the newest first                                    |
+| `GET /telemetry/logs`                                      | A filter; `severity` is the least                                          | `{ items, next? }`                                                      |
+| `GET /telemetry/metrics`                                   | A filter; without `name`, each series with its last point                  | `{ items, next? }`                                                      |
+| `GET /telemetry/traces/:id`                                |                                                                            | The trace: its spans whole and its logs                                 |
+| `GET /telemetry/issues`                                    | A filter, and `state`: `open`, `regressed`, `resolved`, `ignored`          | `{ items, next? }`                                                      |
+| `GET /telemetry/issues/:id`                                |                                                                            | The issue, with its stack, its trend and spans it was in                |
+| `POST /telemetry/issues/:id/resolve`, `/reopen`, `/ignore` |                                                                            | The issue                                                               |
+| `GET /telemetry/facets`                                    | A filter, and `keys` (comma-separated): columns, `severity`, attributes    | `[{ key, values: [{ value, count }] }]`                                 |
+| `GET /telemetry/latency`                                   | A filter                                                                   | Counts, errors and percentiles over time, and the cells of a heatmap    |
+| `GET /telemetry/outliers`                                  | A filter: the selection; `baseFrom`, `baseTo`: what it is compared with    | What the selection has more often than the rest, ranked                 |
+| `GET /telemetry/map`                                       | A filter                                                                   | Which service calls which, and which models and tools                   |
+| `GET /telemetry/ai`                                        | A filter                                                                   | Calls, errors, tokens, cost and percentiles by model, and calls by tool |
+| `GET /telemetry/scores`, `POST /telemetry/scores`          | A filter; or `{ traceId \| run, spanId?, name, value, comment?, source? }` | `{ items, next? }`; or `201` the score                                  |
+| `GET /telemetry/stream`                                    | A filter, and `types`: `span`, `log`, `issue`                              | What is written from now on, as server-sent events                      |
+| `GET /telemetry/status`                                    |                                                                            | How much there is, waits and was let go of                              |
+
+A filter is of `from` and `to` (an ISO date, or how long ago: `15m`, `1h`, `7d`), `service`, `name`,
+`status`, `severity`, `q` (words), `traceId`, `run`, `thread`, `project`, `operation`, `provider`,
+`model`, `tool`, `issue`, `minMs`, `maxMs`, and `attr` (`key=value`, once for each). What is computed is
+of the last 24 hours unless it says. Times in answers are nanoseconds since the epoch, as text, and
+durations numbers of nanoseconds.
+
 ### What a dispatch takes
 
 The dispatch routes' body is what `nest.dispatch` takes, as JSON, but `tools`, `check` and `signal`. A

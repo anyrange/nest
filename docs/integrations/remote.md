@@ -67,11 +67,12 @@ await nest.tokens.create({ label: "Wall display", access: "read" });
 await nest.tokens.create({ label: "Sam's phone", access: "use", machines: ["box"] });
 ```
 
-| `access`         | What it opens                                                                                  |
-| ---------------- | ---------------------------------------------------------------------------------------------- |
-| `read`           | Every `GET`: threads, runs, events, files. Nothing that changes anything                       |
-| `use`            | That, and work: dispatch, steer, answer, cancel, change threads and schedules, and `/mcp`      |
-| `full` (as made) | That, and what [`manage`](http.md#providers-and-sign-ins) opens: providers, sign-ins, machines |
+| `access`         | What it opens                                                                                                  |
+| ---------------- | -------------------------------------------------------------------------------------------------------------- |
+| `ingest`         | Sending [telemetry](../guide/observability.md#send-yours-to-it) to `/otlp`, and nothing else: it reads nothing |
+| `read`           | Every `GET`: threads, runs, events, files. Nothing that changes anything                                       |
+| `use`            | That, and work: dispatch, steer, answer, cancel, change threads and schedules, and `/mcp`                      |
+| `full` (as made) | That, and what [`manage`](http.md#providers-and-sign-ins) opens: providers, sign-ins, machines                 |
 
 `machines` names the [other machines](#one-nest-for-many-machines) it reaches through this Nest, or
 is `"all"`, those added later too. Without it, it reaches none.
@@ -88,6 +89,7 @@ if (caller === undefined) return new Response("", { status: 401 });
 if (caller.access === "read" && request.method !== "GET") return new Response("", { status: 403 });
 ```
 
+An `ingest` token is no caller of your routes: it gives `undefined`, though `verify` knows it.
 It takes all that Nest's routes take, and so a request another Nest passed on; `verify` knows
 tokens alone, and would take such a request for that Nest's own.
 

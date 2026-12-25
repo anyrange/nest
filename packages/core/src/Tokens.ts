@@ -43,7 +43,7 @@ const hashOf = (token: string): string => createHash("sha256").update(token).dig
 export interface CreateOptions {
   /** Whose it is. */
   readonly label: string;
-  /** What it lets its holder do: `read`, `use`, or `full` (the default). */
+  /** What it lets its holder do: `ingest`, `read`, `use`, or `full` (the default). */
   readonly access?: Access | undefined;
   /**
    * The other machines it reaches through this Nest (`nest.machines`), by name or id, or `"all"`,

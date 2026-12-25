@@ -19,6 +19,7 @@ import * as Preset from "./Preset.ts";
 import * as Job from "./Job.ts";
 import type * as Harness from "./Harness.ts";
 import type { StandardSchemaV1 } from "./Schemas.ts";
+import type * as Observabilities from "./Observability.ts";
 import type * as Storages from "./Storage.ts";
 import * as Tool from "./Tool.ts";
 import * as Toolkit from "./Toolkit.ts";
@@ -211,6 +212,8 @@ export { audio, content, image, resource, resourceLink, result, text } from "./T
 export type HarnessDefinition = Harness.Definition;
 /** Where the store is, as `memory()` from `nest/storage/memory` or `sqlite()` from `nest/storage/sqlite` make one. */
 export type Storage = Storages.Storage;
+/** Where telemetry is kept, as `observability()` from `nest/observability` makes one. */
+export type Observability = Observabilities.Observability;
 
 /**
  * A worktree with options, for a preset's or a dispatch's `workspace`: a git worktree of the

@@ -69,6 +69,7 @@ The code is in private workspace packages, after t3code's `provider-*` layout. O
 | `packages/provider-acp`   | `@anyrange/nest/acp`                                                                                                                                                              | `core`      |
 | `packages/provider-pi`    | `@anyrange/nest/pi`                                                                                                                                                               | `core`      |
 | `packages/channel-github` | `@anyrange/nest/github`                                                                                                                                                           | `core`      |
+| `packages/observability`  | `@anyrange/nest/observability`, `@anyrange/nest/observability/remote`                                                                                                             | `core`      |
 | `packages/remote`         | `@anyrange/nest/remote/ssh`                                                                                                                                                       | `core`      |
 | `packages/nest`           | `@anyrange/nest`, `@anyrange/nest/effect` (with the built-ins), `@anyrange/nest/mcp`, `@anyrange/nest/project`, `@anyrange/nest/testing`, the CLI, and the re-exports of the rest | all of them |
 
@@ -110,6 +111,7 @@ the package manager.
 | `Installs.ts`                                         | Installing and updating the programs of providers, one at a time, and adding agents of a registry; the host gives how      |
 | `Lineups.ts`, `Settings.ts`                           | The lists of models saved by a name, and favourites; what people set, read from the store through a schema                 |
 | `Tracing.ts`, `Redact.ts`                             | A run as spans, and the trace a tree of runs is; what looks like a credential, taken out                                   |
+| `Observability.ts`                                    | What keeping telemetry gives a Nest: its sink, routes and toolkit. The value of the option, and nothing that keeps it      |
 | `Cooldowns.ts`, `Limits.ts`                           | What is passed over after a usage limit, and ending it; every plan's usage, kept a minute                                  |
 | `UsageReport.ts`, `Usage.ts`                          | What the runs used, summed (pure, and no Node); reading it from the store, and the prices of models                        |
 | `Changes.ts`                                          | Which of the things a settings page shows changed                                                                          |

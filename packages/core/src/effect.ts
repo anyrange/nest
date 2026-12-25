@@ -23,6 +23,7 @@ export * as ProviderRecord from "./ProviderRecord.ts";
 export * as Providers from "./Providers.ts";
 export * as ProvidersPage from "./ProvidersPage.ts";
 export * as Schemas from "./Schemas.ts";
+export * as Observability from "./Observability.ts";
 export * as Storage from "./Storage.ts";
 export * as Store from "./Store.ts";
 export * as Timeline from "./Timeline.ts";

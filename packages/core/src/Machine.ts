@@ -6,20 +6,23 @@ import * as Schema from "effect/Schema";
 /**
  * What a token lets its holder do on Nest's routes:
  *
+ * - `ingest`: send telemetry (`/otlp`), and nothing more: it reads nothing either.
  * - `read`: look, and nothing more: every request that changes something is refused.
  * - `use`: that, and work: dispatch, steer, answer, change threads and schedules.
  * - `full`: that, and what `http.manage` opens: providers, sign-ins and machines.
  */
-export const Access = Schema.Literals(["read", "use", "full"]);
+export const Access = Schema.Literals(["ingest", "read", "use", "full"]);
 export type Access = typeof Access.Type;
 
-const ORDER: Readonly<Record<Access, number>> = { read: 0, use: 1, full: 2 };
+const ORDER: Readonly<Record<Access, number>> = { ingest: -1, read: 0, use: 1, full: 2 };
 
 /** Whether `access` is enough for what needs `wanted`. */
-export const allows = (access: Access, wanted: Access): boolean => ORDER[access] >= ORDER[wanted];
+export const allows = (access: Access, wanted: Access): boolean =>
+  // To send telemetry is to write, which `read` may not.
+  wanted === "ingest" ? access !== "read" : ORDER[access] >= ORDER[wanted];
 
 /** The lesser of two. */
-export const narrower = (a: Access, b: Access): Access => (allows(a, b) ? b : a);
+export const narrower = (a: Access, b: Access): Access => (ORDER[a] <= ORDER[b] ? a : b);
 
 /** Another machine's Nest, as this one keeps it. */
 export const Machine = Schema.Struct({

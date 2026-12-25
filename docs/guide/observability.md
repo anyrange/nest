@@ -4,6 +4,100 @@ Nest tells what its runs do as OpenTelemetry spans, by the conventions for `gen_
 runs it hands work to, the jobs they are part of and what they wait for are one trace, whichever
 process or machine did the work.
 
+Nest can keep them itself, with nothing else to run ([below](#keep-them-in-nest)), or send them to
+any OpenTelemetry backend, or both.
+
+## Keep them in Nest
+
+```ts
+import { createNest } from "@anyrange/nest";
+import { sqlite } from "@anyrange/nest/storage/sqlite";
+import { observability } from "@anyrange/nest/observability";
+
+const nest = await createNest({
+  storage: sqlite(".nest/nest.db"),
+  observability: observability(),
+});
+```
+
+With the CLI it is `nest serve --observability`, or `observability` in `nest.config.ts`.
+
+It keeps the spans, logs and metrics of Nest and of the Effects of the host around it, and takes in
+what other programs send. Errors that are one by their type, message and place are put together as
+an issue, which is open until it is resolved or ignored, and `regressed` when it comes back. It is in
+a SQLite file of its own beside the store's (`telemetry.db`), in memory for a store in memory. Nothing
+of it loads in a Nest without the option.
+
+| Option          | Default            | What it is                                                                                                 |
+| --------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `file`          | Beside the store's | The SQLite file                                                                                            |
+| `retentionDays` | `14`               | How long it is kept                                                                                        |
+| `service`       | `"nest"`           | What this process goes by (`service.name`)                                                                 |
+| `sample`        | `1`                | The share of traces kept. Of a trace that is left out, what comes in one batch with its error is kept      |
+| `drop`          |                    | `(record) => boolean`: `true` leaves a record out                                                          |
+| `scrub`         |                    | Patterns of more to take out, beside credentials                                                           |
+| `maxQueue`      | `20_000`           | The most records that wait to be written. Past it a sender is told to wait, and Nest's own oldest give way |
+
+What looks like a credential is taken out of all of it before it is written, whoever sent it. What was
+said to a model and by it is kept as [`captureContent`](#content) says, for what others send too, where
+it is under the names OpenTelemetry and the AI SDK have for it. An error's message is kept.
+
+### Send yours to it
+
+Any OpenTelemetry exporter can send to `/otlp`, as JSON or protobuf, with a token that opens nothing
+else:
+
+```sh
+nest token add checkout --access ingest
+
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:3000/otlp
+OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<token>"
+```
+
+A service that dispatches runs over HTTP and sends its `traceparent` has them in its own trace.
+
+### Read it
+
+An agent reads it with the toolkit `observability`, which only reads: `issues_list`, `trace_get`,
+`logs_query`, `spans_query`, `metrics_query`, and `outliers`, which tells what the slow or failed
+spans have that the others do not. A client of [`/mcp`](../integrations/mcp.md) has the same tools.
+
+```ts
+await nest.dispatch({
+  message: "Checkout is slow since this morning. Find out why.",
+  toolkits: { observability: true },
+});
+```
+
+It is all of the Nest's telemetry, whatever the project: switch it on for an agent that may see that.
+
+Code reads it with a client, in Node or a browser, or by [the routes](../integrations/http.md#telemetry):
+
+```ts
+import { connectTelemetry } from "@anyrange/nest/observability/remote";
+
+const telemetry = connectTelemetry({ url: "http://127.0.0.1:3000", token });
+
+const { items } = await telemetry.issues({ state: "open" });
+const slow = await telemetry.spans({ from: "1h", operation: "chat", minMs: 30_000 });
+const why = await telemetry.outliers({ from: "1h", operation: "chat", minMs: 30_000 });
+const trace = await telemetry.trace(slow.items[0].traceId);
+await telemetry.score({ run: "run_...", name: "helpful", value: 1 });
+
+for await (const event of telemetry.live({ status: "error" }, { signal })) {
+  // { type: "span" | "log" | "issue", ... }, as it is written
+}
+```
+
+### Its limits
+
+- It is for one team's services, not for a fleet: one SQLite file, read in the process that serves.
+  A chart over 200,000 spans takes most of a second, in which that process does nothing else.
+- What is computed looks at the newest 200,000 spans of the time asked for.
+- `live` tells what its own process wrote. What another process on the same file writes is in the
+  lists alone.
+
 ## Send the spans somewhere
 
 Spans go to the `Tracer` in context. With Effect's own exporter, that is any OTLP endpoint:
@@ -22,7 +116,8 @@ const Telemetry = Otlp.layerJson({
 const App = layer().pipe(Layer.provideMerge(Telemetry));
 ```
 
-With no tracer, a run has its trace recorded and nothing more is done.
+A Nest with both `observability` and a tracer of the host's tells each of every span, by the same ids.
+With neither, a run has its trace recorded and nothing more is done.
 
 ## What there is
 

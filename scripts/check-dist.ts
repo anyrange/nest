@@ -2,7 +2,7 @@
 // `@nest/*` workspace package, which no registry has. A declaration can come to name one when a
 // type is inferred across packages; give that value an explicit type.
 //
-// And `nest/schemas` and `nest/remote` load in a browser: they and the chunks they import import
+// And `nest/schemas`, `nest/remote` and `nest/observability/remote` load in a browser: they and the chunks they import import
 // nothing but `effect`. A module of theirs that comes to import Node (or a module that does) lands
 // in their graph.
 //
@@ -36,7 +36,7 @@ if (leaks.length > 0) {
   process.exit(1);
 }
 
-const BROWSER_ENTRIES = ["schemas.js", "remote.js"];
+const BROWSER_ENTRIES = ["schemas.js", "remote.js", "observability/remote.js"];
 const seen = new Set<string>();
 const foreign: Array<string> = [];
 const visit = (file: string) => {
@@ -57,6 +57,6 @@ for (const entry of BROWSER_ENTRIES) {
 }
 
 if (foreign.length > 0) {
-  console.error(`nest/schemas or nest/remote imports more than effect:\n${foreign.join("\n")}`);
+  console.error(`An entry for a browser imports more than effect:\n${foreign.join("\n")}`);
   process.exit(1);
 }

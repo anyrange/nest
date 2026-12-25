@@ -32,6 +32,7 @@ import { withCauses } from "./errorText.ts";
 import { FollowError, InvalidDispatch, ScheduleError, ThreadError, UnknownRun } from "./Errors.ts";
 import type { UnknownProvider } from "./Errors.ts";
 import * as Access from "./Access.ts";
+import { Telemetry } from "./Observability.ts";
 import * as Presets from "./Presets.ts";
 import * as Attachments from "./Attachments.ts";
 import * as Auth from "./Auth.ts";
@@ -670,15 +671,20 @@ const CurrentCaller = Context.Reference<Machine.Caller>("nest/Http/Caller", {
 /**
  * Who makes a request: the host itself (its own token, or `token: false`), a client of
  * `Nest.tokens`, or, where another Nest passed it on (`Machine.CALLER_HEADER`), that one's client,
- * with the lesser of what the two may do. `undefined` for one to refuse.
+ * with the lesser of what the two may do. `undefined` for one to refuse: so is a token that may
+ * only send telemetry, which is for no route but `/otlp`.
  */
 export const callerOf = (
   request: HttpServerRequest.HttpServerRequest,
   options: Options,
 ): Effect.Effect<Machine.Caller | undefined, Store.StoreError> =>
-  Effect.map(clientOf(request, options), (client) =>
-    Option.isNone(client) && !byHost(request, options) ? undefined : callerFrom(request, client),
-  );
+  Effect.map(clientOf(request, options), (client) => {
+    if (Option.isNone(client) && !byHost(request, options)) {
+      return undefined;
+    }
+    const caller = callerFrom(request, client);
+    return caller.access === "ingest" ? undefined : caller;
+  });
 
 const callerFrom = (
   request: HttpServerRequest.HttpServerRequest,
@@ -780,6 +786,13 @@ const refusal = (
 };
 
 const READS = new Set(["GET", "HEAD", "OPTIONS"]);
+/** What a token that is refused may do. */
+const NO_MORE: Readonly<Record<Machine.Access, string>> = {
+  ingest: "only send telemetry",
+  read: "only read",
+  use: "not manage this Nest",
+  full: "not do that",
+};
 
 interface Checked {
   /** The answer to a request that is not let through. */
@@ -824,12 +837,7 @@ const checked = (
     const caller = callerFrom(request, client);
     const wanted = allowances.access ?? (READS.has(request.method) ? "read" : "use");
     if (!Machine.allows(caller.access, wanted)) {
-      return refusedWith(
-        refuse(
-          403,
-          `This token may ${caller.access === "read" ? "only read" : "not manage this Nest"}.`,
-        ),
-      );
+      return refusedWith(refuse(403, `This token may ${NO_MORE[caller.access]}.`));
     }
     return { caller, token: client };
   }).pipe(Effect.catch((error) => Effect.map(respond(Effect.fail(error)), refusedWith)));
@@ -1271,6 +1279,24 @@ const revokedFor = (
       }
     }
   });
+
+/** Ends what a route streams once the token it was opened with is revoked. */
+const endedOnRevoke = (options: Options) =>
+  HttpRouter.middleware((handler) =>
+    Effect.gen(function* () {
+      const response = yield* handler;
+      const { body } = response;
+      const nest = yield* Effect.serviceOption(Nest);
+      if (body._tag !== "Stream" || Option.isNone(nest)) {
+        return response;
+      }
+      const revoked = revokedFor(nest.value, yield* HttpServerRequest.HttpServerRequest, options);
+      return HttpServerResponse.setBody(
+        response,
+        HttpBody.stream(Stream.interruptWhen(body.stream, revoked), body.contentType),
+      );
+    }),
+  ).layer;
 
 const encoder = new TextEncoder();
 
@@ -2274,7 +2300,23 @@ export const routes = (options: Options = {}) => {
     const found = yield* checked(request, options);
     return found.refused ?? json(known);
   }).pipe(Layer.provide(guard(options, "boundary")));
-  return Layer.mergeAll(own, upload, environment, machineRoutes(options), ...manage);
+  // Where the Nest keeps telemetry: what sends it some is not let in to read, nor the other way.
+  const telemetry = Layer.unwrap(
+    Effect.map(
+      Effect.serviceOption(Telemetry),
+      Option.match({
+        onNone: () => Layer.empty,
+        onSome: ({ ingestRoutes, routes: reading }) =>
+          Layer.mergeAll(
+            ingestRoutes.pipe(
+              Layer.provide(guard(options, "all", { rawBody: true, access: "ingest" })),
+            ),
+            reading.pipe(Layer.provide([endedOnRevoke(options), guard(options)])),
+          ),
+      }),
+    ),
+  );
+  return Layer.mergeAll(own, upload, environment, machineRoutes(options), telemetry, ...manage);
 };
 
 /** Serves `routes` on Node's HTTP server, with `Nest` in context. */

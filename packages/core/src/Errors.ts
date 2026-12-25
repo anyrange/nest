@@ -19,7 +19,7 @@ import * as Workspace from "./Workspace.ts";
  * (`bad_toolkit`), a project's or a provider's name that is not one (`bad_project`,
  * `bad_provider_name`), a limit or a length of time that is not one (`bad_limit`), MCP servers
  * that are not ones (`bad_mcp_servers`), a question about usage or a price that is not one
- * (`bad_usage`), something that is not a preset, a provider or a storage value
+ * (`bad_usage`), telemetry that could not be opened (`bad_observability`), something that is not a preset, a provider or a storage value
  * (`not_a_preset`, `not_a_provider`, `not_a_storage`), or an option there is not
  * (`unknown_option`).
  */
@@ -40,6 +40,7 @@ export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("Invali
     "bad_provider_name",
     "bad_limit",
     "bad_mcp_servers",
+    "bad_observability",
     "bad_usage",
     "unknown_option",
   ]),
@@ -73,6 +74,8 @@ export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("Invali
         return `${preset}: its workspace is "current", { path }, "worktree", worktree({ ... }), or a function of the thread's data that gives one.`;
       case "bad_toolkit":
         return `${this.preset === undefined ? `Toolkit ${this.name ?? ""}` : preset}: ${this.problem ?? "its toolkits are not valid."}`;
+      case "bad_observability":
+        return `The telemetry (observability): ${this.problem ?? "it could not be opened."}`;
       case "bad_project":
         return `"${this.name ?? ""}" is not a project name: use letters, digits, ., _ and -.`;
       case "bad_provider_name":

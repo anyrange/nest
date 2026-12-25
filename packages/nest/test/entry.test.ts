@@ -79,6 +79,7 @@ const heavy = (module: string) =>
   module === "node:sqlite" ||
   module.startsWith("provider-") ||
   module.startsWith("remote/") ||
+  module.startsWith("observability/") ||
   module.startsWith("nest/project/") ||
   module.startsWith("pkg:@agentclientprotocol/");
 
@@ -154,7 +155,22 @@ describe("entries", () => {
     }
   });
 
+  it("nest/observability/remote loads no module of Node's, nor what keeps telemetry", () => {
+    const graph = graphOf(`${SRC}observability/remote.ts`);
+    assert.include(graph, "observability/connect.ts");
+    assert.deepStrictEqual(
+      graph.filter(
+        (module) =>
+          module.startsWith("node:") ||
+          module.startsWith("observability/storage/") ||
+          (module.startsWith("pkg:") && module !== "pkg:effect"),
+      ),
+      [],
+    );
+  });
+
   it("each subpath loads what it is for", () => {
+    assert.include(graphOf(`${SRC}observability/index.ts`), "observability/storage/sqlite.ts");
     assert.include(graphOf(`${SRC}acp.ts`), "provider-acp/Acp.ts");
     assert.include(graphOf(`${SRC}storage/memory.ts`), "core/storage/memory.ts");
     assert.include(graphOf(`${SRC}storage/sqlite.ts`), "core/storage/sqlite.ts");

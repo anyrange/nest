@@ -32,7 +32,9 @@
     "./testing": "./src/testing.ts",
     "./schemas": "./src/schemas.ts",
     "./remote": "./src/remote.ts",
-    "./remote/ssh": "./src/remote/ssh.ts"
+    "./remote/ssh": "./src/remote/ssh.ts",
+    "./observability": "./src/observability/index.ts",
+    "./observability/remote": "./src/observability/remote.ts"
   },
   "publishConfig": {
     "bin": {
@@ -98,6 +100,14 @@
       "./remote/ssh": {
         "types": "./dist/remote/ssh.d.ts",
         "default": "./dist/remote/ssh.js"
+      },
+      "./observability": {
+        "types": "./dist/observability/index.d.ts",
+        "default": "./dist/observability/index.js"
+      },
+      "./observability/remote": {
+        "types": "./dist/observability/remote.d.ts",
+        "default": "./dist/observability/remote.js"
       }
     },
     "access": "public",
@@ -119,6 +129,7 @@
     "@effect/vitest": "catalog:",
     "@nest/channel-github": "workspace:*",
     "@nest/core": "workspace:*",
+    "@nest/observability": "workspace:*",
     "@nest/provider-acp": "workspace:*",
     "@nest/provider-pi": "workspace:*",
     "@nest/remote": "workspace:*",

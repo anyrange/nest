@@ -198,7 +198,7 @@ nest token ls [--json]
 nest token rm <id>
 ```
 
-`--access` is `read`, `use` or `full` (the default), and `--machine`, once for each, a machine it
+`--access` is `ingest`, `read`, `use` or `full` (the default), and `--machine`, once for each, a machine it
 reaches through this Nest, or `all` ([what they mean](remote.md#what-a-token-lets-its-holder-do)).
 
 ### `nest machine`
@@ -226,6 +226,7 @@ Serve Nest's routes, `/mcp` and `app.ts` if there is one, behind one token:
 ```sh
 nest serve [--port 3000] [--host 127.0.0.1] [--root .] [--token <token> | --no-auth]
            [--allowed-host <name>]... [--allowed-origin <origin>]... [--raise-access] [--manage]
+           [--observability]
 ```
 
 - `--port` falls back to `$PORT`, then `3000`.
@@ -236,6 +237,9 @@ nest serve [--port 3000] [--host 127.0.0.1] [--root .] [--token <token> | --no-a
   `--allowed-origin` lets a browser page at that origin call it (none by default);
   `--raise-access` lets a dispatch ask for more access than its preset's own;
   `--manage` lets requests [set up providers and sign them in](http.md#providers-and-sign-ins).
+- `--observability` [keeps traces, logs, metrics and errors](../guide/observability.md#keep-them-in-nest) in
+  `.nest/telemetry.db`, and takes in what other programs send to `/otlp`. `observability` in
+  `nest.config.ts` says how.
 
 See [http.md](http.md#who-may-call-them).
 

@@ -10,7 +10,7 @@ A Vite+ workspace (pnpm). Run commands from the root.
 - `packages/nest` is the one published package: the entries users import (`nest`, `nest/effect`,
   `nest/core`, `nest/core/effect`, `nest/remote`, `nest/acp`, `nest/pi`, `nest/storage/memory`,
   `nest/storage/sqlite`, `nest/github`, `nest/mcp`, `nest/project`, `nest/testing`,
-  `nest/schemas`, `nest/remote/ssh`, mapped in its `package.json`) and what composes the rest: the
+  `nest/schemas`, `nest/remote/ssh`, `nest/observability`, `nest/observability/remote`, mapped in its `package.json`) and what composes the rest: the
   built-in providers (`src/Builtins.ts`), the CLI (`src/cli.ts`, `src/bin.ts`), the MCP server, the
   project convention and the testing harness. An entry whose code is in another package re-exports it.
   The tests are in its `test/`.
@@ -23,6 +23,9 @@ A Vite+ workspace (pnpm). Run commands from the root.
     depends on no other package here. `docs/internals/design.md` lists its modules.
   - `provider-acp` and `provider-pi`: the harnesses, named as t3code names its own.
   - `channel-github`: the GitHub webhook channel.
+  - `observability`: traces, logs, metrics and errors kept in a SQLite file of their own: OTLP in
+    (`OtlpDecode.ts`), one pipeline that scrubs and writes (`Ingest.ts`), the store, its routes, its
+    client and the toolkit agents read it with. The core has only the contract (`Observability.ts`).
   - `remote`: other machines reached over SSH (`Ssh.ts`), with the two scripts it runs there.
 - A private package exports its modules by path, with no barrel beyond `index.ts`:
   `import * as Harness from "@nest/core/Harness"`. It lists the packages it imports in its
@@ -86,7 +89,7 @@ anything in `.repos/`.
   closes.
 - Effects are run (`runPromise`, `runFork`, a `ManagedRuntime`) only in `core/src/adapter.ts`
   and `core/src/connect.ts`, which make the plain API (of a Nest here, and of one on another
-  machine), and `nest/src/bin.ts`. The one exception is `Tool.plainWorkspace`
+  machine), `observability/src/connect.ts` (of telemetry elsewhere), and `nest/src/bin.ts`. The one exception is `Tool.plainWorkspace`
   (`core/src/Tool.ts`), which runs a workspace's own `exec` (a closed Effect that needs no
   service) for an async tool's or check's context. Effect tests run effects with
   `@effect/vitest`; the plain API's tests import nothing from Effect.
@@ -114,7 +117,7 @@ anything in `.repos/`.
 - Two shapes over one implementation: `nest` (`nest/src/index.ts` over `core/src/index.ts`) has
   no Effect type in any signature; `nest/effect` (`nest/src/effect.ts` over `core/src/effect.ts`)
   is complete for Effect users. A subpath that offers both shapes (`nest/github`, `nest/mcp`,
-  `nest/remote`, `nest/testing`) exports both from one module.
+  `nest/remote`, `nest/observability/remote`, `nest/testing`) exports both from one module.
 - Nest works with nothing said: `createNest()` and `layer()` from `nest` and `nest/effect` have
   Claude Code, Codex, Antigravity and Pi built in, by those names, and a dispatch needs no preset and
   no model. An option overrides a default; it is never needed to start.
@@ -135,7 +138,8 @@ anything in `.repos/`.
   and projections in the `Store`, written in its transactions, never a file of its own. Only the
   store's worker runs runs; any process may write a command (`Commands.ts`) or read
   (`Queries.ts`).
-- `nest/schemas` and `nest/remote` run in a browser: what they import loads nothing of Node. A
+- `nest/schemas`, `nest/remote` and `nest/observability/remote` run in a browser: what they import
+  loads nothing of Node. A
   method added to `Nest` that can cross the wire gets its route (`Http.ts`) and its call in
   `Remote.ts`, whose `calls` tests run on both.
 - On macOS's case-insensitive disk `Workspace.ts` and `workspace.ts` are one file: an entry whose
