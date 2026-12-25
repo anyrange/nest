@@ -32,6 +32,7 @@ import { withCauses } from "./errorText.ts";
 import { FollowError, InvalidDispatch, ScheduleError, ThreadError, UnknownRun } from "./Errors.ts";
 import type { UnknownProvider } from "./Errors.ts";
 import * as Access from "./Access.ts";
+import { Telemetry } from "./Observability.ts";
 import * as Presets from "./Presets.ts";
 import * as Attachments from "./Attachments.ts";
 import * as Auth from "./Auth.ts";
@@ -780,6 +781,13 @@ const refusal = (
 };
 
 const READS = new Set(["GET", "HEAD", "OPTIONS"]);
+/** What a token that is refused may do. */
+const NO_MORE: Readonly<Record<Machine.Access, string>> = {
+  ingest: "only send telemetry",
+  read: "only read",
+  use: "not manage this Nest",
+  full: "not do that",
+};
 
 interface Checked {
   /** The answer to a request that is not let through. */
@@ -824,12 +832,7 @@ const checked = (
     const caller = callerFrom(request, client);
     const wanted = allowances.access ?? (READS.has(request.method) ? "read" : "use");
     if (!Machine.allows(caller.access, wanted)) {
-      return refusedWith(
-        refuse(
-          403,
-          `This token may ${caller.access === "read" ? "only read" : "not manage this Nest"}.`,
-        ),
-      );
+      return refusedWith(refuse(403, `This token may ${NO_MORE[caller.access]}.`));
     }
     return { caller, token: client };
   }).pipe(Effect.catch((error) => Effect.map(respond(Effect.fail(error)), refusedWith)));
@@ -2274,7 +2277,23 @@ export const routes = (options: Options = {}) => {
     const found = yield* checked(request, options);
     return found.refused ?? json(known);
   }).pipe(Layer.provide(guard(options, "boundary")));
-  return Layer.mergeAll(own, upload, environment, machineRoutes(options), ...manage);
+  // Where the Nest keeps telemetry: what sends it some is not let in to read, nor the other way.
+  const telemetry = Layer.unwrap(
+    Effect.map(
+      Effect.serviceOption(Telemetry),
+      Option.match({
+        onNone: () => Layer.empty,
+        onSome: ({ ingestRoutes, routes: reading }) =>
+          Layer.mergeAll(
+            ingestRoutes.pipe(
+              Layer.provide(guard(options, "all", { rawBody: true, access: "ingest" })),
+            ),
+            reading.pipe(Layer.provide(guard(options))),
+          ),
+      }),
+    ),
+  );
+  return Layer.mergeAll(own, upload, environment, machineRoutes(options), telemetry, ...manage);
 };
 
 /** Serves `routes` on Node's HTTP server, with `Nest` in context. */

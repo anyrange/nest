@@ -3,6 +3,8 @@
 // store keeps everything: the events, the threads, runs and requests they fold into, and the
 // work the worker has to do. This module is the service; the work is in `Commands`, `Queries`,
 // `Worker` and `Attempt`.
+import { dirname } from "node:path";
+
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -44,6 +46,7 @@ import type {
   WorkerUnavailable,
 } from "./Errors.ts";
 import * as Elsewhere from "./Elsewhere.ts";
+import { withCauses } from "./errorText.ts";
 import * as Events from "./Events.ts";
 import * as Harness from "./Harness.ts";
 import * as Harnesses from "./Harnesses.ts";
@@ -54,6 +57,7 @@ import * as Limits from "./Limits.ts";
 import type * as Models from "./Models.ts";
 import type * as ProviderRecord from "./ProviderRecord.ts";
 import * as Machines from "./Machines.ts";
+import * as Observability from "./Observability.ts";
 import * as Providers from "./Providers.ts";
 import * as ProvidersPage from "./ProvidersPage.ts";
 import * as Queries from "./Queries.ts";
@@ -231,6 +235,12 @@ export interface Options {
    */
   readonly checkpoints?: boolean;
   /**
+   * Keeps the telemetry of this Nest, and of what sends it some over OTLP, to look at and to ask:
+   * `observability()` of `nest/observability`. Its routes are among Nest's own. Default: none is
+   * kept, and spans go to the `Tracer` in context.
+   */
+  readonly observability?: Observability.Observability;
+  /**
    * Whether spans hold what was said: messages, and what tools were given and answered. `redacted`
    * takes out what looks like a credential, `full` nothing. Default `none`.
    */
@@ -272,6 +282,7 @@ const OPTIONS = {
   instructionsMode: true,
   mcpServers: true,
   checkpoints: true,
+  observability: true,
   captureContent: true,
   toolkits: true,
 } as const satisfies Record<keyof Options, true>;
@@ -1054,6 +1065,8 @@ const make = Effect.fnUntraced(function* (
   definitions: ReadonlyMap<string, Harness.Definition>,
   toolkits: ReadonlyMap<string, Toolkit.Kit<Runtime>>,
   attachments: Attachments.Attachments,
+  /** The files of its telemetry, which are Nest's own too. */
+  telemetryPaths: ReadonlyArray<string> = [],
 ) {
   const store = yield* Store.Store;
   const path = yield* Path.Path;
@@ -1147,7 +1160,11 @@ const make = Effect.fnUntraced(function* (
       idleTimeoutMillis: millis(options.idleTimeout ?? DEFAULT_IDLE_TIMEOUT),
       openTimeoutMillis: millis(options.openTimeout ?? DEFAULT_OPEN_TIMEOUT),
       ownedPaths: [
-        ...new Set([...(store.ownedPaths ?? []), ...(options.storage?.ownedPaths ?? [])]),
+        ...new Set([
+          ...(store.ownedPaths ?? []),
+          ...(options.storage?.ownedPaths ?? []),
+          ...telemetryPaths,
+        ]),
         ...(typeof options.attachments === "string"
           ? [path.resolve(root, options.attachments)]
           : []),
@@ -1599,6 +1616,30 @@ const toolkitsOf = (
     return kits;
   });
 
+/** Opens the telemetry a Nest is to keep, beside its store's file. */
+const telemetryOf = Effect.fnUntraced(function* ({ observability, storage }: Options) {
+  if (observability === undefined) {
+    return undefined;
+  }
+  const backend = Observability.backendOf(observability);
+  if (backend === undefined) {
+    return yield* new InvalidOptions({
+      reason: "bad_observability",
+      problem: "make it with observability() of nest/observability.",
+    });
+  }
+  const file = storage?.ownedPaths[0];
+  return yield* backend({ directory: file === undefined ? undefined : dirname(file) }).pipe(
+    Effect.mapError(
+      (error) =>
+        new InvalidOptions({
+          reason: "bad_observability",
+          problem: `it could not be opened: ${withCauses(error)}`,
+        }),
+    ),
+  );
+});
+
 /**
  * Nest on the values it is given: its presets, jobs, providers, model and storage. It needs the
  * platform's services and an HTTP client, which `NodeServices` and `FetchHttpClient` give.
@@ -1666,13 +1707,26 @@ export const layer = (
             Attachments.memory());
       const backend =
         (storage === undefined ? undefined : Storage.backendOf(storage)) ?? Store.layerMemory();
-      const toolkits = yield* toolkitsOf(options.toolkits ?? [], presets);
-      return Layer.effect(
+      const telemetry = yield* telemetryOf(options);
+      const toolkits = yield* toolkitsOf(
+        [...(options.toolkits ?? []), ...(telemetry === undefined ? [] : [telemetry.toolkit])],
+        presets,
+      );
+      const made = Layer.effect(
         Nest,
-        make(options, root, presets, definitions, toolkits, attachments),
+        make(options, root, presets, definitions, toolkits, attachments, telemetry?.ownedPaths),
       ).pipe(
         Layer.provide([ToolHost.layer, Failover.layer(options.cooldownMillis)]),
         Layer.provide(backend),
       );
+      // What is done with the Nest is told with what it does itself: the host's own spans too.
+      return telemetry === undefined
+        ? made
+        : made.pipe(
+            Layer.provideMerge([
+              telemetry.local,
+              Layer.succeed(Observability.Telemetry, telemetry),
+            ]),
+          );
     }),
   );

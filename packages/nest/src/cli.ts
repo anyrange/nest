@@ -2024,7 +2024,7 @@ const tokenAdd = Command.make(
     label: Argument.String("label").pipe(
       Argument.withDescription("Whose token it is, to tell it from the others: laptop, ci."),
     ),
-    access: Flag.Literals("access", ["read", "use", "full"]).pipe(
+    access: Flag.Literals("access", ["ingest", "read", "use", "full"]).pipe(
       Flag.withDescription(
         "What it lets its holder do: read, use (that, and dispatch, steer and answer), or full (that, and what --manage opens).",
       ),
