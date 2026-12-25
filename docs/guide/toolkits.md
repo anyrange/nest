@@ -1,12 +1,15 @@
 # Toolkits
 
 A toolkit is a named set of tools Nest serves, switched on by a dispatch or a preset. Two ship
-with Nest:
+with every Nest:
 
 - `delegation`: hand tasks to agents on threads of their own, message, steer, read and cancel them, answer
   what they ask, and be told when something is over ([delegation](delegation.md)).
 - `schedules`: schedule runs of the agent's own thread or of threads it started, and, where the
   host says so, of presets and jobs ([below](#schedules)).
+
+A Nest that keeps its telemetry has a third, `observability`, to read it with
+([observability](observability.md#read-it)).
 
 A client (an MCP client) has tools of its own over the same Nest: those
 [`@anyrange/nest/mcp`](../integrations/mcp.md) serves.

@@ -198,32 +198,72 @@ const recordOf = (span: LocalSpan, resource: Attributes): SpanRecord | undefined
   };
 };
 
-/** Effect's own span, which tells of itself as it ends. */
+type SpanOptions = Parameters<Tracer.Tracer["span"]>[0];
+
+/**
+ * Effect's own span, which tells of itself as it ends. Where the host has a tracer of its own
+ * (an exporter to somewhere else), each is that one's span too, by the same ids.
+ */
 class LocalSpan extends Tracer.NativeSpan {
   private readonly ended: (span: LocalSpan) => void;
+  readonly host: Tracer.Span | undefined;
   constructor(
-    options: ConstructorParameters<typeof Tracer.NativeSpan>[0],
+    options: SpanOptions,
     ended: (span: LocalSpan) => void,
+    hosts: Tracer.Tracer | undefined,
   ) {
     super(options);
+    locals.add(this);
     this.ended = ended;
+    // The host's tracer knows its own spans, not these.
+    this.host = hosts?.span({
+      ...options,
+      parent: Option.map(options.parent, (parent) =>
+        isLocal(parent) ? (parent.host ?? parent) : parent,
+      ),
+    });
+    if (this.host !== undefined) {
+      this._traceId = this.host.traceId;
+      this._spanId = this.host.spanId;
+    }
+  }
+  override attribute(key: string, value: unknown): void {
+    super.attribute(key, value);
+    this.host?.attribute(key, value);
+  }
+  // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- as Effect's own span has it.
+  override event(name: string, startTime: bigint, attributes?: Record<string, unknown>): void {
+    super.event(name, startTime, attributes);
+    this.host?.event(name, startTime, attributes);
+  }
+  override addLinks(links: ReadonlyArray<Tracer.SpanLink>): void {
+    super.addLinks(links);
+    this.host?.addLinks(links);
   }
   override end(endTime: bigint, exit: Exit.Exit<unknown, unknown>): void {
     if (this.status._tag === "Ended") {
       return;
     }
     super.end(endTime, exit);
+    this.host?.end(endTime, exit);
     if (this.sampled) {
       this.ended(this);
     }
   }
 }
 
-const tracer = (ingest: Ingest.Ingest, resource: Attributes): Tracer.Tracer => {
+const locals = new WeakSet<Tracer.AnySpan>();
+const isLocal = (span: Tracer.AnySpan): span is LocalSpan => locals.has(span);
+
+const tracer = (
+  ingest: Ingest.Ingest,
+  resource: Attributes,
+  hosts: Tracer.Tracer | undefined,
+): Tracer.Tracer => {
   const ended = (span: LocalSpan) => {
     ingest.tell(() => recordOf(span, resource));
   };
-  return Tracer.make({ span: (options) => new LocalSpan(options, ended) });
+  return Tracer.make({ span: (options) => new LocalSpan(options, ended, hosts) });
 };
 
 const SEVERITIES: Readonly<Record<LogLevel.LogLevel, number>> = {
@@ -377,13 +417,18 @@ const metrics = (ingest: Ingest.Ingest, resource: Attributes) =>
   });
 
 /**
- * The tracer of this process, a logger beside those it has, and its metrics. `service` is what it
+ * The tracer of this process, with the one it has, a logger beside those it has, and its metrics. `service` is what it
  * goes by.
  */
 export const layer = (ingest: Ingest.Ingest, service: string): Layer.Layer<never> => {
   const resource: Attributes = { "service.name": service, "telemetry.sdk.name": "effect" };
   return Layer.mergeAll(
-    Layer.succeed(Tracer.Tracer)(tracer(ingest, resource)),
+    Layer.effect(
+      Tracer.Tracer,
+      Effect.map(Effect.tracer, (current) =>
+        tracer(ingest, resource, current === Tracer.nativeTracer ? undefined : current),
+      ),
+    ),
     Logger.layer([logger(ingest, resource)], { mergeWithExisting: true }),
     Layer.effectDiscard(metrics(ingest, resource)),
   );

@@ -170,6 +170,7 @@ describe("OTLP", () => {
             varint(2, 17),
             message(5, text(1, "no")),
             text(9, hex(traceId(1))),
+            text(12, "checkout.failed"),
           ),
           // No time of its own, only when it was seen; a body that is a map.
           message(2, fixed(11, T0 + 1n), message(5, message(6, attribute(1, "a", varint(3, 1))))),
@@ -186,6 +187,7 @@ describe("OTLP", () => {
                     severityNumber: 17,
                     body: { stringValue: "no" },
                     traceId: traceId(1),
+                    eventName: "checkout.failed",
                   },
                   {
                     observedTimeUnixNano: String(T0 + 1n),
@@ -201,6 +203,7 @@ describe("OTLP", () => {
       };
       const read = yield* fromProto("logs", logs);
       assert.deepStrictEqual(read, yield* fromJson("logs", logsJson));
+      assert.deepStrictEqual(read.records[0]?.attributes, { "event.name": "checkout.failed" });
       assert.deepStrictEqual(
         read.records.map((each) => (each.signal === "log" ? [each.body, each.timeNs] : [])),
         [

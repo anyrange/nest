@@ -20,7 +20,7 @@ import { entry, failure, log, MILLI, point, SECOND, span, spanId, T0, traceId } 
 const DAY = { from: String(T0), to: String(T0 + 86_400n * SECOND) };
 
 const serving = Effect.gen(function* () {
-  const opened = yield* Observability.open({ retention: "36500 days" });
+  const opened = yield* Observability.open({ retentionDays: 36_500 });
   const web = yield* Effect.acquireRelease(
     Effect.sync(() => HttpRouter.toWebHandler(opened.routes, { disableLogger: true })),
     ({ dispose }) => Effect.promise(dispose),
@@ -317,6 +317,8 @@ describe("charts", () => {
           parentSpanId: spanId(3),
           attributes: { "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": "grep" },
         }),
+        // What the service did within a call of its own: the model called nobody.
+        span(7, { ...trace, parentSpanId: spanId(4), name: "rpc" }),
       );
       const { nodes, edges } = yield* client.map(DAY);
       assert.sameDeepMembers(

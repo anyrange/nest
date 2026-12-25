@@ -21,7 +21,7 @@ import { columnsOf, ERROR } from "./Records.ts";
 import type { Entry, TelemetryRecord } from "./Records.ts";
 import type { Attributes } from "./Schemas.ts";
 import type { Scrubber } from "./Scrub.ts";
-import type { TelemetryStore, Written } from "./TelemetryStore.ts";
+import type { TelemetryError, TelemetryStore, Written } from "./TelemetryStore.ts";
 
 export type { TelemetryRecord as Record } from "./Records.ts";
 
@@ -87,8 +87,19 @@ const withoutContent = (attributes: Attributes): Attributes =>
     ? Object.fromEntries(Object.entries(attributes).filter(([key]) => !CONTENT.has(key)))
     : attributes;
 
+/** OpenTelemetry's events of a message, or of a whole call, whose body is what was said. */
+const SAID = /^gen_ai\.(?:.+\.message|choice|client\.inference\.operation\.details)$/;
+
 const contentless = (record: TelemetryRecord): TelemetryRecord => {
   const attributes = withoutContent(record.attributes);
+  if (record.signal === "log") {
+    const event = attributes["event.name"];
+    return {
+      ...record,
+      attributes,
+      body: typeof event === "string" && SAID.test(event) ? event : record.body,
+    };
+  }
   return record.signal === "span"
     ? {
         ...record,
@@ -206,6 +217,9 @@ export const make: (options: Options) => Effect.Effect<Ingest, never, Scope.Scop
       });
     };
 
+    /** Why the last of a batch that could not be written was not. */
+    let lost: { readonly count: number; readonly error: TelemetryError } | undefined;
+
     /** Writes a batch, waiting for as long as another process holds the lock. */
     const write = (batch: ReadonlyArray<Entry>): Effect.Effect<ReadonlyArray<Written>> =>
       store.insert(batch).pipe(
@@ -221,10 +235,8 @@ export const make: (options: Options) => Effect.Effect<Ingest, never, Scope.Scop
             );
           }
           dropped += 1;
-          return Effect.as(
-            Effect.logWarning(`Nest: telemetry was not written: ${withCauses(error)}`),
-            [],
-          );
+          lost = { count: (lost?.count ?? 0) + 1, error };
+          return Effect.succeed([]);
         }),
       );
 
@@ -242,6 +254,14 @@ export const make: (options: Options) => Effect.Effect<Ingest, never, Scope.Scop
           return each;
         });
         yield* PubSub.publishAll(followers, written);
+      }
+      // Once for a batch: a full disk would say it for every record.
+      if (lost !== undefined) {
+        const { count, error } = lost;
+        lost = undefined;
+        yield* Effect.logWarning(
+          `Nest: ${count} telemetry records were not written: ${withCauses(error)}`,
+        );
       }
     });
 

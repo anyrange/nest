@@ -8,6 +8,7 @@ import type * as Scope from "effect/Scope";
 import type * as HttpRouter from "effect/http/HttpRouter";
 
 import type * as Toolkit from "./Toolkit.ts";
+import type * as Tracing from "./Tracing.ts";
 
 const TypeId = "~nest/Observability";
 
@@ -24,15 +25,20 @@ export interface Opened {
   /** `/telemetry/*`, which it is read by. */
   readonly routes: Layer.Layer<never, never, HttpRouter.HttpRouter>;
   /** What an agent reads it with. */
-  readonly toolkit: Toolkit.Any;
+  readonly toolkit: Toolkit.Handle;
   /** The files it is in, as absolute paths. */
   readonly ownedPaths: ReadonlyArray<string>;
 }
 
-/** Opens it, for a Nest whose store's file is in `directory`; none for one in memory. */
-export type Backend = (host: {
+/** The Nest it is opened for. */
+export interface Host {
+  /** Where its store's file is; none for one in memory. */
   readonly directory: string | undefined;
-}) => Effect.Effect<Opened, Error, Scope.Scope>;
+  /** What of a conversation it keeps, for what others send as well. */
+  readonly captureContent: Tracing.CaptureContent;
+}
+
+export type Backend = (host: Host) => Effect.Effect<Opened, Error, Scope.Scope>;
 
 const backends = new WeakMap<object, Backend>();
 

@@ -1359,8 +1359,13 @@ const readFacet = (c: Connection, filter: Filter, key: string): Facet => {
   };
 };
 
+/**
+ * What called a span: its parent's node. What a service does within a call of its own, of a model or
+ * a tool, is not called by that: it is the service's still.
+ */
 const CALLER = `coalesce(
-  (SELECT p.node FROM spans p WHERE p.trace_id = s.trace_id AND p.span_id = s.parent_span_id),
+  (SELECT CASE WHEN p.service = s.service AND s.node LIKE 'service:%' THEN s.node ELSE p.node END
+   FROM spans p WHERE p.trace_id = s.trace_id AND p.span_id = s.parent_span_id),
   CASE WHEN s.node LIKE 'service:%' THEN NULL ELSE 'service:' || s.service END)`;
 
 const GROUPS: Readonly<Record<Group, string>> = {

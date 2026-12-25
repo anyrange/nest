@@ -17,7 +17,7 @@ const Page = Schema.Struct({
 });
 
 const opening = Effect.gen(function* () {
-  const opened = yield* Observability.open({ retention: "36500 days" });
+  const opened = yield* Observability.open({ retentionDays: 36_500 });
   const call = (name: string, input: Schema.JsonObject) =>
     Effect.suspend(() => {
       const tool = opened.toolkit.tools.find((each) => each.name === name);

@@ -22,7 +22,7 @@ export const allows = (access: Access, wanted: Access): boolean =>
   wanted === "ingest" ? access !== "read" : ORDER[access] >= ORDER[wanted];
 
 /** The lesser of two. */
-export const narrower = (a: Access, b: Access): Access => (allows(a, b) ? b : a);
+export const narrower = (a: Access, b: Access): Access => (ORDER[a] <= ORDER[b] ? a : b);
 
 /** Another machine's Nest, as this one keeps it. */
 export const Machine = Schema.Struct({

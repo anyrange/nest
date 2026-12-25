@@ -219,4 +219,38 @@ describe("local", () => {
       assert.deepInclude(histogram?.points[0], { count: 3, buckets: [1, 1, 1], bounds: [1, 10] });
     }),
   );
+
+  it.live("tells the tracer the host has of each span too, by the same ids", () =>
+    Effect.gen(function* () {
+      const opened = yield* Observability.open({});
+      const host: Array<Tracer.NativeSpan> = [];
+      const exporter = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          host.push(span);
+          return span;
+        },
+      });
+      yield* traced(
+        opened,
+        Effect.annotateCurrentSpan("size", 42).pipe(
+          Effect.withSpan("inner"),
+          Effect.withSpan("outer"),
+        ),
+      ).pipe(Effect.provideService(Tracer.Tracer, exporter));
+      const kept = yield* spansOf(opened);
+      const known = (name: string) => {
+        const own = kept.find((span) => span.name === name);
+        const theirs = host.find((span) => span.name === name);
+        assert.isDefined(theirs);
+        assert.strictEqual(theirs.status._tag, "Ended");
+        assert.deepStrictEqual([own?.traceId, own?.spanId], [theirs.traceId, theirs.spanId]);
+        return theirs;
+      };
+      const inner = known("inner");
+      assert.strictEqual(inner.attributes.get("size"), 42);
+      // The host's own span is the parent there, not this one's stand-in.
+      assert.strictEqual(Option.getOrUndefined(inner.parent), known("outer"));
+    }),
+  );
 });

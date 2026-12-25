@@ -654,8 +654,8 @@ export interface Nest {
   readonly tokens: {
     /**
      * Makes one: `token` is given this once. `label` says whose it is; `access` what it lets its
-     * holder do (`read`, `use`, or `full`, the default); and `machines` which other machines it
-     * reaches through this Nest, by name, or `"all"` (default: none).
+     * holder do (`ingest`, `read`, `use`, or `full`, the default); and `machines` which other
+     * machines it reaches through this Nest, by name, or `"all"` (default: none).
      */
     create(options: TokenOptions): Promise<CreatedToken>;
     /** Those not revoked, oldest first, without the tokens. */
@@ -670,8 +670,9 @@ export interface Nest {
     /**
      * Who makes a request, for your own routes beside Nest's: what it may do (`access`), and whose
      * token it has. `undefined` for one to refuse. It takes what Nest's routes take: `http.token`,
-     * a client's, and a request another Nest passed on for a client of its own. It does not hold
-     * the request to `access`: your route does.
+     * a client's, and a request another Nest passed on for a client of its own; not a
+     * token that may only send telemetry (`ingest`). It does not hold the request to `access`:
+     * your route does.
      */
     caller(request: Request): Promise<Caller | undefined>;
   };

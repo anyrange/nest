@@ -125,6 +125,21 @@ describe("ingest", () => {
     }),
   );
 
+  it.live("keeps no body of a log that is a message to a model or from it", () =>
+    Effect.gen(function* () {
+      const { store, ingest } = yield* pipeline();
+      const event = (n: number, name: string) =>
+        log(n, "my prompt", { attributes: { "event.name": name } });
+      ingest.offer([event(1, "gen_ai.user.message"), event(2, "gen_ai.choice"), event(3, "sale")]);
+      yield* ingest.flush;
+      const { items } = yield* store.logs({});
+      assert.deepStrictEqual(
+        items.map(({ body }) => body),
+        ["my prompt", "gen_ai.choice", "gen_ai.user.message"],
+      );
+    }),
+  );
+
   it.live("loses only the record the store cannot take, and waits for one that is busy", () =>
     Effect.gen(function* () {
       const inner = yield* Memory.open;

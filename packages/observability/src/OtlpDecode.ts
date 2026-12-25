@@ -104,13 +104,17 @@ const pushLog = (
     readonly observed: bigint;
     readonly traceId: string;
     readonly spanId: string;
+    /** What kind of event it is, where it is one. */
+    readonly event: string;
   },
 ): void => {
-  const { time, observed, traceId, spanId, ...rest } = log;
+  const { time, observed, traceId, spanId, event, attributes, ...rest } = log;
   const correlated = isId(traceId, 32);
   into.records.push({
     signal: "log",
     ...rest,
+    // As it was written before OTLP had a field for it.
+    attributes: event === "" ? attributes : { "event.name": event, ...attributes },
     timeNs: clampNs(time === 0n ? (observed === 0n ? into.now : observed) : time),
     ...(correlated ? { traceId } : {}),
     ...(correlated && isId(spanId, 16) ? { spanId } : {}),
@@ -450,6 +454,7 @@ const protoLog = (into: Gathered) => (r: Wire.Reader, resource: Attributes) => {
   let body: Schema.Json = "";
   let traceId = "";
   let spanId = "";
+  let event = "";
   const entries = new Entries();
   r.fields((field) => {
     switch (field) {
@@ -485,10 +490,15 @@ const protoLog = (into: Gathered) => (r: Wire.Reader, resource: Attributes) => {
         observed = r.fixed64();
         break;
       }
+      case 12: {
+        event = r.string();
+        break;
+      }
       default:
     }
   });
   pushLog(into, {
+    event,
     time,
     observed,
     severity: numbered(severity, severityText),
@@ -823,6 +833,7 @@ const jsonSpan = (into: Gathered) => (span: unknown, resource: Attributes, scope
 const jsonLog = (into: Gathered) => (log: unknown, resource: Attributes) => {
   const body = fieldOf(log, "body");
   pushLog(into, {
+    event: textOf(log, "eventName"),
     time: bigOf(log, "timeUnixNano"),
     observed: bigOf(log, "observedTimeUnixNano"),
     severity: numbered(Number(bigOf(log, "severityNumber")), textOf(log, "severityText")),

@@ -1617,7 +1617,11 @@ const toolkitsOf = (
   });
 
 /** Opens the telemetry a Nest is to keep, beside its store's file. */
-const telemetryOf = Effect.fnUntraced(function* ({ observability, storage }: Options) {
+const telemetryOf = Effect.fnUntraced(function* ({
+  captureContent,
+  observability,
+  storage,
+}: Options) {
   if (observability === undefined) {
     return undefined;
   }
@@ -1629,7 +1633,10 @@ const telemetryOf = Effect.fnUntraced(function* ({ observability, storage }: Opt
     });
   }
   const file = storage?.ownedPaths[0];
-  return yield* backend({ directory: file === undefined ? undefined : dirname(file) }).pipe(
+  return yield* backend({
+    directory: file === undefined ? undefined : dirname(file),
+    captureContent: captureContent ?? "none",
+  }).pipe(
     Effect.mapError(
       (error) =>
         new InvalidOptions({

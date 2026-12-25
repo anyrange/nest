@@ -235,9 +235,17 @@ const root = Flag.String("root").pipe(
  * Nest for `root`, on Node's services and `fetch`. `auto`: the store's worker when no other
  * process is; `client`: never, for a command that only reads or changes the store.
  */
-const nestLayer = (root: string, role: Nest.Role) =>
+const nestLayer = (root: string, role: Nest.Role, options: { readonly observed?: boolean } = {}) =>
   Layer.unwrap(
-    Effect.map(Project.load(root), (project) => Builtins.layer({ ...project, role })),
+    Effect.gen(function* () {
+      const project = yield* Project.load(root);
+      if (options.observed !== true || project.observability !== undefined) {
+        return Builtins.layer({ ...project, role });
+      }
+      // Loaded where it is asked for: no other command has a use for it.
+      const { observability } = yield* Effect.promise(() => import("./observability/index.ts"));
+      return Builtins.layer({ ...project, role, observability: observability() });
+    }),
   ).pipe(Layer.provideMerge(FetchHttpClient.layer));
 
 const withNest = <A, E, R>(
@@ -597,6 +605,12 @@ const serveCommand = Command.make(
       ),
       Flag.withDefault(false),
     ),
+    observability: Flag.Boolean("observability").pipe(
+      Flag.withDescription(
+        "Keep traces, logs, metrics and errors, of Nest and of what sends OTLP to /otlp, in .nest/telemetry.db. nest.config.ts may say how.",
+      ),
+      Flag.withDefault(false),
+    ),
     root,
   },
   // Untraced: a span that lasts the whole process would parent everything the server does.
@@ -661,7 +675,7 @@ const serveCommand = Command.make(
         ? own
         : Layer.mergeAll(own, app.pipe(Layer.provide(Http.guard(options, "boundary"))));
     const server = Http.serve(routes, { port, host: input.host }).pipe(
-      Layer.provide(nestLayer(directory, "auto")),
+      Layer.provide(nestLayer(directory, "auto", { observed: input.observability })),
     );
     const url = `http://${input.host.includes(":") && !input.host.startsWith("[") ? `[${input.host}]` : input.host}:${port}`;
     yield* Console.error(
@@ -2026,7 +2040,7 @@ const tokenAdd = Command.make(
     ),
     access: Flag.Literals("access", ["ingest", "read", "use", "full"]).pipe(
       Flag.withDescription(
-        "What it lets its holder do: read, use (that, and dispatch, steer and answer), or full (that, and what --manage opens).",
+        "What it lets its holder do: ingest (send telemetry, nothing else), read, use (that, and dispatch, steer and answer), or full (that, and what --manage opens).",
       ),
       Flag.withDefault("full" as const),
     ),
