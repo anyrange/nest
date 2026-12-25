@@ -7,11 +7,7 @@ import { defineConfig } from "vite-plus";
 // `taste/` holds design canvases kept as they were extracted, not code of the project.
 const ignored = [
   ".repos/**",
-  "**/.nest/**",
   "**/.perch/**",
-  "playground/*/web/dist/**",
-  "pnpm-lock.yaml",
-  "patches/**",
   "taste/**",
   // Written by TanStack Router's plugin.
   "**/routeTree.gen.ts",
@@ -67,7 +63,6 @@ export default defineConfig({
           "packages/*/bench/**",
           "playground/*/server/**",
           "playground/*/scripts/**",
-          "playground/*/electron/**",
         ],
         rules: { "no-console": "off" },
       },
@@ -98,9 +93,6 @@ export default defineConfig({
       "examples/*/test/**/*.test.ts",
       "playground/*/test/**/*.test.ts",
     ],
-    // @effect/vitest reads the suite being collected from the runner. Loaded by Node, outside
-    // the runner's module graph, it gets a second copy of the runner that has no suite.
-    server: { deps: { inline: ["@effect/vitest"] } },
     testTimeout: 30_000,
     env: {
       PATH: testPath.join(delimiter),

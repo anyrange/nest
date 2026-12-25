@@ -77,11 +77,6 @@ overrides:
   vite@*: npm:@voidzero-dev/vite-plus-core@8.4.2000
   vitest@*: 5.1.2
 
-packageExtensionsChecksum: sha256-M7I2CIKp33kfAODEh1w38xMOy4vNIHf6qwEEkTynOYE=
-
-patchedDependencies:
-  '@effect/vitest@4.2.1': 3cad79bce857f3a4d98adba45c5aa40186572916def9d70902b5799f68dc4683
-
 importers:
 
   .:
@@ -160,7 +155,7 @@ importers:
     devDependencies:
       '@effect/vitest':
         specifier: 'catalog:'
-        version: 4.2.1(patch_hash=3cad79bce857f3a4d98adba45c5aa40186572916def9d70902b5799f68dc4683)(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2(vitest@5.1.2))(effect@4.2.1)(jiti@2.7.0)(typescript@7.0.2)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.11)(jiti@2.7.0)(typescript@7.0.2)(yaml@2.9.1)))(yaml@2.9.1)
+        version: 4.2.1(effect@4.2.1)(vitest@5.1.2)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -336,7 +331,7 @@ importers:
         version: 4.2.1(effect@4.2.1)(redis@6.4.0(@opentelemetry/api@1.10.0))
       '@effect/vitest':
         specifier: 'catalog:'
-        version: 4.2.1(patch_hash=3cad79bce857f3a4d98adba45c5aa40186572916def9d70902b5799f68dc4683)(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2(vitest@5.1.2))(effect@4.2.1)(jiti@2.7.0)(typescript@7.0.2)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.11)(jiti@2.7.0)(typescript@7.0.2)(yaml@2.9.1)))(yaml@2.9.1)
+        version: 4.2.1(effect@4.2.1)(vitest@5.1.2)
       '@nest/channel-github':
         specifier: workspace:*
         version: link:../channel-github
@@ -5785,49 +5780,10 @@ snapshots:
       '@cloudflare/workers-types': 5.20261217.1
       effect: 4.2.1
 
-  '@effect/vitest@4.2.1(patch_hash=3cad79bce857f3a4d98adba45c5aa40186572916def9d70902b5799f68dc4683)(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2(vitest@5.1.2))(effect@4.2.1)(jiti@2.7.0)(typescript@7.0.2)(vitest@5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.11)(jiti@2.7.0)(typescript@7.0.2)(yaml@2.9.1)))(yaml@2.9.1)':
+  '@effect/vitest@4.2.1(effect@4.2.1)(vitest@5.1.2)':
     dependencies:
       effect: 4.2.1
-      vite-plus: 1.10.0(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/ui@5.1.2)(jiti@2.7.0)(typescript@7.0.2)(yaml@2.9.1)
       vitest: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-preview@5.1.2)(@vitest/ui@5.1.2(vitest@5.1.2))(@voidzero-dev/vite-plus-core@8.4.2000(@types/node@26.6.11)(jiti@2.7.0)(typescript@7.0.2)(yaml@2.9.1))
-    transitivePeerDependencies:
-      - '@arethetypeswrong/core'
-      - '@astrojs/compiler-rs'
-      - '@edge-runtime/vm'
-      - '@opentelemetry/api'
-      - '@types/node'
-      - '@vitejs/devtools'
-      - '@vitest/browser-playwright'
-      - '@vitest/browser-webdriverio'
-      - '@vitest/coverage-istanbul'
-      - '@vitest/coverage-v8'
-      - '@vitest/ui'
-      - '@volar/typescript'
-      - '@vue/language-core'
-      - '@yuku-toolchain/wasm'
-      - bufferutil
-      - esbuild
-      - happy-dom
-      - jiti
-      - jsdom
-      - less
-      - msw
-      - oxlint-tsgolint
-      - playwright
-      - publint
-      - sass
-      - sass-embedded
-      - stylus
-      - sugarss
-      - svelte
-      - terser
-      - tsx
-      - typescript
-      - unplugin-unused
-      - unrun
-      - utf-8-validate
-      - vue-tsc
-      - yaml
 
   '@electron-internal/extract-zip@1.0.11': {}
 
