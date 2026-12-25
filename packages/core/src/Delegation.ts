@@ -37,7 +37,7 @@ import * as Workspace from "./Workspace.ts";
 export const ORCHESTRATION = "orchestration";
 export const SCHEDULES = "schedules";
 
-export const DEFAULT_LIMITS = { maxDepth: 2, maxChildren: 8, maxRuns: 32 } as const;
+const DEFAULT_LIMITS = { maxDepth: 2, maxChildren: 8, maxRuns: 32 } as const;
 export const DEFAULT_MAX_SCHEDULES = 10;
 
 /** Makes a child thread's creation data from its parent's: the host's function. */
@@ -162,7 +162,7 @@ export const maxSchedulesOf = (raw: unknown): number =>
   isSchedules(raw) ? (raw.maxSchedules ?? DEFAULT_MAX_SCHEDULES) : DEFAULT_MAX_SCHEDULES;
 
 /** How often an agent's schedule may fire at most, by default: once a minute. */
-export const DEFAULT_MIN_EVERY_SECONDS = 60;
+const DEFAULT_MIN_EVERY_SECONDS = 60;
 
 /** The schedules toolkit's floor on `everySeconds`. */
 export const minEveryOf = (raw: unknown): number =>
@@ -362,11 +362,7 @@ const MAX_CHAIN = 64;
 const failWith = (error: unknown) => Effect.fail(withCauses(error));
 
 /** Whether `thread` was started by `ancestor`, or by a thread it started, and so on. */
-export const descends = Effect.fnUntraced(function* (
-  rt: Runtime,
-  ancestor: string,
-  thread: Store.Thread,
-) {
+const descends = Effect.fnUntraced(function* (rt: Runtime, ancestor: string, thread: Store.Thread) {
   let current = thread;
   for (let step = 0; step < MAX_CHAIN; step++) {
     if (current.origin.kind !== "agent") {

@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
@@ -17,7 +19,9 @@ const Issue = Schema.Struct({
 
 const issues = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
-  const text = yield* fs.readFileString(new URL("../../issues.json", import.meta.url).pathname);
+  const text = yield* fs.readFileString(
+    fileURLToPath(new URL("../../issues.json", import.meta.url)),
+  );
   return yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Issue)))(text);
 });
 

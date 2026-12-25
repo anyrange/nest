@@ -59,7 +59,7 @@ export const mcpServersProblem = (
 };
 
 /** Lists of MCP servers as one: a server replaces the one of its name in the lists before. */
-export const mergeServers = (
+const mergeServers = (
   ...lists: ReadonlyArray<ReadonlyArray<Harness.McpServerConfig> | undefined>
 ): ReadonlyArray<Harness.McpServerConfig> => [
   ...new Map(lists.flatMap((list) => list ?? []).map((server) => [server.name, server])).values(),
@@ -111,7 +111,7 @@ export const DEFAULT = "default";
  * The built-in default agent: no instructions of its own (a dispatch gives them), `read`
  * access, Nest's models, the saved default or the first available harness's own.
  */
-export const defaultAgent: Agent.Any = Agent.make({
+const defaultAgent: Agent.Any = Agent.make({
   name: DEFAULT,
   description: "Nest's own agent: no instructions but the dispatch's.",
 });

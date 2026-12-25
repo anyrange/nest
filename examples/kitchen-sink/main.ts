@@ -1,5 +1,5 @@
 // Most of what Nest does, from the plain API, behind one small CLI. Every command is a function
-// below that takes the Nest, so the tests run each on a scripted harness.
+// below that takes the Nest, so that a test can run it on a scripted harness.
 //
 //   node main.ts models                          the harnesses here, their models and efforts
 //   node main.ts ask "Does Lantern sync?"        a tool, a typed result, the reply as it streams
@@ -9,17 +9,15 @@
 //   node main.ts edit "Add a CHANGELOG entry"    a worktree of its own, each edit asked of you
 //   node main.ts threads                         the threads in the store, from any process
 //   node main.ts serve 4317                      Nest's HTTP API, on Node's own server
-//
-// The store is SQLite in .nest/nest.db: threads, runs and their events outlive the process, and
-// another process on the same file sees them. NEST_MODEL picks the model (`claude/claude-haiku-5-5`,
-// as `models` lists them); without it, Claude Code, then Codex, then Antigravity, then Pi: the
-// first one that can run.
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createInterface } from "node:readline/promises";
+import { Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
+import { pipeline } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
 
 import { createNest } from "nest";
 import type { Nest, NestOptions, RequestAnswer, RequestInfo, Run, Settled } from "nest";
@@ -28,7 +26,7 @@ import { z } from "zod";
 
 import { briefIn, editor, lead, researcher } from "./agents.ts";
 
-const STORE = new URL(".nest/", import.meta.url).pathname;
+const STORE = fileURLToPath(new URL(".nest/", import.meta.url));
 
 const brief = briefIn(`${STORE}briefs`);
 
@@ -185,13 +183,20 @@ const handle = async (nest: Nest, incoming: IncomingMessage, outgoing: ServerRes
     }),
   );
   outgoing.writeHead(response.status, Object.fromEntries(response.headers));
-  // The event feed streams: write each chunk as it comes.
-  if (response.body !== null) {
-    for await (const chunk of response.body) {
-      outgoing.write(chunk);
+  if (response.body === null) {
+    outgoing.end();
+    return;
+  }
+  try {
+    // The event feed streams: each chunk is written as it comes, until the client goes.
+    await pipeline(Readable.fromWeb(response.body), outgoing);
+  } catch (error) {
+    const isGone =
+      error instanceof Error && "code" in error && error.code === "ERR_STREAM_PREMATURE_CLOSE";
+    if (!isGone) {
+      throw error;
     }
   }
-  outgoing.end();
 };
 
 /** `serve`: Nest's routes (dispatch, runs, threads, requests, the event feed) on Node's server. */
@@ -204,7 +209,32 @@ export const serve = (nest: Nest, port: number) =>
   }).listen(port, "127.0.0.1");
 
 /** What a question's request holds, of what is shown here. */
-const asked = z.object({ questions: z.array(z.object({ id: z.string(), prompt: z.string() })) });
+const asked = z.object({
+  questions: z.array(
+    z.object({
+      id: z.string(),
+      prompt: z.string(),
+      options: z.array(z.object({ id: z.string(), label: z.string() })).default([]),
+      multiSelect: z.boolean().default(false),
+      allowFreeText: z.boolean().optional(),
+    }),
+  ),
+});
+type Question = z.infer<typeof asked>["questions"][number];
+
+/** The answer a line typed under a question comes to; `undefined` for one it does not take. */
+export const answerOf = (
+  { options, multiSelect, allowFreeText = options.length === 0 }: Question,
+  typed: string,
+): string | Array<string> | undefined => {
+  const words = multiSelect ? typed.split(",") : [typed];
+  const answers = words.flatMap((word) => {
+    const said = word.trim();
+    const option = options[Number(said) - 1] ?? options.find(({ id }) => id === said);
+    return option !== undefined ? [option.id] : said !== "" && allowFreeText ? [said] : [];
+  });
+  return answers.length < words.length ? undefined : multiSelect ? answers : answers[0];
+};
 
 /** Asks in the terminal. */
 const prompted = async (question: string): Promise<string> => {
@@ -214,15 +244,29 @@ const prompted = async (question: string): Promise<string> => {
   return reply;
 };
 
-/** A leave to do something: y allows once, a always, anything else rejects. A question: y is yes. */
+/** Asks a question, with what there is to choose from by number, until it has an answer. */
+const askedInTerminal = async (question: Question) => {
+  console.error(question.prompt);
+  for (const [index, { label }] of question.options.entries()) {
+    console.error(`  ${index + 1}. ${label}`);
+  }
+  for (;;) {
+    const answer = answerOf(question, await prompted(question.multiSelect ? "(1,2) > " : "> "));
+    if (answer !== undefined) {
+      return answer;
+    }
+  }
+};
+
+/** A leave to do something: y allows once, a always, anything else rejects. */
 const terminal = (): Io => ({
   out: (text) => process.stdout.write(text),
   note: (text) => console.error(text),
   answer: async (request) => {
     if (request.kind === "question") {
-      const answers: Record<string, string> = {};
-      for (const { id, prompt } of asked.parse(request.payload).questions) {
-        answers[id] = (await prompted(`${prompt} [y/N] `)) === "y" ? "yes" : "no";
+      const answers: Record<string, string | Array<string>> = {};
+      for (const question of asked.parse(request.payload).questions) {
+        answers[question.id] = await askedInTerminal(question);
       }
       return { answers };
     }

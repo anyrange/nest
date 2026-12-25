@@ -4,10 +4,11 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -34,7 +35,8 @@ import {
 } from "@nest/provider-acp/Acp";
 import * as Claude from "@nest/provider-acp/Claude";
 import * as JsonLines from "@nest/core/JsonLines";
-import { RpcError } from "@nest/provider-acp/JsonRpc";
+import * as JsonRpc from "@nest/provider-acp/JsonRpc";
+import * as LaunchArgs from "@nest/provider-acp/LaunchArgs";
 import * as Workflows from "@nest/provider-acp/Workflows";
 import * as ToolHost from "@nest/core/ToolHost";
 import {
@@ -928,6 +930,56 @@ describe("acp harness", () => {
   );
 });
 
+describe("what an adapter runs on", () => {
+  /** Answers each method as an agent that keeps to JSON-RPC loosely may. */
+  const LOOSE = `
+    const answers = {
+      ok: { result: 1, error: null, method: null },
+      bare: { error: { message: "no" } },
+      text: { error: "no" },
+    };
+    require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      if (method === "end") process.exit(4);
+      console.log(JSON.stringify({ jsonrpc: "2.0", id, ...answers[method] }));
+    });
+  `;
+
+  it.layer(NodeServices.layer, { excludeTestServices: true })((it) => {
+    it.effect("a request ends by any answer to it, and by the end of the process", () =>
+      Effect.gen(function* () {
+        const peer = yield* JsonRpc.connect({
+          label: "loose",
+          command: process.execPath,
+          args: ["-e", LOOSE],
+          env: {},
+          onRequest: () => Effect.succeed(null),
+          onNotification: () => Effect.void,
+        });
+        assert.strictEqual(yield* peer.request("ok", {}), 1);
+        const bare = yield* Effect.flip(peer.request("bare", {}));
+        assert.deepInclude(bare, { _tag: "RpcError", code: -32_603, text: "no" });
+        assert.deepInclude(yield* Effect.flip(peer.request("text", {})), { text: '"no"' });
+        const gone = yield* Effect.flip(peer.request("end", {}));
+        assert.deepInclude(gone, { _tag: "HarnessError", reason: "exited", exitCode: 4 });
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("the script with Codex's launch arguments is made again, or says why not", () =>
+      Effect.gen(function* () {
+        const { program, ensure } = yield* LaunchArgs.wrapper("/bin/codex", ["-c", "a=b"]);
+        assert.isUndefined(ensure());
+        rmSync(dirname(program), { recursive: true });
+        assert.isUndefined(ensure());
+        assert.include(readFileSync(program, "utf8"), "'-c' 'a=b'");
+        rmSync(dirname(program), { recursive: true });
+        writeFileSync(dirname(program), "in its place");
+        assert.match(ensure() ?? "", /could not be written to .* \(EEXIST\)/);
+      }).pipe(Effect.scoped),
+    );
+  });
+});
+
 describe("acp helpers", () => {
   it("matchModel", () => {
     const values = [
@@ -954,7 +1006,7 @@ describe("acp helpers", () => {
 
   it("harnessErrorOf", () => {
     const rpc = (code: number, text: string, data?: unknown) =>
-      harnessErrorOf("fake", new RpcError({ code, text, data }));
+      harnessErrorOf("fake", new JsonRpc.RpcError({ code, text, data }));
     assert.strictEqual(rpc(-32_603, "x", { errorKind: "rate_limit" }).kind, "usage_limit");
     assert.strictEqual(rpc(-32_000, "Authentication required").kind, "auth");
     assert.strictEqual(rpc(-32_800, "cancelled").kind, "cancelled");
@@ -963,7 +1015,7 @@ describe("acp helpers", () => {
     // What the agent said, and its stderr, are the cause; the message is the harness's and kind's.
     const limited = harnessErrorOf(
       "fake",
-      new RpcError({ code: -32_603, text: "boom" }),
+      new JsonRpc.RpcError({ code: -32_603, text: "boom" }),
       "rate limit reached at /home/me/.claude",
     );
     assert.strictEqual(limited.kind, "usage_limit");

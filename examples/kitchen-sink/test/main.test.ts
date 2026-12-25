@@ -1,4 +1,5 @@
-// The kitchen sink on a scripted harness: each command, with no login, no network and no Effect.
+// The kitchen sink on a scripted harness: the commands that start agents, and `threads`, with no
+// login, no network and no Effect.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,7 +12,7 @@ import { memory } from "nest/storage/memory";
 import { scripted } from "nest/testing";
 import type { Turn } from "nest/testing";
 
-import { ask, edit, research, start, threads, writeBrief } from "../main.ts";
+import { answerOf, ask, edit, research, start, threads, writeBrief } from "../main.ts";
 import type { Io } from "../main.ts";
 
 /** One script for every agent, by what its instructions say. */
@@ -143,6 +144,21 @@ describe("kitchen sink", () => {
       assert.include(io.notes.join("\n"), "CHANGELOG.md +3 -0");
     } finally {
       await nest.close();
+      rmSync(repo, { recursive: true, force: true });
     }
+  });
+
+  it("reads an option by its number, and words of one's own where they are taken", () => {
+    const options = [
+      { id: "a.ts", label: "The first file" },
+      { id: "b.ts", label: "The second file" },
+    ];
+    const question = { id: "q", prompt: "Which?", options, multiSelect: false };
+    assert.strictEqual(answerOf(question, "2"), "b.ts");
+    assert.strictEqual(answerOf(question, "a.ts"), "a.ts");
+    assert.isUndefined(answerOf(question, "neither"));
+    assert.strictEqual(answerOf({ ...question, allowFreeText: true }, "neither"), "neither");
+    assert.deepStrictEqual(answerOf({ ...question, multiSelect: true }, "1, 2"), ["a.ts", "b.ts"]);
+    assert.strictEqual(answerOf({ ...question, options: [] }, "a line"), "a line");
   });
 });

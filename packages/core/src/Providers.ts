@@ -69,9 +69,13 @@ export interface Registry {
   readonly list: () => Promise<ReadonlyArray<Record_.ListedAgent>>;
   /**
    * How one is run, by the kind `acp`, once it is on this machine as far as it has to be; at its
-   * newest version each time. `undefined` when there is none by that id.
+   * newest version each time. `undefined` when there is none by that id. `inUse` is the commands
+   * the providers made from it run now: an older version one of them is on has to stay.
    */
-  readonly resolve: (id: string) => Promise<
+  readonly resolve: (
+    id: string,
+    inUse?: ReadonlyArray<string>,
+  ) => Promise<
     | {
         readonly agent: Record_.ListedAgent;
         readonly command: string;

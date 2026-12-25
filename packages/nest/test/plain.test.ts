@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
+import { afterAll, assert, beforeAll, describe, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import {
@@ -448,7 +448,8 @@ describe("nest/github's plain handler", () => {
     assert.strictEqual(ping.status, 200);
   });
 
-  it("answers 500, with nothing of the error, when handle throws", async () => {
+  it("answers 500, with nothing of the error, when handle throws, and prints it", async () => {
+    const printed = vi.spyOn(console, "error").mockImplementation(() => {});
     const github = GitHub.handler({
       secret,
       handle: async () => {
@@ -458,6 +459,8 @@ describe("nest/github's plain handler", () => {
     const response = await github(deliver(JSON.stringify({ action: "opened" })));
     assert.strictEqual(response.status, 500);
     assert.notInclude(await response.text(), "secret detail");
+    assert.include(String(printed.mock.calls[0]), "secret detail");
+    printed.mockRestore();
   });
 });
 

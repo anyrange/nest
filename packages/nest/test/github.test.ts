@@ -188,6 +188,7 @@ describe("GitHub channel", () => {
     });
     assert.isUndefined(GitHub.parseKey("github:acme/nest#0"));
     assert.isUndefined(GitHub.parseKey("slack:C123"));
+    assert.isUndefined(GitHub.parseKey("github:acme/%zz#1"));
   });
 
   it("finds the issue or pull request of a delivery, and none in a payload without one", () => {

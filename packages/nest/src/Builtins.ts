@@ -116,7 +116,7 @@ const SIGN_IN_METHODS = [
  * `antigravity()`, `pi()` and `acp()` make of a command, a home and variables. For Claude Code and
  * Codex the command and its arguments are of the program itself, which their adapters then run.
  */
-export const providerKinds: Readonly<Record<string, Providers.KindDefinition>> = {
+const providerKinds: Readonly<Record<string, Providers.KindDefinition>> = {
   claude: {
     label: "Claude Code",
     fields: ["command", "args", "home", "env"],
@@ -300,7 +300,7 @@ export const providerKinds: Readonly<Record<string, Providers.KindDefinition>> =
 };
 
 /** The ways to reach other machines beside `url`, whose code loads when one is first reached. */
-export const machineKinds: Readonly<Record<string, Machines.MachineKind>> = {
+const machineKinds: Readonly<Record<string, Machines.MachineKind>> = {
   ssh: {
     ...Machines.SSH_FORM,
     open: async (request) => (await import("./ssh.ts")).ssh().open(request),
@@ -309,7 +309,7 @@ export const machineKinds: Readonly<Record<string, Machines.MachineKind>> = {
 };
 
 /** The options with the built-in harnesses, and the kinds there may be more of. */
-export const withDefaults = <
+const withDefaults = <
   O extends {
     readonly harnesses?: Harnesses.Given | undefined;
     readonly providerKinds?: Readonly<Record<string, Providers.KindDefinition>> | undefined;

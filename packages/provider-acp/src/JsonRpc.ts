@@ -3,11 +3,12 @@
 // of t3code's `packages/effect-acp`, cut to what Nest uses.
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import { HarnessError } from "@nest/core/Harness";
+import type { HarnessError } from "@nest/core/Harness";
 import * as JsonLines from "@nest/core/JsonLines";
 
 /**
@@ -28,21 +29,29 @@ const Id = Schema.Union([Schema.Number, Schema.String]);
 
 const Message = Schema.Struct({
   id: Schema.optional(Schema.NullOr(Id)),
-  method: Schema.optional(Schema.String),
+  method: Schema.optional(Schema.NullOr(Schema.String)),
   params: Schema.optional(Schema.Unknown),
   result: Schema.optional(Schema.Unknown),
-  error: Schema.optional(
-    Schema.Struct({
-      code: Schema.Number,
-      message: Schema.String,
-      data: Schema.optional(Schema.Unknown),
-    }),
-  ),
+  /** Read by `failureOf`: whatever it is, the request it answers has to end. */
+  error: Schema.optional(Schema.Unknown),
 });
 
 const decodeMessage = Schema.decodeUnknownOption(Message);
 
 export const METHOD_NOT_FOUND = -32_601;
+const INTERNAL_ERROR = -32_603;
+
+/** What the peer answered as its error, which may lack a field JSON-RPC asks for. */
+const failureOf = (error: unknown): RpcError => {
+  const { code, message, data } = Predicate.isObject(error)
+    ? error
+    : { code: undefined, message: undefined, data: undefined };
+  return new RpcError({
+    code: Predicate.isNumber(code) ? code : INTERNAL_ERROR,
+    text: Predicate.isString(message) ? message : JSON.stringify(error),
+    data,
+  });
+};
 
 export interface Peer {
   readonly request: (
@@ -65,7 +74,7 @@ export const connect = Effect.fnUntraced(function* (
   options: Options,
 ): Effect.fn.Return<Peer, HarnessError, Scope.Scope | ChildProcessSpawner.ChildProcessSpawner> {
   const scope = yield* Effect.scope;
-  const pending = new Map<string, Deferred.Deferred<unknown, RpcError | HarnessError>>();
+  const pending = new Map<string, Deferred.Deferred<unknown, RpcError>>();
   let next = 0;
   // Set once the process is up; requests from the peer cannot arrive before.
   let lines: JsonLines.JsonLines | undefined;
@@ -91,7 +100,7 @@ export const connect = Effect.fnUntraced(function* (
     }
     const message = decoded.value;
     const id = message.id;
-    if (message.method !== undefined) {
+    if (Predicate.isNotNullish(message.method)) {
       if (id === undefined || id === null) {
         yield* options.onNotification(message.method, message.params);
         return;
@@ -107,57 +116,24 @@ export const connect = Effect.fnUntraced(function* (
       return;
     }
     pending.delete(String(id));
-    if (message.error !== undefined) {
-      yield* Deferred.fail(
-        waiting,
-        new RpcError({
-          code: message.error.code,
-          text: message.error.message,
-          data: message.error.data,
-        }),
-      );
-    } else {
-      yield* Deferred.succeed(waiting, message.result ?? null);
-    }
+    yield* Predicate.isNotNullish(message.error)
+      ? Deferred.fail(waiting, failureOf(message.error))
+      : Deferred.succeed(waiting, message.result ?? null);
   });
 
   const process = yield* JsonLines.spawn({ ...options, onRecord });
   lines = process;
 
-  // Requests still waiting when the process goes fail with why it went.
-  yield* process.closed.pipe(
-    Effect.catch((error) =>
-      Effect.forEach([...pending.values()], (waiting) => Deferred.fail(waiting, error), {
-        discard: true,
-      }).pipe(Effect.andThen(Effect.sync(() => pending.clear()))),
-    ),
-    Effect.forkIn(scope),
-  );
-
-  // Closing the scope fails what still waits, rather than leaving it waiting for ever.
-  yield* Effect.addFinalizer(() =>
-    Effect.forEach(
-      [...pending.values()],
-      (waiting) =>
-        Deferred.fail(
-          waiting,
-          new HarnessError({ kind: "provider", harness: options.label, reason: "stopped" }),
-        ),
-      { discard: true },
-    ),
-  );
-
   return {
     request: Effect.fn("JsonRpc.request")(function* (method, params) {
       const id = ++next;
-      const waiting = yield* Deferred.make<unknown, RpcError | HarnessError>();
+      const waiting = yield* Deferred.make<unknown, RpcError>();
       pending.set(String(id), waiting);
-      return yield* process
-        .send({ jsonrpc: "2.0", id, method, params })
-        .pipe(
-          Effect.andThen(Deferred.await(waiting)),
-          Effect.ensuring(Effect.sync(() => pending.delete(String(id)))),
-        );
+      return yield* process.send({ jsonrpc: "2.0", id, method, params }).pipe(
+        // One that still waits when the process goes, or is stopped, fails with why.
+        Effect.andThen(Effect.raceFirst(Deferred.await(waiting), process.closed)),
+        Effect.ensuring(Effect.sync(() => pending.delete(String(id)))),
+      );
     }),
     notify: (method, params) => process.send({ jsonrpc: "2.0", method, params }),
     closed: process.closed,

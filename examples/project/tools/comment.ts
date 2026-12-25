@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
@@ -21,13 +23,15 @@ export const commentOnIssue = (issue: GitHub.IssueRef) =>
         const token = process.env["GITHUB_TOKEN"];
         if (token === undefined || token === "") {
           const fs = yield* FileSystem.FileSystem;
-          const outbox = new URL("../.nest/outbox.jsonl", import.meta.url).pathname;
-          yield* fs.makeDirectory(new URL("../.nest/", import.meta.url).pathname, {
-            recursive: true,
-          });
-          yield* fs.writeFileString(outbox, `${JSON.stringify({ ...issue, body })}\n`, {
-            flag: "a",
-          });
+          const store = fileURLToPath(new URL("../.nest/", import.meta.url));
+          yield* fs.makeDirectory(store, { recursive: true });
+          yield* fs.writeFileString(
+            `${store}outbox.jsonl`,
+            `${JSON.stringify({ ...issue, body })}\n`,
+            {
+              flag: "a",
+            },
+          );
           return `Queued the comment on ${issue.owner}/${issue.repo}#${issue.number} (no GITHUB_TOKEN).`;
         }
         const client = yield* HttpClient.HttpClient;
@@ -43,7 +47,6 @@ export const commentOnIssue = (issue: GitHub.IssueRef) =>
               ? Effect.void
               : Effect.fail(`GitHub answered ${response.status}.`),
           ),
-          Effect.scoped,
         );
         return `Commented on ${issue.owner}/${issue.repo}#${issue.number}.`;
       }),

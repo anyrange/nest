@@ -182,8 +182,11 @@ export const make = (
           ? withChatGpt(flow)
           : Effect.fail(failed("Codex has no such sign-in method.")),
     signOut: connect().pipe(
-      Effect.flatMap((peer) => peer.request("account/logout", undefined)),
-      Effect.mapError(() => failed("Codex could not sign out.")),
+      Effect.flatMap((peer) =>
+        peer
+          .request("account/logout", undefined)
+          .pipe(Effect.mapError(() => failed("Codex could not sign out."))),
+      ),
       Effect.asVoid,
       Effect.scoped,
     ),

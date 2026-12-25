@@ -78,10 +78,10 @@ served beside them: `POST /agents/triage/dispatch`, `POST /agents/triage/runs`, 
 and the event feed at `GET /events`.
 
 ```sh
-node packages/nest/bin/nest.js serve --root examples/project --port 4317
+NEST_TOKEN=dev node packages/nest/bin/nest.js serve --root examples/project --port 4317
 curl -X POST http://127.0.0.1:4317/triage/http-1 -H 'content-type: application/json' \
   -d '{"report":"nest serve returns an HTML 500 page when the body is not JSON"}'
-curl -N 'http://127.0.0.1:4317/events?types=run.succeeded'
+curl -N -H 'authorization: Bearer dev' 'http://127.0.0.1:4317/events?types=run.succeeded'
 ```
 
 ## From GitHub

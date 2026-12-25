@@ -57,7 +57,7 @@ const discovery = {
 };
 
 /** The message itself: the prompt without Nest's quoted history and the lines before it. */
-export const messageOf = (prompt: string): string => {
+const messageOf = (prompt: string): string => {
   const own = prompt
     .split("\n")
     .filter((line) => !line.startsWith(">"))
@@ -66,7 +66,7 @@ export const messageOf = (prompt: string): string => {
   return paragraphs.at(-1)?.trim() ?? "";
 };
 
-export const directivesOf = (prompt: string) => {
+const directivesOf = (prompt: string) => {
   const own = messageOf(prompt);
   const children = /\/children\s+(\d+)/.exec(own);
   const flag = (name: string) => new RegExp(`(^|\\s)/${name}\\b`).test(own);
@@ -347,7 +347,7 @@ const answerOf = (turn: Turn, message: string) =>
     "Try `/edit`, `/plan`, `/run`, `/ask`, `/children 2`, `/workflow` or `/slow` in a message.",
   ].join("");
 
-export const demoScript = async (turn: Turn): Promise<string> => {
+const demoScript = async (turn: Turn): Promise<string> => {
   const directives = directivesOf(turn.prompt);
   const message = messageOf(turn.prompt);
   const delay = directives.slow ? 140 : turn.model === "steady" ? 40 : 18;

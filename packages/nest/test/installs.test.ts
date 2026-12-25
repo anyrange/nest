@@ -22,7 +22,7 @@ import type { Program, Registry } from "@nest/core/Providers";
 import { acpRegistry } from "@nest/provider-acp/Registry";
 import { createNest } from "../src/index.ts";
 import { registry as builtInRegistry } from "../src/Builtins.ts";
-import { installOf, program, shownOf, TOOLS, updateOf } from "../src/Programs.ts";
+import { installOf, program, shownOf, spawnOf, TOOLS, updateOf } from "../src/Programs.ts";
 import { scripted } from "../src/testing.ts";
 
 const temporary = () => mkdtempSync(join(tmpdir(), "nest-installs-"));
@@ -131,8 +131,23 @@ describe("the registry of ACP agents", () => {
       ["1.0.0", "2.0.0", "3.0.0"].map((version) => existsSync(at(version))),
       [false, true, true],
     );
+    // One that another provider still runs stays too, however old.
+    await of(dir, build("4.0.0")).resolve("acme-acp", [at("2.0.0")]);
+    await of(dir, build("5.0.0")).resolve("acme-acp", [at("2.0.0")]);
+    assert.deepStrictEqual(
+      ["2.0.0", "3.0.0", "4.0.0", "5.0.0"].map((version) => existsSync(at(version))),
+      [true, false, true, true],
+    );
     await registry.remove?.("acme-acp");
     assert.isFalse(existsSync(join(dir, "acme-acp")));
+  });
+
+  it.skipIf(process.platform === "win32")("says which program it needs to unpack one", async () => {
+    const dir = temporary();
+    serve();
+    vi.stubEnv("PATH", "/nowhere");
+    const zipped = of(dir, build("1.0.0", { archive: "https://example.com/agent.zip" }));
+    assert.match(await message(zipped.resolve("acme-acp")), /unpacked: unzip is not installed/);
   });
 
   it("keeps nothing of a download that is not what it says, or would be outside its folder", async () => {
@@ -216,6 +231,26 @@ describe("a provider's program", () => {
     assert.lengthOf(ran, 2);
     assert.strictEqual(await of(false).manual?.(path), "npm install --global @openai/codex@latest");
     assert.isUndefined(await of(false).manual?.("/no/such/codex"));
+  });
+
+  it("is started by cmd.exe where it is a .cmd, as npm is on Windows", async () => {
+    const step = { command: String.raw`C:\Program Files\nodejs\npm.cmd`, args: ["install", "it"] };
+    assert.deepStrictEqual(spawnOf(step), {
+      command: "cmd.exe",
+      args: ["/d", "/s", "/c", `""${step.command}" "install" "it""`],
+      verbatim: true,
+    });
+    assert.include(spawnOf({ command: "/bin/npm", args: [] }), { command: "/bin/npm" });
+    // The script npm puts there on Windows names the file it runs from its own folder.
+    const path = join(temporary(), "npm", "codex");
+    mkdirSync(dirname(path));
+    writeFileSync(path, `"%_prog%" "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n`);
+    chmodSync(path, 0o755);
+    const host = { run: async () => {}, read: async () => undefined };
+    assert.strictEqual(
+      await program(codex, host).manual?.(path),
+      "npm install --global @openai/codex@latest",
+    );
   });
 
   it("is told of by the name a terminal finds it by, else by its path", () => {
@@ -316,7 +351,11 @@ describe("nest.providers.install and the registry", () => {
   };
   /** A registry with one agent, at the version that is set. */
   const registryOf = () => {
-    const state = { version: "1.0.0", removed: [] as Array<string> };
+    const state = {
+      version: "1.0.0",
+      removed: [] as Array<string>,
+      inUse: [] as ReadonlyArray<string>,
+    };
     const agent = () => ({
       id: "acme-acp",
       name: "Acme",
@@ -325,10 +364,12 @@ describe("nest.providers.install and the registry", () => {
     });
     const registry: Registry = {
       list: async () => [agent()],
-      resolve: async (id) =>
-        id === "acme-acp"
+      resolve: async (id, inUse = []) => {
+        state.inUse = inUse;
+        return id === "acme-acp"
           ? { agent: agent(), command: "agent", args: [state.version], env: { MODE: "acp" } }
-          : undefined,
+          : undefined;
+      },
       remove: async (id) => {
         state.removed.push(id);
       },
@@ -426,6 +467,7 @@ describe("nest.providers.install and the registry", () => {
       state.version = "1.1.0";
       const updated = await nest.providers.install("acme");
       assert.deepStrictEqual(updated.args, ["1.1.0"]);
+      assert.deepStrictEqual(state.inUse, ["agent", "agent"]);
       assert.deepStrictEqual(updated.env, { MODE: { value: "mine" } });
       await nest.providers.remove("acme");
       assert.deepStrictEqual(state.removed, []);

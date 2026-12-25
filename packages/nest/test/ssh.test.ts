@@ -84,7 +84,11 @@ const account = async () => {
   await mkdir(home);
   await wrote(join(files, "lib/main.js"), SERVER.replace("VERSION", "1"));
   await wrote(join(files, "package.json"), '{"type":"module"}');
-  await wrote(join(node, "node"), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, 0o755);
+  await wrote(
+    join(node, "node"),
+    `#!/bin/sh\nprintf '%s\\n' "$*" >> "${dir}/node.log"\nexec "${process.execPath}" "$@"\n`,
+    0o755,
+  );
   await wrote(
     join(dir, "ssh"),
     `#!/bin/sh\nFAKE_SSH_HOME="${home}" FAKE_SSH_LOG="${log}" FAKE_SSH_PATH="${node}:/usr/bin:/bin:/usr/sbin:/sbin" exec "${process.execPath}" "${FAKE}" "$@"\n`,
@@ -196,6 +200,41 @@ describe("a machine reached over SSH", () => {
     await stop();
     // The first that asks finds the way anew.
     assert.strictEqual((await box.runs.read(run.id))?.state, "succeeded");
+  }, 90_000);
+
+  it("takes only its own version, whole, and shows no program's arguments what it was asked", async () => {
+    const { main, files, base, dir, home } = await account();
+    // Its node before the machine's, in the shell a person logs in to there.
+    await wrote(join(home, ".profile"), `PATH="${join(dir, "bin")}:$PATH"\n`);
+    const server = { files, entry: "lib/main.js", version: "1.0" };
+    // Left there by a copy of another version, and by one that had no start file.
+    await wrote(join(base, "versions/.whole-1.0-beta-abc123/lib/main.js"), "throw 1;");
+    await mkdir(join(base, "versions/1.0"), { recursive: true });
+    const nest = await main({ server });
+    await nest.machines.add("box", reach);
+    const box = await nest.machines.connect("box");
+    assert.deepInclude(await (await box.fetch("/api/about")).json(), { version: "1" });
+    const ran = (await readFile(join(dir, "node.log"), "utf8")).split("\n");
+    const up = ran.filter((line) => line.includes("up.mjs"));
+    assert.isNotEmpty(up);
+    for (const line of up) {
+      assert.match(line, /up\.mjs$/);
+    }
+  }, 60_000);
+
+  it("says so when neither the update nor the version before it starts", async () => {
+    const { main, files, base } = await account();
+    const nest = await main();
+    await nest.machines.add("box", reach);
+    await nest.close();
+    const [before = ""] = await versionsIn(base);
+    await writeFile(join(base, "versions", before, "lib/main.js"), 'throw new Error("lost");');
+    await writeFile(join(files, "lib/main.js"), 'throw new Error("broken build");');
+    const next = await main();
+    await next.machines.add("box", reach);
+    const [, , said = ""] = await errorOf(next.machines.update("box"));
+    assert.match(said, /broken build/);
+    assert.match(said, /The version before did not start again either/);
   }, 90_000);
 
   it("is updated to the server that is shipped now, unless runs are at work there", async () => {

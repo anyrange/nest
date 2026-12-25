@@ -55,7 +55,7 @@ const WORD_JOINER = "\u2060";
  * Text that no harness takes for a command: a slash command, an `@file` or a `$skill` mention
  * gets an invisible word joiner after its sign. Some harnesses act on one anywhere in a prompt.
  */
-export const defuse = (text: string): string =>
+const defuse = (text: string): string =>
   text
     .replaceAll(/(?<=^|\s)\/(?=[^\s/]+(?:\s|$))/gu, `/${WORD_JOINER}`)
     .replaceAll(/(?<=^|\s)@(?=\S)/gu, `@${WORD_JOINER}`)

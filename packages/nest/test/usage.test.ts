@@ -245,7 +245,7 @@ describe("Codex's plan usage", () => {
       Effect.gen(function* () {
         const { usage, logged } = yield* fakeCodexProbe("ok");
         assert.deepInclude(usage, { available: true, plan: "free" });
-        assert.deepStrictEqual(logged[0]?.args, [...CodexUsage.PROBE_ARGS]);
+        assert.deepStrictEqual(logged[0]?.args, ["app-server"]);
         assert.deepStrictEqual(
           logged.slice(1).map((entry) => entry.method),
           ["initialize", "initialized", "account/rateLimits/read"],

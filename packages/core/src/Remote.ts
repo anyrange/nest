@@ -625,7 +625,7 @@ const headersOf = (options: Options): Record<string, string> => ({
   ...options.headers,
   ...(options.token === undefined
     ? {}
-    : { authorization: `Bearer ${String(Redacted.value(options.token))}` }),
+    : { authorization: `Bearer ${Redacted.value(options.token)}` }),
 });
 
 /**

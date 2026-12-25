@@ -129,7 +129,7 @@ export class InvalidAnswer extends Schema.TaggedError<InvalidAnswer>()("InvalidA
 }
 
 /** What a session is asked for that not every harness does (`Harness.SessionCapabilities`). */
-export const OptionalCapability = Schema.Literals([
+const OptionalCapability = Schema.Literals([
   "compaction",
   "fork",
   "interrupt",
@@ -308,7 +308,7 @@ export class WorkerUnavailable extends Schema.TaggedError<WorkerUnavailable>()(
  * - `invalid_toolkits`: a toolkit the dispatch names that Nest does not have, or its options.
  * - `not_an_agent`: something only an agent takes (a model, tools, a steer), for a job (`issues`).
  */
-export const DispatchProblem = Schema.Literals([
+const DispatchProblem = Schema.Literals([
   "thread_and_key",
   "wrong_agent",
   "wrong_project",
@@ -428,7 +428,7 @@ export class InvalidDispatch extends Schema.TaggedError<InvalidDispatch>()("Inva
  * the schema), `rejected` (the agent's check rejected its last answer), `check_failed` (the check
  * itself failed), `invalid_stored` (a stored result no longer matches it).
  */
-export const NoResultReason = Schema.Literals([
+const NoResultReason = Schema.Literals([
   "not_submitted",
   "no_output",
   "invalid_output",

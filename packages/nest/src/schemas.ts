@@ -1,13 +1,7 @@
 // `nest/schemas`: the Effect Schemas of what Nest reads back, for a client that decodes it, in a
-// browser too: the events (stored and live), the thread, run, request and steer a store folds them
-// into, the schedules with their executions, a plan's usage, a harness's sign-in with the answers
-// to it, what a chat shows and sends (a thread's timeline, attachments, questions, plans,
-// commands, a tool's content, places and diffs), what a diff and a checkpoint of a workspace
-// come to, a harness as the catalog has it (`CatalogEntry`), and what a settings page shows (the providers, the
-// lists of models, cooldowns, limits, usage and prices, the machines Nest reaches); and the timeline's fold
-// (`applyEvent`, `buildTimeline`), to keep a timeline read from Nest current from the event feed. It
-// loads `effect` and Nest's schema modules, and nothing of Node: a test of the sources and the
-// build's check of `dist/` hold to that.
+// browser too, and the timeline's fold (`applyEvent`, `buildTimeline`), to keep a timeline read
+// from Nest current from the event feed. It loads `effect` and Nest's schema modules, and nothing
+// of Node: a test of the sources and the build's check of `dist/` hold to that.
 //
 // ```ts
 // import * as Schema from "effect/Schema";

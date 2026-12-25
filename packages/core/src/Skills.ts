@@ -14,7 +14,7 @@ import type { Skill } from "./Agent.ts";
  * - `no_description`: its `SKILL.md` has no `description` in its front matter.
  * - `unreadable`: it could not be read.
  */
-export class SkillError extends Schema.TaggedError<SkillError>()("SkillError", {
+class SkillError extends Schema.TaggedError<SkillError>()("SkillError", {
   path: Schema.String,
   reason: Schema.Literals(["not_found", "no_description", "unreadable"]),
   cause: Schema.optional(Schema.Defect()),
@@ -34,7 +34,7 @@ export class SkillError extends Schema.TaggedError<SkillError>()("SkillError", {
 const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---/;
 
 /** The `key: value` fields of a `SKILL.md`'s front matter; a `>` or `|` value folds its lines. */
-export const frontMatter = (text: string): Record<string, string> => {
+const frontMatter = (text: string): Record<string, string> => {
   const block = FRONT_MATTER.exec(text)?.[1];
   if (block === undefined) {
     return {};

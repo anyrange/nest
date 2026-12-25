@@ -17,7 +17,7 @@ import { isNewer } from "@nest/core/Installs";
 import * as JsonLines from "@nest/core/JsonLines";
 
 /** The first `agy` that has every model for any ACP client: one before serves some editors only. */
-export const OLDEST = "1.5.1";
+const OLDEST = "1.5.1";
 
 /** Below the profile, where `agy acp` keeps its own things. */
 const DATA = "antigravity-acp";
@@ -51,8 +51,6 @@ const METHODS: Readonly<Record<SignInMethod, Method>> = {
   "gemini-api-key": "gemini-api-key",
   "agent-platform": "agent-platform",
 };
-
-export const isSignInMethod = (name: string): name is SignInMethod => Object.hasOwn(METHODS, name);
 
 /** The variable of the provider's own that has the key of each method that runs on one. */
 const KEYS = { "gemini-api-key": "GEMINI_API_KEY", "agent-platform": "GOOGLE_API_KEY" } as const;

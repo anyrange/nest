@@ -9,8 +9,9 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 const base = import.meta.dirname;
-/** What `index.ts` asks: see `Asked` there. */
-const asked = JSON.parse(Buffer.from(process.argv[2] ?? "", "base64").toString("utf8"));
+/** What `index.ts` asks: see `Asked` there. No program started here is to inherit it. */
+const asked = JSON.parse(Buffer.from(process.env.NEST_ASKED ?? "", "base64").toString("utf8"));
+delete process.env.NEST_ASKED;
 
 const say = (what) => fs.writeSync(1, `@nest ${JSON.stringify(what)}\n`);
 /** What a person is told as it is. */
@@ -89,6 +90,35 @@ const isServer = (state) => {
 
 const tail = () => (read(logPath) ?? "").trim().split("\n").slice(-8).join("\n").slice(-1500);
 
+/**
+ * Takes away the lock of a process that is gone. One at a time, and looked at again: another may
+ * have done so, and taken the lock itself.
+ */
+const unlock = (lock) => {
+  const guard = `${lock}.guard`;
+  try {
+    fs.writeFileSync(guard, "", { flag: "wx" });
+  } catch (error) {
+    if (error.code !== "EEXIST") {
+      throw error;
+    }
+    // Held for a moment alone, unless whoever held it was stopped in that moment.
+    const held = fs.statSync(guard, { throwIfNoEntry: false });
+    if (held !== undefined && Date.now() - held.mtimeMs > 10_000) {
+      fs.rmSync(guard, { force: true });
+    }
+    return;
+  }
+  try {
+    const holder = Number(read(lock));
+    if (holder > 0 && !isAlive(holder)) {
+      fs.rmSync(lock, { force: true });
+    }
+  } finally {
+    fs.rmSync(guard, { force: true });
+  }
+};
+
 /** One at a time, whoever asks: two that find no server would start two. */
 const locked = async (work) => {
   const lock = join(base, "lock");
@@ -103,22 +133,34 @@ const locked = async (work) => {
       }
       const holder = Number(read(lock));
       if (holder > 0 && !isAlive(holder)) {
-        fs.rmSync(lock, { force: true });
-      } else if (Date.now() > until) {
-        throw new Failure("Another is still setting it up there.");
-      } else {
-        await pause(300);
+        unlock(lock);
       }
+      if (Date.now() > until) {
+        throw new Failure("Another is still setting it up there.");
+      }
+      await pause(holder > 0 && !isAlive(holder) ? 20 : 300);
     }
   }
   try {
     return await work();
   } finally {
-    fs.rmSync(lock, { force: true });
+    if (read(lock) === String(process.pid)) {
+      fs.rmSync(lock, { force: true });
+    }
   }
 };
 
 const isInstalled = () => fs.existsSync(join(own, asked.entry));
+
+/** Puts a version in its place, over one there without its start file. */
+const place = (from, what) => {
+  if (!fs.existsSync(join(from, asked.entry))) {
+    fs.rmSync(from, { recursive: true, force: true });
+    throw new Failure(`${what} has no ${asked.entry}.`);
+  }
+  fs.rmSync(own, { recursive: true, force: true });
+  fs.renameSync(from, own);
+};
 
 const names = () => (fs.existsSync(versions) ? fs.readdirSync(versions) : []);
 
@@ -128,12 +170,15 @@ const install = () => {
     return true;
   }
   if (asked.package === undefined) {
-    // It came over `ssh`, whole, under a name of its own.
-    const came = names().find((name) => name.startsWith(`.whole-${asked.version}-`));
-    if (came !== undefined) {
-      fs.renameSync(join(versions, came), own);
+    // It came over `ssh`, whole, under a name of its own: the version, then what `mktemp` chose.
+    const came = names().find(
+      (name) => name.slice(0, name.lastIndexOf("-")) === `.whole-${asked.version}`,
+    );
+    if (came === undefined) {
+      return false;
     }
-    return isInstalled();
+    place(join(versions, came), "The server put there");
+    return true;
   }
   say({ progress: `Installing ${asked.package}` });
   fs.mkdirSync(versions, { recursive: true });
@@ -149,12 +194,9 @@ const install = () => {
       const why = (npm.stderr || npm.error?.message || "").trim().slice(-800);
       throw new Failure(`npm could not install ${asked.package} there: ${why}`);
     }
-    fs.renameSync(work, own);
+    place(work, asked.package);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
-  }
-  if (!isInstalled()) {
-    throw new Failure(`${asked.package} has no ${asked.entry}.`);
   }
   return true;
 };
@@ -252,8 +294,7 @@ const need = () => {
   say({ need: asked.version });
 };
 
-const ready = (state) =>
-  say({ ready: { port: state.port, token: token(), version: state.version } });
+const ready = (state) => say({ ready: { port: state.port, token: token() } });
 
 const main = async () => {
   const cwd = folder();
@@ -307,7 +348,14 @@ const main = async () => {
   } catch (error) {
     if (state !== undefined && fs.existsSync(join(versions, state.version, state.entry))) {
       say({ progress: "Going back to the version before" });
-      await start(state.version, state.entry, state.cwd).catch(() => {});
+      try {
+        await start(state.version, state.entry, state.cwd);
+      } catch (error_) {
+        throw new Failure(
+          `${error.message}\nThe version before did not start again either, so no server runs there: ${error_.message}`,
+          { cause: error_ },
+        );
+      }
     }
     throw error;
   }

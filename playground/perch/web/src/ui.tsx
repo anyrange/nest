@@ -244,7 +244,7 @@ export const useConfirm = () => {
   return { confirm, element };
 };
 
-export const isMac = navigator.platform.toLowerCase().includes("mac");
+const isMac = navigator.platform.toLowerCase().includes("mac");
 export const mod = isMac ? "⌘" : "Ctrl";
 
 /** Whether a key event has the platform's command key (⌘ on a Mac, Ctrl elsewhere). */

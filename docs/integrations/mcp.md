@@ -43,8 +43,8 @@ claude -p --model haiku --mcp-config nest-mcp.json \
 ## Over HTTP
 
 `nest serve` mounts `/mcp` behind the token and checks of Nest's other routes
-([http.md](http.md#who-may-call-them)): one token, from `--token`, `NEST_TOKEN` (or its old name
-`NEST_MCP_TOKEN`), or generated and printed.
+([http.md](http.md#who-may-call-them)): one token, from `--token`, `NEST_TOKEN`, or generated and
+printed.
 
 ```sh
 NEST_TOKEN=$(openssl rand -hex 32) nest serve --root . --port 4317

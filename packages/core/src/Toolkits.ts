@@ -145,7 +145,7 @@ const Attachments = Schema.Array(Harness.Attachment);
 const MAX_WAIT_SECONDS = 600;
 const MAX_WAIT_CHILDREN_SECONDS = 7 * 24 * 60 * 60;
 
-export const statusOf = (
+const statusOf = (
   info: Store.Run,
   events?: ReadonlyArray<Events.Stored>,
   pending: ReadonlyArray<Store.Request> = [],
@@ -1120,7 +1120,7 @@ const sendSignal = Toolkit.builtin({
 });
 
 /** The orchestration toolkit: for a client, the tools `nest/mcp` serves. */
-export const orchestration: Toolkit.Kit<Rt> = {
+const orchestration: Toolkit.Kit<Rt> = {
   name: Delegation.ORCHESTRATION,
   instructions: ORCHESTRATION_INSTRUCTIONS,
   check: Delegation.checkOrchestration,
@@ -1799,7 +1799,7 @@ const scheduleHistory = Toolkit.builtin({
 });
 
 /** The schedules toolkit. */
-export const schedules: Toolkit.Kit<Rt> = {
+const schedules: Toolkit.Kit<Rt> = {
   name: Delegation.SCHEDULES,
   instructions: (_scope, options) => {
     const agents = [...Delegation.scheduledAgentsOf(options)];

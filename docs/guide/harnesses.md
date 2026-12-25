@@ -88,7 +88,7 @@ claude({ launchArgs: ["--chrome", "--plugin-dir", "/srv/plugin"] });
 codex({ launchArgs: ["-c", "model_provider=azure"] });
 ```
 
-Each session of Claude Code is started with them, and `codex app-server` whenever Nest or its adapter starts it (not on Windows, where the adapter has no way to be given them). A flag that a run decides (its model, its session, its access) or that Nest talks to the program by is refused, such as `--model`, `--resume`, `--permission-mode`, `--settings` and `--output-format`. They are the host's own word: a plugin or a `-c` setting loaded so is at work below `full` access too.
+Each session of Claude Code is started with them, and `codex app-server` whenever Nest or its adapter starts it (not on Windows, where the adapter has no way to be given them). A flag that a run decides (its model, its session, its access) or that Nest talks to the program by is refused, such as `--model`, `--resume`, `--permission-mode`, `--settings` and `--output-format`. They are the host's own word: a plugin or a `-c` setting loaded so is at work below `full` access too. They are no place for a secret, as every process on the machine can read them: give a key in `env`.
 
 ## Providers a person sets up
 
@@ -162,7 +162,7 @@ const added = await nest.providers.addFromRegistry("opencode"); // id: "opencode
 await nest.providers.install(added.id); // later: at the registry's newest version
 ```
 
-`by` is what it runs by: `npx`, `uvx`, or a `download`, which is checked against the registry's sum and kept in `$NEST_HOME/agents` (`~/.nest/agents`); without it, there is no build for this machine. A program that is downloaded is removed with the last provider that runs it. Nest reads the newest versions only when a page or a person asks, and at most once an hour.
+`by` is what it runs by: `npx`, `uvx`, or a `download`, which is checked against the registry's sum where it has one (some agents have none there) and kept in `$NEST_HOME/agents` (`~/.nest/agents`); without it, there is no build for this machine. A program that is downloaded is removed with the last provider that runs it. Nest reads the newest versions only when a page or a person asks, and at most once an hour.
 
 `providerRegistry` is another registry (`{ list, resolve, remove? }`, or `acpRegistry({ read, dir })` of `@anyrange/nest/acp` for a mirror of the official one), or `false` for none. A kind of your own is installed by its `program` (`{ latest, install, manual? }`).
 

@@ -105,7 +105,7 @@
   },
   "scripts": {
     "build": "vp pack && node ../../scripts/check-dist.ts dist",
-    "prepack": "pnpm run build && cp ../../README.md ../../LICENSE .",
+    "prepack": "pnpm run build && node ../../scripts/package-readme.ts && cp ../../LICENSE .",
     "test": "vp test",
     "typecheck": "tsc --noEmit"
   },

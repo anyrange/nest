@@ -1,6 +1,7 @@
-// A harness that runs a coding agent over the Agent Client Protocol: one agent process per
-// harness, started on the first session and again if it dies, with every session of the
-// harness on it. The presets `claude` and `codex` run the ACP adapters of Claude Code and Codex.
+// A harness that runs a coding agent over the Agent Client Protocol: one agent process for each
+// kind of session it opens (with subagents or not, with questions or not), started on the first of
+// them and again if it dies. The presets `claude` and `codex` run the ACP adapters of Claude Code
+// and Codex, and `antigravity` its own ACP server.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
@@ -23,6 +24,7 @@ import {
   attachmentLines,
   attachmentName,
   bounded,
+  boundedText,
   classifyFailure,
   ContentBlock,
   contentText,
@@ -58,6 +60,7 @@ import type {
 import * as Access from "@nest/core/Access";
 import { debugTopics } from "@nest/core/JsonLines";
 import * as Models from "@nest/core/Models";
+import * as Stderr from "@nest/core/Stderr";
 import * as Auth from "@nest/core/Auth";
 import * as AcpAuth from "./AcpAuth.ts";
 import * as Antigravity from "./Antigravity.ts";
@@ -71,9 +74,8 @@ import * as CodexHome from "./CodexHome.ts";
 import * as CodexUsage from "./CodexUsage.ts";
 import * as JsonRpc from "./JsonRpc.ts";
 import * as LaunchArgs from "./LaunchArgs.ts";
-import * as Stderr from "./Stderr.ts";
 import * as Workflows from "./Workflows.ts";
-import { effortLabel, findable, onPath } from "./Paths.ts";
+import { effortLabel, findable, notUsable, onPath } from "./Paths.ts";
 
 export interface AcpOptions {
   readonly command: string;
@@ -498,7 +500,6 @@ const ErrorData = Schema.Struct({ errorKind: Schema.optional(Schema.String) });
 const decodeErrorData = Schema.decodeUnknownOption(ErrorData);
 const decodePermissionParams = Schema.decodeUnknownEffect(PermissionParams);
 const decodeSessionNotification = Schema.decodeUnknownOption(SessionNotification);
-const decodeTextContent = Schema.decodeUnknownOption(TextContent);
 const decodeQuota = Schema.decodeUnknownOption(Quota);
 const decodeSubagentState = Schema.decodeUnknownOption(SubagentState);
 const decodeTextBlocks = Schema.decodeUnknownOption(Schema.Array(TextContent));
@@ -533,6 +534,18 @@ const CANCEL_WAIT = "5 seconds";
 const NO_BROWSER = "No browser is available here";
 
 /**
+ * What a harness says when its program is not on this machine. A preset's adapter alone would run
+ * a copy of its own, signed in to nothing, so the preset is taken as not installed too.
+ */
+const notInstalled = (label: string, detail: string): Discovery => ({
+  installed: false,
+  auth: "unknown",
+  unavailable: { reason: "not_installed", message: `${label} is not installed: ${detail}` },
+  models: [],
+  source: "none",
+});
+
+/**
  * An ACP failure as a `HarnessError`. The Claude adapter puts the SDK's failure kind in
  * `data.errorKind` (`rate_limit`, `billing_error`, ...); everything else falls back to the words
  * of the message and of the agent's last stderr lines, which stay in the cause.
@@ -545,9 +558,7 @@ export const harnessErrorOf = (
   if (error._tag === "HarnessError") {
     return error;
   }
-  const errorKind = decodeErrorData(error.data).pipe((data) =>
-    data._tag === "Some" ? data.value.errorKind : undefined,
-  );
+  const errorKind = Option.getOrUndefined(decodeErrorData(error.data))?.errorKind;
   const said = [error.text, error.data === undefined ? "" : JSON.stringify(error.data), stderr]
     .filter((part) => part !== "")
     .join(" ");
@@ -876,12 +887,6 @@ const withoutNulls = (value: unknown): unknown =>
         )
       : value;
 
-/** A text cut as `bounded` cuts a tool's output. */
-const cut = (text: string): string => {
-  const kept = bounded(text);
-  return typeof kept === "string" ? kept : text;
-};
-
 /** The most base64 an event keeps of an image, a sound or a file. */
 const MAX_DATA = 256 * 1024;
 
@@ -889,7 +894,7 @@ const MAX_DATA = 256 * 1024;
 const boundedBlock = (block: ContentBlock): ContentBlock => {
   switch (block.type) {
     case "text":
-      return { ...block, text: cut(block.text) };
+      return { ...block, text: boundedText(block.text) };
     case "image":
     case "audio":
       return block.data.length > MAX_DATA ? { type: "text", text: contentText([block]) } : block;
@@ -899,7 +904,7 @@ const boundedBlock = (block: ContentBlock): ContentBlock => {
         ? { type: "text", text: contentText([block]) }
         : text === undefined
           ? block
-          : { ...block, resource: { ...block.resource, text: cut(text) } };
+          : { ...block, resource: { ...block.resource, text: boundedText(text) } };
     }
     case "resource_link":
       return block;
@@ -931,8 +936,8 @@ const detailsOf = (update: Update) => {
       ? undefined
       : each(decodeDiff, update.content).map(({ path, oldText, newText }): Diff => ({
           path,
-          ...(Predicate.isNullish(oldText) ? {} : { oldText: cut(oldText) }),
-          ...(Predicate.isNullish(newText) ? {} : { newText: cut(newText) }),
+          ...(Predicate.isNullish(oldText) ? {} : { oldText: boundedText(oldText) }),
+          ...(Predicate.isNullish(newText) ? {} : { newText: boundedText(newText) }),
         }));
   const content =
     update.content === undefined
@@ -1676,7 +1681,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       operation,
       cause: new Error(`${label}: ${why}`),
     });
-  /** A mode it may not take, or did not. */
+  /** An access it cannot hold, or a mode it may not take, or did not. */
   const refuse = (issue: string) =>
     new HarnessError({ kind: "provider", harness: label, reason: "access_not_held", issue });
 
@@ -1967,12 +1972,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
   ) {
     const concern = preset.concern?.(session);
     if (concern !== undefined && session.enforce !== "best") {
-      return yield* new HarnessError({
-        kind: "provider",
-        harness: label,
-        reason: "access_not_held",
-        issue: concern,
-      });
+      return yield* refuse(concern);
     }
     const { peer, capabilities, steering, router } = yield* ensure({
       subagents: preset.subagents?.(session) === true,
@@ -2173,12 +2173,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       }
     }
     if (modeIssue !== undefined && session.enforce !== "best") {
-      return yield* new HarnessError({
-        kind: "provider",
-        harness: label,
-        reason: "access_not_held",
-        issue: modeIssue,
-      });
+      return yield* refuse(modeIssue);
     }
 
     const modelOption = state?.configOptions?.find(isModelOption);
@@ -2199,9 +2194,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           model: session.model,
         });
       }
-      const values = (modelOption.options ?? []).flatMap((entry) =>
-        "options" in entry ? entry.options : [entry],
-      );
+      const values = valuesOf(modelOption);
       const unknown = new HarnessError({
         kind: "provider",
         harness: label,
@@ -2262,6 +2255,23 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           entry.id === option.id ? { ...entry, currentValue: value } : entry,
         );
     });
+    /**
+     * Sets the reasoning effort, by the option the agent has for it. One the model does not have is
+     * not set: what to tell of it.
+     */
+    const setEffort = Effect.fnUntraced(function* (effort: string) {
+      const option = settable.find(isEffortOption);
+      const value = option?.type === "select" ? valueFor(option, effort) : undefined;
+      if (option === undefined || value === undefined) {
+        return option === undefined
+          ? `${label} has no effort setting for this model: effort ${effort} is not set.`
+          : `${label} has no effort ${effort} for this model (it has ${takes(option)}): it is not set.`;
+      }
+      if (option.currentValue !== value) {
+        yield* setOption(option, value);
+      }
+      return undefined;
+    });
 
     // What is told on the first turn, and what happens between two, on the next.
     const told: Array<SessionEvent> = [];
@@ -2291,20 +2301,10 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         notice: `${label} kept the model ${declined.kept}: it did not change to ${declined.asked}.`,
       });
     }
-    // The reasoning effort, by the option the agent has for it.
     if (session.effort !== undefined) {
-      const option = settable.find(isEffortOption);
-      const value = option?.type === "select" ? valueFor(option, session.effort) : undefined;
-      if (option === undefined || value === undefined) {
-        told.push({
-          type: "session.updated",
-          notice:
-            option === undefined
-              ? `${label} has no effort setting for this model: effort ${session.effort} is not set.`
-              : `${label} has no effort ${session.effort} for this model (it has ${takes(option)}): it is not set.`,
-        });
-      } else if (option.currentValue !== value) {
-        yield* setOption(option, value);
+      const notice = yield* setEffort(session.effort);
+      if (notice !== undefined) {
+        told.push({ type: "session.updated", notice });
       }
     }
     // The other settings, each by the option the agent has for it. A mode is set last, by what
@@ -2489,6 +2489,18 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       }
     };
 
+    /** Takes in what the session's options say it runs on now, and tells of a change. */
+    const takeSettings = () => {
+      const next = settingsOf(settable);
+      if (next.model !== undefined) {
+        model = next.model;
+      }
+      if (Object.keys(next).length > 0 && !sameSettings(next, settings)) {
+        settings = next;
+        tell({ type: "session.updated", ...settings });
+      }
+    };
+
     /** The session's compactions, by ID, as their updates left them. */
     const compactions = new Map<string, Compaction>();
 
@@ -2509,14 +2521,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
             enterMode(style);
             tell({ type: "session.updated", mode: style });
           }
-          const next = settingsOf(settable);
-          if (next.model !== undefined) {
-            model = next.model;
-          }
-          if (Object.keys(next).length > 0 && !sameSettings(next, settings)) {
-            settings = next;
-            tell({ type: "session.updated", ...settings });
-          }
+          takeSettings();
           return;
         }
         case "available_commands_update":
@@ -2612,10 +2617,6 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     const mayEnter = (mode: string) =>
       mode === baseMode || (preset.allowsMode ?? allowsMode)(mode, session.access);
 
-    /**
-     * Puts the session in a mode: one of the agent's, where its access allows it, or Codex's plan
-     * mode. Fails where it has none, may not, or the agent leaves it in another.
-     */
     /** Puts the open session on another model or effort, by the options it set them with. */
     const changeModel = Effect.fnUntraced(function* (wanted: {
       readonly model?: string | undefined;
@@ -2631,9 +2632,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
             model: wanted.model,
           });
         }
-        const values = (option.options ?? []).flatMap((entry) =>
-          "options" in entry ? entry.options : [entry],
-        );
+        const values = valuesOf(option);
         const value =
           preset.resolvesModels === true
             ? (values.find((entry) => entry.value === wanted.model)?.value ?? wanted.model)
@@ -2664,30 +2663,18 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       }
       if (wanted.effort !== undefined) {
         // As it opens: an effort the model does not have is said, and not set.
-        const option = settable.find(isEffortOption);
-        const value = option?.type === "select" ? valueFor(option, wanted.effort) : undefined;
-        if (option === undefined || value === undefined) {
-          tell({
-            type: "session.updated",
-            notice:
-              option === undefined
-                ? `${label} has no effort setting for this model: effort ${wanted.effort} is not set.`
-                : `${label} has no effort ${wanted.effort} for this model (it has ${takes(option)}): it is not set.`,
-          });
-        } else if (option.currentValue !== value) {
-          yield* setOption(option, value);
+        const notice = yield* setEffort(wanted.effort);
+        if (notice !== undefined) {
+          tell({ type: "session.updated", notice });
         }
       }
-      const next = settingsOf(settable);
-      if (next.model !== undefined) {
-        model = next.model;
-      }
-      if (Object.keys(next).length > 0 && !sameSettings(next, settings)) {
-        settings = next;
-        tell({ type: "session.updated", ...settings });
-      }
+      takeSettings();
     });
 
+    /**
+     * Puts the session in a mode: one of the agent's, where its access allows it, or Codex's plan
+     * mode. Fails where it has none, may not, or the agent leaves it in another.
+     */
     const changeMode = Effect.fnUntraced(function* (wanted: string) {
       if (broken !== undefined) {
         return yield* broken;
@@ -2780,15 +2767,39 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       before: number,
     ) => {
       let contextBefore = used;
+      /** Tells what a call printed, and its end where the update is it: whether it was. */
+      const tellOutput = (
+        update: Update,
+        item: string,
+        call: Call,
+        of: { readonly agent?: string },
+      ): boolean => {
+        const text = printedBy(call, update);
+        if (text !== "") {
+          turn.emit({ type: "tool.output.delta", item, ...of, text });
+        }
+        if (update.status !== "completed" && update.status !== "failed") {
+          return false;
+        }
+        tools.delete(item);
+        turn.emit({
+          type: "tool.completed",
+          item,
+          ...of,
+          title: call.title,
+          kind: call.kind,
+          status: update.status,
+          ...endOf(call),
+        });
+        return true;
+      };
       return (update: Update, agent: string | undefined) => {
         const of = agent === undefined ? {} : { agent };
         switch (update.sessionUpdate) {
           case "agent_message_chunk":
           case "agent_thought_chunk": {
             // What is not text (an image, a link) is mentioned where it stands.
-            const content = Option.orElse(decodeTextContent(update.content), () =>
-              readBlock(update.content),
-            );
+            const content = readBlock(update.content);
             if (Option.isSome(content)) {
               turn.text(
                 update.sessionUpdate === "agent_message_chunk" ? "message" : "reasoning",
@@ -2888,22 +2899,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
               ...(update.rawInput === undefined ? {} : { input: bounded(update.rawInput) }),
               ...shownDetails(details),
             });
-            const text = printedBy(call, update);
-            if (text !== "") {
-              turn.emit({ type: "tool.output.delta", item, ...of, text });
-            }
-            if (update.status === "completed" || update.status === "failed") {
-              tools.delete(item);
-              turn.emit({
-                type: "tool.completed",
-                item,
-                ...of,
-                title: call.title,
-                kind: call.kind,
-                status: update.status,
-                ...endOf(call),
-              });
-            }
+            tellOutput(update, item, call, of);
             return;
           }
           case "tool_call_update": {
@@ -2927,26 +2923,13 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
             const details = detailsOf(update);
             foldDetails(call, details);
             tools.set(item, call);
-            const text = printedBy(call, update);
-            if (text !== "") {
-              turn.emit({ type: "tool.output.delta", item, ...of, text });
-            }
-            if (update.status === "completed" || update.status === "failed") {
-              tools.delete(item);
-              turn.emit({
-                type: "tool.completed",
-                item,
-                ...of,
-                title: call.title,
-                kind: call.kind,
-                status: update.status,
-                ...endOf(call),
-              });
-            } else if (
-              Predicate.isNotNullish(update.title) ||
-              Predicate.isNotNullish(update.kind) ||
-              update.rawInput !== undefined ||
-              Object.keys(details).length > 0
+            const isEnded = tellOutput(update, item, call, of);
+            if (
+              !isEnded &&
+              (Predicate.isNotNullish(update.title) ||
+                Predicate.isNotNullish(update.kind) ||
+                update.rawInput !== undefined ||
+                Object.keys(details).length > 0)
             ) {
               turn.emit({
                 type: "tool.updated",
@@ -3533,18 +3516,6 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       return openSession(session, setup).pipe(Effect.onError(() => setup.close ?? Effect.void));
     });
 
-  yield* Effect.addFinalizer(() =>
-    Effect.suspend(() => {
-      for (const live of lives.values()) {
-        live.router.routes.clear();
-      }
-      return Effect.forEach([...lives.values()], (live) => Scope.close(live.scope, Exit.void), {
-        concurrency: "unbounded",
-        discard: true,
-      });
-    }),
-  );
-
   /**
    * What the agent says of itself without a model turn. It is started (the process its sessions
    * then use); its version is `initialize`'s `agentInfo`; its sign-in `auth/status`, or what it
@@ -3556,16 +3527,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
    */
   const discover: Effect.Effect<Discovery> = Effect.gen(function* () {
     if (!findable(options.command)) {
-      return {
-        installed: false,
-        auth: "unknown",
-        unavailable: {
-          reason: "not_installed",
-          message: `${label} is not installed: Nest finds no \`${options.command}\` to run.`,
-        },
-        models: [],
-        source: "none",
-      } satisfies Discovery;
+      return notInstalled(label, `Nest finds no \`${options.command}\` to run.`);
     }
     const { peer, capabilities, version, router } = yield* ensure();
     const request = (method: string, params: unknown) =>
@@ -3633,16 +3595,9 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     } satisfies Discovery;
   }).pipe(
     Effect.catch((error: HarnessError) =>
-      Effect.succeed({
-        installed: true,
-        auth: "unknown",
-        unavailable: {
-          reason: "failed",
-          message: `${label} did not start, or did not say what it has: ${error.message}`,
-        },
-        models: [],
-        source: "none",
-      } satisfies Discovery),
+      Effect.succeed(
+        notUsable(`${label} did not start, or did not say what it has: ${error.message}`),
+      ),
     ),
   );
 
@@ -3700,30 +3655,6 @@ export const installedBin = (pkg: string, bin: string): string | undefined => {
   }
   return undefined;
 };
-
-/**
- * What a preset says when its program is not on this machine: the adapter alone would run a copy
- * of its own, signed in to nothing, so the harness is taken as not installed.
- */
-const notInstalled = (label: string, program: string, variable: string): Discovery => ({
-  installed: false,
-  auth: "unknown",
-  unavailable: {
-    reason: "not_installed",
-    message: `${label} is not installed: there is no \`${program}\` on PATH (or set ${variable}).`,
-  },
-  models: [],
-  source: "none",
-});
-
-/** What a preset says when it cannot run as it was set up, which `message` tells the person. */
-const notUsable = (message: string): Discovery => ({
-  installed: true,
-  auth: "unknown",
-  unavailable: { reason: "failed", message },
-  models: [],
-  source: "none",
-});
 
 /** Has the agent not start while `issue` says why it cannot. */
 const refusing = (label: string, issue: () => string | undefined): Pick<Preset, "before"> => ({
@@ -3890,7 +3821,12 @@ export const claude = ({
               : {
                   discover:
                     program === undefined
-                      ? Effect.succeed(notInstalled(label, "claude", "CLAUDE_CODE_EXECUTABLE"))
+                      ? Effect.succeed(
+                          notInstalled(
+                            label,
+                            "there is no `claude` on PATH (or set CLAUDE_CODE_EXECUTABLE).",
+                          ),
+                        )
                       : wrong !== undefined
                         ? Effect.succeed(notUsable(wrong))
                         : Claude.discover(program, LaunchArgs.claudeArgs(launchArgs)).pipe(
@@ -3950,13 +3886,15 @@ export const codex = ({
           : { command: executable, env, label, serverArgs: launchArgs };
       // The adapter runs the program `CODEX_PATH` names, and has no arguments for it.
       const wrapped =
-        launchArgs.length === 0 || !LaunchArgs.canWrap()
+        launchArgs.length === 0 || !LaunchArgs.canWrap || executable === undefined
           ? undefined
-          : yield* LaunchArgs.wrapper(executable ?? "codex", launchArgs);
+          : yield* LaunchArgs.wrapper(executable, launchArgs);
       const wrong = () =>
         LaunchArgs.codexProblem(launchArgs) ??
         (launchArgs.length > 0 && wrapped === undefined
-          ? `${label} takes no arguments on this system.`
+          ? LaunchArgs.canWrap
+            ? `${label} takes launch arguments only where \`codex\` is on PATH (or set CODEX_PATH): the copy its adapter brings takes none.`
+            : `${label} takes no arguments on this system.`
           : homes === undefined
             ? undefined
             : CodexHome.prepare(homes));
@@ -3984,11 +3922,7 @@ export const codex = ({
           allowsMode: Codex.allowsMode,
           access: Codex.table,
           concern: Codex.concern,
-          ...refusing(label, () => {
-            const issue = wrong();
-            wrapped?.ensure();
-            return issue;
-          }),
+          ...refusing(label, () => wrong() ?? wrapped?.ensure()),
           sessions: ADAPTER_SESSIONS,
         },
       ).pipe(
@@ -4013,7 +3947,9 @@ export const codex = ({
               : {
                   discover:
                     program === undefined
-                      ? Effect.succeed(notInstalled(label, "codex", "CODEX_PATH"))
+                      ? Effect.succeed(
+                          notInstalled(label, "there is no `codex` on PATH (or set CODEX_PATH)."),
+                        )
                       : prepared(
                           Codex.discover(program).pipe(
                             Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -4088,16 +4024,7 @@ export const antigravity = ({
                 ? Antigravity.discover(profile, harness.discover ?? Effect.never).pipe(
                     Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                   )
-                : Effect.succeed({
-                    installed: false,
-                    auth: "unknown",
-                    unavailable: {
-                      reason: "not_installed",
-                      message: `${label} is not installed: there is no \`agy\` on PATH.`,
-                    },
-                    models: [],
-                    source: "none",
-                  } satisfies Discovery),
+                : Effect.succeed(notInstalled(label, "there is no `agy` on PATH.")),
             ),
             auth: findable(command)
               ? AntigravityAuth.make(profile, spawner)

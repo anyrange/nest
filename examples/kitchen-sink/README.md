@@ -33,5 +33,5 @@ NEST_TOKEN=dev node main.ts serve 4317
 - `edit` makes its worktree under `~/.nest/worktrees`, on a branch `nest/<id>`; your checkout is
   untouched.
 
-`test/main.test.ts` runs every command on a scripted harness from `nest/testing`: no login, no
-network.
+`test/main.test.ts` runs the commands that start agents, and `threads`, on a scripted harness from
+`nest/testing`: no login, no network.

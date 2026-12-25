@@ -355,7 +355,9 @@ export const ssh = (options: SshOptions): MachineKind => {
       await scriptOf("./machine-up.js"),
       "@NEST_UP_ENDS",
       `mv -f "$up" "$base/up.mjs"`,
-      `exec "$node" "$base/up.mjs" "$NEST_ASKED" </dev/null`,
+      // In its environment: the arguments of a program are for every account there to read.
+      "export NEST_ASKED",
+      `exec "$node" "$base/up.mjs" </dev/null`,
       "",
     ].join("\n");
     progress(`Connecting to ${host}`);

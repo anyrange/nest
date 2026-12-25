@@ -19,8 +19,7 @@ import * as Schema from "effect/Schema";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { noPlanUsage } from "@nest/core/Harness";
-import type { HarnessError } from "@nest/core/Harness";
-import type { ExtraUsage, PlanUsage, UsageWindow } from "@nest/core/Harness";
+import type { ExtraUsage, HarnessError, PlanUsage, UsageWindow } from "@nest/core/Harness";
 import * as JsonLines from "@nest/core/JsonLines";
 
 // --- what Nest reads of Claude Code's answer ---------------------------------------------------
@@ -248,9 +247,6 @@ export interface ProbeOptions {
 }
 
 const failed = (message: string) => noPlanUsage("failed", message);
-
-/** A control request's answer, or why there is none. */
-export type ControlAnswer = Answer;
 
 /** A control request Nest sends: `initialize`, or `get_usage` without its transcript scan. */
 export interface ControlRequest {

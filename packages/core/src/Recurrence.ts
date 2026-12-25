@@ -18,16 +18,16 @@ export interface Timing {
 }
 
 /** A time this late is missed, where missed times are skipped: the worker was not there for it. */
-export const GRACE = 60_000;
+const GRACE = 60_000;
 
 /** The most missed times `catch-up` fires, the latest of them. */
-export const MAX_CATCH_UP = 100;
+const MAX_CATCH_UP = 100;
 
 /** The time zone of the process: what a cron expression given without one is read in. */
 export const localZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 /** Whether a name is a time zone of the IANA database (`Asia/Almaty`, `UTC`). */
-export const isZone = (name: string): boolean =>
+const isZone = (name: string): boolean =>
   /^[A-Za-z]/.test(name) && Option.isSome(DateTime.zoneMakeNamed(name));
 
 /**

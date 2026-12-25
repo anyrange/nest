@@ -64,7 +64,7 @@ import {
 
 // --- errors ------------------------------------------------------------------------------------
 
-export { NestError, toNestError } from "./plain.ts";
+export { NestError } from "./plain.ts";
 
 /** Runs an Effect that needs no services, as a Promise that rejects with a `NestError`. */
 export const runStandalone = <A, E>(
@@ -1485,7 +1485,7 @@ export const createNest = async (options: NestOptions = {}): Promise<Nest> => {
     tokens: {
       create: async (tokenOptions) => {
         const made = await run(service.tokens.create(tokenOptions));
-        return { ...made, token: String(Redacted.value(made.token)) };
+        return { ...made, token: Redacted.value(made.token) };
       },
       list: () => run(service.tokens.list),
       revoke: (id) => run(service.tokens.revoke(id)),

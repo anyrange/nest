@@ -4,7 +4,6 @@
 // routes of its own. Loading it reads those files into the values Nest takes, so a project is
 // only one way to build them: `createNest(await loadProject("."))` is the same Nest as
 // `nest run` runs. Loading is importing TypeScript, which Node runs as it is.
-import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -84,7 +83,7 @@ export class ProjectError extends Schema.TaggedError<ProjectError>()("ProjectErr
 const unreadable = (file: string) => (cause: unknown) =>
   new ProjectError({ reason: "unreadable", file, cause });
 
-/** `<root>/<file>`'s default export, or `undefined` when there is no such file. */
+/** `<root>/<file>`'s default export (`null` when it has none), or `undefined` with no such file. */
 export const loadModule = Effect.fn("Project.loadModule")(function* (root: string, file: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -95,7 +94,8 @@ export const loadModule = Effect.fn("Project.loadModule")(function* (root: strin
   return yield* Effect.tryPromise({
     try: async () => {
       const module: unknown = await import(pathToFileURL(full).href);
-      return Predicate.hasProperty(module, "default") ? module.default : undefined;
+      // `null` for a module without one: `undefined` says there is no file.
+      return Predicate.hasProperty(module, "default") ? (module.default ?? null) : null;
     },
     catch: (cause) => new ProjectError({ reason: "unloadable", file, cause }),
   });
@@ -195,7 +195,7 @@ export const load = Effect.fn("Project.load")(function* (
   // whichever package re-exports it, and the published declarations cannot name a private one.
   const loaded: NestOptions = {
     ...config,
-    storage: config.storage ?? sqlite(join(directory, ".nest", "nest.db")),
+    storage: config.storage ?? sqlite(path.join(directory, ".nest", "nest.db")),
     agents,
     cwd: directory,
   };

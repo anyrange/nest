@@ -19,6 +19,8 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
+import { codeOf } from "./Paths.ts";
+
 /** What Codex may make at any time: there from the start, so that it is made in the shared home. */
 const SHARED = [
   "sessions",
@@ -140,8 +142,8 @@ export const problem = (homes: Homes): string | undefined => {
         return `${path} is there already, and not a link to ${join(shared, name)}: an account's home shares all but its sign-in. Give a folder that is empty or new.`;
       }
     }
-  } catch {
-    return `The account's home, ${account}, could not be read.`;
+  } catch (error) {
+    return `The account's home, ${account}, could not be read${codeOf(error)}.`;
   }
   return undefined;
 };
@@ -181,8 +183,8 @@ export const prepare = (homes: Homes): string | undefined => {
       }
     }
     writeFileSync(join(account, MARKER), `${shared}\n`);
-  } catch {
-    return `The account's home, ${account}, could not be set up: its links to ${shared} could not be made.`;
+  } catch (error) {
+    return `The account's home, ${account}, could not be set up to share ${shared}${codeOf(error)}.`;
   }
   return undefined;
 };

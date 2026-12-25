@@ -234,7 +234,7 @@ export const listThreads = (rt: Runtime, options: ThreadsListOptions = {}) =>
   });
 
 /** A thread's messages and answers, from its runs. */
-export const transcriptOf = (runs: ReadonlyArray<Store.Run>): Array<TranscriptEntry> =>
+const transcriptOf = (runs: ReadonlyArray<Store.Run>): Array<TranscriptEntry> =>
   runs.map((run) => ({
     run: run.id,
     message: History.textOf(run.input),
