@@ -1539,6 +1539,246 @@
       ]
     },
     {
+      "name": "trace-waterfall",
+      "title": "Trace waterfall",
+      "description": "Span tree beside a time axis. Shortens waits, folds, moves by keyboard, and draws only the rows in view.",
+      "categories": [
+        "Observability"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/span-icon",
+        "anyrange/nest/telemetry",
+        "anyrange/nest/tokens",
+        "anyrange/nest/trace-layout",
+        "anyrange/nest/use-size",
+        "anyrange/nest/use-visible-rows"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/trace-waterfall.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/trace-waterfall.tsx"
+        }
+      ]
+    },
+    {
+      "name": "span-details",
+      "title": "Span details",
+      "description": "Error with stack, tokens, cost, attributes, events, and links of one span.",
+      "categories": [
+        "Observability"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/copy-button",
+        "anyrange/nest/data-view",
+        "anyrange/nest/fold",
+        "anyrange/nest/row-link",
+        "anyrange/nest/scroll-box",
+        "anyrange/nest/span-icon",
+        "anyrange/nest/telemetry",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/span-details.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/span-details.tsx"
+        }
+      ]
+    },
+    {
+      "name": "span-explorer",
+      "title": "Span explorer",
+      "description": "Table of spans with search, filters by attribute value, and load more.",
+      "categories": [
+        "Observability"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/fold",
+        "anyrange/nest/list-state",
+        "anyrange/nest/row-link",
+        "anyrange/nest/span-icon",
+        "anyrange/nest/telemetry",
+        "anyrange/nest/tokens",
+        "anyrange/nest/use-now"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/span-explorer.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/span-explorer.tsx"
+        }
+      ]
+    },
+    {
+      "name": "latency-heatmap",
+      "title": "Latency heatmap",
+      "description": "Durations over time on a log scale, with percentiles, errors, and an area to select.",
+      "categories": [
+        "Observability"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/fold",
+        "anyrange/nest/list-state",
+        "anyrange/nest/scroll-box",
+        "anyrange/nest/series",
+        "anyrange/nest/telemetry",
+        "anyrange/nest/use-size"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/latency-heatmap.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/latency-heatmap.tsx"
+        }
+      ]
+    },
+    {
+      "name": "outliers",
+      "title": "Outliers",
+      "description": "Attribute values that set selected spans apart, as paired bars of both shares.",
+      "categories": [
+        "Observability"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/series",
+        "button"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/outliers.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/outliers.tsx"
+        }
+      ]
+    },
+    {
+      "name": "issues-list",
+      "title": "Issues list",
+      "description": "Grouped errors with counts, users, trend, and resolve, reopen, and ignore.",
+      "categories": [
+        "Observability"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/list-state",
+        "anyrange/nest/row-link",
+        "anyrange/nest/telemetry",
+        "anyrange/nest/tokens",
+        "anyrange/nest/use-now"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/issues-list.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/issues-list.tsx"
+        }
+      ]
+    },
+    {
+      "name": "log-explorer",
+      "title": "Log explorer",
+      "description": "Logs by severity with search, expandable attributes, and a link to the trace.",
+      "categories": [
+        "Observability"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/fold",
+        "anyrange/nest/list-state",
+        "anyrange/nest/row-link",
+        "anyrange/nest/span-details",
+        "anyrange/nest/telemetry",
+        "anyrange/nest/tokens",
+        "anyrange/nest/use-now"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/log-explorer.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/log-explorer.tsx"
+        }
+      ]
+    },
+    {
+      "name": "live-tail",
+      "title": "Live tail",
+      "description": "Stream of logs, spans, and issues that follows the end and pauses on scroll.",
+      "categories": [
+        "Observability"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/log-explorer",
+        "anyrange/nest/row-link",
+        "anyrange/nest/span-icon",
+        "anyrange/nest/telemetry",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/live-tail.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/live-tail.tsx"
+        }
+      ]
+    },
+    {
+      "name": "service-map",
+      "title": "Service map",
+      "description": "Layered graph of services, models, and tools with calls, errors, and latency.",
+      "categories": [
+        "Observability"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/span-icon",
+        "anyrange/nest/telemetry"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/service-map.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/service-map.tsx"
+        }
+      ]
+    },
+    {
       "name": "working",
       "title": "Working",
       "description": "Running indicator with shimmer text, animated dots, and an elapsed timer.",
@@ -1908,6 +2148,136 @@
       ]
     },
     {
+      "name": "span-icon",
+      "title": "Span icon",
+      "description": "Icon, color, and label for a kind of span: run, model, tool, step, wait, other.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
+      "registryDependencies": [
+        "anyrange/nest/series",
+        "anyrange/nest/telemetry",
+        "anyrange/nest/tokens"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/span-icon.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/span-icon.tsx"
+        }
+      ]
+    },
+    {
+      "name": "list-state",
+      "title": "List state",
+      "description": "Loading, error, empty, and load more under a list.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/notice",
+        "button"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/list-state.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/list-state.tsx"
+        }
+      ]
+    },
+    {
+      "name": "telemetry",
+      "title": "Telemetry",
+      "description": "Types of spans and logs, and helpers for nanosecond times and kinds of span.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:lib",
+      "registryDependencies": [
+        "anyrange/nest/agent-format"
+      ],
+      "files": [
+        {
+          "path": "src/lib/telemetry.ts",
+          "type": "registry:lib",
+          "target": "@lib/telemetry.ts"
+        }
+      ]
+    },
+    {
+      "name": "trace-layout",
+      "title": "Trace layout",
+      "description": "Span tree from a flat list, and a time axis that shortens idle stretches.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:lib",
+      "registryDependencies": [
+        "anyrange/nest/telemetry"
+      ],
+      "files": [
+        {
+          "path": "src/lib/trace-layout.ts",
+          "type": "registry:lib",
+          "target": "@lib/trace-layout.ts"
+        }
+      ]
+    },
+    {
+      "name": "use-tail",
+      "title": "useTail",
+      "description": "The last rows of a stream, bounded, gathered between draws, and paused.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:hook",
+      "files": [
+        {
+          "path": "src/hooks/use-tail.ts",
+          "type": "registry:hook",
+          "target": "@hooks/use-tail.ts"
+        }
+      ]
+    },
+    {
+      "name": "use-size",
+      "title": "useSize",
+      "description": "Inner size of an element.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:hook",
+      "files": [
+        {
+          "path": "src/hooks/use-size.ts",
+          "type": "registry:hook",
+          "target": "@hooks/use-size.ts"
+        }
+      ]
+    },
+    {
+      "name": "use-visible-rows",
+      "title": "useVisibleRows",
+      "description": "Range of equal-height rows a scroller shows.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:hook",
+      "files": [
+        {
+          "path": "src/hooks/use-visible-rows.ts",
+          "type": "registry:hook",
+          "target": "@hooks/use-visible-rows.ts"
+        }
+      ]
+    },
+    {
       "name": "tokens",
       "title": "Tokens",
       "description": "CSS variables for messages and states, and the keyframes the components use.",
@@ -2127,31 +2497,6 @@
           "path": "src/components/nestcn/agent-timeline.tsx",
           "type": "registry:component",
           "target": "@components/nestcn/agent-timeline.tsx"
-        }
-      ]
-    },
-    {
-      "name": "trace-waterfall",
-      "title": "Trace waterfall",
-      "description": "Collapsible span tree with bars by kind, durations, cost, and totals.",
-      "categories": [
-        "Experimental"
-      ],
-      "type": "registry:component",
-      "dependencies": [
-        "lucide-react"
-      ],
-      "registryDependencies": [
-        "anyrange/nest/agent-format",
-        "anyrange/nest/provider-icon",
-        "anyrange/nest/series",
-        "anyrange/nest/tokens"
-      ],
-      "files": [
-        {
-          "path": "src/components/nestcn/trace-waterfall.tsx",
-          "type": "registry:component",
-          "target": "@components/nestcn/trace-waterfall.tsx"
         }
       ]
     },

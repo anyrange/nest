@@ -138,7 +138,9 @@ export function ItemPage({ entry }: { readonly entry: Entry }) {
   const packages = built?.dependencies ?? [];
   const needs = built?.registryDependencies ?? [];
   return (
-    <article className={`${item.kind === "block" ? wide : column} gap-8`}>
+    <article
+      className={`${item.kind === "block" || item.group === "Observability" ? wide : column} gap-8`}
+    >
       <header className="flex flex-col gap-1.5">
         <h1 className="text-xl font-semibold">{item.title}</h1>
         <p className="text-muted-foreground">{item.description}</p>
