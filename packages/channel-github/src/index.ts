@@ -71,12 +71,17 @@ export const parseKey = (value: string): IssueRef | undefined => {
   if (match === null) {
     return undefined;
   }
-  const ref = {
-    owner: decodeURIComponent(match[1] ?? ""),
-    repo: decodeURIComponent(match[2] ?? ""),
-    number: Number(match[3]),
-  };
-  return isIssueRef(ref) ? ref : undefined;
+  try {
+    const ref = {
+      owner: decodeURIComponent(match[1] ?? ""),
+      repo: decodeURIComponent(match[2] ?? ""),
+      number: Number(match[3]),
+    };
+    return isIssueRef(ref) ? ref : undefined;
+  } catch {
+    // Not one `key` made: `%zz` is no encoding.
+    return undefined;
+  }
 };
 
 /** What `issueOf` reads of a delivery's payload. */
@@ -247,28 +252,15 @@ export const signalsOf = (delivery: Delivery): ReadonlyArray<DeliverySignal> => 
   }
 };
 
-const parseSignature = (header: string | undefined): Uint8Array | undefined => {
+const parseSignature = (header: string | undefined) => {
   const hex = /^sha256=([0-9a-fA-F]{64})$/.exec(header ?? "")?.[1];
-  if (hex === undefined) {
-    return undefined;
-  }
-  const bytes = new Uint8Array(32);
-  for (let index = 0; index < bytes.length; index++) {
-    bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
-  }
-  return bytes;
+  return hex === undefined ? undefined : Buffer.from(hex, "hex");
 };
 
-const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => bytes.slice().buffer;
-
 const importKey = (secret: string) =>
-  crypto.subtle.importKey(
-    "raw",
-    toArrayBuffer(encoder.encode(secret)),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["verify"],
-  );
+  crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, [
+    "verify",
+  ]);
 
 /** What a request's headers say before its body is read: a status to answer, or nothing. */
 const checkHeaders = (
@@ -297,14 +289,12 @@ const checkHeaders = (
 const deliveryOf = async (
   key: CryptoKey,
   header: (name: string) => string | undefined,
-  body: Uint8Array,
+  body: Uint8Array<ArrayBuffer>,
 ): Promise<Delivery | number> => {
   const signature = parseSignature(header("x-hub-signature-256"));
   const verified =
     signature !== undefined &&
-    (await crypto.subtle
-      .verify("HMAC", key, toArrayBuffer(signature), toArrayBuffer(body))
-      .catch(() => false));
+    (await crypto.subtle.verify("HMAC", key, signature, body).catch(() => false));
   if (!verified) {
     return 401;
   }
@@ -423,7 +413,7 @@ export const webhook = <E, R>(path: `/${string}`, options: WebhookOptions<E, R>)
   );
 
 /** The body's exact bytes, or `undefined` past `limit`. */
-const readWebBody = async (request: Request, limit: number): Promise<Uint8Array | undefined> => {
+const readWebBody = async (request: Request, limit: number) => {
   const chunks: Array<Uint8Array> = [];
   let total = 0;
   if (request.body === null) {
@@ -448,7 +438,7 @@ export interface HandlerOptions {
   /**
    * Gets every verified delivery but `ping`, which the handler answers. What it returns is the
    * answer: nothing is an empty 200, a `Response` passes through, anything else is JSON. What it
-   * throws is a 500, with nothing of the error in the body.
+   * throws is a 500, with nothing of the error in the body: it is written to stderr.
    */
   // oxlint-disable-next-line quality/no-unknown-returns -- the caller's answer: any JSON, a Response or nothing.
   readonly handle: (delivery: Delivery) => Promise<unknown>;
@@ -505,7 +495,9 @@ export const handler = (options: HandlerOptions): ((request: Request) => Promise
     let answer: unknown;
     try {
       answer = await options.handle(delivery);
-    } catch {
+    } catch (error) {
+      // oxlint-disable-next-line no-console -- the plain handler has no logger, and GitHub is told nothing of it.
+      console.error(`GitHub delivery ${delivery.delivery} (${delivery.event}) failed:`, error);
       return Response.json({ error: "Internal error" }, { status: 500 });
     }
     if (answer === undefined) {
