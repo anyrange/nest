@@ -67,7 +67,6 @@ export function Notice({
 export function LimitPause({
   limit,
   resetsAt,
-  actions,
   children,
   ...props
 }: Omit<ComponentProps<typeof Notice>, "title" | "tone" | "icon"> & {
@@ -83,7 +82,6 @@ export function LimitPause({
       tone="warning"
       icon={<HourglassIcon aria-hidden />}
       title={left > 0 ? `Paused by ${limit}` : "The limit has reset"}
-      actions={actions}
       {...props}
     >
       {left > 0 ? (

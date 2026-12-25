@@ -70,7 +70,7 @@ export function ContextBar({
         <div
           role="img"
           aria-label={`${formatTokens(used)} of ${formatTokens(limit)} tokens used`}
-          className="flex h-7 gap-px @container sm:gap-[2px]"
+          className="flex h-7 gap-px sm:gap-[2px]"
         >
           {line.map(({ key, index, source, last }) => (
             <span

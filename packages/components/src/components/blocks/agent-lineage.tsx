@@ -72,7 +72,8 @@ const Chevron = ({ open }: { readonly open: boolean }) => (
 const Failed = ({ count }: { readonly count: number }) =>
   count === 0 ? null : <span className="shrink-0 text-destructive">{count} failed</span>;
 
-function Row({ agent, folds, setFold, onOpen, onStop }: Shared & { readonly agent: LineageAgent }) {
+function Row({ agent, ...shared }: Shared & { readonly agent: LineageAgent }) {
+  const { folds, setFold, onOpen, onStop } = shared;
   const children = agent.children ?? [];
   const open = folds.get(agent.id) ?? active(agent);
   const stoppable = onStop !== undefined && !settled(agent);
@@ -159,13 +160,7 @@ function Row({ agent, folds, setFold, onOpen, onStop }: Shared & { readonly agen
       </div>
       {children.length === 0 || !open ? null : (
         <div className="ml-3 border-l border-border pl-1.5">
-          <Agents
-            agents={children}
-            folds={folds}
-            setFold={setFold}
-            onOpen={onOpen}
-            onStop={onStop}
-          />
+          <Agents agents={children} {...shared} />
         </div>
       )}
     </li>

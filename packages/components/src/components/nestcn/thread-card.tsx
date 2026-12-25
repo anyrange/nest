@@ -43,16 +43,7 @@ export function ThreadCard({
   onSelect?: ((thread: Thread) => void) | undefined;
 }) {
   const now = useNow(true, 30_000);
-  const {
-    title,
-    agent,
-    status,
-    activity,
-    updatedAt,
-    unread = false,
-    pinned = false,
-    meta,
-  } = thread;
+  const { title, agent, status, activity, updatedAt, unread, pinned, meta } = thread;
   const live = status === "running" || status === "waiting";
   return (
     <div

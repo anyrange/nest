@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
-
 import { Markdown } from "@/components/nestcn/markdown";
 import { Plan, ProposedPlan } from "@/components/nestcn/plan";
 import { Button } from "@/components/ui/button";
+
+import { useStep } from "./use-step";
 
 const texts = [
   "Reproduce it with a branch and a tag of one name",
@@ -13,11 +13,7 @@ const texts = [
 ];
 
 function Live() {
-  const [at, setAt] = useState(1);
-  useEffect(() => {
-    const timer = setInterval(() => setAt((was) => (was + 1) % (texts.length + 2)), 1800);
-    return () => clearInterval(timer);
-  }, []);
+  const at = useStep(texts.length + 2, 1800);
   return (
     <Plan
       live

@@ -39,12 +39,10 @@ const LEVELS: ReadonlyArray<{
   },
 ];
 
-const NOTHING: Partial<Record<Access, string>> = {};
-
 export function AccessPicker({
   value,
   onValueChange,
-  unavailable = NOTHING,
+  unavailable = {},
   className,
   ...props
 }: Omit<ComponentProps<"button">, "value" | "children"> & {
