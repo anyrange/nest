@@ -37,6 +37,7 @@ import type * as Harnesses from "./Harnesses.ts";
 import * as Handoff from "./Handoff.ts";
 import * as History from "./History.ts";
 import * as Limits from "./Limits.ts";
+import * as Metrics from "./Metrics.ts";
 import * as Models from "./Models.ts";
 import { accessOf, accessPolicy, holdingOf, isOurs, realOf } from "./Policy.ts";
 import type { ArmedWait, Interrupt, Runtime } from "./Runtime.ts";
@@ -977,6 +978,7 @@ export const make = Effect.fnUntraced(function* (
         ),
         Effect.onInterrupt(() => cancelled),
         Effect.ensuring(Effect.sync(() => waiters.delete(id))),
+        Metrics.request(request.kind),
         Tracing.withSpan("nest.request.wait", {
           "nest.request.id": id,
           "nest.request.kind": request.kind,
@@ -1295,6 +1297,7 @@ export const make = Effect.fnUntraced(function* (
                           isError: true,
                         }),
                       ),
+                      Metrics.tool(name),
                       Tracing.toolSpan(name, input),
                     ),
           }
@@ -1961,15 +1964,20 @@ export const make = Effect.fnUntraced(function* (
             ),
           traced: (effect) => effect,
         };
+        const ours = (call: { readonly title: string; readonly tool?: string | undefined }) =>
+          isOurs(entry.tools, call);
         /** The spans of the turn in progress. */
         let spans: Tracing.TurnSpans | undefined;
+        /** What counts it. */
+        let meter: Metrics.TurnMeter | undefined;
         /** A turn of the agent's as a span, which what it does is beneath. */
         const asChat = <E, R>(text: string, turned: Effect.Effect<Harness.Reply, E, R>) =>
           Effect.gen(function* () {
-            spans = yield* Tracing.turnSpans((call) => isOurs(entry.tools, call));
+            meter = yield* Metrics.turnMeter(model, ours);
+            spans = yield* Tracing.turnSpans(ours);
             turn.traced = yield* Tracing.within;
             yield* Tracing.asked(text);
-            const reply = yield* turned;
+            const reply = yield* meter.around(turned);
             yield* Tracing.answered(reply.text);
             return reply;
           }).pipe(
@@ -2081,6 +2089,7 @@ export const make = Effect.fnUntraced(function* (
         const observe = (given: Harness.SessionEvent) =>
           Effect.flatMap(Clock.currentTimeMillis, (now) => {
             spans?.observe(given);
+            meter?.observe(given);
             const event = numbered(given);
             activity.last = now;
             if (event.type === "workflow.updated") {

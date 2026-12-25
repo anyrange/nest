@@ -32,6 +32,7 @@ import * as Elsewhere from "./Elsewhere.ts";
 import * as Events from "./Events.ts";
 import * as Executions from "./Executions.ts";
 import * as Jobs from "./Jobs.ts";
+import * as Metrics from "./Metrics.ts";
 import * as Firing from "./Firing.ts";
 import * as Following from "./Following.ts";
 import * as Follows from "./Follows.ts";
@@ -330,6 +331,17 @@ export const make = Effect.fnUntraced(function* (
   const asWorker = <A, E>(f: (tx: Store.Tx) => Effect.Effect<A, E>) =>
     store.transaction((tx) => Effect.andThen(Store.holdsWorker(tx, owner), f(tx)));
 
+  /** Counts a run this worker saw end, once its end is written. */
+  const countEnd = (run: string) =>
+    store.runs.get(run).pipe(
+      Effect.flatMap((ended) =>
+        Option.isSome(ended) && Events.isSettled(ended.value.state)
+          ? Metrics.runEnded(ended.value)
+          : Effect.void,
+      ),
+      Effect.ignore,
+    );
+
   /**
    * Writes how a run this worker holds ended, unless it has already: tried again while the store
    * fails, until it is written or the run's lease is another's.
@@ -347,7 +359,7 @@ export const make = Effect.fnUntraced(function* (
               yield* Store.holdsRun(tx, run, owner);
               const current = yield* tx.runs.get(run);
               if (Option.isNone(current) || Events.isSettled(current.value.state)) {
-                return;
+                return false;
               }
               yield* tx.append(Events.runStream(run), fields);
               yield* tx.runs.releaseLease({ run, owner });
@@ -356,10 +368,11 @@ export const make = Effect.fnUntraced(function* (
               }
               // Its waiters, its children when it was cancelled, its parent when it notifies.
               yield* Commands.afterSettle(tx, run);
+              return true;
             }),
           ),
         ),
-      ),
+      ).pipe(Effect.tap((written) => (written ? countEnd(run) : Effect.void))),
     );
 
   /** A run's events of one type, without reading the rest of what it did. */
@@ -558,6 +571,7 @@ export const make = Effect.fnUntraced(function* (
             signal();
           }),
         ),
+        Effect.ensuring(Effect.suspend(() => Metrics.runsRunning(running.size))),
         Effect.ensuring(Deferred.succeed(done, undefined)),
         // Its session, and then the run itself, let go of a harness replaced meanwhile.
         Effect.ensuring(executor.closeRetired),
@@ -566,6 +580,7 @@ export const make = Effect.fnUntraced(function* (
       );
       const fiber = yield* Effect.forkIn(body, runs, { startImmediately: false });
       running.set(run.id, Object.assign(entry, { fiber, done }));
+      yield* Metrics.runsRunning(running.size);
     });
 
   /** Takes a queued run, or a paused one at its reset (`resume`). */
@@ -598,6 +613,9 @@ export const make = Effect.fnUntraced(function* (
         return "held" as const;
       }
       if (Option.isSome(taken)) {
+        if (!resume) {
+          yield* Metrics.runStarted(taken.value);
+        }
         yield* launch(taken.value, false);
       }
       return "done" as const;
@@ -612,6 +630,7 @@ export const make = Effect.fnUntraced(function* (
     Effect.gen(function* () {
       const spec = Presets.of(rt, run);
       const policy = spec === undefined ? "report" : Preset.onInterruptedOf(spec);
+      let interrupted = false;
       const taken = yield* asWorker((tx) =>
         Effect.gen(function* () {
           const current = yield* tx.runs.get(run.id);
@@ -645,6 +664,7 @@ export const make = Effect.fnUntraced(function* (
             ]);
             yield* tx.runs.releaseLease({ run: run.id, owner });
             yield* Commands.afterSettle(tx, run.id);
+            interrupted = true;
             return Option.none<{ run: Store.Run; cutOff: boolean }>();
           }
           if (armed !== undefined) {
@@ -662,6 +682,8 @@ export const make = Effect.fnUntraced(function* (
       ).pipe(Store.keyNotTaken);
       if (Option.isSome(taken)) {
         yield* launch(taken.value.run, taken.value.cutOff);
+      } else {
+        yield* interrupted ? countEnd(run.id) : Effect.void;
       }
     });
 
@@ -764,9 +786,13 @@ export const make = Effect.fnUntraced(function* (
           Events.encode({ type: "run.cancelled", ...Commands.cancelFields(cancel) }),
         ]);
         yield* Commands.afterSettle(tx, run);
-        return "done" as const;
+        return "ended" as const;
       }),
-    ).pipe(Store.keyNotTaken);
+    ).pipe(
+      Store.keyNotTaken,
+      Effect.tap((came) => (came === "ended" ? countEnd(run) : Effect.void)),
+      Effect.map((came) => (came === "ended" ? "done" : came)),
+    );
 
   /**
    * Compacts a thread's context for another process, which reads what came of it on its stream:
@@ -969,11 +995,11 @@ export const make = Effect.fnUntraced(function* (
             Effect.gen(function* () {
               yield* tx.outbox.park({ id: item.id, owner, error });
               if (run === undefined || stopHere) {
-                return;
+                return undefined;
               }
               const current = yield* tx.runs.get(run);
               if (Option.isNone(current) || Events.isSettled(current.value.state)) {
-                return;
+                return undefined;
               }
               yield* tx.append(Events.runStream(run), [
                 Events.encode({
@@ -988,10 +1014,11 @@ export const make = Effect.fnUntraced(function* (
                 }),
               ]);
               yield* Commands.afterSettle(tx, run);
+              return run;
             }),
           ),
         ),
-      );
+      ).pipe(Effect.tap((ended) => (ended === undefined ? Effect.void : countEnd(ended))));
       if (stopHere && run !== undefined) {
         yield* stop(run, { by: Commands.SYSTEM, reason, supersededBy: undefined });
       }

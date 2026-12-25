@@ -22,6 +22,7 @@ export default defineConfig({
       "src/remote/ssh.ts",
       "src/observability/index.ts",
       "src/observability/remote.ts",
+      "src/otlp.ts",
       "src/bin.ts",
     ],
     dts: true,

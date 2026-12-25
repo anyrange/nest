@@ -1,6 +1,7 @@
-// The telemetry a Nest keeps of itself and of what sends it some: a value given to Nest as
-// `observability`, as a store is given as `storage`. The core has this contract and no more: what
-// keeps it is `nest/observability`, which nothing here loads.
+// Where a Nest's telemetry goes: a value given to Nest as `observability`, as a store is given as
+// `storage`. A `store` keeps it, of the Nest and of what sends it some, to be read there; an
+// `exporter` sends it on. The core has this contract and no more: they are `nest/observability` and
+// `nest/otlp`, which nothing here loads.
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
@@ -16,10 +17,8 @@ export interface Observability {
   readonly [TypeId]: typeof TypeId;
 }
 
-/** What Nest has of its telemetry once it is open. */
-export interface Opened {
-  /** Has the spans, logs and metrics made with it in context kept. */
-  readonly local: Layer.Layer<never>;
+/** What a store of telemetry is read and written by, beside the Nest it is of. */
+export interface Kept {
   /** `/otlp/v1/*`, which others send theirs to. */
   readonly ingestRoutes: Layer.Layer<never, never, HttpRouter.HttpRouter>;
   /** `/telemetry/*`, which it is read by. */
@@ -29,6 +28,16 @@ export interface Opened {
   /** The files it is in, as absolute paths. */
   readonly ownedPaths: ReadonlyArray<string>;
 }
+
+/** What Nest has of its telemetry once it is open. */
+export interface Opened {
+  /** Takes the spans, logs and metrics made with it in context. */
+  readonly local: Layer.Layer<never>;
+  /** For a store. */
+  readonly kept?: Kept;
+}
+
+export type Kind = "store" | "exporter";
 
 /** The Nest it is opened for. */
 export interface Host {
@@ -40,17 +49,27 @@ export interface Host {
 
 export type Backend = (host: Host) => Effect.Effect<Opened, Error, Scope.Scope>;
 
-const backends = new WeakMap<object, Backend>();
+interface Made {
+  readonly kind: Kind;
+  readonly backend: Backend;
+}
 
-export const make = (backend: Backend): Observability => {
+const backends = new WeakMap<object, Made>();
+
+export const make = (kind: Kind, backend: Backend): Observability => {
   const observability: Observability = { [TypeId]: TypeId };
-  backends.set(observability, backend);
+  backends.set(observability, { kind, backend });
   return observability;
 };
 
-/** What opens a value `make` gave; `undefined` for any other. */
-export const backendOf = (observability: Observability): Backend | undefined =>
+/** What a value `make` gave is, and what opens it; `undefined` for any other. */
+export const backendOf = (observability: Observability): Made | undefined =>
   backends.get(observability);
 
+/** One value, a list of them, or none, as a list. */
+export const listOf = (
+  given: Observability | ReadonlyArray<Observability> | undefined,
+): ReadonlyArray<Observability> => (given === undefined ? [] : TypeId in given ? [given] : given);
+
 /** The telemetry of the Nest in context, for the routes: none where it keeps none. */
-export class Telemetry extends Context.Service<Telemetry, Opened>()("nest/Observability") {}
+export class Telemetry extends Context.Service<Telemetry, Kept>()("nest/Observability") {}
