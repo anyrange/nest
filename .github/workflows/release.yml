@@ -33,13 +33,13 @@ jobs:
       - run: pnpm check
 
   test:
-    name: Test (${{ matrix.shard }}/2)
+    name: Test (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v4
@@ -48,7 +48,7 @@ jobs:
           node-version: "22"
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test --shard=${{ matrix.shard }}/2
+      - run: pnpm test --shard=${{ matrix.shard }}/3
 
   release:
     name: Release
