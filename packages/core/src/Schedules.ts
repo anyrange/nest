@@ -505,7 +505,7 @@ const checkWhole = (schedule: Store.Schedule) => {
  * Why a schedule's runs would do more than its agent says they may, or work where a caller who
  * may not raise it cannot send them; `undefined` when neither.
  */
-export const raisedBy = (agent: Agents.Named, schedule: Store.Schedule): string | undefined => {
+const raisedBy = (agent: Agents.Named, schedule: Store.Schedule): string | undefined => {
   const raised = Agents.raisedBy(agent, schedule);
   if (raised !== undefined) {
     return raised;
@@ -702,13 +702,13 @@ export const list = (rt: Runtime, options: ListOptions = {}) =>
 const notFound = (id: string) => new ScheduleError({ reason: "not_found", schedule: id });
 
 /** A schedule, by its id. */
-export const read = (rt: Runtime, id: string) =>
+const read = (rt: Runtime, id: string) =>
   Effect.flatMap(rt.store.schedules.get(id), (found) =>
     Option.isSome(found) ? Effect.succeed(found.value) : Effect.fail(notFound(id)),
   );
 
 /** How many executions `history` gives when it is not told. */
-export const HISTORY = 50;
+const HISTORY = 50;
 
 /** A schedule's executions, the latest first. */
 export const history = Effect.fnUntraced(function* (

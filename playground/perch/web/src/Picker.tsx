@@ -34,7 +34,7 @@ const matches = (item: PickerItem, query: string) => {
  * Where a popover of `width` goes by `anchor`: below it where there is room, else above, kept in
  * the window. A press outside both closes it.
  */
-export const useAnchored = (
+const useAnchored = (
   anchor: HTMLElement,
   ref: React.RefObject<HTMLElement | null>,
   width: number,

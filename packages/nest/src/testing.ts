@@ -344,6 +344,15 @@ export const mcpClient = (endpoint: McpEndpoint) => {
   }));
 };
 
+/** A mode the scripted harness does not have. */
+const noMode = (mode: string) =>
+  new HarnessError({
+    kind: "provider",
+    harness: "Scripted",
+    reason: "access_not_held",
+    issue: `it has no mode "${mode}".`,
+  });
+
 /** A session's operation the scripted harness could not do. */
 const unable = (operation: string) =>
   new HarnessError({ kind: "provider", harness: "Scripted", reason: "failed", operation });
@@ -402,12 +411,7 @@ export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): S
     open: (session) =>
       Effect.gen(function* () {
         if (session.mode !== undefined && modes !== false && !hasMode(session.mode)) {
-          return yield* new HarnessError({
-            kind: "provider",
-            harness: "Scripted",
-            reason: "access_not_held",
-            issue: `it has no mode "${session.mode}".`,
-          });
+          return yield* noMode(session.mode);
         }
         opened.push(session);
         const resumed =
@@ -579,14 +583,7 @@ export const scriptedEffect = (script: Script, options: ScriptedOptions = {}): S
                 setMode: (wanted: string) =>
                   Effect.suspend(() => {
                     if (!hasMode(wanted)) {
-                      return Effect.fail(
-                        new HarnessError({
-                          kind: "provider",
-                          harness: "Scripted",
-                          reason: "access_not_held",
-                          issue: `it has no mode "${wanted}".`,
-                        }),
-                      );
+                      return Effect.fail(noMode(wanted));
                     }
                     mode = wanted;
                     modeChanges.push({ session: id, mode: wanted });
@@ -629,20 +626,19 @@ export const projectLayer = (
   options: { readonly config?: Project.Config; readonly storage?: Storage.Storage } = {},
 ) =>
   Layer.unwrap(
-    Effect.map(
-      Project.load(root, options.config === undefined ? {} : { config: options.config }),
-      (project) => layer({ ...project, storage: options.storage ?? memory() }),
+    Effect.map(Project.load(root, options), (project) =>
+      layer({ ...project, storage: options.storage ?? memory() }),
     ),
   ).pipe(Layer.provide(NodeServices.layer));
 
 // --- the plain shape ---------------------------------------------------------------------------
 
+const HarnessFailureTypeId = "~nest/testing/HarnessFailure";
+
 /**
  * A harness failure for a script to throw: `usage_limit`, `auth`, `provider` and `timeout` make
  * Nest try the next model, `cancelled` stops the run.
  */
-const HarnessFailureTypeId = "~nest/testing/HarnessFailure";
-
 export class HarnessFailure extends Error {
   readonly [HarnessFailureTypeId] = HarnessFailureTypeId;
   override readonly name = "HarnessFailure";
@@ -659,30 +655,10 @@ export class HarnessFailure extends Error {
 }
 
 /** One turn of a `scripted` harness, as its async script sees it. */
-export interface Turn {
-  readonly prompt: string;
-  /** What the message refers to, for a harness with `attachments` (the default). */
-  readonly attachments: ReadonlyArray<Attachment>;
-  /** The model as the harness was asked for it. */
-  readonly model: string | undefined;
-  /** The reasoning effort it was asked for, if any. */
-  readonly effort: string | undefined;
-  /** The directory the agent works in. */
-  readonly cwd: string;
-  readonly instructions: string;
-  readonly session: string;
-  /** Whether the session was resumed rather than opened new. */
-  readonly resumed: boolean;
-  /** This session's turns before this one. */
-  readonly index: number;
-  /** The messages the session heard before this one, its forks' included. */
-  readonly history: ReadonlyArray<string>;
-  /** The mode the session is in now. */
-  readonly mode: string | undefined;
-  /** The session as it was opened: its context, MCP servers, model options and the rest. */
-  readonly options: SessionOptions;
-  /** The result's JSON Schema, for a harness made with `structuredOutput`. */
-  readonly output: JsonSchema.JsonSchema | undefined;
+export interface Turn extends Omit<
+  ScriptedTurn,
+  "tools" | "callTool" | "steered" | "ask" | "question" | "interrupted"
+> {
   /** Aborted when the turn is cancelled or times out. */
   readonly signal: AbortSignal;
   /** The tools the agent has, as MCP lists them. */
@@ -713,13 +689,6 @@ export interface Turn {
    * itself with what it said so far, unless the script answers first.
    */
   interrupted(): Promise<void>;
-  /**
-   * Adds an event to the turn: a tool call (with its `locations`, `diffs` and `content`), what it
-   * prints, a plan, the session's commands, usage.
-   */
-  emit(event: SessionEvent): void;
-  /** Some of the assistant's message, or of its reasoning. */
-  say(text: string, kind?: "message" | "reasoning"): void;
 }
 
 /**
@@ -749,19 +718,7 @@ export const scripted = (script: AsyncScript, options: ScriptedOptions = {}): Sc
       Effect.tryPromise({
         try: (signal) =>
           script({
-            prompt: turn.prompt,
-            attachments: turn.attachments,
-            model: turn.model,
-            effort: turn.effort,
-            cwd: turn.cwd,
-            instructions: turn.instructions,
-            session: turn.session,
-            resumed: turn.resumed,
-            index: turn.index,
-            history: turn.history,
-            mode: turn.mode,
-            options: turn.options,
-            output: turn.output,
+            ...turn,
             signal,
             tools: () => runStandalone(turn.tools),
             callTool: (name, input) => runStandalone(turn.callTool(name, input)),
@@ -769,8 +726,6 @@ export const scripted = (script: AsyncScript, options: ScriptedOptions = {}): Sc
             ask: (request) => runStandalone(turn.ask(request)),
             question: (request) => runStandalone(turn.question(request)),
             interrupted: () => runStandalone(turn.interrupted, { signal }),
-            emit: turn.emit,
-            say: turn.say,
           }),
         catch: (error) => error,
       }).pipe(

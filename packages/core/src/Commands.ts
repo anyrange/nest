@@ -211,10 +211,10 @@ export interface Dispatched {
 const decodeAttachments = Schema.decodeUnknownEffect(Schema.Array(Harness.Attachment));
 
 /** The most attachments one message carries, each reference to the same one counted. */
-export const MAX_ATTACHMENTS = 32;
+const MAX_ATTACHMENTS = 32;
 
 /** The most bytes one message's attachments hold in all, decoded: those given and those kept. */
-export const MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024;
+const MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 
 /** Why a message's attachments are too many or too large; none when they are not. */
 export const attachmentsProblem = (count: number, bytes: number): string | undefined =>
@@ -1207,7 +1207,7 @@ export const rollbackHolds = (reads: Pick<Store.Reads, "outbox">, now: number) =
   );
 
 /** A directory with its symbolic links resolved, as far as it exists. */
-export const realDirectory = (dir: string): string => {
+const realDirectory = (dir: string): string => {
   try {
     return realpathSync.native(dir);
   } catch {

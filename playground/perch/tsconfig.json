@@ -6,6 +6,5 @@
     "test/**/*.ts",
     "electron/**/*.ts",
     "scripts/**/*.ts"
-  ],
-  "exclude": ["node_modules", ".perch"]
+  ]
 }

@@ -291,7 +291,7 @@ export class ToolHost extends Context.Service<
 >()("nest/ToolHost") {}
 
 /** The token of `Authorization: Bearer <token>`, or `undefined`. */
-export const bearerOf = (request: HttpServerRequest.HttpServerRequest): string | undefined =>
+const bearerOf = (request: HttpServerRequest.HttpServerRequest): string | undefined =>
   /^Bearer\s+(\S+)\s*$/i.exec(request.headers["authorization"] ?? "")?.[1];
 
 /** A token is looked up by its digest, so no comparison runs on the secret itself. */

@@ -487,7 +487,7 @@ const errorText = (error: unknown): string | undefined =>
   typeof error === "string" ? error : field(error, "message");
 
 /** The items of a run, or of a subagent. */
-export function RunItems({
+function RunItems({
   items,
   live = false,
   root,

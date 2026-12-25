@@ -21,7 +21,7 @@ export const Payload = Schema.Struct({ follow: Schema.String });
 const KEPT = 7 * 24 * 60 * 60 * 1000;
 
 /** The most things one follow waits for. */
-export const MAX_TARGETS = 64;
+const MAX_TARGETS = 64;
 
 const OPEN = Events.RunState.literals.filter((state) => !Events.isSettled(state));
 

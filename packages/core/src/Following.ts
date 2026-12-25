@@ -26,7 +26,7 @@ const KEPT = 7 * 24 * 60 * 60 * 1000;
 
 const MAX_NAME = 256;
 /** The most a signal carries, as JSON, in characters. */
-export const MAX_PAYLOAD = 64 * 1024;
+const MAX_PAYLOAD = 64 * 1024;
 
 export interface SignalOptions {
   /** What it carries: JSON. */

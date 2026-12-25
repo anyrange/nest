@@ -89,7 +89,7 @@ const inWords = (millis: number): string => {
 };
 
 /** The sentence that starts a turn's first message: its time limit and when it started. */
-export const timeLimitLine = (startedAt: number, limitMillis: number): string =>
+const timeLimitLine = (startedAt: number, limitMillis: number): string =>
   `You have ${inWords(limitMillis)} for this message: it started at ${new Date(startedAt).toISOString()}, and the turn is stopped at ${new Date(startedAt + limitMillis).toISOString()}.`;
 
 /** What the host knows of the moment, as the message it was given with starts with it. */
@@ -115,7 +115,7 @@ const FLUSH_TIMEOUT = Duration.seconds(5);
  * The largest input of a permission request a caller is asked about, as JSON: one larger cannot
  * be inspected, and is refused rather than shown cut.
  */
-export const MAX_APPROVAL_INPUT = 256 * 1024;
+const MAX_APPROVAL_INPUT = 256 * 1024;
 
 /** A path with its symbolic links resolved, as far as it exists: one not there yet, by its parent. */
 const realOf = (file: string): string => {

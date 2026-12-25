@@ -52,7 +52,7 @@ const RUN_TYPES =
 const EITHER_TYPES: ReadonlySet<string> = new Set(["compaction.completed", "compaction.failed"]);
 
 /** How many of a thread's checkpoints its row has: the newest. Its events have them all. */
-export const MAX_CHECKPOINTS = 200;
+const MAX_CHECKPOINTS = 200;
 
 /**
  * The thread and run an event belongs to, from its stream: a thread's first event and a run's

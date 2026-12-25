@@ -235,7 +235,7 @@ export const refreshThreads = async () => {
   await Promise.all([readThreads(), readArchived()]);
 };
 
-export const refreshRequests = async () => {
+const refreshRequests = async () => {
   const requests = await api.requests();
   setState((current) => ({ requests: keepRows(current.requests, requests) }));
 };
