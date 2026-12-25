@@ -13,8 +13,8 @@ const models: ReadonlyArray<ScoredModel> = [
     context: 1_000_000,
   },
   {
-    id: "claude/claude-opus-5-5",
-    name: "Opus 5.5",
+    id: "claude/claude-opus-5-6",
+    name: "Opus 5.6",
     summary: "Hard bugs, refactors and reviews.",
     scores: { Intelligence: 5, Speed: 3, Cost: 4 },
     context: 1_000_000,
@@ -34,8 +34,8 @@ const models: ReadonlyArray<ScoredModel> = [
     context: 400_000,
   },
   {
-    id: "antigravity/gemini-4-carbon",
-    name: "Gemini 4 Carbon",
+    id: "antigravity/gemini-4-neon",
+    name: "Gemini 4 Neon",
     summary: "Large codebases read in one go.",
     scores: { Intelligence: 4, Speed: 4, Cost: 3 },
     context: 1_000_000,
@@ -43,7 +43,7 @@ const models: ReadonlyArray<ScoredModel> = [
 ];
 
 function Scorecards() {
-  const [value, setValue] = useState("claude/claude-opus-5-5");
+  const [value, setValue] = useState("claude/claude-opus-5-6");
   return <ModelScorecards models={models} value={value} onValueChange={setValue} />;
 }
 

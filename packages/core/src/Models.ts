@@ -1,6 +1,6 @@
 // A model is a selection: the provider that runs it (a name in Nest's `providers`), the model as
 // that provider names it, and its settings, such as
-// `{ provider: "claude", model: "claude-sonnet-5-5", options: { effort: "high" } }`. A run has an
+// `{ provider: "claude", model: "claude-sonnet-5-6", options: { effort: "high" } }`. A run has an
 // ordered list of them, and failover walks it.
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
@@ -153,7 +153,7 @@ const covers = (have: ReadonlyArray<string>, want: ReadonlyArray<string>) => {
 
 /**
  * The one of `items` that `wanted` names, by the names each has: one of its names, whatever the
- * case; else the same words (`opus-5.5` for `Opus 5.5`); else the one item with a name that has
+ * case; else the same words (`opus-5.6` for `Opus 5.6`); else the one item with a name that has
  * every word of it (`sonnet` for `claude-sonnet-5`). `undefined` when none is, or when several
  * are.
  */

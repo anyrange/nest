@@ -20,7 +20,7 @@ From a shell, in any directory:
 
 ```sh
 pnpm nest catalog
-pnpm nest model set claude/claude-opus-5-5 --effort medium
+pnpm nest model set claude/claude-opus-5-6 --effort medium
 pnpm nest run "What does this repository do?"
 ```
 
@@ -43,7 +43,7 @@ const nest = await createNest();
 try {
   const result = await nest.run({
     message: "It crashes on start, with no --root. What kind of report is this?",
-    model: { provider: "claude", model: "claude-opus-5-5", options: { effort: "medium" } },
+    model: { provider: "claude", model: "claude-opus-5-6", options: { effort: "medium" } },
     result: z.object({
       labels: z.array(z.enum(["bug", "feature", "docs"])).min(1),
     }),
@@ -145,7 +145,7 @@ import { defineConfig } from "@anyrange/nest/project";
 
 export default defineConfig({
   model: [
-    { provider: "claude", model: "claude-sonnet-5-5" },
+    { provider: "claude", model: "claude-sonnet-5-6" },
     { provider: "claude", model: "claude-haiku-5-5" },
   ],
 });

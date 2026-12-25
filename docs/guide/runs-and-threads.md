@@ -45,7 +45,7 @@ Different threads run concurrently.
 const run = await nest.dispatch({
   key: "github:acme/app#42",
   message: "CLI crashes on missing --root",
-  model: { provider: "claude", model: "claude-opus-5-5" },
+  model: { provider: "claude", model: "claude-opus-5-6" },
   result: z.object({ cause: z.string(), severity: z.enum(["low", "high"]) }),
 });
 
@@ -438,7 +438,7 @@ A handoff is an event of the run, stored before the prompt is sent:
 ```ts
 {
   type: "context.handoff",
-  model: { provider: "claude", model: "claude-opus-5-5" }, session: "...", // who was told
+  model: { provider: "claude", model: "claude-opus-5-6" }, session: "...", // who was told
   scope: "missed", // or "thread", for a new session
   from: [{ provider: "codex", model: "gpt-6.3-astra" }], // whose work it tells
   runs: ["run_..."], // the runs it tells of, oldest first
@@ -571,7 +571,7 @@ const nightly = await nest.schedules.create({
   timezone: "Asia/Almaty",
   context: "fresh",
   workspace: worktree({ retain: "run" }),
-  model: { provider: "claude", model: "claude-opus-5-5", options: { effort: "high" } },
+  model: { provider: "claude", model: "claude-opus-5-6", options: { effort: "high" } },
   overlap: "skip",
   misfire: "once",
   timeout: "1 hour",

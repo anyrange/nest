@@ -7,9 +7,9 @@ import { catalog } from "@/demos/catalog";
 
 function Order() {
   const [picks, setPicks] = useState<Readonly<Record<string, ModelPick>>>({
-    claude: { model: "claude/claude-opus-5-5", effort: "high" },
+    claude: { model: "claude/claude-opus-5-6", effort: "high" },
     codex: { model: "codex/gpt-6.3-astra", effort: "medium" },
-    antigravity: { model: "antigravity/gemini-4-carbon", effort: "medium" },
+    antigravity: { model: "antigravity/gemini-4-neon", effort: "medium" },
   });
   const [order, setOrder] = useState<ReadonlyArray<string>>(["claude", "codex", "antigravity"]);
   return (

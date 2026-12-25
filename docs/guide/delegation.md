@@ -29,7 +29,7 @@ const lead = definePreset({
   toolkits: {
     delegation: {
       models: [
-        { provider: "claude", model: "claude-opus-5-5" },
+        { provider: "claude", model: "claude-opus-5-6" },
         { provider: "codex", model: "default" }, // any model of Codex
       ],
       preset: "reviewer",
@@ -75,7 +75,7 @@ Nest adds a paragraph to the agent's instructions on what they are for and its l
   "task": "Find what in packages/core breaks when the clock goes back. Answer with file:line and why.",
   "title": "Clock changes in core",
   "role": "reviewer",
-  "target": { "provider": "codex", "model": "gpt-5.5", "options": { "effort": "high" } },
+  "target": { "provider": "codex", "model": "gpt-6.3-astra", "options": { "effort": "high" } },
 }
 // What it hears:
 { "thread": "thr_…", "run": "run_…", "mode": "async", "next": "It works on its own. …" }

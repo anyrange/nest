@@ -8,7 +8,7 @@
 // const nest = await createNest();
 // const settled = await nest.run({
 //   message: "Review the change.",
-//   model: { provider: "claude", model: "claude-sonnet-5-5", options: { effort: "high" } },
+//   model: { provider: "claude", model: "claude-sonnet-5-6", options: { effort: "high" } },
 //   access: "read",
 //   result: z.object({ approve: z.boolean(), notes: z.array(z.string()) }),
 // });

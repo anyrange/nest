@@ -76,7 +76,7 @@ function Full() {
   const [plan, setPlan] = useState(false);
   const [access, setAccess] = useState<Access>("workspace");
   const [model, setModel] = useState<ModelPick>({
-    model: "claude/claude-opus-5-5",
+    model: "claude/claude-opus-5-6",
     effort: "high",
   });
   const [attachments, setAttachments] = useState<ReadonlyArray<Attachment>>([

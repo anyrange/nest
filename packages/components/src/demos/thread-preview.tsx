@@ -21,7 +21,7 @@ const Details = () => (
     <ThreadFact icon={nest}>nest</ThreadFact>
     <ThreadFact icon={<EnvironmentIcon kind="laptop" />}>studio</ThreadFact>
     <ThreadFact icon={<GitBranchIcon />}>feat/run-pages</ThreadFact>
-    <ThreadFact icon={<ProviderIcon of="claude" />}>Opus 5.5</ThreadFact>
+    <ThreadFact icon={<ProviderIcon of="claude" />}>Opus 5.6</ThreadFact>
   </ThreadDetails>
 );
 

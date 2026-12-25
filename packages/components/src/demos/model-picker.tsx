@@ -7,10 +7,10 @@ import { catalog } from "./catalog";
 
 function Picker() {
   const [value, setValue] = useState<ModelPick>({
-    model: "claude/claude-opus-5-5",
+    model: "claude/claude-opus-5-6",
     effort: "high",
   });
-  const [favorites, setFavorites] = useState<ReadonlyArray<string>>(["claude/claude-opus-5-5"]);
+  const [favorites, setFavorites] = useState<ReadonlyArray<string>>(["claude/claude-opus-5-6"]);
   return (
     <ModelPicker
       align="start"

@@ -18,7 +18,7 @@ export interface ModelPreset {
   readonly note?: string | undefined;
   /** The model behind it, for its icon. */
   readonly model: string;
-  /** The model and effort as a person reads them: "Opus 5.5, high". */
+  /** The model and effort as a person reads them: "Opus 5.6, high". */
   readonly runs?: string | undefined;
   /** Why it cannot be picked: "On the Pro plan". */
   readonly locked?: string | undefined;

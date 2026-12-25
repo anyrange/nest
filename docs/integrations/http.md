@@ -268,7 +268,7 @@ field it does not know is refused (`400`), so that no request runs on something 
 curl -H "Authorization: Bearer $NEST_TOKEN" -H "content-type: application/json" \
   http://127.0.0.1:3000/dispatch -d '{
     "message": "Which of our rivers is longest?",
-    "model": { "provider": "claude", "model": "claude-opus-5-5", "options": { "effort": "high" } },
+    "model": { "provider": "claude", "model": "claude-opus-5-6", "options": { "effort": "high" } },
     "result": { "type": "object", "properties": { "river": { "type": "string" } }, "required": ["river"] }
   }'
 ```

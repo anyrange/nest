@@ -72,7 +72,7 @@ const build = (
     name: rest.name,
   }));
 
-const opus = { operation: "chat", provider: "claude", model: "claude-opus-5-5" };
+const opus = { operation: "chat", provider: "claude", model: "claude-opus-5-6" };
 const astra = { operation: "chat", provider: "codex", model: "gpt-6.3-astra" };
 const haiku = { operation: "chat", provider: "claude", model: "claude-haiku-5-5" };
 const agent = { operation: "invoke_agent" };
@@ -98,7 +98,7 @@ export const trace = build(TRACE, start, [
     in: "req",
     name: "nest.run",
     ...agent,
-    model: "claude-opus-5-5",
+    model: "claude-opus-5-6",
     from: 0.05,
     to: 41.9,
   },
@@ -107,7 +107,7 @@ export const trace = build(TRACE, start, [
     in: "run",
     name: "nest.attempt",
     ...agent,
-    model: "claude-opus-5-5",
+    model: "claude-opus-5-6",
     from: 0.06,
     to: 9.4,
     status: "error",
@@ -323,7 +323,7 @@ export const workflow = build(WORKFLOW, began, [
         in: "p1",
         name: `review ${name}`,
         ...agent,
-        model: "claude-opus-5-5",
+        model: "claude-opus-5-6",
         from: at,
         to: at + long,
       },
@@ -450,7 +450,7 @@ export const logs: ReadonlyArray<Log> = (
       31,
       "warn",
       "nest",
-      "Failing over from claude/claude-opus-5-5 to codex/gpt-6.3-astra: 429 rate_limit_error",
+      "Failing over from claude/claude-opus-5-6 to codex/gpt-6.3-astra: 429 rate_limit_error",
       { "nest.attempt": 2, "nest.failover.reason": "limit" },
     ],
     [
@@ -627,7 +627,7 @@ const factor = (
 });
 
 export const outliers: ReadonlyArray<OutlierFactor> = [
-  factor("gen_ai.request.model", "claude-opus-5-5", 0.97, 0.41),
+  factor("gen_ai.request.model", "claude-opus-5-6", 0.97, 0.41),
   factor("http.response.status_code", "429", 0.52, 0.004),
   factor("nest.machine", "build-box", 0.88, 0.55),
   factor("nest.project", "storefront", 0.71, 0.4),
@@ -671,10 +671,10 @@ export const facets: ReadonlyArray<Facet> = [
     key: "model",
     label: "Model",
     values: [
-      { value: "claude-opus-5-5", count: 3120 },
+      { value: "claude-opus-5-6", count: 3120 },
       { value: "gpt-6.3-astra", count: 2408 },
       { value: "claude-haiku-5-5", count: 1304 },
-      { value: "gemini-4-carbon-preview-2026-11", count: 372 },
+      { value: "gemini-4-neon", count: 372 },
     ],
   },
   {
@@ -703,7 +703,7 @@ export const nodes: ReadonlyArray<ServiceNode> = [
   { id: "slack", kind: "service", label: "slack-bot", calls: 318, errors: 0, p95: 9.1e7 },
   { id: "nest", kind: "service", label: "nest", calls: 3222, errors: 12, p95: 9.4e10 },
   { id: "mini", kind: "service", label: "nest@mac-mini", calls: 611, errors: 1, p95: 7.2e10 },
-  { id: "opus", kind: "model", label: "claude-opus-5-5", calls: 3120, errors: 212, p95: 2.9e10 },
+  { id: "opus", kind: "model", label: "claude-opus-5-6", calls: 3120, errors: 212, p95: 2.9e10 },
   { id: "astra", kind: "model", label: "gpt-6.3-astra", calls: 2408, errors: 9, p95: 1.8e10 },
   { id: "haiku", kind: "model", label: "claude-haiku-5-5", calls: 1304, errors: 0, p95: 6.1e9 },
   { id: "bash", kind: "tool", label: "Bash", calls: 1715, errors: 140, p95: 3.1e10 },

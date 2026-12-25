@@ -561,7 +561,7 @@ export const TurnCompleted = Schema.Struct({
  * not do as asked, such as an effort it cannot set, in which case it runs at its default.
  *
  * One with `model` is what the session runs on, whole: the model and its effort as the agent
- * names their values, and `modelName` and `effortName` as it shows them (`Opus 5.5`, `High`),
+ * names their values, and `modelName` and `effortName` as it shows them (`Opus 5.6`, `High`),
  * where it does. A harness tells it on the first turn, asked for or the agent's default, and
  * whenever the agent changes it; without `effort`, the model has no effort setting.
  */
@@ -1109,7 +1109,7 @@ export type ModelSetting = typeof ModelSetting.Type;
 /**
  * A model a harness can run, as the harness lists it: `id` is the `model` of a selection,
  * `label` what the harness shows for it. `aliases` are the other names the harness has for it
- * (`opus`, of `claude-opus-5-5`): a selection may use one, and is recorded by the `id`.
+ * (`opus`, of `claude-opus-5-6`): a selection may use one, and is recorded by the `id`.
  */
 export const ModelInfo = Schema.Struct({
   id: Schema.String,
@@ -1168,7 +1168,7 @@ export const Discovery = Schema.Struct({
   /** Why it cannot run, when it cannot, with a message for a person. */
   unavailable: Schema.optional(Schema.Struct({ reason: Unavailable, message: Schema.String })),
   models: Schema.Array(ModelInfo),
-  /** The model it runs when a ref names none (`claude`, not `claude/claude-opus-5-5`), where it says. */
+  /** The model it runs when a ref names none (`claude`, not `claude/claude-opus-5-6`), where it says. */
   defaultModel: Schema.optional(Schema.String),
   source: ModelsSource,
 });

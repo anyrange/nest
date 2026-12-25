@@ -53,7 +53,7 @@ describe("a page of providers while a change is made", () => {
       id: "claude",
       changes: {
         label: "Mine",
-        hiddenModels: ["claude-opus-5-5"],
+        hiddenModels: ["claude-opus-5-6"],
         customModels: [{ id: "claude-next" }],
         env: { TOKEN: { secretValue: "s3cr3t" }, REGION: "eu" },
       },
@@ -64,8 +64,8 @@ describe("a page of providers while a change is made", () => {
     });
     expect(JSON.stringify(claude)).not.toContain("s3cr3t");
     expect(claude?.models.map(({ id, hidden, custom }) => [id, hidden, custom])).toEqual([
-      ["claude-opus-5-5", true, undefined],
-      ["claude-sonnet-5-5", false, undefined],
+      ["claude-opus-5-6", true, undefined],
+      ["claude-sonnet-5-6", false, undefined],
       ["claude-haiku-5-5", false, undefined],
       ["claude-next", false, true],
     ]);
@@ -170,17 +170,17 @@ describe("a page of providers while a change is made", () => {
   it("has its models in the order given, and keeps it as one is added", () => {
     const claude = named(samplePage, "claude");
     const modelOrder = orderWith(claude, "claude-haiku-5-5", -1);
-    expect(modelOrder).toEqual(["claude-opus-5-5", "claude-haiku-5-5", "claude-sonnet-5-5"]);
-    expect(orderWith(claude, "claude-opus-5-5", -1)).toBeUndefined();
+    expect(modelOrder).toEqual(["claude-opus-5-6", "claude-haiku-5-5", "claude-sonnet-5-6"]);
+    expect(orderWith(claude, "claude-opus-5-6", -1)).toBeUndefined();
     expect(orderWith(claude, "claude-haiku-5-5", 1)).toBeUndefined();
     const page = after(
       { type: "update", id: "claude", changes: { modelOrder } },
       { type: "update", id: "claude", changes: { customModels: [{ id: "next" }] } },
     );
     expect(page.providers[0]?.models.map(({ id }) => id)).toEqual([
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       "claude-haiku-5-5",
-      "claude-sonnet-5-5",
+      "claude-sonnet-5-6",
       "next",
     ]);
   });
@@ -391,14 +391,14 @@ describe("the page of providers", () => {
           <ProvidersSettings.Lineups />
         </ProvidersSettings.Root>,
       ),
-    ).toContain("Opus 5.5");
+    ).toContain("Opus 5.6");
   });
 
   it("offers what its host keeps, and nothing more", () => {
     const { takes: _takes, checkedAt: _checkedAt, ...older } = samplePage;
     const full = html(<ProvidersSettings {...samplePage} onChange={nothing} />);
     const page = html(<ProvidersSettings {...older} onChange={nothing} />);
-    for (const words of ["Accent color of", "Move Opus 5.5 down"]) {
+    for (const words of ["Accent color of", "Move Opus 5.6 down"]) {
       expect(full).toContain(words);
       expect(page).not.toContain(words);
     }

@@ -8,7 +8,7 @@ const action =
 
 const Full = () => (
   <RunFooter
-    model={{ id: "claude/claude-opus-5-5", name: "Opus 5.5" }}
+    model={{ id: "claude/claude-opus-5-6", name: "Opus 5.6" }}
     effort="High"
     durationMs={78_000}
     tokens={48_210}
@@ -30,10 +30,7 @@ const Full = () => (
 );
 
 const Short = () => (
-  <RunFooter
-    model={{ id: "antigravity/gemini-4-carbon", name: "Gemini 4 Carbon" }}
-    durationMs={4200}
-  />
+  <RunFooter model={{ id: "antigravity/gemini-4-neon", name: "Gemini 4 Neon" }} durationMs={4200} />
 );
 
 export default { "With actions": Full, "What is known": Short };

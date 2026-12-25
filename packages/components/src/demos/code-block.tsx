@@ -2,7 +2,7 @@ import { CodeBlock } from "@/components/nestcn/code-block";
 
 const short = `const result = await nest.run({
   message: "Summarize README.md in three lines.",
-  model: { provider: "claude", model: "claude-opus-5-5" },
+  model: { provider: "claude", model: "claude-opus-5-6" },
 });`;
 
 const long = Array.from(

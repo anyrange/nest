@@ -46,7 +46,7 @@ const agent: AgentNode = {
       id: "tests",
       name: "Store tests",
       of: "antigravity",
-      model: "Gemini 4 Carbon",
+      model: "Gemini 4 Neon",
       status: "waiting",
       task: "Cover the memory and SQLite stores with one suite.",
       cost: 0.33,

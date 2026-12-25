@@ -15,7 +15,7 @@ const produce = defineJob({
   run: async (job) => {
     const script = await job.delegate("write", {
       message: `Write a script for a short video: ${job.runData.piece}`,
-      model: { provider: "claude", model: "claude-opus-5-5" },
+      model: { provider: "claude", model: "claude-opus-5-6" },
       result: z.object({ lines: z.array(z.string()) }),
     });
     const video = await job.step("render", ({ signal, progress }) =>

@@ -3,7 +3,7 @@ import { UsageBreakdown } from "@/components/nestcn/usage-breakdown";
 const rows = [
   {
     id: "1",
-    name: "Opus 5.5",
+    name: "Opus 5.6",
     provider: "claude",
     input: 4_820_000,
     output: 212_000,
@@ -21,7 +21,7 @@ const rows = [
   },
   {
     id: "3",
-    name: "Gemini 4 Carbon",
+    name: "Gemini 4 Neon",
     provider: "antigravity",
     input: 1_380_000,
     output: 58_000,
