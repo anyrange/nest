@@ -30,13 +30,13 @@ if (result.status === "succeeded") {
 await nest.close();
 ```
 
-Pick a model, send a message, get a typed answer. A **model** is one of a **provider** (Claude Code, Codex, an account of one, any ACP agent). Each message is a **run** on a **thread**, which goes on over any number of messages, on any model. Nothing has to be defined first: a [preset](docs/guide/presets.md) keeps options you use often under a name, and a run's agent can [hand work to others](docs/guide/delegation.md) on any model you let it use.
+A **model** belongs to a **provider** (Claude Code, Codex, Antigravity, Pi, or any ACP agent). Each message starts a **run** on a **thread**; threads span multiple turns and can switch models between runs. Nothing needs to be configured up front: [presets](docs/guide/presets.md) save reusable run options under a name, and agents can [delegate work](docs/guide/delegation.md) to child runs on any allowed model.
 
-Embed it in your product for anything from in-app AI workflows to a full agentic development environment (ADE). [Project mode](#project-mode) adds a folder convention for presets, jobs and skills. A [CLI](#cli) is included for sending messages, inspecting providers, and serving HTTP or MCP.
+Embed Nest in your product for anything from in-app AI workflows to a full agentic development environment (ADE). [Project mode](#project-mode) adds a folder convention for presets, jobs, and skills. A [CLI](#cli) is included for dispatching runs, inspecting providers, and serving HTTP or MCP.
 
 ## nestcn
 
-[nestcn](https://nestcn.anyranges.workers.dev) is a shadcn registry of agent UI components: transcripts, tool calls, approvals, composers, model pickers, usage and traces. It works with or without Nest.
+[nestcn](https://nestcn.anyranges.workers.dev) is a shadcn registry of agent UI components: transcripts, tool calls, approvals, composers, model pickers, usage, and traces. It works with or without Nest.
 
 ```sh
 npx shadcn@latest add anyrange/nest/tool-call
@@ -50,11 +50,11 @@ pnpm add @anyrange/nest
 
 ## Configure
 
-The machine that runs Nest needs Node.js 22.18+ and at least one coding agent's CLI installed and signed in: Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), Pi (`pi`), or any ACP agent. Run `pnpm nest catalog` or call `nest.catalog()` to see what is available.
+Nest requires Node.js 22.18+ and at least one provider CLI installed and signed in: Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), Pi (`pi`), or any ACP agent. Run `pnpm nest catalog` or call `nest.catalog()` to see what is available.
 
 ## Usage
 
-See what this machine can run:
+List available providers and models:
 
 ```ts
 import { createNest } from "@anyrange/nest";
@@ -79,7 +79,7 @@ for (const provider of await nest.catalog()) {
 //   ...
 ```
 
-Start a run on one of them and stream it:
+Start a run and stream its output:
 
 ```ts
 const run = await nest.dispatch({
@@ -94,7 +94,7 @@ for await (const { event } of run.events()) {
 }
 ```
 
-Go on with its thread, on another model if you like:
+Continue the thread on another model:
 
 ```ts
 await nest.threads.send(run.thread, {
@@ -103,13 +103,13 @@ await nest.threads.send(run.thread, {
 });
 ```
 
-To not name a model every time, [save a default one](#nestdefaultmodel).
+To avoid passing a model on every call, [save a default model](#nestdefaultmodel).
 
 ## API
 
 ### `createNest(options?)`
 
-Starts Nest with its built-in providers (`claude`, `codex`, `antigravity`, `pi`), each loaded when first used, and an in-memory store. Pass `providers` to add, override, or disable (`false`) one, `presets` and `jobs` to use by name, `model` for the one to run on when nothing else names one, or `storage` (such as `sqlite(file)`) for persistence across processes. All options: [docs/guide/providers.md](docs/guide/providers.md) and [docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md).
+Starts Nest with lazy-loaded built-in providers (`claude`, `codex`, `antigravity`, `pi`) and an in-memory store. Pass `providers` to add, override, or disable (`false`) providers, `presets` and `jobs` to register by name, `model` to set a fallback model, or `storage` (such as `sqlite(file)`) for persistence across processes. All options: [docs/guide/providers.md](docs/guide/providers.md) and [docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md).
 
 ```ts
 import { createNest } from "@anyrange/nest";
@@ -128,7 +128,7 @@ Inspects each configured provider without a model turn: installation, sign-in st
 
 ### `nest.defaultModel`
 
-The model a run is on when neither its dispatch, its thread's last run, its preset nor `createNest({ model })` names one. `set` checks it against the catalog and keeps it in the store, so use `sqlite(file)` to have it the next time. With none saved, the first available provider's own default is used. ([docs/guide/models.md](docs/guide/models.md#the-saved-default))
+Gets, sets, or clears the stored default model, used when no model is specified by the dispatch, the thread's previous run, the preset, or `createNest({ model })`. `set` validates against the catalog and writes to the store (use `sqlite(file)` to persist across restarts). If none is saved, Nest falls back to the first available provider's default model. ([docs/guide/models.md](docs/guide/models.md#the-saved-default))
 
 ```ts
 await nest.defaultModel.set({
@@ -142,7 +142,7 @@ await nest.defaultModel.clear();
 
 ### `nest.providers`
 
-The providers as a person sets them up on a settings page, kept in the store: more accounts of one, any ACP agent, what each runs with, which are off, their order, and the models a picker shows. A secret stays in your keychain or secret manager: Nest keeps a reference to it. ([docs/guide/harnesses.md](docs/guide/providers.md#providers-a-person-sets-up))
+Manages user-configured providers in the store: additional accounts, custom ACP agents, environment and launch settings, enabled state, ordering, and model visibility. Secrets stay in your keychain or secret manager; Nest stores only a reference. ([docs/guide/providers.md](docs/guide/providers.md#providers-a-person-sets-up))
 
 ```ts
 await nest.providers.add("claude-work", { kind: "claude", home: "~/.claude-work" });
@@ -153,7 +153,7 @@ await nest.dispatch({ message: "Hello", model: { provider: "claude-work", model:
 
 ### `nest.models`, `nest.cooldowns` and `nest.usage`
 
-What a settings screen is made of: failover lists saved by a name (`model: { list: "router" }` on a dispatch or a preset), what is passed over after a usage limit, how much of each plan is used, and what the runs used and cost. `nest.changes()` says when to read them again. ([docs/guide/models.md](docs/guide/models.md#saved-lists))
+Manage named failover lists (`model: { list: "router" }` on a dispatch or preset), rate-limit cooldowns, provider plan limits, and token and cost totals across runs. `nest.changes()` signals when these values change so clients know when to re-read. ([docs/guide/models.md](docs/guide/models.md#saved-lists))
 
 ```ts
 await nest.models.set("router", [
@@ -167,15 +167,15 @@ await nest.usage.totals({ by: "preset", since: "7 days" });
 
 ### `nest.run([preset,] options)` and `nest.dispatch([preset,] options)`
 
-`dispatch` queues a run and returns a `Run` handle; `run` also waits for what it came to. Pass `message`, and optionally `thread` or `key` for a conversation, `model` (one, or a list to fail over on), `result` (any Standard Schema, validated and retried), `instructions`, `tools`, `access` or `workspace`, with a preset's as the defaults if you name one. All options: [docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md).
+`dispatch` queues a run and returns a `Run` handle; `run` dispatches and waits for the result. Pass `message`, plus optional `thread` or `key`, `model` (a single model or failover list), `result` (any Standard Schema, validated and retried), `instructions`, `tools`, `access`, or `workspace`. Passing a preset supplies defaults for these options. All options: [docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md).
 
 ### `run.wait(options?)`
 
-Resolves when the run settles to a union on `status`: `"succeeded"`, `"failed"`, `"cancelled"`, or `"interrupted"`, with its `run` and `thread`. Never throws on run failures; pass `{ signal }` to stop waiting without cancelling the run.
+Waits for the run to finish and returns a result discriminated by `status` (`"succeeded"`, `"failed"`, `"cancelled"`, or `"interrupted"`), along with the `run` and `thread` IDs. Never throws on run failures; pass `{ signal }` to stop waiting without cancelling the run.
 
 ### `run.events(options?)`
 
-Returns an async iterator of stored events and live deltas until the run settles. Pass `{ after }` (a `gseq`) to resume without gaps, or `{ signal }` to stop.
+Returns an async iterator of stored events and live deltas until the run finishes. Pass `{ after }` (a `gseq`) to resume without gaps, or `{ signal }` to stop.
 
 ### `run.steer(text, options?)`
 
@@ -183,15 +183,15 @@ Injects a message into a turn in progress, or queues it as the thread's next mes
 
 ### `run.interrupt(options?)`
 
-Ends the turn in progress where it is, as a chat's Stop button does: the run succeeds with what the agent had said, and the thread's next message goes on in the same session. `run.cancel()` stops the run instead. ([docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md#interrupting-a-turn))
+Stops the current turn and finishes the run with whatever the agent has output so far (or fails with `no_result` if a typed `result` was required), keeping the session open for the next message. `run.cancel()` cancels the run instead. ([docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md#interrupting-a-turn))
 
 ### `nest.threads`
 
-Sends to, lists, reads and changes threads: `send`, `timeline` (a thread as a chat shows it), `fork`, `compact`, `rollback` (with its files, where `checkpoints` are on), `diff`, `rename`, `archive` and `remove`. ([docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md#thread-operations))
+Manages threads: `send`, `list`, `read`, `timeline` (a chat-ready view of runs and items), `fork`, `compact`, `rollback` (including workspace files when `checkpoints` are enabled), `diff`, `rename`, `archive`, `unarchive`, and `remove`. ([docs/guide/runs-and-threads.md](docs/guide/runs-and-threads.md#thread-operations))
 
 ### `defineJob(options)`
 
-Defines work in code instead of a prompt: delegate to agents, do steps of your own, ask a person and wait. Finished steps are kept in the store, so a job whose process stopped goes on where it was, and one that waits for an answer holds no process. Dispatched, scheduled and cancelled as any run is. ([docs/guide/jobs.md](docs/guide/jobs.md))
+Defines multi-step workflows in code: delegate to agents, run custom steps, ask a user for input, and wait. Completed steps are saved in the store, so jobs resume after a restart and hold no process while waiting. Jobs are dispatched, scheduled, and cancelled like any other run. ([docs/guide/jobs.md](docs/guide/jobs.md))
 
 ```ts
 const produce = defineJob({
@@ -209,7 +209,7 @@ const produce = defineJob({
 
 ### `definePreset(options)` and `defineTool(options)`
 
-`definePreset` keeps `instructions`, `tools`, a `model`, a typed `result` and the other options of a run under a name. `defineTool` defines an async function with a schema-checked input that runs in your Node process; a dispatch takes `tools` too. All options: [docs/guide/presets.md](docs/guide/presets.md) and [docs/guide/tools.md](docs/guide/tools.md).
+`definePreset` bundles reusable run options (`instructions`, `tools`, `model`, a typed `result`, and more) under a name. `defineTool` defines an async function with schema-validated input that runs in your Node process; tools can also be passed directly to `dispatch` or `run`. All options: [docs/guide/presets.md](docs/guide/presets.md) and [docs/guide/tools.md](docs/guide/tools.md).
 
 ```ts
 import { createNest, definePreset, defineTool } from "@anyrange/nest";
@@ -247,17 +247,17 @@ Standard Web Fetch handler for Nest's HTTP API behind the `http` option's token,
 
 ### `nest.machines`
 
-Other machines, each with a Nest of its own, reached through this one: a phone or a laptop holds one address and one token, and `machines.connect("box")` gives it the box's Nest. A token names the machines it may reach. ([docs/integrations/remote.md](docs/integrations/remote.md#one-nest-for-many-machines))
+Connects to remote Nest instances (over HTTP, SSH, or a custom transport) and proxies them through this Nest. Clients hold one URL and token, and `machines.connect("box")` returns a Nest client for that machine. Client tokens can be scoped to specific machines. ([docs/integrations/remote.md](docs/integrations/remote.md#one-nest-for-many-machines))
 
 ### `connectNest({ url, token })`
 
-The same calls for a Nest that runs on another machine, over its HTTP routes, from `@anyrange/nest/remote`: its runs go on when this process ends or the network drops. `nest.tokens` makes a token for each client, which may only read, or use it without managing it. ([docs/integrations/remote.md](docs/integrations/remote.md))
+Remote HTTP client from `@anyrange/nest/remote` exposing the same Nest API for a remote instance; runs continue even if the client disconnects or exits. Use `nest.tokens` on the server to issue per-client bearer tokens with scoped access (`ingest`, `read`, `use`, or `full`). ([docs/integrations/remote.md](docs/integrations/remote.md))
 
 ### `nest.close()`
 
 Stops active sessions, their processes, and the worker lease (also supports `await using`); unfinished runs remain in the store for recovery.
 
-Also on `nest`: `runs`, `requests` (approvals and questions), `attachments` (bytes a message carries, by id), `workspaces`, `events()`, `planUsage()`, and `auth`, which [signs the providers in and out](docs/guide/providers.md#signing-in-and-out). Use `@anyrange/nest/effect` for Effect 4, or `@anyrange/nest/core` without built-in providers.
+Also on `nest`: `runs`, `requests` (approvals and questions), `attachments` (stored binary attachments by ID), `workspaces`, `events()`, `planUsage()`, and `auth` ([provider sign-in and sign-out](docs/guide/providers.md#signing-in-and-out)). Use `@anyrange/nest/effect` for Effect 4, or `@anyrange/nest/core` without built-in providers.
 
 ## Project mode
 
@@ -300,14 +300,11 @@ All commands and flags: [docs/integrations/cli.md](docs/integrations/cli.md).
 
 ## Examples
 
-- [`minimal`](examples/minimal): one `nest.run` with no names, on whichever provider is installed.
-- [`kitchen-sink`](examples/kitchen-sink): the plain API end to end: a tool and a typed result,
-  threads by key, child runs, a worktree with approvals, the catalog, a SQLite store and HTTP.
-- [`project`](examples/project): the file convention, run by the CLI, with Effect tools, HTTP
-  routes and a GitHub webhook.
+- [`minimal`](examples/minimal): a single `nest.run` call with no config, preset, or model, using whichever provider is installed.
+- [`kitchen-sink`](examples/kitchen-sink): the plain API end to end: tools, typed results, keyed threads, delegation, jobs, worktrees with approvals, the catalog, SQLite storage, and HTTP.
+- [`project`](examples/project): the folder convention run by the CLI, with Effect tools, HTTP routes, and a GitHub webhook.
 
-[`playground/perch`](playground/perch) is a desktop app for coding agents with Nest as its only
-engine, and its interface is built with [nestcn](packages/components).
+[`playground/perch`](playground/perch) is a desktop app for coding agents powered by Nest, with its UI built from [nestcn](packages/components).
 
 ## Documentation
 
