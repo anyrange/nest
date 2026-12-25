@@ -1,5 +1,136 @@
 # @anyrange/nest
 
+## 0.18.0
+
+### Minor Changes
+
+- 6e2ce3f: An audit of the core: the stores, the HTTP routes, the remote client, threads, schedules, follows, jobs and the timeline.
+
+  Fixed, among others:
+
+  - A message is in its place in the timeline when a steer or a tool came while it was written, and a run's usage and context are told alike live, on a read and after a rollback. A page with a `limit` has every run that has not ended.
+  - Aborting the signal of a `dispatch` before it has come back cancels the run. `wait()` says `failed`, with the error, when a result schema's own code throws, and no longer `interrupted`.
+  - A remote client sends its own `headers` (a proxy's) when it checks which Nest answers, takes an `app` address without a last slash, and asks for the usage since ever.
+  - `GET /catalog` names an account only to who may set providers up. `POST /runs/:id/cancel` needs no body, and an unknown state of a follow is refused.
+  - Records read from a store are frozen: changing one no longer changes the store. A transaction interrupted as it opens no longer blocks the next one.
+  - A dispatch or a schedule with a time that is no date is refused (`invalid_time`).
+
+  Gone:
+
+  - `schedules.enable` and `schedules.disable`, with their routes: use `resume` and `pause`.
+  - For those who write a store or read one directly: `signals.last`, `outbox.nextDue`, `leases({ expired })`, `claim({ limit })` and a driver's `close`.
+  - `ref` and `head` of a checkpoint in the timeline, and the request schemas `Http` exported.
+
+- 6e2ce3f: About forty bugs fixed in how Nest runs agents, tools, worktrees, sign-ins and machines. Those you may have met:
+
+  - An agent is shown the fields of a result or a tool input that is a union, a class or a named struct. One that is no object at all is refused where it is defined. A tool whose output is no object no longer hides every tool from an MCP client.
+  - Removing a worktree without `force` keeps new files that git was set to hide, and a branch whose commits git cannot count. Nest started from a git hook works on its own repository.
+  - A page of providers that reads again on each change no longer loops when a built-in agent is not installed.
+  - A stray file beside the skill folders is passed over, and a skill's description may run over several lines.
+  - A run is cancelled when the cancel meets it as it begins to wait or pause, or while it waits for another process's repository lock. A tool call that was cut short keeps its command and output.
+  - The workspace limit follows links whose target is not there yet, and refuses search patterns that climb out of it. With `access: "none"` and the network on, Claude Code's web tools work.
+  - The effort a dispatch asks for goes before the one in the preset's or Nest's list of models.
+  - An agent reads and cancels a run it started by messaging another thread, and no longer reaches that thread's schedules.
+  - A refused change to a provider leaves its secret alone, two processes' changes to one provider are both kept, and a machine added twice at once keeps its token. A machine behind a proxy that answers for it is not `ready`.
+  - A `lease`, a `cooldownMillis` or a limit that is no usable number is refused, or held to the most there is.
+
+  Gone from `@anyrange/nest/effect`, each with nothing that used it: `Workspace.check` and the `maxOutput` and `stdin` of its commands, `Tool.isTool`, `Toolkit.BuiltinTool`, `Events.ThreadId` and `Events.RunId`, the schema types that `Schemas` passed on, the catalog's `maxAge` (an answer is kept for 5 minutes), and the `base` of `Machines.addressOf`. A toolkit's `release` that fails is run again.
+
+- 6e2ce3f: Removed what nothing used or produced: the `CheckpointEntry` schema, `Checkpoints.list`, `onFailover` of `Failover.run`, and the `Schedules.nextAfter` re-export.
+- 6e2ce3f: Gone:
+
+  - `nest serve` and `nest/mcp` no longer read `NEST_MCP_TOKEN`: set `NEST_TOKEN`. `LEGACY_TOKEN_VARIABLE` is gone with it.
+
+  Changed:
+
+  - `nest run` refuses `--worktree` with `--workspace`, and `nest machine add` `--directory` without `--ssh`, where one was ignored.
+  - `nest provider set --unset` takes the names of the flags (`arg`, `account-home`, `sign-in-method`, `model-order`).
+  - `nest.config.ts`, `app.ts` or a `preset.ts` without a default export is an error, where it was taken as not there.
+  - `resolve` of a `providerRegistry` is also given the commands in use, so that it keeps the versions they are of.
+
+  Fixed:
+
+  - The providers page no longer stops Nest for seconds while it looks at how Claude Code or Antigravity was installed.
+  - Providers can be installed and updated with npm on Windows, and registry agents that come as a zip unpacked.
+  - Updating a registry agent no longer removes the version another provider of it runs.
+  - A key that a program prints in colour is kept out of the failure, and launch arguments out of the catalog.
+  - The tools of an agent that speaks MCP over stdio run side by side, and one may take longer than five minutes.
+  - An ACP agent that answers with `error: null`, or an error without a code, no longer leaves a run waiting.
+  - Codex with launch arguments starts again after the system cleared its temporary files, and says so where only the adapter's own `codex` is there.
+  - A server set up over SSH: its secrets are in no program's arguments, a corrected build of the same version is taken, and an update that fails says whether the version before runs again.
+  - What went wrong is told: signing out of a Codex that cannot start, an account's home that cannot be made, a Pi that does not say its version, and an error in a GitHub handler.
+  - The links of the package's README work on npm.
+
+- b518e5f: An agent can hand work to agents on your other machines. Name them in its `delegation` toolkit (`machines: ["box"]`, or `true`) and `delegate` takes a `machine`; `capabilities` says which there are and what each can run. Such a child is waited for, messaged, steered, read and cancelled as any other, asks its questions here, counts in the tree's usage and budget, has no more access than its parent, and is found again after a restart or a dropped connection. The machine's Nest has to be of this version too.
+
+  Also new:
+
+  - `ceiling` on a dispatch: the most a run and what it causes may do, whatever its preset may.
+  - `idempotencyKey` as a filter of `nest.runs.list` and `GET /runs`.
+  - `attempts` on a job's step: how often it is begun again when its process stops in the middle of it (default 5).
+
+- 6e2ce3f: Claude Code's workflows: a run whose agent launched one goes on until it ends and the agent has answered it, where its session was closed after five quiet minutes and the workflow with it. `workflow.updated` events and a `workflow` item in the timeline tell its phases and agents, and cancelling or interrupting the run stops it.
+- 0055513: Nest is now a model, a thread and a run. `nest.run({ message, model, result })` needs nothing defined first; an agent definition is now a **preset**, run options kept under a name. This breaks most code that uses Nest:
+
+  | Before                                                                         | Now                                                                                   |
+  | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+  | `defineAgent({ name, models })`                                                | `definePreset({ name, model })`; every option of it is one of a dispatch too          |
+  | `createNest({ agents, harnesses, models })`                                    | `createNest({ presets, jobs, providers, model })`; jobs have an option of their own   |
+  | `model: "claude/claude-opus-5-5", options: { effort }`                         | `model: { provider: "claude", model: "claude-opus-5-5", options: { effort } }`        |
+  | `model: "claude"`                                                              | `model: { provider: "claude", model: "default" }`                                     |
+  | `models: ["a/b", "c/d"]`, `models: "router"`                                   | `model: [{ … }, { … }]`, `model: { list: "router" }`                                  |
+  | `(await nest.dispatch(agent, options)).wait()`                                 | `nest.run(options)` or `nest.run(preset, options)`; `dispatch` still gives the handle |
+  | `nest.run(id)`                                                                 | `nest.runs.handle(id)`                                                                |
+  | `nest.agents`                                                                  | `nest.presets`                                                                        |
+  | `nest.defaultModel.set("a/b", options)`                                        | `nest.defaultModel.set({ provider, model, options })`                                 |
+  | `nest.cooldowns.clear("a/b")`                                                  | `nest.cooldowns.clear({ provider, model })`                                           |
+  | `usage.totals({ by: "agent" })`, `"harness"`                                   | `by: "preset"`, `"provider"`                                                          |
+  | `job.agent(name, agent, options)`                                              | `job.delegate(name, preset, options)`, or with options alone                          |
+  | `agent` on runs, events, schedules, lists and a tool's context                 | `preset`, or `job` for a job's; absent where a run named none                         |
+  | `harness` and `harness/model` in runs, events, the catalog and usage           | `provider`, and a selection                                                           |
+  | `UnknownAgent`, `UnknownHarness`; the reasons `unknown_harness`, `wrong_agent` | `UnknownPreset`, `UnknownProvider`; `unknown_provider`, and none                      |
+  | `nest/effect`: `Agent.make`                                                    | `Preset.make`                                                                         |
+  | `@anyrange/nest/ssh`                                                           | `@anyrange/nest/remote/ssh`                                                           |
+
+  Threads have no agent. Any preset and any model may take a thread's next message, and one that names neither goes on as the last run did (`nest.threads.send(id, { message })`). A `key` names one thread of a project, where it was one of each agent's.
+
+  Delegation takes the place of orchestration, and needs no list of agents. `toolkits: { delegation: true }` lets an agent give a task to another on any model that can run, with its own setup and never more access:
+
+  | Before                                                 | Now                                                                                                                                                                              |
+  | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | `toolkits: { orchestration: { agents: [...] } }`       | `toolkits: { delegation: true }`; `preset` for what children run with                                                                                                            |
+  | `models` (default none), `worktrees` (default `false`) | `models` (default `"any"`, or `"inherit"`), `worktrees` (default `true`)                                                                                                         |
+  | `read: "project"`, `message: "project"`                | `reach: "project"`                                                                                                                                                               |
+  | `list_agents`                                          | `capabilities`                                                                                                                                                                   |
+  | `start_thread`                                         | `delegate`                                                                                                                                                                       |
+  | `send_message`, `steer_run`                            | `thread_send`, with `mode: "steer"` to steer                                                                                                                                     |
+  | `read_run`, `read_thread`, `list_threads`              | `thread_read`                                                                                                                                                                    |
+  | `cancel_run`                                           | `thread_cancel`                                                                                                                                                                  |
+  | `wait_children`, `notify`                              | nothing to call: the thread is told when a child ends or asks (`mode: "async"`), or the same run goes on with what they came to (`mode: "wait"`, for a run that owes a `result`) |
+  |                                                        | `pending_request`: answers what a child asks                                                                                                                                     |
+
+  Over the wire and on disk:
+
+  | Before                                                                | Now                                                               |
+  | --------------------------------------------------------------------- | ----------------------------------------------------------------- |
+  | `POST /agents/:agent/dispatch`, `POST /agents/:agent/runs`            | `POST /dispatch`, `POST /runs`, with `preset` in the body         |
+  | `nest run --agent`, `nest thread ls --agent`, `nest usage --by agent` | `--preset`; gone; `--by preset`                                   |
+  | MCP: `list_agents`, `list_harnesses`; `agent` of `start_thread`       | `list_presets`, `list_providers`; `preset`, which may be left out |
+  | `agents/<name>/agent.ts`, jobs among them                             | `presets/<name>/preset.ts`, `jobs/<name>.ts`                      |
+  | `loadAgents` of `nest/project`                                        | `loadPresets`, `loadJobs`                                         |
+  - A store is migrated when it is first opened: threads, runs, events, schedules and settings are rewritten. An older Nest cannot open it after that, so keep a copy if you may go back. Where two agents had a thread of one key, the one used last keeps it and the other's is now `<agent>:<key>`.
+  - A Nest and those that connect to it have to be updated together: one refuses another from before this (`incompatible`).
+  - What a run came to (`wait()`, `nest.run`) has its `run` and `thread`. `POST /dispatch` and `POST /runs` refuse a field they do not know.
+  - `createNest` and `layer` refuse an option there is not, `agents`, `harnesses` and `models` among them (`InvalidOptions`, `unknown_option`).
+
+- bc93773: `ssh({ server })` of `@anyrange/nest/remote/ssh` also takes a function that gives the server, called once, when a machine is first reached or updated: an app can bundle its server then and not at its own start.
+
+### Patch Changes
+
+- 6e2ce3f: Signing in to Antigravity works on macOS with `agy` 1.5.16 and newer. It kept the sign-in in the keychain, in place of the machine's own, and Nest said that it could not finish.
+- 6e2ce3f: The page of providers (`nest.providers.page()`, `/providers-page`) has the models a person left out and those they added as they are saved, in `hiddenModels` and `customModels` of each provider. A settings page can add to them while a provider is still being checked, and lose none.
+- afea2c5: Two races are fixed. A child run on another machine no longer fails when the connection drops right after the machine took it: it is waited for, as at any other time. And a run in a worktree of a repository by its URL no longer fails with `bad object worktrees/…/HEAD` when another process is making a worktree of the same repository.
+
 ## 0.17.0
 
 ### Minor Changes
