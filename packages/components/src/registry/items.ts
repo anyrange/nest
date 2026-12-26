@@ -104,6 +104,12 @@ export const items: ReadonlyArray<Item> = [
     group: "Conversation",
   },
   {
+    name: "thread-link",
+    title: "Thread link",
+    description: "Inline link to another thread with its agent's icon and status.",
+    group: "Conversation",
+  },
+  {
     name: "timeline-divider",
     title: "Timeline divider",
     description: "Divider rows for model switches, context compaction, and checkpoints.",
@@ -176,7 +182,8 @@ export const items: ReadonlyArray<Item> = [
   {
     name: "subagent",
     title: "Subagents",
-    description: "Subagent rows with status and last activity. Flat, nested, or grouped.",
+    description:
+      "Subagent rows with status and last activity, flat, nested, or grouped, and a row for when one ends.",
     group: "Work",
   },
   {

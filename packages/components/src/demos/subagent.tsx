@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { SubagentGroup, SubagentTree } from "@/components/nestcn/subagent";
+import { SubagentGroup, SubagentOutcome, SubagentTree } from "@/components/nestcn/subagent";
 import type { Subagent } from "@/components/nestcn/subagent";
 
 function Running() {
@@ -72,4 +72,33 @@ const done: ReadonlyArray<Subagent> = [
 
 const Rows = () => <SubagentTree agents={done} onSelect={() => {}} />;
 
-export default { "While they work": Running, "Without a card": Rows };
+const Ended = () => (
+  <div className="flex flex-col">
+    <SubagentOutcome
+      agent={{
+        id: "a",
+        title: "Homepage flow and typography",
+        model: "antigravity",
+        status: "done",
+        latest: "The role line reads like the reference now",
+      }}
+      endedAt="2026-12-13T02:04:00"
+      onSelect={() => {}}
+    >
+      The role line reads like the reference now, and no sentence starts with “I work on”.
+    </SubagentOutcome>
+    <SubagentOutcome
+      agent={{
+        id: "b",
+        title: "Check it on a phone",
+        model: "codex",
+        status: "failed",
+        latest: "No simulator is running",
+      }}
+      endedAt="2026-12-13T02:06:00"
+      onSelect={() => {}}
+    />
+  </div>
+);
+
+export default { "While they work": Running, "Without a card": Rows, "When one ends": Ended };

@@ -1134,6 +1134,45 @@ describe("applyEvent", () => {
     assert.strictEqual(timeline.title, "Renamed");
   });
 
+  it("says until when a paused run waits, while it does", () => {
+    const until = time(500);
+    const { log, build } = running();
+    const paused = log.run(
+      "run_1",
+      Events.encode({ type: "run.paused", reason: "usage_limit", until }),
+    );
+    const timeline = build();
+    assert.strictEqual(only(timeline).state, "paused");
+    assert.strictEqual(only(timeline).pausedUntil, until);
+    // A read whose events stop before it has it of the run's row.
+    const early = build({
+      runs: [row("run_1", 1, { state: "paused", pausedUntil: until })],
+      events: log.events.filter((event) => event !== paused && event.event.type !== "run.started"),
+    });
+    assert.strictEqual(only(early).pausedUntil, until);
+    const resumed = log.run("run_1", Events.encode({ type: "run.resumed", reason: "limit_reset" }));
+    assert.notProperty(only(Timeline.applyEvent(timeline, resumed)), "pausedUntil");
+    const cancelled = { ...resumed, event: Events.encode({ type: "run.cancelled" }) };
+    assert.notProperty(only(Timeline.applyEvent(timeline, cancelled)), "pausedUntil");
+  });
+
+  it("has how each child ended, for a run that tells of them", () => {
+    const log = feed();
+    const settled = [
+      { run: "run_9", thread: "thr_9", title: "Second look", state: "succeeded", text: "Fine." },
+    ] as const;
+    log.run(
+      "run_1",
+      started("run_1", "", {
+        origin: { kind: "child", run: "run_9" },
+        input: { kind: "children", wait: "notify", mode: "all", settled, running: [] },
+      }),
+    );
+    const run = only(applied(log.events));
+    assert.deepStrictEqual(run.children, { settled });
+    assert.include(run.prompt, "Second look");
+  });
+
   it("changes only what an event touches, and nothing in place", () => {
     const log = feed();
     everything(log);

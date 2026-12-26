@@ -230,6 +230,13 @@ export const TimelineItem: Schema.Codec<TimelineItem> = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("step"), step: TimelineStep }),
 ]);
 
+/** What a thread is told of the runs it started: `prompt` says the same to its agent, as text. */
+export const TimelineChildren = Schema.Struct({
+  settled: Schema.Array(Events.ChildOutcome),
+  asking: Schema.optional(Schema.Array(Events.ChildQuestion)),
+});
+export type TimelineChildren = typeof TimelineChildren.Type;
+
 /** A run: what was asked, what its agent did about it, and how it ended. */
 export const TimelineRun = Schema.Struct({
   run: Schema.String,
@@ -248,6 +255,10 @@ export const TimelineRun = Schema.Struct({
   /** What it was asked, as text. Its attachments are beside it. */
   prompt: Schema.String,
   attachments: Schema.optional(Schema.Array(Events.Attachment)),
+  /** For one that tells its thread of runs it started: how each ended, and what others ask. */
+  children: Schema.optional(TimelineChildren),
+  /** While it is paused for a usage limit: until when (ISO), where that is known. */
+  pausedUntil: Schema.optional(Schema.String),
   items: Schema.Array(TimelineItem),
   text: Schema.optional(Schema.String),
   output: Schema.optional(Schema.Unknown),
@@ -832,7 +843,7 @@ const endItem = (item: TimelineItem, ended: "turn" | "run", at: string): Timelin
 
 /** A run as it ended, for the first time it is told. */
 const settle = (run: TimelineRun, state: Events.SettledState, at: string): TimelineRun => {
-  const { usageBefore: _before, usageAfter: _after, ...rest } = run;
+  const { usageBefore: _before, usageAfter: _after, pausedUntil: _until, ...rest } = run;
   return { ...rest, state, items: endItems(run.items, "run", at), completedAt: at };
 };
 
@@ -880,15 +891,24 @@ const newRun = (
   },
   at: string,
 ): TimelineRun => {
-  const attachments = History.attachmentsOf(given.input);
+  const { input } = given;
+  const attachments = History.attachmentsOf(input);
   return {
     run: id,
     state: "queued",
     ...(given.preset === undefined ? {} : { preset: given.preset }),
     ...(given.job === undefined ? {} : { job: given.job }),
     ...(given.origin === undefined ? {} : { origin: given.origin }),
-    prompt: History.textOf(given.input, false),
+    prompt: History.textOf(input, false),
     ...(attachments.length === 0 ? {} : { attachments }),
+    ...(input.kind === "children"
+      ? {
+          children: {
+            settled: input.settled,
+            ...(input.asking === undefined ? {} : { asking: input.asking }),
+          },
+        }
+      : {}),
     items: [],
     createdAt: at,
   };
@@ -1108,9 +1128,15 @@ const applyToRun = (
     case "run.waiting":
       return { ...run, state: Events.waitingState(event) };
     case "run.paused":
-      return { ...run, state: "paused" };
-    case "run.resumed":
-      return { ...run, state: "running" };
+      return {
+        ...run,
+        state: "paused",
+        ...(event.until === undefined ? {} : { pausedUntil: event.until }),
+      };
+    case "run.resumed": {
+      const { pausedUntil: _until, ...rest } = run;
+      return { ...rest, state: "running" };
+    }
     default:
       return run;
   }
@@ -1365,7 +1391,14 @@ const withRow = (run: TimelineRun, row: Store.Run, told: boolean): TimelineRun =
     ...(row.settings?.effort === undefined ? {} : { effort: row.settings.effort }),
   };
   if (!Events.isSettled(row.state)) {
-    return told ? run : { ...run, ...session, state: row.state };
+    return told
+      ? run
+      : {
+          ...run,
+          ...session,
+          state: row.state,
+          ...(row.pausedUntil === undefined ? {} : { pausedUntil: row.pausedUntil }),
+        };
   }
   return {
     ...(Events.isSettled(run.state) ? run : settle(run, row.state, row.endedAt ?? row.updatedAt)),

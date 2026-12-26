@@ -1,6 +1,7 @@
 "use client";
 
-// The agents an agent started: each on a line that says what it was for and where it got to.
+// The agents an agent started: each on a line that says what it was for and where it got to, and
+// a line for the moment one ended.
 import { GitForkIcon } from "lucide-react";
 import type { ComponentProps, ReactNode } from "react";
 
@@ -96,6 +97,82 @@ export function SubagentRow({
         )}
       </span>
     </RowLink>
+  );
+}
+
+const ENDED: Readonly<Partial<Record<AgentStatus, string>>> = {
+  done: "Finished",
+  failed: "Failed",
+  stopped: "Stopped",
+};
+
+/** An agent ended, where the one that started it hears of it. Opens on what it answered. */
+export function SubagentOutcome({
+  agent,
+  endedAt,
+  onSelect,
+  children,
+  defaultOpen,
+  className,
+  ...props
+}: Omit<ComponentProps<typeof Fold>, "children" | "onSelect"> & {
+  /** `latest` is the line shown while it is shut. */
+  agent: Subagent;
+  endedAt?: string | number | undefined;
+  /** Opens the agent, by its title. */
+  onSelect?: ((agent: Subagent) => void) | undefined;
+  /** Its whole answer. Without it there is nothing to open. */
+  children?: ReactNode;
+}) {
+  const { title, model, status, latest, href } = agent;
+  const canOpen = children !== undefined && children !== null;
+  return (
+    <Fold
+      data-slot="subagent-outcome"
+      defaultOpen={defaultOpen}
+      className={cn("min-w-0 text-[13px] leading-5", className)}
+      {...props}
+    >
+      <div className="flex min-w-0 items-baseline gap-2.5 px-2">
+        {model === undefined ? (
+          <span className="grid size-4 shrink-0 place-items-center self-center">
+            <StatusDot status={status} />
+          </span>
+        ) : (
+          <AgentIcon of={model} status={status} className="self-center" />
+        )}
+        <RowLink
+          href={href}
+          onPress={onSelect === undefined ? undefined : () => onSelect(agent)}
+          className="max-w-1/2 shrink-0 truncate rounded-sm text-left font-medium outline-none not-disabled:hover:underline not-disabled:hover:underline-offset-3 focus-visible:ring-2 focus-visible:ring-ring/70"
+        >
+          {title}
+        </RowLink>
+        <FoldTrigger
+          disabled={!canOpen}
+          className="flex-1 items-baseline gap-2.5 py-1.5 text-muted-foreground not-disabled:hover:text-foreground"
+        >
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate group-aria-expanded/fold:invisible",
+              status === "failed" && "text-destructive",
+            )}
+          >
+            {latest}
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+            {ENDED[status] ?? statusLabel(status)}
+            {endedAt === undefined ? null : (
+              <time dateTime={new Date(endedAt).toISOString()} className="ml-1.5">
+                {new Date(endedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+              </time>
+            )}
+          </span>
+          <FoldChevron />
+        </FoldTrigger>
+      </div>
+      {canOpen ? <FoldContent className="pt-1 pr-2 pb-2 pl-8.5">{children}</FoldContent> : null}
+    </Fold>
   );
 }
 

@@ -24,6 +24,14 @@ const textOf = (node: ReactNode): string => {
 
 const InLink = createContext(false);
 
+/** What a link is drawn as in place of the usual one; nothing for one that stays as it is. */
+export type RenderLink = (link: {
+  readonly href: string;
+  readonly children: ReactNode;
+}) => ReactNode;
+
+const LinkContext = createContext<RenderLink | undefined>(undefined);
+
 /** An image as a link: loading it would tell its host who reads, at an address a model chose. */
 function ImageLink({ src, alt }: { readonly src?: string | undefined; readonly alt: string }) {
   const name = alt === "" ? (src ?? "Image") : alt;
@@ -42,6 +50,13 @@ const Link = ({ children, ...props }: ComponentProps<"a">) => (
   </a>
 );
 
+/** A link the text has, which the host may draw as its own. */
+function TextLink({ children, ...props }: ComponentProps<"a">) {
+  const render = use(LinkContext);
+  const own = props.href === undefined ? undefined : render?.({ href: props.href, children });
+  return own ?? <Link {...props}>{children}</Link>;
+}
+
 const components: Components = {
   pre: ({ children }) => {
     const language = isValidElement<{ className?: string }>(children)
@@ -55,7 +70,7 @@ const components: Components = {
       {...props}
     />
   ),
-  a: ({ node: _node, ...props }) => <Link {...props} />,
+  a: ({ node: _node, ...props }) => <TextLink {...props} />,
   table: ({ node: _node, ...props }) => (
     <div className="my-3 overflow-x-auto">
       <table className="w-full border-collapse text-left text-[0.95em]" {...props} />
@@ -93,6 +108,7 @@ export const Markdown = memo(function Markdown({
   children,
   streaming = false,
   images = false,
+  renderLink,
   className,
   ...props
 }: Omit<ComponentProps<"div">, "children"> & {
@@ -101,6 +117,8 @@ export const Markdown = memo(function Markdown({
   streaming?: boolean | undefined;
   /** Loads the images it names, from wherever they are. Without it they are links. */
   images?: boolean | undefined;
+  /** Draws a link as the app's own, such as a `ThreadLink`. Give the same function each time. */
+  renderLink?: RenderLink | undefined;
 }) {
   return (
     <div
@@ -120,10 +138,12 @@ export const Markdown = memo(function Markdown({
       )}
       {...props}
     >
-      {/* A block keeps its place as the text grows, so its place is its key. */}
-      {markdownBlocks(children).map((text, index) => (
-        <Block key={index} text={text} images={images} />
-      ))}
+      <LinkContext value={renderLink}>
+        {/* A block keeps its place as the text grows, so its place is its key. */}
+        {markdownBlocks(children).map((text, index) => (
+          <Block key={index} text={text} images={images} />
+        ))}
+      </LinkContext>
     </div>
   );
 });

@@ -52,7 +52,7 @@ export function ModelSwitch({
   handoff = false,
   ...props
 }: Omit<ComponentProps<"div">, "children"> & {
-  /** Several when more than one was tried. Without any, the thread starts with `to`. */
+  /** Several when more than one was tried, or handed over. Without any, the thread starts with `to`. */
   from?: DividerModel | ReadonlyArray<DividerModel> | undefined;
   to: DividerModel;
   /** Whether the new model was told what came before, as one of another harness has to be. */
@@ -66,7 +66,8 @@ export function ModelSwitch({
       {before.map((model, index) => (
         <Fragment key={index}>
           <Model model={model} />
-          <Arrow />
+          {/* Those a handoff is from did their parts; else each was tried after the one before. */}
+          {handoff && index < before.length - 1 ? <span className="-ml-1">,</span> : <Arrow />}
         </Fragment>
       ))}
       <Model model={to} />

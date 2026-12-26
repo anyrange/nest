@@ -28,6 +28,7 @@ Components take plain props and depend on no agent framework.
 
 - `message`: User message bubble with attachments and clamping, and messages from other threads.
 - `markdown`: Markdown for streamed agent output. GFM, tables, highlighted code fences.
+- `thread-link`: Inline link to another thread with its agent's icon and status.
 - `timeline-divider`: Divider rows for model switches, context compaction, and checkpoints.
 - `run-footer`: Model, effort, duration, tokens, and cost of a finished run, with an action slot.
 - `notice`: Inline note, warning, or error with actions, and a rate-limit pause with a countdown.
@@ -42,7 +43,7 @@ Components take plain props and depend on no agent framework.
 - `tool-call`: Single tool call: kind, target, status, duration, and an expandable body.
 - `reasoning`: Model reasoning. Shows the last lines while streaming, collapses when done.
 - `plan`: Agent to-do list with step status, and a proposed plan document with actions.
-- `subagent`: Subagent rows with status and last activity. Flat, nested, or grouped.
+- `subagent`: Subagent rows with status and last activity, flat, nested, or grouped, and a row for when one ends.
 - `terminal`: Command output with ANSI colors, exit code, and tail truncation.
 - `steps`: Vertical step list with status and duration, for setup and pipelines.
 - `trace`: Waterfall of spans with timing bars.

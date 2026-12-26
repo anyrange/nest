@@ -9,22 +9,20 @@ import type { TimelineRun } from "nest/schemas";
 import { ComposerButton } from "@/components/nestcn/composer";
 import { Markdown } from "@/components/nestcn/markdown";
 import { ThreadMessage, UserMessage } from "@/components/nestcn/message";
-import type { AgentStatus } from "@/components/nestcn/provider-icon";
-import { SubagentGroup } from "@/components/nestcn/subagent";
 import { Working } from "@/components/nestcn/working";
 import { cn } from "@/lib/utils";
 
 import { forkThread, rollbackThread } from "./actions.ts";
 import { attachedOf, Attachments } from "./Attachments.tsx";
 import { api } from "./lib/api.ts";
-import type { RunInfo, ThreadInfo } from "./lib/api.ts";
 import { openTarget } from "./lib/attachments.ts";
-import { isLive, keyOf, modelLabel, rowStatus, statusWords } from "./lib/model.ts";
+import { isLive, modelLabel } from "./lib/model.ts";
 import { fail, go, useStore } from "./lib/store.ts";
 import type { Outgoing } from "./lib/store.ts";
 import { useConfirm } from "./ui.tsx";
 import { Run } from "./Run.tsx";
 import type { RunHandlers } from "./Run.tsx";
+import { StartedThreads, threadLink, threadName, ToldOfThreads } from "./Threads.tsx";
 
 type Run = typeof TimelineRun.Type;
 
@@ -40,71 +38,13 @@ const handlers: RunHandlers = {
       throw error;
     }
   },
-};
-
-const statusOf = (thread: ThreadInfo): AgentStatus => {
-  switch (rowStatus(thread, true)) {
-    case "running":
-      return "running";
-    case "waiting":
-      return "waiting";
-    case "failed":
-      return "failed";
-    default:
-      return "done";
-  }
-};
-
-/**
- * Threads a run started, under its reply: Nest's child runs, by their thread. Each is called by its
- * title and the model it runs on, which its run has.
- */
-const ChildThreads = ({ run }: { readonly run: string }) => {
-  // It renders again when the list does, and not the run it is in.
-  const threads = useStore((state) => state.threads);
-  const catalog = useStore((state) => state.catalog);
-  const [runs, setRuns] = useState<ReadonlyArray<RunInfo>>([]);
-  const children = threads
-    .filter((thread) => thread.origin.kind === "agent" && thread.origin.parentRun === run)
-    .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
-  // A run has its model once it runs, and another when that one could not answer.
-  const now = children.map(({ id, status }) => `${id} ${status}`).join(",");
-  useEffect(() => {
-    if (now === "") {
-      return;
-    }
-    let isLast = true;
-    void api.childRuns(run).then(
-      (read) => (isLast ? setRuns(read) : undefined),
-      // Its title and its status are there without it.
-      () => {},
-    );
-    return () => {
-      isLast = false;
-    };
-  }, [run, now]);
-  return children.length === 0 ? null : (
-    <SubagentGroup
-      title={children.length === 1 ? "1 thread started" : `${children.length} threads started`}
-      agents={children.map((thread) => {
-        const child = runs.find((each) => each.thread === thread.id);
-        const model = child?.model ?? child?.models[0];
-        const said = [
-          ...(model === undefined ? [] : [modelLabel(catalog, model)]),
-          ...(rowStatus(thread, true) === "running" ? [statusWords[thread.status]] : []),
-        ];
-        return {
-          id: thread.id,
-          title: thread.title,
-          model: model === undefined ? undefined : keyOf(model),
-          status: statusOf(thread),
-          latest: said.length === 0 ? undefined : said.join(" · "),
-          startedAt: thread.createdAt,
-        };
-      })}
-      onSelect={({ id }) => go({ kind: "thread", thread: id })}
-    />
-  );
+  onOtherModel: () =>
+    document
+      .querySelector<HTMLButtonElement>('[data-slot="composer"] button[aria-label^="Model:"]')
+      ?.click(),
+  threadName,
+  threads: (run, ids) => <StartedThreads run={run} ids={ids} />,
+  renderLink: threadLink,
 };
 
 /** Who speaks where Nest, and not a person or another thread, began a run. */
@@ -125,6 +65,9 @@ const Asked = ({ run, files }: { readonly run: Run; readonly files: ReactNode })
         ? state.threads.find(({ lastRun }) => lastRun === origin.run)
         : undefined,
   );
+  if (run.children !== undefined) {
+    return <ToldOfThreads told={run.children} at={run.createdAt} />;
+  }
   if (origin === undefined || origin.kind === "caller") {
     return <UserMessage attachments={files}>{prompt}</UserMessage>;
   }
@@ -171,6 +114,15 @@ const RunView = memo(function RunView({
   readonly behind: boolean;
 }) {
   const { confirm, element } = useConfirm();
+  // As one text, so what else changes in the lists does not draw the run again.
+  const ids = useStore((state) =>
+    [...state.threads, ...(state.archived ?? [])]
+      .filter(({ origin }) => origin.kind === "agent" && origin.parentRun === run.run)
+      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map(({ id }) => id)
+      .join(" "),
+  );
+  const started = useMemo(() => (ids === "" ? [] : ids.split(" ")), [ids]);
   const attached = (run.attachments ?? []).map((each, index) =>
     attachedOf(String(index), openTarget(each, api.attachmentUrl)),
   );
@@ -185,7 +137,7 @@ const RunView = memo(function RunView({
           <Asked run={run} files={<Attachments attached={attached} className="justify-end" />} />
         }
         status={behind && run.state === "queued" ? BEHIND : undefined}
-        under={<ChildThreads run={run.run} />}
+        started={started}
         handlers={handlers}
         className={cn(
           "relative gap-4",

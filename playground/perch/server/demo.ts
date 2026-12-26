@@ -13,6 +13,7 @@
 //   /workflow     launches a workflow of agents in two phases, and answers it
 //   /slow         streams for long enough to stop, steer or quit Perch
 //   /fail         fails as a provider would
+//   /limit        is at its usage limit for 26 minutes, on the model Swift
 import { readFile, writeFile } from "node:fs/promises";
 import * as NodePath from "node:path";
 
@@ -79,6 +80,7 @@ const directivesOf = (prompt: string) => {
     slow: flag("slow"),
     edit: flag("edit"),
     fail: flag("fail"),
+    limit: flag("limit"),
     plan: flag("plan"),
     run: flag("run"),
     ask: flag("ask"),
@@ -264,36 +266,45 @@ const question = async (turn: Turn): Promise<string> => {
   return `Going with **${Array.isArray(scope) ? scope.join(", ") : String(scope)}**.`;
 };
 
-/** Hands a part of the message to a thread of its own; the words of a refusal, when it is one. */
+/** Hands a part of the message to a thread of its own: its id, or the words of a refusal. */
 const delegate = async (
   turn: Turn,
   title: string,
   message: string,
   how: { readonly mode: "async" | "wait"; readonly target?: ModelSelection },
-): Promise<string | undefined> => {
+): Promise<{ readonly id: string } | { readonly refused: string }> => {
   const task = message.replace(/\/(?:children\s+\d+|thread)/, "").trim() || "look around";
-  const started = await turn.callTool("delegate", { title, task: `${title}: ${task}`, ...how });
-  return started.isError ? started.text : undefined;
+  const input = { title, task: `${title}: ${task}`, ...how };
+  const call = { title: "mcp__nest__delegate", kind: "other", tool: "mcp__nest__delegate", input };
+  let refused: string | undefined;
+  let id: string | undefined;
+  await tool(turn, call, async () => {
+    const started = await turn.callTool("delegate", input);
+    refused = started.isError ? started.text : undefined;
+    id = /thr_[\w-]+/.exec(started.text)?.[0];
+    return { status: started.isError ? "failed" : "completed", output: started.text };
+  });
+  return refused === undefined ? { id: id ?? "" } : { refused };
 };
 
 const split = async (turn: Turn, count: number, message: string): Promise<string> => {
   for (let index = 1; index <= count; index++) {
-    const refused = await delegate(turn, `Part ${index} of ${count}`, message, { mode: "wait" });
-    if (refused !== undefined) {
-      return `I could not start part ${index}: ${refused}`;
+    const part = await delegate(turn, `Part ${index} of ${count}`, message, { mode: "wait" });
+    if ("refused" in part) {
+      return `I could not start part ${index}: ${part.refused}`;
     }
   }
   return `I split it into ${count} parts and will merge what they find.`;
 };
 
 const startThread = async (turn: Turn, message: string): Promise<string> => {
-  const refused = await delegate(turn, "A second look", message, {
+  const started = await delegate(turn, "A second look", message, {
     mode: "async",
     target: { provider: DEMO, model: "steady" },
   });
-  return refused === undefined
-    ? "It is in the sidebar, and I will hear when it is done."
-    : `I could not start it: ${refused}`;
+  return "refused" in started
+    ? `I could not start it: ${started.refused}`
+    : `[A second look](#${started.id}) is on it, and I will hear when it is done.`;
 };
 
 /** What Claude Code's `Workflow` tool leads to, as its harness reports it. */
@@ -355,7 +366,7 @@ const answerOf = (turn: Turn, message: string) =>
     `You asked: *“${message.slice(0, 160)}”*.\n\n`,
     `This is Perch's **demo provider** (\`${turn.model ?? "swift"}\`${turn.effort === undefined ? "" : `, ${turn.effort} effort`}), so no model ran. `,
     "It read the workspace and is answering a word at a time, the way a real one streams through Nest's live feed.\n\n",
-    "Try `/edit`, `/plan`, `/run`, `/ask`, `/children 2`, `/thread`, `/workflow` or `/slow` in a message.",
+    "Try `/edit`, `/plan`, `/run`, `/ask`, `/children 2`, `/thread`, `/workflow`, `/limit` or `/slow` in a message.",
   ].join("");
 
 const demoScript = async (turn: Turn): Promise<string> => {
@@ -364,6 +375,12 @@ const demoScript = async (turn: Turn): Promise<string> => {
   const delay = directives.slow ? 140 : turn.model === "steady" ? 40 : 18;
   if (directives.fail) {
     throw new HarnessFailure("provider", "The demo provider was told to fail (/fail).");
+  }
+  if (directives.limit && turn.model !== "steady") {
+    await stream(turn, "I got as far as reading the code before the limit. ", delay);
+    throw new HarnessFailure("usage_limit", "Swift is at its limit (/limit).", {
+      resetsAt: new Date(Date.now() + 26 * 60_000),
+    });
   }
   if (directives.resumedWithChildren) {
     const ok = (turn.prompt.match(/\) succeeded/g) ?? []).length;

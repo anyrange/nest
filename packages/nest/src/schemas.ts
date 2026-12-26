@@ -136,6 +136,7 @@ export {
   ThreadTimeline,
   TimelineCheckpoint,
   TimelineCompaction,
+  TimelineChildren,
   TimelineHandoff,
   TimelineItem,
   TimelineMessage,

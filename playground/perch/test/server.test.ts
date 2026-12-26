@@ -13,6 +13,7 @@ import { promisify } from "node:util";
 
 import * as Schema from "effect/Schema";
 import { createNest, definePreset } from "nest";
+import { ThreadTimeline } from "nest/schemas";
 import { sqlite } from "nest/storage/sqlite";
 import { afterAll, assert, beforeAll, describe, it } from "vite-plus/test";
 
@@ -24,6 +25,7 @@ import { gitInfo, searchFiles } from "../server/git.ts";
 import { cloneUrl } from "../server/projects.ts";
 import { serveStatic } from "../server/static.ts";
 import { cloneName, PRESET, ThreadData } from "../shared/api.ts";
+import { startedBy } from "../web/src/lib/started.ts";
 
 const run = promisify(execFile);
 
@@ -322,6 +324,83 @@ describe("Perch's backend", { timeout: 20_000 }, () => {
       kind: "agent",
       parentThread: started.json.thread,
     });
+  });
+
+  it("shows a started thread at the call that started it, and how it ended", async () => {
+    const id = await firstProject();
+    const started = await call<Started>("/nest/runs", {
+      body: {
+        preset: PRESET,
+        message: "/thread check the names",
+        project: id,
+        data: { project: id, root: repo, workspace: "local" },
+        model: SWIFT,
+        access: "workspace",
+      },
+    });
+    assert.strictEqual(await settled(started.json.run), 200);
+    const threads = await call<ReadonlyArray<ThreadRow>>("/nest/threads");
+    const child = threads.json.find(({ origin }) => origin.parentThread === started.json.thread);
+    assert.isDefined(child);
+    const read = async () =>
+      Schema.decodeUnknownSync(ThreadTimeline)(
+        (await call(`/nest/threads/${started.json.thread}/timeline`)).json,
+      );
+    const [run] = (await read()).runs;
+    assert.isDefined(run);
+    const { byCall, rest } = startedBy(run.items, [child.id]);
+    assert.deepStrictEqual([[...byCall.values()], rest], [[[child.id]], []]);
+    assert.include(run.text, `](#${child.id})`);
+    const deadline = Date.now() + 20_000;
+    let told: ThreadTimeline["runs"][number]["children"];
+    while (told === undefined && Date.now() < deadline) {
+      await sleep(50);
+      told = (await read()).runs[1]?.children;
+    }
+    assert.deepStrictEqual(
+      told?.settled.map(({ thread, state }) => [thread, state]),
+      [[child.id, "succeeded"]],
+    );
+  });
+
+  it("goes on with another model while one waits out its limit", async () => {
+    const id = await firstProject();
+    const paused = await call<Started>("/nest/runs", {
+      body: {
+        preset: PRESET,
+        message: "/limit fix the names",
+        project: id,
+        data: { project: id, root: repo, workspace: "local" },
+        model: SWIFT,
+      },
+    });
+    const read = async () =>
+      Schema.decodeUnknownSync(ThreadTimeline)(
+        (await call(`/nest/threads/${paused.json.thread}/timeline`)).json,
+      ).runs;
+    const deadline = Date.now() + 20_000;
+    let [first] = await read();
+    while (first?.state !== "paused" && Date.now() < deadline) {
+      await sleep(50);
+      [first] = await read();
+    }
+    try {
+      assert.isAbove(Date.parse(first?.pausedUntil ?? ""), Date.now());
+      const next = await call<Started>("/nest/runs", {
+        body: {
+          preset: PRESET,
+          thread: paused.json.thread,
+          message: "You handle the rest",
+          model: { provider: "demo", model: "steady" },
+        },
+      });
+      await call(`/nest/runs/${paused.json.run}/cancel`, { body: {} });
+      assert.strictEqual(await settled(next.json.run), 200);
+      const [before, after] = await read();
+      assert.deepStrictEqual([before?.state, after?.model?.model], ["cancelled", "steady"]);
+    } finally {
+      await perch.nest.cooldowns.clear();
+    }
   });
 
   it("keeps a worktree thread's edits out of the checkout", async () => {

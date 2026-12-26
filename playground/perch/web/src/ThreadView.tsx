@@ -25,6 +25,7 @@ import { Conversation } from "@/components/nestcn/conversation";
 import { Notice } from "@/components/nestcn/notice";
 import { TimelineDivider } from "@/components/nestcn/timeline-divider";
 import { Working } from "@/components/nestcn/working";
+import { plural } from "@/lib/agent-format";
 
 import { ThreadData } from "../../shared/api.ts";
 import {
@@ -40,12 +41,23 @@ import {
 import { Composer, useComposerSettings } from "./Composer.tsx";
 import { api } from "./lib/api.ts";
 import type { SendSettings, ThreadInfo, Timeline } from "./lib/api.ts";
-import { fail, go, loadOlder, loadTimeline, setState, toast, useStore } from "./lib/store.ts";
+import {
+  fail,
+  getState,
+  go,
+  loadOlder,
+  loadTimeline,
+  setState,
+  toast,
+  useStore,
+} from "./lib/store.ts";
 import { isLive, keyOf, selectionOf } from "./lib/model.ts";
 import { machine } from "./lib/persist.ts";
 import { ProjectIcon } from "./Picker.tsx";
 import { Transcript } from "./Transcript.tsx";
 import { MenuButton, mod, useConfirm } from "./ui.tsx";
+
+const ENDED: ReadonlySet<ThreadInfo["status"]> = new Set(["idle", "failed", "interrupted"]);
 
 const decodeData = Schema.decodeUnknownOption(ThreadData);
 
@@ -118,6 +130,11 @@ const useOutline = (thread: string) => {
     model: of((timeline) => timeline.runs.at(-1)?.model),
     effort: of((timeline) => timeline.runs.at(-1)?.effort),
     liveRun: of((timeline) => timeline.runs.findLast(isLive)?.run),
+    /** The run that waits out a usage limit, which holds the thread. */
+    paused: of((timeline) => {
+      const run = timeline.runs.find(isLive);
+      return run?.state === "paused" ? run : undefined;
+    }),
     branch: of(
       (timeline) => timeline.runs.findLast((run) => run.worktree !== undefined)?.worktree?.branch,
     ),
@@ -146,7 +163,7 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
   const { root, worktree } = workspaceOf(thread);
   const contextUsed = timeline.contextUsed ?? thread?.contextUsed;
   const contextSize = timeline.contextSize ?? thread?.contextSize;
-  const { liveRun, branch } = timeline;
+  const { liveRun, paused, branch } = timeline;
   const running = liveRun !== undefined;
   const [settings, update] = useComposerSettings(
     `thread.${threadId}`,
@@ -194,6 +211,45 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
       fail(error_);
       return false;
     }
+  };
+
+  /**
+   * A message to a run that waits out a limit: on another model it goes on now, in that run's place,
+   * and is told what the run had done; on the same one it waits with it.
+   */
+  const sendPaused = async (
+    run: Timeline["runs"][number],
+    message: string,
+    attachments: ReadonlyArray<{ id: string }>,
+    sendSettings: SendSettings,
+  ) => {
+    const { model } = sendSettings;
+    if (model === undefined || run.model === undefined || keyOf(model) === keyOf(run.model)) {
+      return send(message, sendSettings, attachments, () => {
+        toEnd();
+        toast("It is next, once the limit resets");
+      });
+    }
+    // Cancelling a run cancels what it started.
+    const working = getState().threads.filter(
+      ({ origin, status }) =>
+        origin.kind === "agent" && origin.parentRun === run.run && !ENDED.has(status),
+    ).length;
+    if (
+      working > 0 &&
+      !(await confirm(
+        "Go on with another model?",
+        `It takes the place of the paused turn, which also stops ${plural(working, "thread")} that turn started.`,
+        "Go on",
+      ))
+    ) {
+      return false;
+    }
+    // Sent first: were the cancel to fail, the message still waits its turn.
+    return send(message, sendSettings, attachments, () => {
+      toEnd();
+      void api.cancel(run.run).catch(fail);
+    });
   };
 
   const stop = () => {
@@ -393,7 +449,11 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
           project={thread.project}
           root={root}
           running={running}
-          placeholder="Ask anything. @ files or threads"
+          placeholder={
+            paused === undefined
+              ? "Ask anything. @ files or threads"
+              : "Pick another model and send to go on now"
+          }
           autoFocus
           meter={
             contextUsed === undefined || contextSize === undefined ? undefined : (
@@ -401,8 +461,11 @@ export const ThreadView = ({ threadId }: { readonly threadId: string }) => {
             )
           }
           onSend={(message, attachments, sendSettings) =>
-            send(message, sendSettings, attachments, toEnd)
+            paused === undefined
+              ? send(message, sendSettings, attachments, toEnd)
+              : sendPaused(paused, message, attachments, sendSettings)
           }
+          steers={paused === undefined}
           onSteer={async (message, attachments) => {
             if (liveRun === undefined) {
               return false;

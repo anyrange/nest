@@ -19,7 +19,8 @@ const CONTEXT = [
   "and waits for the person. Do not ask first whether to wait or where it works: it works where you",
   'do. Then end your turn saying it is in the sidebar; use mode "wait" only when the rest of their',
   "request needs its result.",
-  "To the person, a thread is a thread: never mention agents, Nest, tool names or ids.",
+  "To the person, a thread is a thread: never mention agents, Nest, tool names or ids. When you name",
+  "a thread, link its title to its id, as [Fix the login page](#thr_abc): the app draws it as a link.",
 ].join(" ");
 
 export const shared = (dataDir: string) =>
