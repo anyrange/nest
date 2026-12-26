@@ -14,7 +14,8 @@ A desktop app for coding with any model, built on [Nest](../../README.md). Claud
 - **Answers in place.** Approvals, questions and plans appear in the transcript as the run streams.
 - **Git built in.** A thread works in the project's checkout or in its own worktree. Its changes, runs and checkpoints sit beside it, and you can fork or roll back from any reply.
 - **Your other machines.** Add one by its SSH host and Perch puts its server there. Pick it at the top of the sidebar and everything in the window (projects, threads, sign-ins, usage) is that machine's; what runs there goes on with the window closed.
-- **Threads that start threads.** Ask for one in the chat, on another model or in its own worktree. It appears in the sidebar, and under the reply that started it with its title and model.
+- **Threads that start threads.** Ask for one in the chat, on another model or in its own worktree. It appears in the sidebar, and in the transcript where it was started, with what it is doing and then what it answered.
+- **Going on past a limit.** A turn at its plan's limit says when it resets and goes on by itself then. Pick another model and send to go on at once: the new model is told what was done.
 - **Add providers.** Add a second account, anything in the ACP registry, or a local command, from Settings.
 
 ## Run it
@@ -25,7 +26,7 @@ pnpm --filter perch dev      # the window, with the page reloading as you edit
 pnpm --filter perch serve    # the backend alone; open the URL it prints in a browser
 ```
 
-The machine needs Node.js 22.18+ and at least one provider's CLI signed in. Without one, the built-in `demo` provider answers with scripted runs. Put `/edit`, `/plan`, `/run`, `/ask`, `/children 2`, `/thread`, `/workflow` or `/slow` in a message to see each kind of run.
+The machine needs Node.js 22.18+ and at least one provider's CLI signed in. Without one, the built-in `demo` provider answers with scripted runs. Put `/edit`, `/plan`, `/run`, `/ask`, `/children 2`, `/thread`, `/workflow`, `/limit` or `/slow` in a message to see each kind of run.
 
 Data lives in Electron's user data folder (`PERCH_DATA` overrides it; `serve` uses `.perch/`).
 

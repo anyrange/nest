@@ -12,7 +12,7 @@ import type {
 } from "nest/schemas";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
-import { createContext, memo, useContext, useMemo } from "react";
+import { createContext, Fragment, memo, useContext, useMemo } from "react";
 import type { ReactNode } from "react";
 
 import { Activity } from "@/components/nestcn/activity";
@@ -22,8 +22,9 @@ import { CopyButton } from "@/components/nestcn/copy-button";
 import { DataView } from "@/components/nestcn/data-view";
 import { DiffStat, EditDiff } from "@/components/nestcn/diff";
 import { Markdown } from "@/components/nestcn/markdown";
+import type { RenderLink } from "@/components/nestcn/markdown";
 import { UserMessage } from "@/components/nestcn/message";
-import { Notice } from "@/components/nestcn/notice";
+import { LimitPause, Notice } from "@/components/nestcn/notice";
 import { Plan, ProposedPlan } from "@/components/nestcn/plan";
 import { Question, QuestionOutcome } from "@/components/nestcn/question";
 import { Reasoning } from "@/components/nestcn/reasoning";
@@ -37,11 +38,15 @@ import {
   TimelineDivider,
 } from "@/components/nestcn/timeline-divider";
 import { ToolCall } from "@/components/nestcn/tool-call";
+import { Button } from "@/components/ui/button";
 import { Working } from "@/components/nestcn/working";
+import { basename } from "@/lib/agent-format";
 import { countLines, diffTexts } from "@/lib/patch";
 import { cn } from "@/lib/utils";
 
 import { keyOf } from "./lib/model.ts";
+import { startedBy, threadsAsked } from "./lib/started.ts";
+import type { Started } from "./lib/started.ts";
 import { WorkflowView } from "./Workflow.tsx";
 
 const isPermission = Schema.is(PermissionRequest);
@@ -54,6 +59,14 @@ export interface RunHandlers {
   readonly onAnswer?:
     | ((request: string, answer: RequestAnswer) => void | Promise<void>)
     | undefined;
+  /** Lets the person choose another model, for a run that waits out a limit. */
+  readonly onOtherModel?: (() => void) | undefined;
+  /** What a thread is called, by its id. */
+  readonly threadName?: ((id: string) => string | undefined) | undefined;
+  /** The rows of threads a run started, by the run's id and theirs. */
+  readonly threads?: ((run: string, ids: ReadonlyArray<string>) => ReactNode) | undefined;
+  /** Draws a link of a reply that goes to a thread. */
+  readonly renderLink?: RenderLink | undefined;
 }
 
 interface RunContext {
@@ -104,9 +117,19 @@ const NEST_TOOLS: Readonly<Record<string, string>> = {
   pending_request: "Looked at what a thread asks",
 };
 
+/** Those that are about one thread, before its title. */
+const ABOUT_THREAD: Readonly<Record<string, string>> = {
+  thread_read: "Read",
+  thread_send: "Sent a message to",
+  thread_cancel: "Stopped",
+};
+
+const nestTool = (title: string): string | undefined =>
+  /^(?:mcp__nest__|nest[:_.]\s*)([a-z_]+)/.exec(title)?.[1];
+
 /** The title a provider gave a call, with Nest's tools (`mcp__nest__delegate`) in words. */
 const titleOf = (title: string): string => {
-  const name = /^(?:mcp__nest__|nest[:_.]\s*)([a-z_]+)/.exec(title)?.[1];
+  const name = nestTool(title);
   return name === undefined ? title : (NEST_TOOLS[name] ?? name.replaceAll("_", " "));
 };
 
@@ -131,6 +154,15 @@ const targetOf = (tool: TimelineToolCall, root?: string): string | undefined => 
           field(tool.input, "path"),
       );
   }
+};
+
+/** A call in a few words: "Ran pnpm test", "Edited total.ts". */
+export const toolWords = (tool: TimelineToolCall): string => {
+  const target = targetOf(tool);
+  const verb = target === undefined ? undefined : VERBS[tool.kind];
+  return verb === undefined || target === undefined
+    ? titleOf(tool.title)
+    : `${verb} ${tool.kind === "execute" || tool.kind === "search" || tool.kind === "fetch" ? target : basename(target)}`;
 };
 
 const outputText = (tool: TimelineToolCall): string => {
@@ -173,10 +205,13 @@ function ToolBody({ tool }: { readonly tool: TimelineToolCall }): ReactNode {
 }
 
 const Tool = memo(function Tool({ tool }: { readonly tool: TimelineToolCall }) {
-  const { root } = useContext(RunContext);
-  const target = targetOf(tool, root);
+  const { root, handlers } = useContext(RunContext);
+  const about = ABOUT_THREAD[nestTool(tool.title) ?? ""];
+  const asked = about === undefined ? undefined : threadsAsked(tool)[0];
+  const thread = asked === undefined ? undefined : handlers.threadName?.(asked);
+  const target = thread ?? targetOf(tool, root);
   // A call with nothing to name keeps the title its provider gave it.
-  const verb = target === undefined ? undefined : VERBS[tool.kind];
+  const verb = thread !== undefined ? about : target === undefined ? undefined : VERBS[tool.kind];
   const changed = tool.diffs?.map((diff) => countLines(diffTexts(diff.oldText, diff.newText)));
   const empty =
     tool.input === undefined &&
@@ -275,13 +310,20 @@ function Request({ request }: { readonly request: TimelineRequest }) {
 type Work = Extract<TimelineItem, { readonly kind: "tool" | "reasoning" }>;
 type Block =
   | { readonly kind: "work"; readonly items: ReadonlyArray<Work> }
+  | { readonly kind: "threads"; readonly ids: ReadonlyArray<string> }
   | { readonly kind: "item"; readonly item: Exclude<TimelineItem, Work> };
 
 const isWork = (item: TimelineItem): item is Work =>
   item.kind === "tool" || item.kind === "reasoning";
 
-/** The items with each stretch of thought and tool calls as one. */
-const blocksOf = (given: ReadonlyArray<TimelineItem>): ReadonlyArray<Block> => {
+/**
+ * The items with each stretch of thought and tool calls as one, and the threads a call started in
+ * its place.
+ */
+const blocksOf = (
+  given: ReadonlyArray<TimelineItem>,
+  { byCall }: Started,
+): ReadonlyArray<Block> => {
   // A workflow says all that the call that launched it does.
   const launches = new Set(
     given.flatMap((item) => (item.kind === "workflow" ? [item.workflow.launch] : [])),
@@ -289,8 +331,16 @@ const blocksOf = (given: ReadonlyArray<TimelineItem>): ReadonlyArray<Block> => {
   const items = given.filter((item) => item.kind !== "tool" || !launches.has(item.tool.id));
   const blocks: Array<Block> = [];
   let work: Array<Work> | undefined;
+  let threads: Array<string> | undefined;
   for (const item of items) {
-    if (!isWork(item)) {
+    const ids = item.kind === "tool" ? (byCall.get(item.tool.id) ?? []) : [];
+    // A row says all that the call for its thread does. One that started several did more.
+    if (ids.length !== 1) {
+      threads = undefined;
+    }
+    if (ids.length === 1) {
+      work = undefined;
+    } else if (!isWork(item)) {
       blocks.push({ kind: "item", item });
       work = undefined;
     } else if (work === undefined) {
@@ -298,6 +348,14 @@ const blocksOf = (given: ReadonlyArray<TimelineItem>): ReadonlyArray<Block> => {
       blocks.push({ kind: "work", items: work });
     } else {
       work.push(item);
+    }
+    if (ids.length > 0) {
+      work = undefined;
+      if (threads === undefined) {
+        threads = [];
+        blocks.push({ kind: "threads", ids: threads });
+      }
+      threads.push(...ids);
     }
   }
   return blocks;
@@ -361,10 +419,14 @@ const Item = memo(function Item({
 }: {
   readonly item: Exclude<TimelineItem, Work>;
 }): ReactNode {
-  const { live, modelName } = useContext(RunContext);
+  const { live, modelName, handlers } = useContext(RunContext);
   switch (item.kind) {
     case "message":
-      return <Markdown streaming={live && !item.message.completed}>{item.message.text}</Markdown>;
+      return (
+        <Markdown streaming={live && !item.message.completed} renderLink={handlers.renderLink}>
+          {item.message.text}
+        </Markdown>
+      );
     case "plan":
       return item.plan.markdown === undefined ? (
         <Plan steps={item.plan.steps ?? []} live={live} />
@@ -428,11 +490,11 @@ const Item = memo(function Item({
       );
     case "handoff": {
       const { from, model } = item.handoff;
-      const last = from.at(-1);
+      const before = new Map(from.map((each) => [keyOf(each), each]));
       return (
         <ModelSwitch
           handoff
-          from={last === undefined ? undefined : { id: keyOf(last), name: modelName(last) }}
+          from={[...before].map(([id, each]) => ({ id, name: modelName(each) }))}
           to={{ id: keyOf(model), name: modelName(model) }}
         />
       );
@@ -460,13 +522,20 @@ const errorText = (error: unknown): string | undefined =>
   typeof error === "string" ? error : field(error, "message");
 
 function RunItems({
+  run,
   items,
+  started,
   live,
   root,
   modelName,
   handlers,
-}: RunContext & { readonly items: ReadonlyArray<TimelineItem> }) {
-  const blocks = blocksOf(items);
+}: RunContext & {
+  readonly run: string;
+  readonly items: ReadonlyArray<TimelineItem>;
+  readonly started: ReadonlyArray<string>;
+}) {
+  const threads = startedBy(items, started);
+  const blocks = blocksOf(items, threads);
   const context = useMemo(
     () => ({ live, root, modelName, handlers }),
     [live, root, modelName, handlers],
@@ -482,10 +551,13 @@ function RunItems({
         {blocks.map((block, index) =>
           block.kind === "work" ? (
             <WorkBlock key={index} items={block.items} live={live && index === blocks.length - 1} />
+          ) : block.kind === "threads" ? (
+            <Fragment key={index}>{handlers.threads?.(run, block.ids)}</Fragment>
           ) : (
             <Item key={index} item={block.item} />
           ),
         )}
+        {threads.rest.length === 0 ? null : handlers.threads?.(run, threads.rest)}
       </div>
     </RunContext>
   );
@@ -531,6 +603,8 @@ const ENDED: Readonly<Record<string, string>> = {
   interrupted: "Interrupted: the process running it ended",
 };
 
+const NONE: ReadonlyArray<string> = [];
+
 export function Run({
   run,
   previous,
@@ -538,7 +612,7 @@ export function Run({
   modelName,
   message,
   status,
-  under: below,
+  started = NONE,
   handlers,
   children,
   className,
@@ -553,8 +627,8 @@ export function Run({
   message: ReactNode;
   /** In place of what a run in progress says it is doing, such as "Queued after the last one". */
   status?: ReactNode;
-  /** What stands between its items and its footer, such as the threads it started. */
-  under?: ReactNode;
+  /** The threads it started, by id: each stands where the call that started it was. */
+  started?: ReadonlyArray<string> | undefined;
   handlers: RunHandlers;
   /** More actions for the row under it: fork, roll back. */
   children?: ReactNode;
@@ -573,16 +647,17 @@ export function Run({
     >
       <Switched run={run} previous={previous} modelName={modelName} />
       {message}
-      {run.items.length === 0 ? null : (
+      {run.items.length === 0 && started.length === 0 ? null : (
         <RunItems
+          run={run.run}
           items={run.items}
+          started={started}
           live={run.state === "running"}
           root={root}
           modelName={modelName}
           handlers={handlers}
         />
       )}
-      {below}
       {run.state === "failed" ? (
         <Notice tone="problem" title="The run failed">
           {error}
@@ -600,7 +675,19 @@ export function Run({
           {run.text === undefined ? null : <CopyButton text={run.text} />}
           {children}
         </RunFooter>
-      ) : asked ? null : (
+      ) : asked ? null : run.state === "paused" && run.pausedUntil !== undefined ? (
+        <LimitPause
+          limit={model === undefined ? "a usage limit" : `the usage limit of ${modelName(model)}`}
+          resetsAt={run.pausedUntil}
+          actions={
+            handlers.onOtherModel === undefined ? undefined : (
+              <Button size="sm" variant="outline" onClick={handlers.onOtherModel}>
+                Use another model
+              </Button>
+            )
+          }
+        />
+      ) : (
         <Working since={run.createdAt}>{status ?? working}</Working>
       )}
     </article>

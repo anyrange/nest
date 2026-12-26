@@ -281,3 +281,21 @@ it does when there is no session to compact. Perch says "Compacted". It is so fo
 Perch's threads until their next message.
 
 **Open in Nest:** it could fail with `UnknownPreset`, as a dispatch does.
+
+## 24. A paused run did not say until when, nor a child's end whose it was
+
+The timeline had `paused` with no time, so the window could not count down to the reset. What a
+parent is told of its children was text alone, so a row for each, with its answer, meant parsing it.
+
+**Fixed in Nest.** A `TimelineRun` has `pausedUntil`, and `children`: what each came to, and what
+others ask.
+
+Perch: `LimitPause`, and a row for each thread that ended.
+
+## 25. Taking over from a paused run is two calls, and stops its children
+
+A paused run holds its thread, so a message on another model waits behind it. Perch sends the
+message, then cancels the paused run; the new one is told what that had done. Cancelling a run also
+cancels the children it started, so Perch asks first where some still work.
+
+**Open in Nest:** a dispatch that takes the place of a paused run, and its children with it.

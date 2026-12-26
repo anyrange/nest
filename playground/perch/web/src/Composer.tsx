@@ -138,6 +138,7 @@ export const Composer = ({
   project,
   root,
   running,
+  steers = true,
   placeholder,
   autoFocus,
   onSend,
@@ -163,6 +164,8 @@ export const Composer = ({
   readonly project: string | undefined;
   readonly root: string | undefined;
   readonly running: boolean;
+  /** Whether what is sent while it runs goes to the run: one that is paused hears nothing. */
+  readonly steers?: boolean;
   readonly placeholder: string;
   readonly autoFocus?: boolean;
   readonly onSend: (
@@ -291,7 +294,7 @@ export const Composer = ({
     setSending(true);
     try {
       await deliver(message, () =>
-        running && onSteer !== undefined
+        running && steers && onSteer !== undefined
           ? onSteer(message, attachments)
           : onSend(message, attachments, sendSettings),
       );
@@ -380,7 +383,9 @@ export const Composer = ({
           onValueChange={setText}
           running={running}
           sendable={canSend}
-          placeholder={running ? `Steer it, or ${mod}↵ to queue a follow-up` : placeholder}
+          placeholder={
+            running && steers ? `Steer it, or ${mod}↵ to queue a follow-up` : placeholder
+          }
           triggers={[mentions]}
           className={cn(
             "rounded-[18px] border-transparent bg-message shadow-[0_2px_8px_rgb(0_0_0/0.12)] focus-within:border-transparent focus-within:bg-[#242424] [&_textarea]:placeholder:text-(--ink-faint) [&_button[aria-label=Stop]]:bg-(--glass-hover) [&_button[aria-label=Stop]]:text-foreground",

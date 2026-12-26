@@ -282,6 +282,26 @@
       ]
     },
     {
+      "name": "thread-link",
+      "title": "Thread link",
+      "description": "Inline link to another thread with its agent's icon and status.",
+      "categories": [
+        "Conversation"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/row-link"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/thread-link.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/thread-link.tsx"
+        }
+      ]
+    },
+    {
       "name": "timeline-divider",
       "title": "Timeline divider",
       "description": "Divider rows for model switches, context compaction, and checkpoints.",
@@ -513,7 +533,7 @@
     {
       "name": "subagent",
       "title": "Subagents",
-      "description": "Subagent rows with status and last activity. Flat, nested, or grouped.",
+      "description": "Subagent rows with status and last activity, flat, nested, or grouped, and a row for when one ends.",
       "categories": [
         "Work"
       ],

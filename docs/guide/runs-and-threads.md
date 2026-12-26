@@ -490,6 +490,9 @@ its state, model, effort and mode, its usage, and its `items` in order: `message
 `compaction`, `checkpoint`, `steer`, `handoff`, `problem` and, for a [job](jobs.md), `step`. Runs taken back by a rollback are
 left out.
 
+- A run that tells its thread of [children](delegation.md#async-a-new-turn) has them as `children`:
+  `settled`, each with its thread, title, state and answer, and `asking`, what others wait on. Its
+  `prompt` says the same as text. A run paused for a usage limit has `pausedUntil`.
 - With `limit`, the newest runs; `hasMore` says there are older ones, which `beforeRun: nextCursor`
   reads. `totalRuns` counts them all. The newest page has every run that has not ended, whatever
   the limit, so that its events have a run to go to.
