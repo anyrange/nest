@@ -190,6 +190,20 @@ describe("acp harness", () => {
         }).pipe(Effect.scoped),
       );
 
+      it.effect("runs on the model it is on when its picker leaves that one out", () =>
+        Effect.gen(function* () {
+          const harness = yield* fake({ omitCurrentModel: true });
+          const session = yield* harness.open(sessionOptions({ model: "default" }));
+          assert.strictEqual(session.model, "default");
+          assert.strictEqual(json((yield* reply(session, "one")).text)["model"], "default");
+          yield* session.setModel!({ model: "sonnet" });
+          assert.strictEqual(json((yield* reply(session, "two")).text)["model"], "sonnet");
+          // Asked again for the one it runs on, which its picker no longer lists.
+          yield* session.setModel!({ model: "sonnet" });
+          assert.strictEqual(json((yield* reply(session, "three")).text)["model"], "sonnet");
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("tells what the session runs on: its default, and when the agent changes it", () =>
         Effect.gen(function* () {
           const harness = yield* fake();

@@ -2203,11 +2203,13 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         cause: new Error(`Its models: ${values.map((entry) => entry.value).join(", ")}.`),
       });
       // An adapter that resolves ids gets one it does not list as it is: guessing by its words
-      // could pick another version.
+      // could pick another version. A picker may leave out the model the session runs on.
       const listed =
-        preset.resolvesModels === true
-          ? values.find((entry) => entry.value === session.model)?.value
-          : matchModel(values, session.model);
+        session.model === model
+          ? model
+          : preset.resolvesModels === true
+            ? values.find((entry) => entry.value === session.model)?.value
+            : matchModel(values, session.model);
       const value = listed ?? (preset.resolvesModels === true ? session.model : undefined);
       if (value === undefined) {
         return yield* unknown;
@@ -2633,10 +2635,13 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           });
         }
         const values = valuesOf(option);
+        // A picker may leave out the model the session runs on: that one needs no change.
         const value =
-          preset.resolvesModels === true
-            ? (values.find((entry) => entry.value === wanted.model)?.value ?? wanted.model)
-            : matchModel(values, wanted.model);
+          wanted.model === option.currentValue
+            ? wanted.model
+            : preset.resolvesModels === true
+              ? (values.find((entry) => entry.value === wanted.model)?.value ?? wanted.model)
+              : matchModel(values, wanted.model);
         if (value === undefined) {
           return yield* new HarnessError({
             kind: "provider",
