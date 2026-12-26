@@ -49,6 +49,8 @@ const caps = JSON.parse(process.env["FAKE_ACP_CAPS"] ?? "{}") as {
   commands?: boolean;
   /** Whether it declines a change of model, answering with the one it keeps. */
   keepModel?: boolean;
+  /** Whether its model picker leaves out the model the session runs on. */
+  omitCurrentModel?: boolean;
 };
 
 interface FakeSession {
@@ -111,7 +113,10 @@ const configOptions = (session: { model: string; effort: string | undefined; fas
       category: "model",
       type: "select",
       currentValue: session.model,
-      options: MODELS,
+      options:
+        caps.omitCurrentModel === true
+          ? MODELS.filter((model) => model.value !== session.model)
+          : MODELS,
     },
     ...(session.model === "opus"
       ? [
