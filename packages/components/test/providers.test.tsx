@@ -38,6 +38,13 @@ const named = ({ providers }: ProvidersPage, id: string) => {
 const after = (...changes: ReadonlyArray<ProvidersChange>) =>
   changes.reduce(applyChange, samplePage);
 
+const opened = (page: Omit<ProvidersPage, "cooldowns">) =>
+  html(
+    <ProvidersSettings.Root {...page} onChange={nothing}>
+      <ProvidersSettings.Providers defaultOpen="claude" />
+    </ProvidersSettings.Root>,
+  );
+
 const row = (status: "ready" | "signed_out" | "off", busy?: string) =>
   html(
     <ProviderRow.Root provider="claude" status={status} busy={busy}>
@@ -396,8 +403,8 @@ describe("the page of providers", () => {
 
   it("offers what its host keeps, and nothing more", () => {
     const { takes: _takes, checkedAt: _checkedAt, ...older } = samplePage;
-    const full = html(<ProvidersSettings {...samplePage} onChange={nothing} />);
-    const page = html(<ProvidersSettings {...older} onChange={nothing} />);
+    const full = opened(samplePage);
+    const page = opened(older);
     for (const words of ["Accent color of", "Move Opus 5.6 down"]) {
       expect(full).toContain(words);
       expect(page).not.toContain(words);
@@ -407,10 +414,17 @@ describe("the page of providers", () => {
     expect(page).toContain("Check all");
   });
 
+  it("shows what there is to set of one only once it is opened", () => {
+    const closed = html(<ProvidersSettings {...samplePage} onChange={nothing} />);
+    expect(closed).toContain("Authenticated · Claude Max");
+    expect(closed).not.toContain("Display name");
+    expect(opened(samplePage).match(/Display name/g)).toHaveLength(1);
+  });
+
   it("hides whose account a provider is signed in with", () => {
-    expect(html(<ProvidersSettings {...samplePage} onChange={nothing} />)).not.toContain(
-      "ada@example.com",
-    );
+    const page = opened(samplePage);
+    expect(page).toContain("Signed in as");
+    expect(page).not.toContain("ada@example.com");
   });
 });
 

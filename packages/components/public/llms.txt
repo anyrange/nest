@@ -77,7 +77,7 @@ Components take plain props and depend on no agent framework.
 - `thread-preview`: Hover card beside a thread row with its project, environment, branch, model, and pull request.
 - `environment-map`: Map of the environments an app runs agents in, with routes, link state, and zoom. Also as a list.
 - `agent-grid`: Grid of agent cards with status, recent log lines, tokens, and elapsed time.
-- `provider-row`: Provider row with version, account or status, and a switch. Made of slots.
+- `provider-row`: Provider row with version, account or status, a switch, and a way to open it. Made of slots.
 - `provider-sign-in`: Sign-in steps for a provider: a page to open, a code to bring back, a device code, or a key.
 - `provider-models`: A provider's models with search, visibility, favorites, order, context size, and ones added by id.
 - `provider-form`: Form for how a provider runs, in its own words: name, command, arguments, homes, and sign-in method.

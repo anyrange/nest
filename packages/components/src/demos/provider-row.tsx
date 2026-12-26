@@ -10,32 +10,37 @@ const all = [
 ] as const;
 
 function Rows() {
-  const [open, setOpen] = useState<string>("claude");
+  const [open, setOpen] = useState<string>();
   const [off, setOff] = useState<ReadonlyArray<string>>([]);
   return (
-    <div className="flex max-w-64 flex-col gap-0.5 rounded-2xl bg-card p-1.5">
+    <div className="flex max-w-lg flex-col divide-y divide-border overflow-hidden rounded-2xl bg-card">
       {all.map(([provider, name, version, status]) => (
-        <ProviderRow.Root
-          key={provider}
-          provider={provider}
-          status={off.includes(provider) ? "off" : status}
-          active={open === provider}
-        >
-          <ProviderRow.Trigger onClick={() => setOpen(provider)}>
-            <ProviderRow.Icon />
-            <ProviderRow.Body>
-              <ProviderRow.Title>{name}</ProviderRow.Title>
-              <ProviderRow.Version>{version}</ProviderRow.Version>
-              <ProviderRow.Status />
-            </ProviderRow.Body>
-          </ProviderRow.Trigger>
-          <ProviderRow.Toggle
-            aria-label={`Use ${name}`}
-            onCheckedChange={(on) =>
-              setOff((was) => (on ? was.filter((id) => id !== provider) : [...was, provider]))
-            }
-          />
-        </ProviderRow.Root>
+        <div key={provider}>
+          <ProviderRow.Root
+            provider={provider}
+            status={off.includes(provider) ? "off" : status}
+            open={open === provider}
+          >
+            <ProviderRow.Trigger onClick={() => setOpen(open === provider ? undefined : provider)}>
+              <ProviderRow.Icon />
+              <ProviderRow.Body>
+                <ProviderRow.Title>{name}</ProviderRow.Title>
+                <ProviderRow.Version>{version}</ProviderRow.Version>
+                <ProviderRow.Status />
+              </ProviderRow.Body>
+            </ProviderRow.Trigger>
+            <ProviderRow.Toggle
+              aria-label={`Use ${name}`}
+              onCheckedChange={(on) =>
+                setOff((was) => (on ? was.filter((id) => id !== provider) : [...was, provider]))
+              }
+            />
+            <ProviderRow.Chevron />
+          </ProviderRow.Root>
+          {open === provider ? (
+            <p className="px-4 pb-4 text-[13px] text-muted-foreground">What there is to set.</p>
+          ) : null}
+        </div>
       ))}
     </div>
   );
