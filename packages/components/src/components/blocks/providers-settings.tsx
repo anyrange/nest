@@ -1,7 +1,7 @@
 "use client";
 
 // The settings page of an app that runs agents of several providers: the models work goes to, and
-// under them the providers, with the one that is picked open beside the list.
+// under them the providers, each of which opens in its place.
 // It is given a page and tells each change as data, so a host has one read and one write. What a
 // change comes to shows at once; one that fails goes back, and says why.
 import {
@@ -107,6 +107,7 @@ const usePage = (): Context => {
   return context;
 };
 
+const CANNOT_RUN: ReadonlySet<ProviderStatus> = new Set(["not_installed", "failed"]);
 const ALL = "*";
 const NO_COOLDOWNS: ProvidersPage["cooldowns"] = [];
 
@@ -250,10 +251,15 @@ function Root({
 /** A part of the page: its name, and what it has. */
 function Section({
   title,
+  action,
   children,
   className,
   ...props
-}: Omit<ComponentProps<"section">, "title"> & { title: ReactNode }) {
+}: Omit<ComponentProps<"section">, "title"> & {
+  title: ReactNode;
+  /** What is done with all of it, beside its name. */
+  action?: ReactNode;
+}) {
   const id = useId();
   return (
     <section
@@ -262,9 +268,12 @@ function Section({
       className={cn("flex min-w-0 flex-col gap-2.5", className)}
       {...props}
     >
-      <h3 id={id} className="font-medium text-muted-foreground">
-        {title}
-      </h3>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <h3 id={id} className="font-medium text-muted-foreground">
+          {title}
+        </h3>
+        {action}
+      </div>
       {children}
     </section>
   );
@@ -407,14 +416,14 @@ const timeOf = (at: string) => {
 /** A button for what cannot be taken back, asked twice. */
 function Twice({
   label,
-  title,
+  children,
   keep,
   icon,
   onConfirm,
 }: {
   /** What is done, and with which provider. */
   readonly label: string;
-  readonly title: string;
+  readonly children: string;
   readonly keep: string;
   readonly icon: ReactNode;
   readonly onConfirm: () => void;
@@ -436,13 +445,13 @@ function Twice({
   ) : (
     <Button
       type="button"
-      size="icon-sm"
+      size="sm"
       variant="ghost"
       aria-label={label}
-      title={title}
       onClick={() => setAsked(true)}
     >
       {icon}
+      {children}
     </Button>
   );
 }
@@ -457,33 +466,12 @@ const readyOf = (provider: ProviderInfo): string =>
     ? ["Authenticated", provider.account?.plan].filter((part) => part !== undefined).join(" · ")
     : "Ready";
 
-/** How a provider stands, in a sentence. */
-const standingOf = (provider: ProviderInfo): string => {
-  const { status, message } = provider;
-  switch (status) {
-    case "ready":
-      return readyOf(provider);
-    case "signed_out":
-      return "Not signed in";
-    case "off":
-      return "Off: nothing runs on it";
-    case "checking":
-      return "Checking what it is";
-    case "not_installed":
-      return message ?? "It is not installed";
-    case "failed":
-      return message ?? "It does not start";
-  }
-};
-
 /** Opens what there is to do about its program: have it done here, or do it in a terminal. */
 function Install({
   provider: { id, status, update, installCommand },
-  align,
   children,
 }: {
   readonly provider: ProviderInfo;
-  readonly align: "center" | "end";
   /** The button that opens it. */
   readonly children: ReactNode;
 }) {
@@ -502,7 +490,7 @@ function Install({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
       <PopoverContent
-        align={align}
+        align="end"
         aria-labelledby={title}
         className="flex w-72 flex-col gap-3 p-4 text-[13px]"
       >
@@ -547,112 +535,98 @@ function Install({
   );
 }
 
-/** Who the picked one is, and what is done with it. */
-function Head({ provider }: { readonly provider: ProviderInfo }) {
+/** What there is to do about its program: put it there, or bring it to its newest version. */
+function Program({ provider }: { readonly provider: ProviderInfo }) {
+  const { id, name, status, update, canInstall } = provider;
+  const doing = usePage().busy.get(id);
+  if (status === "not_installed") {
+    return canInstall === true ? (
+      <Install provider={provider}>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          aria-label={`Install ${name}`}
+          disabled={doing !== undefined}
+          className="relative"
+        >
+          <DownloadIcon aria-hidden />
+          Install
+        </Button>
+      </Install>
+    ) : null;
+  }
+  return update === undefined ? null : (
+    <Install provider={provider}>
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        aria-label={doing ?? `Update ${name}`}
+        title={doing ?? "Update available"}
+        className="relative"
+      >
+        {doing === undefined ? (
+          <CircleArrowUpIcon aria-hidden />
+        ) : (
+          <LoaderCircleIcon aria-hidden className="animate-spin" />
+        )}
+      </Button>
+    </Install>
+  );
+}
+
+/** What is done with one of them. */
+function Doings({ provider }: { readonly provider: ProviderInfo }) {
   const { page, send, busy } = usePage();
-  const { id, name, version, enabled, status, update } = provider;
-  const doing = busy.get(id);
+  const { id, name, enabled, source } = provider;
   const reset = resetOf(provider, page);
+  if (!enabled && source !== "added" && reset === undefined) {
+    return null;
+  }
   return (
-    <header className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-2 px-4 py-3">
-      <h4 className="flex min-h-7 min-w-0 flex-1 basis-40 items-center gap-2.5">
-        <AccentIcon color={provider.color}>
-          <ProviderIcon {...iconOf(provider)} className="size-5 shrink-0" />
-        </AccentIcon>
-        <span className="truncate text-sm font-semibold">{name}</span>
-        {version === undefined ? null : (
-          <span className="shrink-0 font-mono text-xs font-normal text-muted-foreground">
-            v{version.replace(/^v/, "")}
-          </span>
-        )}
-        {update === undefined || status === "not_installed" ? null : (
-          <Install provider={provider} align="center">
-            <Button
-              type="button"
-              size="icon-sm"
-              variant="ghost"
-              aria-label={doing ?? "Update available"}
-              title={doing ?? "Update available"}
-              className="-ml-1.5 shrink-0"
-            >
-              {doing === undefined ? (
-                <CircleArrowUpIcon aria-hidden />
-              ) : (
-                <LoaderCircleIcon aria-hidden className="animate-spin" />
-              )}
-            </Button>
-          </Install>
-        )}
-      </h4>
+    <div className="flex min-w-0 flex-wrap items-center gap-1 border-t border-border px-4 pt-2 text-muted-foreground">
       {enabled ? (
         <Button
           type="button"
-          size="icon-sm"
+          size="sm"
           variant="ghost"
-          aria-label="Check again"
-          title="Check again"
+          aria-label={`Check ${name} again`}
           disabled={busy.has(id)}
           onClick={() => void send({ type: "check", id })}
         >
           <RefreshCwIcon aria-hidden />
+          Check again
         </Button>
-      ) : null}
-      {provider.source === "added" ? (
-        <Twice
-          label={`Remove ${name}`}
-          title="Remove"
-          keep="Keep it"
-          icon={<Trash2Icon aria-hidden />}
-          onConfirm={() => void send({ type: "remove", id })}
-        />
       ) : null}
       {reset === undefined ? null : (
         <Twice
           label={`Reset ${name}`}
-          title="Reset to default"
           keep="Keep settings"
           icon={<Undo2Icon aria-hidden />}
           onConfirm={() => void send({ type: "update", id, changes: reset })}
-        />
-      )}
-    </header>
-  );
-}
-
-/** How it stands, and its install where it is not there. */
-function Status({ provider }: { readonly provider: ProviderInfo }) {
-  const { busy } = usePage();
-  const { id, status, canInstall } = provider;
-  const doing = busy.get(id);
-  return (
-    <SettingRow
-      title="Status"
-      description={
-        <span
-          role="status"
-          className={cn(status === "failed" && doing === undefined && "text-destructive")}
         >
-          {doing === undefined ? standingOf(provider) : `${doing}…`}
-        </span>
-      }
-      control={
-        status === "not_installed" && canInstall === true ? (
-          <Install provider={provider} align="end">
-            <Button type="button" size="sm" className="self-start @md/setting:self-auto">
-              <DownloadIcon aria-hidden />
-              Install
-            </Button>
-          </Install>
-        ) : undefined
-      }
-    />
+          Reset to default
+        </Twice>
+      )}
+      {source === "added" ? (
+        <Twice
+          label={`Remove ${name}`}
+          keep="Keep it"
+          icon={<Trash2Icon aria-hidden />}
+          onConfirm={() => void send({ type: "remove", id })}
+        >
+          Remove
+        </Twice>
+      ) : null}
+    </div>
   );
 }
 
-/** All there is to set of the one that is picked. */
+/** All there is to set of one of them. */
 function Detail({ provider }: { readonly provider: ProviderInfo }) {
   const { page, send } = usePage();
-  const { id, name, account, enabled, fields, models, signIn, status } = provider;
+  const { id, name, account, enabled, fields, message, models, signIn, status } = provider;
   const update = (changes: ProviderChanges) => void send({ type: "update", id, changes });
   const { hidden, custom } = savedModels(provider);
   const hide = (changed: ReadonlyArray<ProviderModel>, shown: boolean) => {
@@ -668,10 +642,11 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
   const environment = forms.find(({ field }) => field === "env");
   return (
     <div data-slot="provider-detail" className="flex min-w-0 flex-col pb-2">
-      <Head provider={provider} />
-      <FailureOf about={id} className="px-4 pb-4" />
       <div className="border-t border-border px-4 py-1.5">
-        <Status provider={provider} />
+        {/* The row has room for the start of it. */}
+        {CANNOT_RUN.has(status) && message !== undefined ? (
+          <p className="py-3 [overflow-wrap:anywhere] text-muted-foreground">{message}</p>
+        ) : null}
         <TextSetting
           title="Display name"
           value={name}
@@ -764,6 +739,7 @@ function Detail({ provider }: { readonly provider: ProviderInfo }) {
           />
         </Group>
       ) : null}
+      <Doings provider={provider} />
     </div>
   );
 }
@@ -814,143 +790,177 @@ function Actions() {
   );
 }
 
-/** Every provider, each with its switch, and the one that is picked beside them. */
+/** One of them: its row, and under it, while it is open, all there is to set of it. */
+function Provider({
+  provider,
+  open,
+  onOpenChange,
+}: {
+  readonly provider: ProviderInfo;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}) {
+  const { send, busy } = usePage();
+  const { id, name, status, version } = provider;
+  const icon = iconOf(provider);
+  const panel = useId();
+  const doing = busy.get(id);
+  return (
+    <li data-provider={id} className="min-w-0">
+      <ProviderRow.Root
+        provider={icon.of}
+        icon={icon.src}
+        color={provider.color}
+        status={status}
+        busy={doing ?? (status === "off" ? undefined : busy.get(ALL))}
+        open={open}
+      >
+        <ProviderRow.Trigger
+          aria-controls={open ? panel : undefined}
+          onClick={() => onOpenChange(!open)}
+        >
+          <ProviderRow.Icon />
+          <ProviderRow.Body>
+            <ProviderRow.Title>{name}</ProviderRow.Title>
+            <ProviderRow.Version>{version?.replace(/^v/, "")}</ProviderRow.Version>
+            <ProviderRow.Status>{readyOf(provider)}</ProviderRow.Status>
+          </ProviderRow.Body>
+        </ProviderRow.Trigger>
+        <Program provider={provider} />
+        <ProviderRow.Toggle
+          aria-label={`Use ${name}`}
+          onCheckedChange={(enabled) => void send({ type: "update", id, changes: { enabled } })}
+        />
+        <ProviderRow.Chevron />
+      </ProviderRow.Root>
+      <span role="status" className="sr-only">
+        {doing === undefined ? "" : `${name}: ${doing}`}
+      </span>
+      <FailureOf about={id} className="px-4 pb-3" />
+      {open ? (
+        <div id={panel} role="group" aria-label={name} tabIndex={-1} className="outline-none">
+          <Detail provider={provider} />
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
+/** Every provider, each with its switch, and what there is to set of it when it is opened. */
 function Providers({
   title = "Providers",
+  defaultOpen,
   ...props
-}: Omit<ComponentProps<typeof Section>, "title" | "children"> & { title?: ReactNode }) {
-  const { page, send, busy, adding, onBrowse, failures } = usePage();
-  const beside = useRef<HTMLDivElement>(null);
-  // By its id, or, for one that was just added, by the agent it is.
-  const [picked, setPicked] = useState<string>();
+}: Omit<ComponentProps<typeof Section>, "title" | "action" | "children"> & {
+  title?: ReactNode;
+  /** The id of the one that is open at first: where someone was sent to sign in, say. */
+  defaultOpen?: string | undefined;
+}) {
+  const { page, send, adding, onBrowse, failures } = usePage();
+  const list = useRef<HTMLUListElement>(null);
+  const [opened, setOpened] = useState<ReadonlyMap<string, boolean>>(
+    new Map(defaultOpen === undefined ? [] : [[defaultOpen, true]]),
+  );
   const { providers, kinds } = page;
-  const open =
+  // The one that was just added, which is open: by its id, or by the agent it is.
+  const [picked, setPicked] = useState<string>();
+  const fresh =
     providers.find(({ id }) => id === picked) ??
-    providers.findLast(({ from }) => from !== undefined && from.agent === picked) ??
-    providers[0];
-  // One that was just added is gone on with, at its sign-in where it needs one: once it is known
-  // how it stands, and the dialog has given the focus back to its button.
+    providers.findLast(({ from }) => from !== undefined && from.agent === picked);
+  // It is gone on with, at its sign-in where it needs one: once it is known how it stands, and
+  // the dialog has given the focus back to its button.
   const opener = useRef<HTMLButtonElement>(null);
   const added = useRef<string>(undefined);
-  const settled = open?.status === "checking" ? undefined : open?.id;
-  const agent = open?.from?.agent;
+  const settled = fresh?.status === "checking" ? undefined : fresh?.id;
   const goOn = useCallback(() => {
     const at = document.activeElement;
     if (
       settled !== undefined &&
-      (settled === added.current || (agent !== undefined && agent === added.current)) &&
+      added.current !== undefined &&
       (at === opener.current || at === document.body)
     ) {
       added.current = undefined;
-      const signIn = beside.current?.querySelector<HTMLElement>(
-        "[data-slot=provider-sign-in-methods] button",
+      const of = `[data-provider="${CSS.escape(settled)}"]`;
+      const signIn = list.current?.querySelector<HTMLElement>(
+        `${of} [data-slot=provider-sign-in-methods] button`,
       );
-      (signIn ?? beside.current)?.focus();
+      (signIn ?? list.current?.querySelector<HTMLElement>(`${of} > [role=group]`))?.focus();
     }
-  }, [settled, agent]);
+  }, [settled]);
   useEffect(goOn, [goOn]);
-  // What is not said beside the list: of one that could not be added, or that is not open.
+  const pick = (key: string) => {
+    // What was open stays open.
+    if (fresh !== undefined) {
+      setOpened((was) => new Map([[fresh.id, true], ...was]));
+    }
+    setPicked(key);
+    added.current = key;
+  };
+  // Of one that could not be added, which has no row to say it under.
   const loose = [...failures].filter(
     ([about]) =>
-      about !== undefined && about !== open?.id && !page.lineups.some(({ name }) => name === about),
+      about !== undefined &&
+      !providers.some(({ id }) => id === about) &&
+      !page.lineups.some(({ name }) => name === about),
   );
   return (
-    <Section title={title} {...props}>
-      <Actions />
+    <Section title={title} action={<Actions />} {...props}>
       <FailureOf about={undefined} />
       {loose.map(([about, message]) => (
         <p key={about} role="alert" className="text-destructive">
-          {providers.find(({ id }) => id === about)?.name ?? about}: {message}
+          {about}: {message}
         </p>
       ))}
-      <div className="grid min-w-0 items-start gap-3 *:min-w-0 *:rounded-2xl *:bg-card *:text-card-foreground @xl:grid-cols-[16rem_minmax(0,1fr)] @4xl:grid-cols-[18rem_minmax(0,1fr)]">
-        <div className="flex flex-col gap-0.5 p-1.5">
-          <ul className="flex min-w-0 flex-col gap-0.5">
-            {providers.map((provider) => {
-              const { id, name, status, version } = provider;
-              const icon = iconOf(provider);
-              return (
-                <li key={id}>
-                  <ProviderRow.Root
-                    provider={icon.of}
-                    icon={icon.src}
-                    color={provider.color}
-                    status={status}
-                    busy={busy.get(id) ?? (status === "off" ? undefined : busy.get(ALL))}
-                    active={id === open?.id}
-                  >
-                    <ProviderRow.Trigger onClick={() => setPicked(id)}>
-                      <ProviderRow.Icon />
-                      <ProviderRow.Body>
-                        <ProviderRow.Title>{name}</ProviderRow.Title>
-                        <ProviderRow.Version>{version?.replace(/^v/, "")}</ProviderRow.Version>
-                        <ProviderRow.Status>{readyOf(provider)}</ProviderRow.Status>
-                      </ProviderRow.Body>
-                    </ProviderRow.Trigger>
-                    <ProviderRow.Toggle
-                      aria-label={`Use ${name}`}
-                      onCheckedChange={(enabled) =>
-                        void send({ type: "update", id, changes: { enabled } })
-                      }
-                    />
-                  </ProviderRow.Root>
-                </li>
-              );
-            })}
+      <div className="flex min-w-0 flex-col divide-y divide-border overflow-hidden rounded-2xl bg-card text-card-foreground">
+        {providers.length === 0 ? null : (
+          <ul ref={list} className="flex min-w-0 flex-col divide-y divide-border">
+            {providers.map((provider) => (
+              <Provider
+                key={provider.id}
+                provider={provider}
+                open={opened.get(provider.id) ?? provider.id === fresh?.id}
+                onOpenChange={(open) => setOpened((was) => new Map(was).set(provider.id, open))}
+              />
+            ))}
           </ul>
-          {adding.map((each) => (
-            <p
-              key={each}
-              role="status"
-              className="flex items-center gap-2.5 px-3 py-2.5 text-muted-foreground"
+        )}
+        {adding.map((each) => (
+          <p
+            key={each}
+            role="status"
+            className="flex items-center gap-2.5 px-4 py-3 text-muted-foreground"
+          >
+            <WorkingDots />
+            Adding {each}
+          </p>
+        ))}
+        {kinds.length === 0 ? null : (
+          <AddProvider
+            kinds={kinds}
+            taken={providers.map(({ id }) => id)}
+            used={providers.flatMap(({ kind }) => (kind === undefined ? [] : [kind]))}
+            takes={page.takes}
+            onAdd={async (provider) => {
+              await orThrow(send({ type: "add", ...provider }));
+              pick(provider.id);
+            }}
+            onBrowse={onBrowse}
+            onPick={({ id }) => {
+              void send({ type: "add-from-registry", agent: id });
+              pick(id);
+            }}
+          >
+            <button
+              ref={opener}
+              type="button"
+              onFocus={goOn}
+              className="flex items-center gap-2.5 px-4 py-3 text-muted-foreground outline-none hover:bg-foreground/3 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             >
-              <WorkingDots />
-              Adding {each}
-            </p>
-          ))}
-          {kinds.length === 0 ? null : (
-            <AddProvider
-              kinds={kinds}
-              taken={providers.map(({ id }) => id)}
-              used={providers.flatMap(({ kind }) => (kind === undefined ? [] : [kind]))}
-              takes={page.takes}
-              onAdd={async (provider) => {
-                await orThrow(send({ type: "add", ...provider }));
-                setPicked(provider.id);
-                added.current = provider.id;
-              }}
-              onBrowse={onBrowse}
-              onPick={({ id }) => {
-                void send({ type: "add-from-registry", agent: id });
-                setPicked(id);
-                added.current = id;
-              }}
-            >
-              <button
-                ref={opener}
-                type="button"
-                onFocus={goOn}
-                className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-muted-foreground outline-none hover:bg-accent/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-              >
-                <PlusIcon aria-hidden className="size-4" />
-                Add provider
-              </button>
-            </AddProvider>
-          )}
-        </div>
-        <div
-          ref={beside}
-          tabIndex={-1}
-          role="group"
-          aria-label={open?.name}
-          className="outline-none"
-        >
-          {open === undefined ? (
-            <p className="p-4 text-muted-foreground">There is no provider yet. Add one.</p>
-          ) : (
-            <Detail key={open.id} provider={open} />
-          )}
-        </div>
+              <PlusIcon aria-hidden className="size-4" />
+              Add provider
+            </button>
+          </AddProvider>
+        )}
       </div>
     </Section>
   );
@@ -995,8 +1005,6 @@ const pickable = (page: ProvidersPage): ReadonlyArray<ModelProvider> =>
               ? "It is being checked"
               : (provider.message ?? "It cannot run"),
     }));
-
-const CANNOT_RUN: ReadonlySet<ProviderStatus> = new Set(["not_installed", "failed"]);
 
 const providerOf = (page: ProvidersPage, { provider }: ModelSelection) =>
   page.providers.find(({ id }) => id === provider);

@@ -342,7 +342,8 @@ export const items: ReadonlyArray<Item> = [
   {
     name: "provider-row",
     title: "Provider row",
-    description: "Provider row with version, account or status, and a switch. Made of slots.",
+    description:
+      "Provider row with version, account or status, a switch, and a way to open it. Made of slots.",
     group: "Agents",
   },
   {

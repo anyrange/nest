@@ -1097,11 +1097,14 @@
     {
       "name": "provider-row",
       "title": "Provider row",
-      "description": "Provider row with version, account or status, and a switch. Made of slots.",
+      "description": "Provider row with version, account or status, a switch, and a way to open it. Made of slots.",
       "categories": [
         "Agents"
       ],
       "type": "registry:component",
+      "dependencies": [
+        "lucide-react"
+      ],
       "registryDependencies": [
         "anyrange/nest/provider-icon",
         "anyrange/nest/providers-page",

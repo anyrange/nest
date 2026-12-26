@@ -2,9 +2,10 @@
 
 // One provider in a list of them: who it is, how it stands, and its switch. A row is made of the
 // slots of `ProviderRow`, which read what its `Root` was given. Pressing it opens it, where you
-// say.
+// say: under the row, most often.
+import { ChevronDownIcon } from "lucide-react";
 import { createContext, use, useMemo } from "react";
-import type { ComponentProps } from "react";
+import type { ComponentProps, ReactNode } from "react";
 
 import { AccentIcon, ProviderIcon } from "@/components/nestcn/provider-icon";
 import { WorkingDots } from "@/components/nestcn/working";
@@ -12,13 +13,16 @@ import { Switch } from "@/components/ui/switch";
 import type { ProviderStatus } from "@/lib/providers-page";
 import { cn } from "@/lib/utils";
 
-const STATUS: Record<ProviderStatus, { readonly label: string; readonly className?: string }> = {
-  ready: { label: "Ready" },
-  signed_out: { label: "Sign-in needed", className: "text-warning-foreground" },
-  not_installed: { label: "Not installed" },
-  failed: { label: "Does not start", className: "text-destructive" },
-  off: { label: "Off" },
-  checking: { label: "Checking" },
+const STATUS: Record<
+  ProviderStatus,
+  { readonly label: string; readonly dot: string; readonly className?: string }
+> = {
+  ready: { label: "Ready", dot: "bg-success" },
+  signed_out: { label: "Sign-in needed", dot: "bg-warning", className: "text-warning-foreground" },
+  not_installed: { label: "Not installed", dot: "bg-muted-foreground/50" },
+  failed: { label: "Does not start", dot: "bg-destructive", className: "text-destructive" },
+  off: { label: "Off", dot: "bg-muted-foreground/50" },
+  checking: { label: "Checking", dot: "bg-muted-foreground/50" },
 };
 
 interface RowState {
@@ -27,7 +31,7 @@ interface RowState {
   readonly color: string | undefined;
   readonly status: ProviderStatus;
   readonly busy: string | undefined;
-  readonly active: boolean;
+  readonly open: boolean;
 }
 
 const RowContext = createContext<RowState | null>(null);
@@ -46,7 +50,7 @@ function Root({
   color,
   status,
   busy,
-  active = false,
+  open = false,
   className,
   ...props
 }: ComponentProps<"div"> & {
@@ -59,26 +63,20 @@ function Root({
   status: ProviderStatus;
   /** What is being done with it, in place of how it stands: "Installing". */
   busy?: string | undefined;
-  /** Whether it is the one that is open. */
-  active?: boolean | undefined;
+  /** Whether what there is to set of it is shown. */
+  open?: boolean | undefined;
 }) {
   const state = useMemo(
-    () => ({ provider, icon, color, status, busy, active }),
-    [provider, icon, color, status, busy, active],
+    () => ({ provider, icon, color, status, busy, open }),
+    [provider, icon, color, status, busy, open],
   );
   return (
     <RowContext value={state}>
       <div
         data-slot="provider-row"
         data-status={status}
-        data-active={active}
-        className={cn(
-          "relative flex min-w-0 items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] transition-colors",
-          active
-            ? "bg-accent [--icon-ground:var(--accent)]"
-            : "has-[button[data-slot=provider-row-trigger]]:hover:bg-accent/50",
-          className,
-        )}
+        data-open={open}
+        className={cn("relative flex min-w-0 items-center gap-3 px-4 py-3 text-[13px]", className)}
         {...props}
       />
     </RowContext>
@@ -87,14 +85,14 @@ function Root({
 
 /** Opens it. All of the row but the switch is pressed. */
 function Trigger({ className, ...props }: ComponentProps<"button">) {
-  const { active } = useRow();
+  const { open } = useRow();
   return (
     <button
       type="button"
       data-slot="provider-row-trigger"
-      aria-current={active ? "true" : undefined}
+      aria-expanded={open}
       className={cn(
-        "flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none after:absolute after:inset-0 after:rounded-xl focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
+        "flex min-w-0 flex-1 items-start gap-2.5 text-left outline-none after:absolute after:inset-0 after:transition-colors hover:after:bg-foreground/3 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset",
         className,
       )}
       {...props}
@@ -102,18 +100,37 @@ function Trigger({ className, ...props }: ComponentProps<"button">) {
   );
 }
 
-function Icon({ className, ...props }: ComponentProps<typeof ProviderIcon>) {
+/** Its icon, with how it stands as a dot on the corner, which `Status` says in words. */
+function Icon({
+  children,
+  className,
+  ...props
+}: ComponentProps<typeof ProviderIcon> & {
+  /** In place of the icon there is by its name. */
+  children?: ReactNode;
+}) {
   const { provider, icon, color, status } = useRow();
   const off = status === "off" && "opacity-40 grayscale";
   return (
-    <AccentIcon color={color} className={cn("mt-0.5", off)}>
-      <ProviderIcon
-        of={provider}
-        src={icon}
-        className={cn("size-4 shrink-0", color === undefined && ["mt-0.5", off], className)}
-        {...props}
+    <span className="relative mt-0.5 inline-grid shrink-0 place-items-center">
+      <AccentIcon color={color} className={cn(off)}>
+        {children ?? (
+          <ProviderIcon
+            of={provider}
+            src={icon}
+            className={cn("size-4 shrink-0", color === undefined && off, className)}
+            {...props}
+          />
+        )}
+      </AccentIcon>
+      <span
+        aria-hidden
+        className={cn(
+          "absolute -top-1 -left-1 size-2 rounded-full ring-2 ring-(--icon-ground,var(--card)) forced-color-adjust-none",
+          STATUS[status].dot,
+        )}
       />
-    </AccentIcon>
+    </span>
   );
 }
 
@@ -189,6 +206,22 @@ function Toggle({ className, ...props }: Omit<ComponentProps<typeof Switch>, "ch
   );
 }
 
+/** Points up while it is open. The row is what is pressed. */
+function Chevron({ className, ...props }: ComponentProps<typeof ChevronDownIcon>) {
+  const { open } = useRow();
+  return (
+    <ChevronDownIcon
+      aria-hidden
+      className={cn(
+        "pointer-events-none relative size-4 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none",
+        open && "rotate-180",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
 Root.displayName = "ProviderRow.Root";
 Trigger.displayName = "ProviderRow.Trigger";
 Icon.displayName = "ProviderRow.Icon";
@@ -197,5 +230,6 @@ Title.displayName = "ProviderRow.Title";
 Version.displayName = "ProviderRow.Version";
 Status.displayName = "ProviderRow.Status";
 Toggle.displayName = "ProviderRow.Toggle";
+Chevron.displayName = "ProviderRow.Chevron";
 
-export const ProviderRow = { Root, Trigger, Icon, Body, Title, Version, Status, Toggle };
+export const ProviderRow = { Root, Trigger, Icon, Body, Title, Version, Status, Toggle, Chevron };
