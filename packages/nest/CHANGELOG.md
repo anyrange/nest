@@ -1,5 +1,15 @@
 # @anyrange/nest
 
+## 0.21.0
+
+### Minor Changes
+
+- e0f200a: A timeline's run says until when it is paused (`pausedUntil`), and one that tells its thread of the runs it started has each one's thread, title, state and answer (`children`), beside the same as text.
+
+### Patch Changes
+
+- 27da3fa: An ACP session asked for the model it already runs on keeps it, even when the agent's model picker leaves that model out, instead of failing with `unknown_model`.
+
 ## 0.20.0
 
 ### Minor Changes
