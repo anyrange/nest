@@ -123,7 +123,7 @@ export interface PlainDispatchOptions<D = unknown, E = unknown> extends Preset.R
    * Toolkits switched on (with their options as JSON, or `true`) or off (`false`) for this run,
    * over its preset's: `{ delegation: true }`.
    */
-  readonly toolkits?: Preset.ToolkitOptions;
+  readonly toolkits?: Preset.Toolkits;
   /**
    * A thread to tell once this run has ended, however it does: its next message says what came of
    * it, after `message`. It is a follow (`nest.follows`) made with the run.

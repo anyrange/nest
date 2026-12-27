@@ -13,6 +13,7 @@ import type { Body } from "./Job.ts";
 import type * as Models from "./Models.ts";
 import * as Schemas from "./Schemas.ts";
 import type { Tool } from "./Tool.ts";
+import type * as Toolkit from "./Toolkit.ts";
 import * as Tools from "./Tool.ts";
 import type * as Workspace from "./Workspace.ts";
 
@@ -342,13 +343,19 @@ export interface Options<R, D, E = undefined> extends RunOptions, TimeOptions {
 // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- each toolkit's options are its own, checked by its `check` when Nest starts and at each dispatch.
 export type ToolkitOptions = Readonly<Record<string, unknown>>;
 
-/** A preset's toolkits: the built-in ones with their options, and a host's by name. */
-export interface Toolkits<D = unknown> {
-  readonly delegation?: DelegationOptions<D> | true;
-  readonly schedules?: SchedulesOptions | true;
-  // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- a host's toolkit's options are its own, checked by its `check` when Nest starts.
-  readonly [name: string]: unknown;
-}
+/**
+ * The toolkits a preset or a dispatch switches on (with options, or `true`) or off (`false`): the
+ * built-in ones by name, and a host's own by its `on` and `off`, whose options its schema types:
+ * `{ ...notes.on({ prefix: "- " }), delegation: true }`.
+ */
+export type Toolkits<D = unknown> = {
+  readonly delegation?: DelegationOptions<D> | boolean;
+  readonly schedules?: SchedulesOptions | boolean;
+  /** The tools that read a Nest's own telemetry, where it keeps some. */
+  readonly observability?: Toolkit.NoOptions | boolean;
+  /** Only a type: a host's toolkit, as its `on` and `off` give it. */
+  readonly "~toolkit"?: never;
+};
 
 /**
  * The `delegation` toolkit's options: what an agent that hands work to threads of its own may do.

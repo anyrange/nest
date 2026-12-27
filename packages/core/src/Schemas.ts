@@ -121,7 +121,8 @@ const makeEffectCodec = (schema: EffectSchema): Codec => {
   };
 };
 
-const pathOf = (issue: StandardSchemaV1.Issue): string =>
+/** Where in a value an issue is, on a line of its own; nothing for one of the whole value. */
+export const pathOf = (issue: StandardSchemaV1.Issue): string =>
   issue.path === undefined || issue.path.length === 0
     ? ""
     : `\n  at ${JSON.stringify(
