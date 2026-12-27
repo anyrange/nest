@@ -89,7 +89,7 @@ export class InvalidOptions extends Schema.TaggedError<InvalidOptions>()("Invali
       case "bad_limit":
         return `${this.name ?? "A limit"} ${this.problem ?? "is a whole number, 1 or more; leave it out for no limit."}`;
       default:
-        return "storage is not a storage: make it with memory() or sqlite(file).";
+        return `The storage: ${this.problem ?? "it is not one: make it with memory() or sqlite(file)."}`;
     }
   }
 }

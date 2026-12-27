@@ -15,8 +15,7 @@ import * as Stream from "effect/Stream";
 import * as Preset from "@nest/core/Preset";
 import type * as Events from "@nest/core/Events";
 import * as Nest from "@nest/core/Nest";
-import * as Storage from "@nest/core/Storage";
-import * as Store from "@nest/core/Store";
+import { memory } from "@nest/core/storage/memory";
 import * as Timeline from "@nest/core/Timeline";
 import { sqlite } from "@nest/core/storage/sqlite";
 import * as Workspace from "@nest/core/Workspace";
@@ -448,7 +447,7 @@ describe("threads.rollback, beside other work", () => {
       "a storage of the host's",
       (file: string) => {
         writeFileSync(file, "its own");
-        return Storage.make("own", false, Store.layerMemory(), undefined, [file]);
+        return { ...memory(), name: "own", paths: [file] };
       },
     ],
   ] as const)(

@@ -55,7 +55,7 @@ const file = () => sqlite(join(mkdtempSync(join(tmpdir(), "nest-handoff-")), "ne
 type Scripted = ReturnType<typeof scriptedEffect>;
 
 const open = (
-  storage: Storage.Storage,
+  storage: Storage.StorageAdapter,
   a: Scripted,
   b: Scripted,
   options: Partial<Nest.Options> = {},

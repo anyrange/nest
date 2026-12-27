@@ -17,9 +17,9 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 
 import * as Events from "./Events.ts";
+import type { AttachmentStorage, Awaitable } from "./StorageAdapter.ts";
 
 /** The largest attachment a store takes, unless told otherwise: 25 MiB. */
 export const DEFAULT_MAX_BYTES = 25 * 1024 * 1024;
@@ -115,6 +115,8 @@ export class AttachmentError extends Schema.TaggedError<AttachmentError>()("Atta
     return this.detail;
   }
 }
+
+const isAttachmentError = Schema.is(AttachmentError);
 
 // --- the service -------------------------------------------------------------------------------
 
@@ -367,7 +369,7 @@ const inBase64 = (found: Option.Option<AttachmentData>): Option.Option<Attachmen
 
 const StoredMeta = Schema.fromJsonString(AttachmentMeta);
 const encodeMeta = Schema.encodeSync(StoredMeta);
-const decodeMeta = Schema.decodeUnknownEffect(StoredMeta);
+const decodeMeta = Schema.decodeUnknownResult(StoredMeta);
 
 /**
  * What an attachment takes of a store in memory: its bytes, and what is known of them, as their
@@ -435,38 +437,113 @@ export const memory = (options: MemoryOptions = {}): Attachments => {
   });
 };
 
+// --- over a storage ----------------------------------------------------------------------------
+
+const ioFailed = (detail: string, id?: string) => (cause: unknown) =>
+  isAttachmentError(cause)
+    ? cause
+    : new AttachmentError({
+        reason: "io_failed",
+        detail,
+        ...(id === undefined ? {} : { id }),
+        cause,
+      });
+
+/** What a call of a storage answers with, however it does. */
+const answerOf = <A>(body: () => Awaitable<A>, detail: string, id?: string) =>
+  Effect.tryPromise({ try: async () => body(), catch: ioFailed(detail, id) });
+
+/**
+ * Attachments in a storage: a directory's files (`files`), or a host's own, such as a bucket. The
+ * ids, the limit and the check of what is read against what was put are here.
+ */
+export const over = (storage: AttachmentStorage, options: DirectoryOptions = {}): Attachments => {
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+
+  const metaOf = Effect.fnUntraced(function* (id: string) {
+    yield* checkId(id);
+    const meta = yield* answerOf(() => storage.meta(id), `Attachment ${id} could not be read.`, id);
+    return Option.fromUndefinedOr(meta);
+  });
+
+  const get = Effect.fn("AttachmentStore.get")(function* (id: string) {
+    yield* checkId(id);
+    const found = yield* answerOf(() => storage.get(id), `Attachment ${id} could not be read.`, id);
+    if (found === undefined) {
+      return Option.none<AttachmentData>();
+    }
+    const bytes = new Uint8Array(found.bytes);
+    if ((yield* sha256Of(bytes)) !== found.meta.sha256) {
+      return yield* damaged(id);
+    }
+    return Option.some<AttachmentData>({ meta: found.meta, bytes });
+  });
+
+  return AttachmentStore.of({
+    put: Effect.fn("AttachmentStore.put")(function* (input: PutInput) {
+      const data = yield* prepare(input, maxBytes);
+      yield* answerOf(() => storage.put(data), "The attachment could not be written.");
+      return data.meta;
+    }),
+    get,
+    meta: Effect.fn("AttachmentStore.meta")(metaOf),
+    readBase64: (id) => get(id).pipe(Effect.map(inBase64)),
+    list: Effect.fn("AttachmentStore.list")(function* () {
+      return inOrder(yield* answerOf(() => storage.list(), "The attachments could not be listed."));
+    }),
+    remove: Effect.fn("AttachmentStore.remove")(function* (id: string) {
+      yield* checkId(id);
+      return yield* answerOf(
+        () => storage.remove(id),
+        `Attachment ${id} could not be removed.`,
+        id,
+      );
+    }),
+  });
+};
+
+const damaged = (id: string, how = "not those that were put") =>
+  new AttachmentError({
+    reason: "invalid_data",
+    detail: `The bytes of attachment ${id} are ${how}.`,
+    id,
+  });
+
 // --- in a directory ----------------------------------------------------------------------------
 
 const META_FILE = /^(att_[\w-]+)\.json$/;
 /** How many files `list` reads at a time. */
 const LIST_CONCURRENCY = 16;
 
-const ioFailed = (detail: string, id?: string) => (cause: unknown) =>
-  new AttachmentError({
-    reason: "io_failed",
-    detail,
-    ...(id === undefined ? {} : { id }),
-    cause,
-  });
-
 /** Whether the file system said there is no such file; no file can have too long a name either. */
 const isMissing = (cause: unknown): boolean =>
   Predicate.hasProperty(cause, "code") &&
   (cause.code === "ENOENT" || cause.code === "ENAMETOOLONG");
 
+/** What `promise` gives, or `otherwise` when there is no such file. */
+const unlessMissing = async <A, B>(promise: Promise<A>, otherwise: B): Promise<A | B> => {
+  try {
+    return await promise;
+  } catch (error) {
+    if (isMissing(error)) {
+      return otherwise;
+    }
+    throw error;
+  }
+};
+
 /**
- * Attachments in files under `dir` (from the working directory when relative), which the first
- * `put` makes. They outlive the process, and several processes may open one directory. Files are
- * readable by their owner only. Keep it outside every workspace: an agent that can write there
+ * Files under `dir` (from the working directory when relative), which the first `put` makes: a
+ * storage for `over`. They outlive the process, and several processes may open one directory. Files
+ * are readable by their owner only. Keep it outside every workspace: an agent that can write there
  * could change what a person attached.
  */
-export const directory = (dir: string, options: DirectoryOptions = {}): Attachments => {
+export const files = (dir: string): AttachmentStorage => {
   const fs = process.getBuiltinModule("node:fs/promises");
   const path = process.getBuiltinModule("node:path");
   const root = path.resolve(dir);
-  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
 
-  // Only ids that passed `checkId`, or that `makeAttachmentId` made, come here: no separator, no dot.
+  // Only ids that were checked, or that Nest made, come here: no separator, no dot.
   const blobFile = (id: string) => path.join(root, `${id}.bin`);
   const metaFile = (id: string) => path.join(root, `${id}.json`);
 
@@ -482,154 +559,102 @@ export const directory = (dir: string, options: DirectoryOptions = {}): Attachme
     }
   };
 
-  /** A file's content, or none when there is no such file. */
-  const read = (file: string, id: string) =>
-    Effect.tryPromise({ try: () => fs.readFile(file), catch: (cause) => cause }).pipe(
-      Effect.map((content) => Option.some(new Uint8Array(content))),
-      Effect.catch((error) =>
-        isMissing(error)
-          ? Effect.succeedNone
-          : Effect.fail(ioFailed(`Attachment ${id} could not be read.`, id)(error)),
-      ),
-    );
-
-  const readMeta = Effect.fnUntraced(function* (id: string) {
-    const content = yield* read(metaFile(id), id);
-    if (Option.isNone(content)) {
-      return Option.none<AttachmentMeta>();
+  const meta = async (id: string): Promise<AttachmentMeta | undefined> => {
+    const content = await unlessMissing(fs.readFile(metaFile(id), "utf8"), undefined);
+    if (content === undefined) {
+      return undefined;
     }
-    const meta = yield* decodeMeta(new TextDecoder().decode(content.value)).pipe(
-      Effect.mapError(
-        (cause) =>
-          new AttachmentError({
-            reason: "invalid_data",
-            detail: `What is stored of attachment ${id} cannot be read.`,
-            id,
-            cause,
-          }),
-      ),
-    );
+    const read = decodeMeta(content);
+    if (Result.isFailure(read)) {
+      throw new AttachmentError({
+        reason: "invalid_data",
+        detail: `What is stored of attachment ${id} cannot be read.`,
+        id,
+        cause: read.failure,
+      });
+    }
     // On a disk that ignores case, another id's file can answer to this one.
-    return meta.id === id ? Option.some(meta) : Option.none<AttachmentMeta>();
-  });
+    return read.success.id === id ? read.success : undefined;
+  };
 
-  const put = Effect.fn("AttachmentStore.put")(function* (input: PutInput) {
-    const { meta, bytes } = yield* prepare(input, maxBytes);
-    yield* Effect.tryPromise({
-      try: async () => {
-        await fs.mkdir(root, { recursive: true, mode: 0o700 });
-        await writeWhole(blobFile(meta.id), bytes);
-        try {
-          await writeWhole(metaFile(meta.id), encodeMeta(meta));
-        } catch (error) {
-          await fs.rm(blobFile(meta.id), { force: true }).catch(() => {});
-          throw error;
-        }
-      },
-      catch: ioFailed(`The attachment could not be written to ${root}.`),
-    });
-    return meta;
-  });
-
-  const get = Effect.fn("AttachmentStore.get")(function* (id: string) {
-    yield* checkId(id);
-    const meta = yield* readMeta(id);
-    if (Option.isNone(meta)) {
-      return Option.none<AttachmentData>();
+  /** `meta`, with `otherwise` for one whose file is damaged. */
+  const metaOr = async <A>(id: string, otherwise: A): Promise<AttachmentMeta | A | undefined> => {
+    try {
+      return await meta(id);
+    } catch (error) {
+      if (isAttachmentError(error)) {
+        return otherwise;
+      }
+      throw error;
     }
-    const bytes = yield* read(blobFile(id), id);
-    if (Option.isSome(bytes) && (yield* sha256Of(bytes.value)) === meta.value.sha256) {
-      return Option.some<AttachmentData>({ meta: meta.value, bytes: bytes.value });
-    }
-    // Removed between the two reads, or damaged.
-    if (Option.isNone(bytes) && Option.isNone(yield* readMeta(id))) {
-      return Option.none<AttachmentData>();
-    }
-    return yield* new AttachmentError({
-      reason: "invalid_data",
-      detail: `The bytes of attachment ${id} are ${Option.isNone(bytes) ? "gone" : "not those that were put"}.`,
-      id,
-    });
-  });
-
-  const list = Effect.fn("AttachmentStore.list")(function* () {
-    const files = yield* Effect.tryPromise({
-      try: () => fs.readdir(root),
-      catch: (cause) => cause,
-    }).pipe(
-      Effect.catch((error) =>
-        isMissing(error)
-          ? Effect.succeed<ReadonlyArray<string>>([])
-          : Effect.fail(ioFailed(`The attachments in ${root} could not be listed.`)(error)),
-      ),
-    );
-    const found = yield* Effect.forEach(
-      files.flatMap((file) => META_FILE.exec(file)?.[1] ?? []),
-      (id) =>
-        readMeta(id).pipe(
-          // One damaged attachment does not hide the rest; reading it says what is wrong.
-          Effect.catchIf(
-            (error) => error.reason === "invalid_data",
-            (error) => Effect.logWarning(error.message).pipe(Effect.as(Option.none())),
-          ),
-        ),
-      { concurrency: LIST_CONCURRENCY },
-    );
-    return inOrder(found.flatMap((meta) => Option.toArray(meta)));
-  });
+  };
 
   // One removal at a time in this process (APFS can return 0 to two simultaneous unlink calls on
   // the same entry).
-  const removing = Semaphore.makeUnsafe(1);
+  let removing: Promise<unknown> = Promise.resolve();
 
-  const remove = Effect.fn("AttachmentStore.remove")(function* (id: string) {
-    yield* checkId(id);
-    return yield* Semaphore.withPermit(
-      removing,
-      Effect.gen(function* () {
-        const exists = yield* readMeta(id).pipe(
-          Effect.map((meta) => Option.isSome(meta)),
-          // A damaged one can still be removed.
-          Effect.catchIf(
-            (error) => error.reason === "invalid_data",
-            () => Effect.succeed(true),
-          ),
+  return {
+    put: async ({ meta: known, bytes }) => {
+      await fs.mkdir(root, { recursive: true, mode: 0o700 });
+      await writeWhole(blobFile(known.id), bytes);
+      try {
+        await writeWhole(metaFile(known.id), encodeMeta(known));
+      } catch (error) {
+        await fs.rm(blobFile(known.id), { force: true }).catch(() => {});
+        throw error;
+      }
+    },
+    get: async (id) => {
+      const known = await meta(id);
+      if (known === undefined) {
+        return undefined;
+      }
+      const bytes = await unlessMissing(fs.readFile(blobFile(id)), undefined);
+      if (bytes !== undefined) {
+        return { meta: known, bytes };
+      }
+      // Removed between the two reads, or damaged.
+      if ((await meta(id)) === undefined) {
+        return undefined;
+      }
+      throw damaged(id, "gone");
+    },
+    meta,
+    list: async () => {
+      const names = await unlessMissing(fs.readdir(root), []);
+      const ids = names.flatMap((name) => META_FILE.exec(name)?.[1] ?? []);
+      const found: Array<AttachmentMeta> = [];
+      for (let index = 0; index < ids.length; index += LIST_CONCURRENCY) {
+        const some = await Promise.all(
+          // One damaged attachment does not hide the rest; reading it says what is wrong.
+          ids.slice(index, index + LIST_CONCURRENCY).map((id) => metaOr(id, undefined)),
         );
-        if (!exists) {
+        found.push(...some.filter((one) => one !== undefined));
+      }
+      return found;
+    },
+    remove: async (id) => {
+      const removal = removing.then(async () => {
+        // A damaged one can still be removed.
+        if ((await metaOr(id, "damaged")) === undefined) {
           return false;
         }
-        return yield* Effect.tryPromise({
-          try: async () => {
-            const removed = await fs.unlink(metaFile(id)).then(
-              () => true,
-              (error: unknown) => {
-                if (isMissing(error)) {
-                  return false;
-                }
-                throw error;
-              },
-            );
-            await fs.rm(blobFile(id), { force: true });
-            return removed;
-          },
-          catch: ioFailed(`Attachment ${id} could not be removed.`, id),
-        });
-      }),
-    );
-  });
-
-  return AttachmentStore.of({
-    put,
-    get,
-    meta: Effect.fn("AttachmentStore.meta")(function* (id: string) {
-      yield* checkId(id);
-      return yield* readMeta(id);
-    }),
-    readBase64: (id) => get(id).pipe(Effect.map(inBase64)),
-    list,
-    remove,
-  });
+        const removed = await unlessMissing(
+          fs.unlink(metaFile(id)).then(() => true),
+          false,
+        );
+        await fs.rm(blobFile(id), { force: true });
+        return removed;
+      });
+      removing = removal.catch(() => {});
+      return removal;
+    },
+  };
 };
+
+/** Attachments in files under `dir`: see `files`. */
+export const directory = (dir: string, options?: DirectoryOptions): Attachments =>
+  over(files(dir), options);
 
 // --- layers ------------------------------------------------------------------------------------
 

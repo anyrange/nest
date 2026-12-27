@@ -63,7 +63,7 @@ const stopped = { state: "idle", stopReason: "cancelled" };
 /** A storage that a second Nest can open after the first closed. */
 const kept = () => sqlite(join(mkdtempSync(join(tmpdir(), "nest-subagents-")), "nest.db"));
 
-const open = (storage: Storage.Storage, script: Script) =>
+const open = (storage: Storage.StorageAdapter, script: Script) =>
   Effect.map(
     Layer.build(
       layer({

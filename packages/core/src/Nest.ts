@@ -3,7 +3,6 @@
 // store keeps everything: the events, the threads, runs and requests they fold into, and the
 // work the worker has to do. This module is the service; the work is in `Commands`, `Queries`,
 // `Worker` and `Attempt`.
-import { dirname } from "node:path";
 
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -67,6 +66,7 @@ import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
 import * as SignIns from "./SignIns.ts";
 import * as Storage from "./Storage.ts";
+import { memory } from "./storage/memory.ts";
 import * as Store from "./Store.ts";
 import * as Threads from "./Threads.ts";
 import type * as Timeline from "./Timeline.ts";
@@ -155,10 +155,11 @@ export interface Options {
    */
   readonly model?: Models.Choice;
   /**
-   * Where the store is: `memory()` from `nest/storage/memory` (the default) or `sqlite(file)`
-   * from `nest/storage/sqlite`, which a worker and its clients share.
+   * Where the store is: `memory()` from `nest/storage/memory` (the default), `sqlite(file)`
+   * from `nest/storage/sqlite`, which a worker and its clients share, or an adapter of your own
+   * (`Storage.defineStorage`). A layer of the `Store` service is taken too.
    */
-  readonly storage?: Storage.Storage;
+  readonly storage?: Storage.StorageAdapter | Layer.Layer<Store.Store, Store.StoreError>;
   /** Nest's own directory: the `current` workspace. Default: the process's. */
   readonly cwd?: string;
   /** The project a dispatch is in when it names none. Default `default`. */
@@ -213,11 +214,11 @@ export interface Options {
    */
   readonly maxLiveSessions?: number;
   /**
-   * Where what messages carry is kept (`Nest.attachments`): a store, or a directory, from `cwd`
+   * Where what messages carry is kept (`Nest.attachments`): a store of them, or a directory, from `cwd`
    * when relative, outside any workspace an agent may write to. Default: beside a SQLite store's
    * file (`nest.db-attachments`), and in memory for one in memory.
    */
-  readonly attachments?: Attachments.Attachments | string;
+  readonly attachments?: Attachments.Attachments | Storage.AttachmentStorage | string;
   /** The mode every session works in, as its provider names its modes, unless the run names one. */
   readonly mode?: string;
   /** What every agent is told with each message, before its own `context`. */
@@ -1163,8 +1164,9 @@ const make = Effect.fnUntraced(function* (
       openTimeoutMillis: millis(options.openTimeout ?? DEFAULT_OPEN_TIMEOUT),
       ownedPaths: [
         ...new Set([
-          ...(store.ownedPaths ?? []),
-          ...(options.storage?.ownedPaths ?? []),
+          ...(options.storage !== undefined && isAdapter(options.storage)
+            ? (options.storage.paths ?? [])
+            : []),
           ...telemetryPaths,
         ]),
         ...(typeof options.attachments === "string"
@@ -1619,6 +1621,23 @@ const toolkitsOf = (
     return kits;
   });
 
+/** What keeps a Nest's store: an adapter, or an Effect program's own layer of the store. */
+const isAdapter = (storage: NonNullable<Options["storage"]>): storage is Storage.StorageAdapter =>
+  !Layer.isLayer(storage);
+
+/** Where attachments are kept, of what a Nest or its storage says: in memory, where neither does. */
+const attachmentsOf = (
+  given: Options["attachments"] | "memory",
+  inRoot: (directory: string) => string,
+): Attachments.Attachments =>
+  given === undefined || given === "memory"
+    ? Attachments.memory()
+    : typeof given === "string"
+      ? Attachments.directory(inRoot(given))
+      : "readBase64" in given
+        ? given
+        : Attachments.over(given);
+
 const badObservability = (problem: string) =>
   new InvalidOptions({ reason: "bad_observability", problem });
 /**
@@ -1643,9 +1662,10 @@ const telemetryOf = Effect.fnUntraced(function* ({
     }
     made[found.kind] = found.backend;
   }
-  const file = storage?.ownedPaths[0];
+  const adapter = storage !== undefined && isAdapter(storage) ? storage : undefined;
   const host: Observability.Host = {
-    directory: file === undefined ? undefined : dirname(file),
+    directory: adapter?.directory,
+    ephemeral: adapter === undefined || adapter.ephemeral === true,
     captureContent: captureContent ?? "none",
   };
   const openOne = (backend: Observability.Backend) =>
@@ -1694,9 +1714,10 @@ export const layer = (
         root,
       );
       const definitions = yield* Harnesses.check(options.providers);
-      const storage = options.storage;
-      if (storage !== undefined && !Storage.isStorage(storage)) {
-        return yield* new InvalidOptions({ reason: "not_a_storage" });
+      const storage = options.storage ?? memory();
+      const notStorage = isAdapter(storage) ? Storage.problemOf(storage) : undefined;
+      if (notStorage !== undefined) {
+        return yield* new InvalidOptions({ reason: "not_a_storage", problem: notStorage });
       }
       if (options.project !== undefined && !PROJECT.test(options.project)) {
         return yield* new InvalidOptions({ reason: "bad_project", name: options.project });
@@ -1726,15 +1747,12 @@ export const layer = (
       if (servers !== undefined) {
         return yield* new InvalidOptions({ reason: "bad_mcp_servers", problem: servers });
       }
-      const attachments =
-        typeof options.attachments === "string"
-          ? Attachments.directory(path.resolve(root, options.attachments))
-          : (options.attachments ??
-            (storage === undefined ? undefined : Storage.attachmentsOf(storage)) ??
-            Attachments.memory());
-      const backend =
-        (storage === undefined ? undefined : Storage.backendOf(storage)) ?? Store.layerMemory();
-      const telemetry = yield* telemetryOf(options);
+      const adapter = isAdapter(storage) ? storage : undefined;
+      const attachments = attachmentsOf(options.attachments ?? adapter?.attachments, (dir) =>
+        path.resolve(root, dir),
+      );
+      const backend = isAdapter(storage) ? Store.layer(storage) : storage;
+      const telemetry = yield* telemetryOf({ ...options, storage });
       const toolkits = yield* toolkitsOf(
         [
           ...(options.toolkits ?? []),

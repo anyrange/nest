@@ -1,9 +1,11 @@
-// What the tests share that imports nothing of Nest or Effect: the plain API's tests use it too.
+// What the tests share that runs nothing of Nest or Effect: the plain API's tests use it too.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { setTimeout as sleep } from "node:timers/promises";
+import { setImmediate, setTimeout as sleep } from "node:timers/promises";
+
+import type { StorageAdapter, StorageReader } from "../src/index.ts";
 
 /** The last line of a prompt: the message, after what Nest puts before it. */
 export const lastLine = (prompt: string) => prompt.split("\n").at(-1) ?? "";
@@ -39,4 +41,44 @@ export const killedWorker = async (script: string, ...args: ReadonlyArray<string
   worker.kill("SIGKILL");
   await exit;
   return line;
+};
+
+const later = async <A>(body: () => A | Promise<A>): Promise<A> => {
+  await setImmediate();
+  return body();
+};
+
+const reads = (inner: StorageReader): StorageReader => ({
+  find: (table, query) => later(() => inner.find(table, query)),
+  count: (table, where) => later(() => inner.count(table, where)),
+});
+
+/** `adapter`, each of whose answers is a promise that takes a turn of the event loop. */
+export const answeringLater = (adapter: StorageAdapter): StorageAdapter => {
+  return {
+    ...adapter,
+    connect: () =>
+      later(async () => {
+        const inner = await adapter.connect();
+        return {
+          ...inner,
+          ...reads(inner),
+          prepare: (tables) => later(() => inner.prepare(tables)),
+          begin: () =>
+            later(async () => {
+              const tx = await inner.begin();
+              return tx === undefined
+                ? undefined
+                : {
+                    ...reads(tx),
+                    put: (table, row) => later(() => tx.put(table, row)),
+                    delete: (table, where) => later(() => tx.delete(table, where)),
+                    commit: () => later(() => tx.commit()),
+                    rollback: () => later(() => tx.rollback()),
+                  };
+            }),
+          close: () => later(() => inner.close()),
+        };
+      }),
+  };
 };

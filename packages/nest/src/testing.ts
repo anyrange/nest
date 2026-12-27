@@ -623,7 +623,7 @@ export const layer = (options: Nest.Options) =>
  */
 export const projectLayer = (
   root: string,
-  options: { readonly config?: Project.Config; readonly storage?: Storage.Storage } = {},
+  options: { readonly config?: Project.Config; readonly storage?: Storage.StorageAdapter } = {},
 ) =>
   Layer.unwrap(
     Effect.map(Project.load(root, options), (project) =>

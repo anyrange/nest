@@ -11,26 +11,41 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type * as NodeSqlite from "node:sqlite";
-import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
 
-import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
+import * as Duration from "effect/Duration";
+import type * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
-import * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
 
 import * as Attachments from "../Attachments.ts";
-import * as Events from "../Events.ts";
-import { frozen } from "../frozen.ts";
-import * as Storage from "../Storage.ts";
+import { Failure } from "../Rows.ts";
+import type {
+  Query,
+  Reader,
+  Row,
+  StorageAdapter,
+  StorageConnection,
+  StorageTx,
+  Table,
+} from "../StorageAdapter.ts";
 import * as Store from "../Store.ts";
 import * as ModelFirst from "./modelFirst.ts";
+import * as Sql from "./sql.ts";
 
-export interface Options extends Store.Options {
-  /** The database file, from the working directory when relative. Made with its directory. */
-  readonly filename: string;
+export type { StorageAdapter } from "../StorageAdapter.ts";
+
+export interface Options {
+  /** How often it looks for what another process wrote. 200 ms by default. */
+  readonly pollInterval?: Duration.Input;
+  /** How long a transaction waits for another process's write lock. 5 seconds by default. */
+  readonly busyTimeout?: Duration.Input;
 }
 
+const DEFAULT_POLL = 200;
+const DEFAULT_BUSY = 5000;
+
+/** What brought files of before to the tables of `Tables.ts`: each ran on somebody's file. */
 const MIGRATIONS: ReadonlyArray<string | ((rows: ModelFirst.Rows) => void)> = [
   `
   CREATE TABLE events (
@@ -260,116 +275,38 @@ const MIGRATIONS: ReadonlyArray<string | ((rows: ModelFirst.Rows) => void)> = [
   `,
   // 8: models as selections, presets and jobs in the place of agents, and keys of the project.
   ModelFirst.migrate,
+  // 9: the tables as every adapter has them (`Tables.ts`). `place` keeps the order rows were made
+  // in, which was their `rowid`; the number of the last signal was in `sqlite_sequence`.
+  `
+  ALTER TABLE requests ADD COLUMN place INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE outbox ADD COLUMN place INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE schedules ADD COLUMN place INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE schedule_executions ADD COLUMN place INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE follows ADD COLUMN place INTEGER NOT NULL DEFAULT 0;
+  UPDATE requests SET place = rowid;
+  UPDATE outbox SET place = rowid;
+  UPDATE schedules SET place = rowid;
+  UPDATE schedule_executions SET place = rowid;
+  UPDATE follows SET place = rowid;
+  UPDATE outbox SET lease_expires_at = 0 WHERE lease_expires_at IS NULL;
+  CREATE TABLE counters (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+  INSERT INTO counters (name, value)
+    SELECT 'place', COALESCE(MAX(place), 0) FROM (
+      SELECT place FROM requests UNION ALL SELECT place FROM outbox UNION ALL
+      SELECT place FROM schedules UNION ALL SELECT place FROM schedule_executions UNION ALL
+      SELECT place FROM follows
+    );
+  INSERT INTO counters (name, value)
+    SELECT 'signals', COALESCE(MAX(seq), 0) FROM sqlite_sequence WHERE name = 'signals';
+  INSERT INTO counters (name, value) VALUES ('version', 1);
+  `,
 ];
 
-/** The schema version this Nest writes; a store at a later one is refused. */
-export const SCHEMA_VERSION = MIGRATIONS.length;
-
-// --- rows --------------------------------------------------------------------------------------
-
-const LeaseRow = Schema.Struct({
-  run_id: Schema.String,
-  owner: Schema.String,
-  expires_at: Schema.Number,
-});
-const CooldownRow = Schema.Struct({
-  model: Schema.String,
-  until: Schema.Number,
-  reason: Schema.NullOr(Schema.String),
-  window: Schema.NullOr(Schema.String),
-});
-const WorkerRow = Schema.Struct({
-  owner: Schema.String,
-  expires_at: Schema.Number,
-  since: Schema.String,
-});
-const SignalRow = Schema.Struct({
-  seq: Schema.Number,
-  id: Schema.String,
-  project: Schema.String,
-  name: Schema.String,
-  payload: Schema.NullOr(Schema.fromJsonString(Schema.Unknown)),
-  at: Schema.String,
-});
-const NumberRow = Schema.Struct({ value: Schema.NullOr(Schema.Number) });
-
-const readLease = Store.rowDecoder(LeaseRow, "run lease");
-const readCooldown = Store.rowDecoder(CooldownRow, "cooldown");
-const readSignal = Store.rowDecoder(SignalRow, "signal");
-const readWorker = Store.rowDecoder(WorkerRow, "worker lease");
-const readNumber = Store.rowDecoder(NumberRow, "number");
-
-/** The JSON of the rows a reader keeps decoded, in characters, in each half of its cache. */
-const KEPT = 4_000_000;
-
 /**
- * Rows of a table that keeps each row's JSON in `doc`, decoded with the row's schema: once for
- * each text, as most rows read are ones read before and decoding costs far more than reading. The
- * text is the key, so a row that changed, here or in another process, is decoded anew. What is
- * given is shared, and so frozen. The cache is in two halves, the older of which
- * goes when the newer is full; a row found in the older moves to the newer.
+ * The version of a file's own schema, the last there is: from here on the tables of `Tables.ts` are
+ * made as they are missing (`prepare`), and rows change by `Migrations.ts`, as in any database.
  */
-const docReader = <A>(schema: Schema.Codec<A, unknown>, what: string) => {
-  const decode = Store.rowDecoder(Schema.Struct({ doc: Schema.fromJsonString(schema) }), what);
-  let recent = new Map<string, A>();
-  let older = new Map<string, A>();
-  let size = 0;
-  const keep = (text: string, value: A) => {
-    size += text.length;
-    if (size > KEPT) {
-      older = recent;
-      recent = new Map();
-      size = text.length;
-    }
-    recent.set(text, frozen(value));
-  };
-  const read = (row: Row): A => {
-    const { doc } = row;
-    if (typeof doc !== "string") {
-      return decode(row).doc;
-    }
-    const found = recent.get(doc);
-    if (found !== undefined) {
-      return found;
-    }
-    const value = older.get(doc) ?? decode(row).doc;
-    keep(doc, value);
-    return value;
-  };
-  return {
-    one: (row: Row | undefined): A | undefined => (row === undefined ? undefined : read(row)),
-    all: (rows: ReadonlyArray<Row>): Array<A> => rows.map(read),
-    /** The JSON of a row written now, which is likely to be read next. */
-    write: (value: A): string => {
-      const text = json(value);
-      keep(text, value);
-      return text;
-    },
-  };
-};
-
-const threadDocs = docReader(Store.Thread, "thread");
-const runDocs = docReader(Store.Run, "run");
-const requestDocs = docReader(Store.Request, "request");
-const steerDocs = docReader(Store.Steer, "steer");
-const waitDocs = docReader(Store.RunWait, "wait");
-const outboxDocs = docReader(Store.OutboxItem, "outbox row");
-const scheduleDocs = docReader(Store.Schedule, "schedule");
-const executionDocs = docReader(Store.ScheduleExecution, "schedule execution");
-const followDocs = docReader(Store.Follow, "follow");
-const workspaceDocs = docReader(Store.WorkspaceRecord, "workspace");
-
-const SettingRow = Schema.Struct({
-  key: Schema.String,
-  doc: Schema.fromJsonString(Schema.Unknown),
-});
-const readSetting = Store.rowDecoder(SettingRow, "setting");
-const settingOf = (row: Row): Store.Setting => {
-  const { key, doc } = readSetting(row);
-  return { key, value: doc };
-};
-
-const json = (value: unknown): string => JSON.stringify(value) ?? "null";
+export const SCHEMA_VERSION = MIGRATIONS.length;
 
 // --- loading node:sqlite -----------------------------------------------------------------------
 
@@ -403,15 +340,16 @@ const isBusy = (error: unknown) =>
   typeof error.errcode === "number" &&
   ((error.errcode & 0xff) === SQLITE_BUSY || (error.errcode & 0xff) === SQLITE_LOCKED);
 
-// --- the driver --------------------------------------------------------------------------------
+// --- a connection ------------------------------------------------------------------------------
 
-type Row = Record<string, SQLOutputValue>;
+type SqliteRow = ReturnType<StatementSync["all"]>[number];
 
+/** One of a file's two connections, with its statements prepared once. */
 interface Connection {
   readonly db: DatabaseSync;
-  readonly all: (sql: string, ...values: Array<SQLInputValue>) => ReadonlyArray<Row>;
-  readonly get: (sql: string, ...values: Array<SQLInputValue>) => Row | undefined;
-  readonly run: (sql: string, ...values: Array<SQLInputValue>) => number;
+  readonly all: (sql: string, ...values: Array<SQLInputValue>) => ReadonlyArray<SqliteRow>;
+  readonly get: (sql: string, ...values: Array<SQLInputValue>) => SqliteRow | undefined;
+  readonly run: (sql: string, ...values: Array<SQLInputValue>) => void;
 }
 
 const connect = (sqlite: typeof NodeSqlite, filename: string, busyMillis: number): Connection => {
@@ -438,790 +376,281 @@ const connect = (sqlite: typeof NodeSqlite, filename: string, busyMillis: number
     db,
     all: (sql, ...values) => statement(sql).all(...values),
     get: (sql, ...values) => statement(sql).get(...values),
-    run: (sql, ...values) => Number(statement(sql).run(...values).lastInsertRowid),
+    run: (sql, ...values) => {
+      statement(sql).run(...values);
+    },
   };
 };
 
-/** A `WHERE` from the clauses that apply, and their values. */
-const where = (
-  clauses: ReadonlyArray<readonly [string, ReadonlyArray<SQLInputValue>] | undefined>,
-) => {
-  const given = clauses.filter((clause) => clause !== undefined);
-  return {
-    sql: given.length === 0 ? "" : `WHERE ${given.map(([sql]) => sql).join(" AND ")}`,
-    values: given.flatMap(([, values]) => values),
-  };
+const numberOf = (row: SqliteRow | undefined, column: string): number => {
+  const value = row?.[column];
+  return typeof value === "number" ? value : 0;
 };
 
-const eq = (column: string, value: string | number | undefined) =>
-  value === undefined ? undefined : ([`${column} = ?`, [value]] as const);
+// --- statements --------------------------------------------------------------------------------
 
-/** One of a list, where there is one: none of an empty list. */
-const oneOf = (column: string, values: ReadonlyArray<string> | undefined) =>
-  values === undefined
-    ? undefined
-    : ([`${column} IN (${values.map(() => "?").join(", ")})`, values] as const);
-
-const runWhere = (filter: Store.RunFilter) =>
-  where([
-    eq("project", filter.project),
-    eq("preset", filter.preset),
-    eq("job", filter.job),
-    eq("thread_id", filter.thread),
-    eq("parent_run", filter.parentRun),
-    eq("root_run", filter.rootRun),
-    eq("idempotency_key", filter.idempotencyKey),
-    eq("supersede_key", filter.supersede),
-    // The first such run bounds the walk in dispatch order: SQLite, left to choose, reads every
-    // run in that order and looks at its time (the `+` keeps it from doing so for the
-    // minimum too). A clock set back leaves earlier ones past it.
-    filter.since === undefined
-      ? undefined
-      : [
-          "gseq >= (SELECT MIN(+gseq) FROM runs WHERE created_at >= ?) AND created_at >= ?",
-          [filter.since, filter.since],
-        ],
-    oneOf("state", filter.states),
-  ]);
-
-const SETTLED = "('succeeded', 'failed', 'cancelled', 'interrupted')";
-
-/** Adds a row, or sets the columns of the one there is with its key: its first column. */
-const upsert = (
-  c: Connection,
-  table: string,
-  row: Readonly<Record<string, SQLInputValue | undefined>>,
-): void => {
-  const [key, ...rest] = Object.keys(row);
-  const values = Object.values(row).map((value) => value ?? null);
-  c.run(
-    `INSERT INTO ${table} (${[key, ...rest].join(", ")}) VALUES (${values.map(() => "?").join(", ")})
-     ON CONFLICT (${key}) DO UPDATE SET ${rest.map((name) => `${name} = excluded.${name}`).join(", ")}`,
-    ...values,
-  );
+const isRange = (query: Query, column: string): boolean => {
+  const { gt, gte, lt, lte } = query.where?.[column] ?? {};
+  return [gt, gte, lt, lte].some((bound) => bound !== undefined);
 };
 
-const opsOf = (c: Connection): Store.Ops => ({
-  lastSeq: (stream) =>
-    readNumber(
-      c.get(
-        "SELECT MAX(seq) AS value FROM events WHERE stream_kind = ? AND stream_id = ?",
-        stream.kind,
-        stream.id,
-      ),
-    ).value ?? -1,
-  insertEvent: (event) =>
-    c.run(
-      `INSERT INTO events (stream_kind, stream_id, seq, type, at, project, thread_id, run_id, payload)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      event.stream.kind,
-      event.stream.id,
-      event.seq,
-      event.event.type,
-      event.at,
-      event.project,
-      event.thread,
-      event.run ?? null,
-      json(event.event),
-    ),
-  events: (query) => {
-    const filter = where([
-      ["gseq > ?", [query.after]],
-      eq("project", query.project),
-      eq("thread_id", query.thread),
-      eq("run_id", query.run),
-      oneOf("type", query.types),
-    ]);
-    return c
-      .all(
-        `SELECT * FROM events ${filter.sql} ORDER BY gseq LIMIT ?`,
-        ...filter.values,
-        query.limit,
-      )
-      .map(eventOf);
+const DIALECT: Sql.Dialect = {
+  table: Sql.quoted,
+  placeholder: () => "?",
+  // SQLite, left to choose, walks every run in the order asked for and looks at its time, where an
+  // index on the time has the few that match: the `+` keeps it from the order's index.
+  ordered: (column, query) => {
+    const columns = Object.keys(query.where ?? {});
+    const byRange =
+      !isRange(query, column) &&
+      columns.some((each) => isRange(query, each)) &&
+      columns.every((each) => query.where?.[each]?.eq === undefined);
+    return `${byRange ? "+" : ""}${Sql.quoted(column)}`;
   },
-  streamEvents: (stream, after, limit) =>
-    c
-      .all(
-        "SELECT * FROM events WHERE stream_kind = ? AND stream_id = ? AND seq > ? ORDER BY seq LIMIT ?",
-        stream.kind,
-        stream.id,
-        after,
-        limit ?? -1,
-      )
-      .map(eventOf),
-  head: () => readNumber(c.get("SELECT MAX(gseq) AS value FROM events")).value ?? 0,
+};
 
-  thread: (id) => threadDocs.one(c.get("SELECT doc FROM threads WHERE id = ?", id)),
-  threadByKey: (project, key) =>
-    threadDocs.one(
-      c.get(
-        "SELECT doc FROM threads WHERE project = ? AND key = ? AND deleted_at IS NULL",
-        project,
-        key,
-      ),
-    ),
-  threads: (filter) => {
-    const clauses = where([
-      eq("project", filter.project),
-      filter.archived === undefined ? undefined : ["archived = ?", [filter.archived ? 1 : 0]],
-      filter.deleted === true ? undefined : ["deleted_at IS NULL", []],
-    ]);
-    return threadDocs.all(
-      c.all(
-        `SELECT doc FROM threads ${clauses.sql} ORDER BY updated_at DESC, id LIMIT ?`,
-        ...clauses.values,
-        filter.limit ?? -1,
-      ),
-    );
-  },
-  putThread: (thread) => {
-    upsert(c, "threads", {
-      id: thread.id,
-      project: thread.project,
-      key: thread.key,
-      archived: thread.archived ? 1 : 0,
-      deleted_at: thread.deletedAt,
-      status: thread.status,
-      created_at: thread.createdAt,
-      updated_at: thread.updatedAt,
-      doc: threadDocs.write(thread),
-    });
-  },
-  run: (id) => runDocs.one(c.get("SELECT doc FROM runs WHERE id = ?", id)),
-  runs: (filter) => {
-    const clauses = runWhere(filter);
-    return runDocs.all(
-      c.all(
-        `SELECT doc FROM runs ${clauses.sql} ORDER BY gseq ${filter.order === "desc" ? "DESC" : "ASC"} LIMIT ?`,
-        ...clauses.values,
-        filter.limit ?? -1,
-      ),
-    );
-  },
-  countRuns: (filter) => {
-    const clauses = runWhere(filter);
-    return (
-      readNumber(c.get(`SELECT COUNT(*) AS value FROM runs ${clauses.sql}`, ...clauses.values))
-        .value ?? 0
-    );
-  },
-  activeRun: (thread) =>
-    runDocs.one(
-      c.get(
-        `SELECT doc FROM runs WHERE thread_id = ? AND state NOT IN ${SETTLED} ORDER BY gseq LIMIT 1`,
-        thread,
-      ),
-    ),
-  putRun: (run) => {
-    upsert(c, "runs", {
-      id: run.id,
-      thread_id: run.thread,
-      project: run.project,
-      preset: run.preset,
-      job: run.job,
-      state: run.state,
-      parent_run: run.parentRun,
-      root_run: run.rootRun,
-      depth: run.depth,
-      idempotency_key: run.idempotencyKey,
-      supersede_key: run.supersede,
-      gseq: run.gseq,
-      created_at: run.createdAt,
-      updated_at: run.updatedAt,
-      ended_at: run.endedAt,
-      doc: runDocs.write(run),
-    });
-  },
-  request: (id) => requestDocs.one(c.get("SELECT doc FROM requests WHERE id = ?", id)),
-  requests: (filter) => {
-    const clauses = where([
-      eq("project", filter.project),
-      eq("thread_id", filter.thread),
-      eq("run_id", filter.run),
-      eq("status", filter.status),
-    ]);
-    return requestDocs.all(
-      c.all(
-        `SELECT doc FROM requests ${clauses.sql} ORDER BY created_at, rowid`,
-        ...clauses.values,
-      ),
-    );
-  },
-  putRequest: (request) => {
-    upsert(c, "requests", {
-      id: request.id,
-      run_id: request.run,
-      thread_id: request.thread,
-      project: request.project,
-      kind: request.kind,
-      status: request.status,
-      created_at: request.createdAt,
-      doc: requestDocs.write(request),
-    });
-  },
-  steer: (id) => steerDocs.one(c.get("SELECT doc FROM steers WHERE id = ?", id)),
-  steerByKey: (run, key) =>
-    steerDocs.one(
-      c.get("SELECT doc FROM steers WHERE run_id = ? AND idempotency_key = ?", run, key),
-    ),
-  steers: (filter) => {
-    const clauses = where([
-      eq("project", filter.project),
-      eq("thread_id", filter.thread),
-      eq("run_id", filter.run),
-      oneOf("status", filter.statuses),
-    ]);
-    return steerDocs.all(
-      c.all(`SELECT doc FROM steers ${clauses.sql} ORDER BY gseq`, ...clauses.values),
-    );
-  },
-  putSteer: (steer) => {
-    upsert(c, "steers", {
-      id: steer.id,
-      run_id: steer.run,
-      thread_id: steer.thread,
-      project: steer.project,
-      status: steer.status,
-      idempotency_key: steer.idempotencyKey,
-      gseq: steer.gseq,
-      doc: steerDocs.write(steer),
-    });
-  },
-  clearProjections: () => {
-    c.db.exec("DELETE FROM steers; DELETE FROM requests; DELETE FROM runs; DELETE FROM threads;");
-  },
+/** A value SQLite gave as the store takes it: no table has a blob, nor an integer past a number. */
+const rowsOf = (rows: ReadonlyArray<SqliteRow>): ReadonlyArray<Row> =>
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as said above; the store decodes each row.
+  rows as ReadonlyArray<Row>;
 
-  runLease: (run) => {
-    const row = c.get("SELECT * FROM run_leases WHERE run_id = ?", run);
-    return row === undefined ? undefined : leaseOf(row);
+const readerOf = (c: Connection, tableOf: (name: string) => Table): Reader => ({
+  find: (table, query) => {
+    const { text, values } = Sql.find(DIALECT, tableOf(table), query);
+    if (query.limit !== 1) {
+      return rowsOf(c.all(text, ...values));
+    }
+    // Most reads are of one row, by its key: `get` costs less than half of `all`.
+    const row = c.get(text, ...values);
+    return row === undefined ? [] : rowsOf([row]);
   },
-  runLeases: (filter) => {
-    const clauses = where([eq("owner", filter.owner)]);
-    return c
-      .all(`SELECT * FROM run_leases ${clauses.sql} ORDER BY run_id`, ...clauses.values)
-      .map(leaseOf);
+  count: (table, where) => {
+    const { text, values } = Sql.count(DIALECT, table, where);
+    return numberOf(c.get(text, ...values), "count");
   },
-  putRunLease: (lease) => {
-    upsert(c, "run_leases", {
-      run_id: lease.run,
-      owner: lease.owner,
-      expires_at: lease.expiresAt,
-    });
-  },
-  deleteRunLease: (run) => {
-    c.run("DELETE FROM run_leases WHERE run_id = ?", run);
-  },
+});
 
-  wait: (run) => waitDocs.one(c.get("SELECT doc FROM run_waits WHERE run_id = ?", run)),
-  waiters: (target) =>
-    waitDocs.all(
-      c.all(
-        `SELECT w.doc FROM run_wait_targets t JOIN run_waits w ON w.run_id = t.waiter_run
-         WHERE t.target_run = ? ORDER BY w.run_id`,
-        target,
-      ),
-    ),
-  putWait: (wait) => {
-    upsert(c, "run_waits", {
-      run_id: wait.run,
-      wait_id: wait.wait,
-      mode: wait.mode,
-      fail_fast: wait.failFast ? 1 : 0,
-      timeout_at: wait.timeoutAt,
-      doc: json(wait),
-    });
-    c.run("DELETE FROM run_wait_targets WHERE waiter_run = ?", wait.run);
-    for (const target of new Set(wait.targets)) {
-      c.run(
-        "INSERT INTO run_wait_targets (target_run, waiter_run) VALUES (?, ?)",
-        target,
-        wait.run,
+// --- opening -----------------------------------------------------------------------------------
+
+/** Runs `BEGIN IMMEDIATE` without waiting: false when another connection has the write lock. */
+const beginNow = (c: Connection): boolean => {
+  try {
+    c.run("BEGIN IMMEDIATE");
+    return true;
+  } catch (error) {
+    if (isBusy(error)) {
+      return false;
+    }
+    throw error;
+  }
+};
+
+const TYPES = { text: "TEXT", integer: "INTEGER" } as const;
+
+/** Makes what is missing of the tables: whole tables, columns and indexes. */
+const makeMissing = (c: Connection, tables: ReadonlyArray<Table>): void => {
+  for (const table of tables) {
+    const name = Sql.quoted(table.name);
+    const columns = Object.keys(table.columns);
+    const column = (each: string) =>
+      Sql.columnOf(table, each, TYPES[table.columns[each]?.type ?? "text"]);
+    const there = new Set(
+      c.all("SELECT name FROM pragma_table_info(?)", table.name).map((row) => row["name"]),
+    );
+    if (there.size === 0) {
+      c.db.exec(`CREATE TABLE ${name} (${[...columns.map(column), Sql.keyOf(table)].join(", ")})`);
+    } else {
+      for (const each of columns.filter((one) => !there.has(one))) {
+        c.db.exec(`ALTER TABLE ${name} ADD COLUMN ${column(each)}`);
+      }
+    }
+    // An index of a file from before may have another name, or be of a UNIQUE.
+    const indexed = new Set(
+      c
+        .all(
+          `SELECT (SELECT group_concat(name, ',') FROM (SELECT name FROM pragma_index_info(l.name) ORDER BY seqno)) AS "columns"
+           FROM pragma_index_list(?) AS l`,
+          table.name,
+        )
+        .map((row) => row["columns"]),
+    );
+    for (const index of table.indexes.filter((each) => !indexed.has(each.columns.join(",")))) {
+      c.db.exec(
+        `CREATE INDEX IF NOT EXISTS ${Sql.quoted(index.name)} ON ${name} ${Sql.indexOn(index.columns)}`,
       );
     }
-  },
-  deleteWait: (run) => {
-    c.run("DELETE FROM run_waits WHERE run_id = ?", run);
-  },
-
-  outboxItem: (id) => outboxDocs.one(c.get("SELECT doc FROM outbox WHERE id = ?", id)),
-  outboxByKey: (key) => outboxDocs.one(c.get("SELECT doc FROM outbox WHERE dedupe_key = ?", key)),
-  outbox: (filter) => {
-    const clauses = where([eq("kind", filter.kind)]);
-    return outboxDocs.all(
-      c.all(`SELECT doc FROM outbox ${clauses.sql} ORDER BY run_at, rowid`, ...clauses.values),
-    );
-  },
-  dueOutbox: (now, limit, kinds) => {
-    const clauses = where([
-      ["run_at <= ?", [now]],
-      ["(lease_expires_at IS NULL OR lease_expires_at <= ?)", [now]],
-      oneOf("kind", kinds),
-    ]);
-    return outboxDocs.all(
-      c.all(
-        `SELECT doc FROM outbox ${clauses.sql} ORDER BY run_at, rowid LIMIT ?`,
-        ...clauses.values,
-        limit,
-      ),
-    );
-  },
-  putOutbox: (item) => {
-    upsert(c, "outbox", {
-      id: item.id,
-      kind: item.kind,
-      dedupe_key: item.dedupeKey,
-      run_at: item.runAt,
-      lease_owner: item.lease?.owner,
-      lease_expires_at: item.lease?.expiresAt,
-      attempts: item.attempts,
-      last_error: item.lastError,
-      doc: json(item),
-    });
-  },
-  deleteOutbox: (id) => {
-    c.run("DELETE FROM outbox WHERE id = ?", id);
-  },
-
-  schedule: (id) => scheduleDocs.one(c.get("SELECT doc FROM schedules WHERE id = ?", id)),
-  schedules: (filter) => {
-    const clauses = where([
-      eq("project", filter.project),
-      eq("thread_id", filter.thread),
-      eq("owner_run", filter.ownerRun),
-      filter.enabled === undefined ? undefined : ["enabled = ?", [filter.enabled ? 1 : 0]],
-    ]);
-    return scheduleDocs.all(
-      c.all(
-        `SELECT doc FROM schedules ${clauses.sql} ORDER BY created_at, rowid`,
-        ...clauses.values,
-      ),
-    );
-  },
-  dueSchedules: (now, limit) =>
-    scheduleDocs.all(
-      c.all(
-        `SELECT doc FROM schedules WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?
-         ORDER BY next_run_at LIMIT ?`,
-        now,
-        limit,
-      ),
-    ),
-  putSchedule: (schedule) => {
-    upsert(c, "schedules", {
-      id: schedule.id,
-      project: schedule.project,
-      thread_id: schedule.thread,
-      enabled: schedule.enabled ? 1 : 0,
-      next_run_at: schedule.nextRunAt,
-      owner_run: schedule.ownerRun,
-      created_at: schedule.createdAt,
-      doc: json(schedule),
-    });
-  },
-  deleteSchedule: (id) => {
-    c.run("DELETE FROM schedules WHERE id = ?", id);
-    c.run("DELETE FROM schedule_executions WHERE schedule_id = ?", id);
-  },
-  execution: (id) =>
-    executionDocs.one(c.get("SELECT doc FROM schedule_executions WHERE id = ?", id)),
-  executions: (filter) => {
-    const clauses = where([eq("schedule_id", filter.schedule), oneOf("state", filter.states)]);
-    return executionDocs.all(
-      c.all(
-        `SELECT doc FROM schedule_executions ${clauses.sql}
-         ORDER BY rowid ${filter.order === "desc" ? "DESC" : "ASC"} LIMIT ?`,
-        ...clauses.values,
-        filter.limit ?? -1,
-      ),
-    );
-  },
-  putExecution: (execution) => {
-    upsert(c, "schedule_executions", {
-      id: execution.id,
-      schedule_id: execution.schedule,
-      state: execution.state,
-      doc: json(execution),
-    });
-  },
-
-  follow: (id) => followDocs.one(c.get("SELECT doc FROM follows WHERE id = ?", id)),
-  follows: (filter) => {
-    const clauses = where([
-      eq("project", filter.project),
-      eq("thread_id", filter.thread),
-      oneOf("state", filter.states),
-    ]);
-    return followDocs.all(
-      c.all(`SELECT doc FROM follows ${clauses.sql} ORDER BY rowid`, ...clauses.values),
-    );
-  },
-  putFollow: (follow) => {
-    upsert(c, "follows", {
-      id: follow.id,
-      project: follow.project,
-      thread_id: follow.thread,
-      state: follow.state,
-      ended_at: follow.endedAt,
-      doc: json(follow),
-    });
-  },
-  pruneFollows: (before) => {
-    c.run("DELETE FROM follows WHERE ended_at IS NOT NULL AND ended_at < ?", before);
-  },
-
-  signalById: (project, id) =>
-    signalOf(c.get("SELECT * FROM signals WHERE project = ? AND id = ?", project, id)),
-  signals: (filter) => {
-    const clauses = where([
-      eq("project", filter.project),
-      eq("name", filter.name),
-      filter.after === undefined ? undefined : ["seq > ?", [filter.after]],
-    ]);
-    return c
-      .all(
-        `SELECT * FROM signals ${clauses.sql} ORDER BY seq LIMIT ?`,
-        ...clauses.values,
-        filter.limit ?? -1,
-      )
-      .flatMap((row) => signalOf(row) ?? []);
-  },
-  insertSignal: (signal) =>
-    c.run(
-      "INSERT INTO signals (id, project, name, payload, at) VALUES (?, ?, ?, ?, ?)",
-      signal.id,
-      signal.project,
-      signal.name,
-      signal.payload === undefined ? null : json(signal.payload),
-      signal.at,
-    ),
-  pruneSignals: (before) => {
-    c.run("DELETE FROM signals WHERE at < ?", before);
-  },
-
-  workspace: (id) => workspaceDocs.one(c.get("SELECT doc FROM workspaces WHERE id = ?", id)),
-  workspaces: (filter) => {
-    const clauses = where([eq("thread_id", filter.thread), eq("project", filter.project)]);
-    return workspaceDocs.all(
-      c.all(`SELECT doc FROM workspaces ${clauses.sql} ORDER BY id`, ...clauses.values),
-    );
-  },
-  putWorkspace: (record) => {
-    upsert(c, "workspaces", {
-      id: record.id,
-      thread_id: record.thread,
-      project: record.project,
-      doc: json(record),
-    });
-  },
-  deleteWorkspace: (id) => {
-    c.run("DELETE FROM workspaces WHERE id = ?", id);
-  },
-
-  cooldowns: (now) =>
-    c.all("SELECT * FROM model_cooldowns WHERE until > ? ORDER BY model", now).map((row) => {
-      const { model, until, reason, window } = readCooldown(row);
-      return {
-        model,
-        until,
-        ...(reason === null ? {} : { reason }),
-        ...(window === null ? {} : { window }),
-      };
-    }),
-  putCooldown: (cooldown) => {
-    upsert(c, "model_cooldowns", {
-      model: cooldown.model,
-      until: cooldown.until,
-      reason: cooldown.reason,
-      window: cooldown.window,
-    });
-  },
-  deleteCooldown: (model) => {
-    c.run("DELETE FROM model_cooldowns WHERE model = ?", model);
-  },
-
-  setting: (key) => {
-    const row = c.get("SELECT key, doc FROM settings WHERE key = ?", key);
-    return row === undefined ? undefined : settingOf(row);
-  },
-  settings: (prefix) =>
-    c
-      .all(
-        "SELECT key, doc FROM settings WHERE key >= ? AND key < ? ORDER BY key",
-        prefix,
-        `${prefix}\u{10FFFF}`,
-      )
-      .map(settingOf),
-  putSetting: ({ key, value }) => {
-    upsert(c, "settings", {
-      key,
-      doc: json(value),
-    });
-  },
-  deleteSetting: (key) => {
-    c.run("DELETE FROM settings WHERE key = ?", key);
-  },
-
-  worker: () => {
-    const row = c.get("SELECT * FROM workers WHERE id = 1");
-    if (row === undefined) {
-      return undefined;
-    }
-    const { owner, expires_at, since } = readWorker(row);
-    return { owner, expiresAt: expires_at, since };
-  },
-  putWorker: (lease) => {
-    upsert(c, "workers", {
-      id: 1,
-      owner: lease.owner,
-      expires_at: lease.expiresAt,
-      since: lease.since,
-    });
-  },
-  deleteWorker: () => {
-    c.run("DELETE FROM workers WHERE id = 1");
-  },
-});
-
-/**
- * An event from its row. A thread's history is thousands of these, so its columns are looked at one
- * by one rather than decoded with `Events.Stored`, which says the same.
- */
-const eventOf = (row: Row): Events.Stored => {
-  const { gseq, stream_kind: kind, stream_id: id, seq, at, project, thread_id, run_id } = row;
-  if (
-    typeof gseq !== "number" ||
-    typeof seq !== "number" ||
-    (kind !== "thread" && kind !== "run") ||
-    typeof id !== "string" ||
-    typeof at !== "string" ||
-    typeof project !== "string" ||
-    typeof thread_id !== "string" ||
-    (run_id !== null && typeof run_id !== "string") ||
-    typeof row["payload"] !== "string"
-  ) {
-    throw Store.corrupt("event");
   }
-  const event = payloadOf(row["payload"]);
-  return {
-    gseq,
-    stream: { kind, id },
-    seq,
-    at,
-    project,
-    thread: thread_id,
-    ...(run_id === null ? {} : { run: run_id }),
-    event,
-  };
 };
 
-const payloadOf = (text: string): Events.Fields => {
-  let read: unknown;
-  try {
-    read = JSON.parse(text);
-  } catch (error) {
-    throw Store.corrupt("event", error);
-  }
-  if (!Events.isFields(read)) {
-    throw Store.corrupt("event");
-  }
-  return read;
-};
-
-const signalOf = (row: Row | undefined): Store.Signal | undefined => {
-  if (row === undefined) {
-    return undefined;
-  }
-  const { payload, ...signal } = readSignal(row);
-  return { ...signal, ...(row["payload"] === null ? {} : { payload }) };
-};
-
-const leaseOf = (row: unknown): Store.RunLease => {
-  const lease = readLease(row);
-  return { run: lease.run_id, owner: lease.owner, expiresAt: lease.expires_at };
-};
-
-const openFailed = (cause: unknown) =>
-  new Store.StoreError({ operation: "open", reason: "failed", cause });
-
-const isStoreError = Schema.is(Store.StoreError);
-
-/** Brings the file to this Nest's schema, in one transaction; refuses a later one. */
-const migrate = Effect.fnUntraced(function* (c: Connection, filename: string, busyMillis: number) {
-  for (let waited = 0; ; waited += 10) {
-    const taken = yield* Effect.try({
-      try: () => {
-        c.db.exec("PRAGMA busy_timeout = 0");
-        try {
-          c.db.exec("BEGIN IMMEDIATE");
-          return true;
-        } catch (error) {
-          if (isBusy(error)) {
-            return false;
-          }
-          throw error;
-        } finally {
-          c.db.exec(`PRAGMA busy_timeout = ${busyMillis}`);
-        }
-      },
-      catch: openFailed,
-    });
-    if (taken) {
-      break;
-    }
-    if (waited >= busyMillis) {
-      return yield* new Store.StoreError({ operation: "open", reason: "busy", detail: filename });
-    }
-    yield* Effect.sleep(10);
-  }
-  return yield* Effect.try({
-    try: () => {
-      try {
-        const version =
-          readNumber(c.get("SELECT user_version AS value FROM pragma_user_version")).value ?? 0;
-        if (version > SCHEMA_VERSION) {
-          throw new Store.StoreError({
-            operation: "open",
-            reason: "version",
-            detail: `${filename} is at schema version ${version}; this Nest reads up to ${SCHEMA_VERSION}`,
-          });
-        }
-        for (const migration of MIGRATIONS.slice(version)) {
-          if (typeof migration === "string") {
-            c.db.exec(migration);
-          } else {
-            migration(c);
-          }
-        }
-        c.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-        c.db.exec("COMMIT");
-      } catch (error) {
-        if (c.db.isTransaction) {
-          c.db.exec("ROLLBACK");
-        }
-        throw error;
-      }
-    },
-    catch: (cause) => (isStoreError(cause) ? cause : openFailed(cause)),
-  });
-});
-
-/** Opens the file's two connections, migrated, and the driver over them. */
-const open = (
+/** Brings the file to this Nest's tables, in one transaction; refuses a later one. */
+const migrate = async (
+  c: Connection,
   filename: string,
   busyMillis: number,
-): Effect.Effect<Store.Driver, Store.StoreError, Scope.Scope> =>
-  Effect.gen(function* () {
-    const path = resolve(filename);
-    const connections = yield* Effect.acquireRelease(
-      Effect.try({
-        try: () => {
-          mkdirSync(dirname(path), { recursive: true });
-          const sqlite = loadSqlite();
-          const writer = connect(sqlite, path, busyMillis);
-          try {
-            return { writer, reader: connect(sqlite, path, busyMillis) };
-          } catch (error) {
-            writer.db.close();
-            throw error;
-          }
-        },
-        catch: openFailed,
-      }),
-      ({ writer, reader }) =>
-        Effect.sync(() => {
-          for (const { db } of [reader, writer]) {
-            db.close();
-          }
-        }),
+  tables: ReadonlyArray<Table>,
+): Promise<void> => {
+  const start = Date.now();
+  while (!beginNow(c)) {
+    if (Date.now() - start >= busyMillis) {
+      throw new Failure("busy", filename);
+    }
+    await sleep(10);
+  }
+  try {
+    const version = numberOf(
+      c.get("SELECT user_version AS value FROM pragma_user_version"),
+      "value",
     );
-    const { writer, reader } = connections;
-    yield* migrate(writer, path, busyMillis);
-    // From here a transaction asks for the write lock without waiting, and holds it from the start.
-    writer.db.exec("PRAGMA busy_timeout = 0");
-    const begin = writer.db.prepare("BEGIN IMMEDIATE");
-    const commit = writer.db.prepare("COMMIT");
-    const writes = opsOf(writer);
-    return {
-      reader: opsOf(reader),
-      begin: () => {
-        try {
-          begin.run();
-          return writes;
-        } catch (error) {
-          if (isBusy(error)) {
-            return undefined;
-          }
-          throw error;
-        }
-      },
-      commit: () => {
-        commit.run();
-      },
-      rollback: () => {
-        if (writer.db.isTransaction) {
-          writer.db.exec("ROLLBACK");
-        }
-      },
-      // Moves when any other connection commits, this process's writer included.
-      changes: () =>
-        readNumber(reader.get("SELECT data_version AS value FROM pragma_data_version")).value ?? 0,
-      ownedPaths: ownedPathsOf(filename),
-    } satisfies Store.Driver;
-  });
-
-/** SQLite's own name for a database with no file, which a store cannot be: see `layer`. */
-const IN_MEMORY = ":memory:";
-
-const inMemoryRefused = (): Store.StoreError =>
-  new Store.StoreError({
-    operation: "open",
-    reason: "invalid",
-    detail:
-      'a SQLite store needs a file, not ":memory:", as its worker and clients each open it; ' +
-      "for a store in memory, use memory() from nest/storage/memory",
-  });
-
-/**
- * The store in the SQLite file `options.filename`. `:memory:` is refused: each of the store's
- * connections to it would be a database of its own.
- */
-export const layer = (options: Options): Layer.Layer<Store.Store, Store.StoreError> =>
-  options.filename === IN_MEMORY
-    ? Layer.effect(Store.Store, Effect.fail(inMemoryRefused()))
-    : Layer.effect(
-        Store.Store,
-        Effect.flatMap(open(options.filename, Store.busyMillisOf(options)), (driver) =>
-          Store.make(driver, options),
-        ),
+    if (version > SCHEMA_VERSION) {
+      throw new Failure(
+        "version",
+        `${filename} is at schema version ${version}; this Nest reads up to ${SCHEMA_VERSION}`,
       );
+    }
+    for (const migration of MIGRATIONS.slice(version)) {
+      if (typeof migration === "string") {
+        c.db.exec(migration);
+      } else {
+        migration(c);
+      }
+    }
+    c.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    makeMissing(c, tables);
+    c.db.exec("COMMIT");
+  } catch (error) {
+    if (c.db.isTransaction) {
+      c.db.exec("ROLLBACK");
+    }
+    throw error;
+  }
+};
+
+/** Opens the file's two connections: one that writes, and one that reads what is committed. */
+const open = (filename: string, busyMillis: number, pollMillis: number): StorageConnection => {
+  if (filename === IN_MEMORY) {
+    throw new Failure(
+      "invalid",
+      'a SQLite store needs a file, not ":memory:", as its worker and clients each open it; ' +
+        "for a store in memory, use memory() from nest/storage/memory",
+    );
+  }
+  const path = resolve(filename);
+  mkdirSync(dirname(path), { recursive: true });
+  const sqlite = loadSqlite();
+  const writer = connect(sqlite, path, busyMillis);
+  let reader: Connection;
+  try {
+    reader = connect(sqlite, path, busyMillis);
+  } catch (error) {
+    writer.db.close();
+    throw error;
+  }
+  // A transaction asks for the write lock without waiting, and holds it from the start.
+  writer.db.exec("PRAGMA busy_timeout = 0");
+
+  let tables: ReadonlyMap<string, Table> = new Map();
+  const tableOf = (name: string): Table => {
+    const table = tables.get(name);
+    if (table === undefined) {
+      throw new Error(`There is no table ${name}.`);
+    }
+    return table;
+  };
+  const tx: StorageTx = {
+    ...readerOf(writer, tableOf),
+    put: (name, row) => {
+      const { text, values } = Sql.put(DIALECT, tableOf(name), row);
+      writer.run(text, ...values);
+    },
+    delete: (name, where) => {
+      const { text, values } = Sql.remove(DIALECT, name, where);
+      writer.run(text, ...values);
+    },
+    commit: () => writer.run("COMMIT"),
+    rollback: () => {
+      if (writer.db.isTransaction) {
+        writer.db.exec("ROLLBACK");
+      }
+    },
+  };
+
+  /** Moves when any other connection commits, this process's writer included. */
+  const changes = () =>
+    numberOf(reader.get("SELECT data_version AS value FROM pragma_data_version"), "value");
+
+  return {
+    ...readerOf(reader, tableOf),
+    prepare: async (all) => {
+      await migrate(writer, path, busyMillis, all);
+      tables = new Map(all.map((table) => [table.name, table]));
+    },
+    begin: () => (beginNow(writer) ? tx : undefined),
+    watch: (wake) => {
+      let seen = changes();
+      const timer = setInterval(() => {
+        let current: number | undefined;
+        try {
+          current = changes();
+        } catch {
+          // The store reads as it wakes, and tells its feeds what is wrong.
+        }
+        if (current !== seen) {
+          seen = current ?? seen;
+          wake();
+        }
+      }, pollMillis);
+      timer.unref();
+      return () => clearInterval(timer);
+    },
+    close: () => {
+      reader.db.close();
+      writer.db.close();
+    },
+  };
+};
+
+/** SQLite's own name for a database with no file, which a store cannot be. */
+const IN_MEMORY = ":memory:";
 
 /** Where what messages carry is kept: the directory `<file>-attachments`, beside the store's file. */
 export const attachmentsDir = (filename: string): string => `${resolve(filename)}-attachments`;
 
-/**
- * The files a store in `filename` keeps itself in: the database, its write-ahead log and shared
- * memory, and the directory of attachments beside them. Absolute.
- */
-export const ownedPathsOf = (filename: string): ReadonlyArray<string> => {
-  const file = resolve(filename);
-  return [file, `${file}-wal`, `${file}-shm`, attachmentsDir(filename)];
-};
+const millisOf = (given: Duration.Input): number =>
+  Duration.toMillis(Duration.fromInputUnsafe(given));
 
 /**
  * The store in a SQLite file: `createNest({ storage: sqlite(".nest/nest.db") })`. The file and
  * its directory are made when Nest starts, and `nest.db-attachments` beside it with the first
  * attachment. Several processes may open it: one is the worker, the others its clients.
- * `:memory:` fails when Nest starts, having written nothing: `memory()` from
- * `nest/storage/memory` is the store in memory.
+ * `:memory:` fails when Nest starts, having written nothing, as each of the store's connections
+ * to it would be a database of its own: `memory()` from `nest/storage/memory` is the store in memory.
  */
-export const sqlite = (filename: string, options: Store.Options = {}): Storage.Storage =>
-  filename === IN_MEMORY
-    ? Storage.make("sqlite", true, layer({ ...options, filename }), () => Attachments.memory(), [])
-    : Storage.make(
-        "sqlite",
-        true,
-        layer({ ...options, filename }),
-        () => Attachments.directory(attachmentsDir(filename)),
-        ownedPathsOf(filename),
-      );
+export const sqlite = (filename: string, options: Options = {}): StorageAdapter => {
+  const busyTimeout = millisOf(options.busyTimeout ?? DEFAULT_BUSY);
+  const pollMillis = millisOf(options.pollInterval ?? DEFAULT_POLL);
+  const base = {
+    contract: 1,
+    name: "sqlite",
+    busyTimeout,
+    connect: () => open(filename, busyTimeout, pollMillis),
+  } as const;
+  if (filename === IN_MEMORY) {
+    return { ...base, attachments: "memory" };
+  }
+  const file = resolve(filename);
+  const attachments = attachmentsDir(filename);
+  return {
+    ...base,
+    attachments: Attachments.files(attachments),
+    directory: dirname(file),
+    // The database, its write-ahead log and shared memory, and the attachments beside them.
+    paths: [file, `${file}-wal`, `${file}-shm`, attachments],
+  };
+};
+
+/** The `Store` service in a SQLite file, for an Effect program that builds its own layers. */
+export const layer = ({
+  filename,
+  ...options
+}: Options & { readonly filename: string }): Layer.Layer<Store.Store, Store.StoreError> =>
+  Store.layer(sqlite(filename, options));
