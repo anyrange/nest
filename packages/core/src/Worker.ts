@@ -1153,6 +1153,7 @@ export const make = Effect.fnUntraced(function* (
         rootRun: run.rootRun,
         depth: run.depth,
         limits: Delegation.limitsOf(run, switched.get(Delegation.DELEGATION)),
+        dispatchedBy: run.origin.kind === "caller" ? run.origin.actor : undefined,
         actor: { kind: "agent", id: run.id, label: Presets.labelOf(run) },
       };
       // Each runs whatever came of the others; then a failed one gives the row back, to be tried again.

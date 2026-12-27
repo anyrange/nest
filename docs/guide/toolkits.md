@@ -14,7 +14,8 @@ A Nest that keeps its telemetry has a third, `observability`, to read it with
 A client (an MCP client) has tools of its own over the same Nest: those
 [`@anyrange/nest/mcp`](../integrations/mcp.md) serves.
 
-A host adds its own (a preview browser, a device, a canvas) with the same contract.
+A host adds its own (a preview browser, a device, a canvas) with the same contract, and switches it
+on with its `on` ([below](#defining-one-plain-api)).
 
 ```ts
 await nest.dispatch({ message: "Plan the week.", toolkits: { delegation: true, schedules: true } });
@@ -31,9 +32,9 @@ await nest.dispatch(planner, { message: "Plan.", toolkits: { schedules: false } 
 
 ## Each tool
 
-- `audience`: `"agent"` (an agent inside a run), `"client"` (a caller outside any run: an MCP
-  client, a host's code) or `"both"`.
-- `effect`: `"read"` or `"write"`; `readOnlyHint` follows it unless `annotations` say otherwise.
+- `audience`: `"agent"` (an agent inside a run, the default), `"client"` (a caller outside any run:
+  an MCP client, a host's code) or `"both"`.
+- `effect`: `"read"` or `"write"` (the default); `readOnlyHint` follows it unless `annotations` say otherwise.
 - `enabled(scope, options)`: whether it is offered to this caller now. Default: always.
 - `annotations`: MCP's `title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`,
   `openWorldHint`.
@@ -64,6 +65,7 @@ type CallerScope =
       rootRun: string;
       depth: number;
       limits: { maxDepth: number; maxRuns: number };
+      dispatchedBy: Actor | undefined; // who asked for the run, where its dispatch said
       actor: Actor; // { kind: "agent", id: <run>, label: <preset> }
     }
   | { kind: "client"; actor: Actor; project?: string; raiseAccess?: boolean };
@@ -128,46 +130,54 @@ const planner = definePreset({
 ## Defining one (plain API)
 
 ```ts
-import { defineToolkit } from "@anyrange/nest";
+import { createNest, definePreset, defineToolkit } from "@anyrange/nest";
 import { z } from "zod";
 
-const notes = defineToolkit<{ prefix: string }>({
+const notes = defineToolkit({
   name: "notes",
-  instructions: (scope, options) =>
-    `Keep notes with add_note; start each with "${options.prefix}".`,
-  // Checks a preset's options when Nest starts, and a dispatch's when it is made.
-  check: (options) =>
-    typeof options === "object" && options !== null && "prefix" in options
-      ? undefined
-      : "give it a prefix.",
-  release: async (scope) => {
-    // When a run that had it ends.
-  },
-  tools: [
-    {
+  options: z.object({ prefix: z.string() }),
+  instructions: (scope, options) => `Keep notes with add_note; "${options.prefix}" starts each.`,
+  tools: (tool) => [
+    tool({
       name: "add_note",
       description: "Adds a note.",
       input: z.object({ text: z.string() }),
-      audience: "agent",
-      effect: "write",
       run: async ({ text }, { scope, options, signal }) => {
-        if (scope.kind !== "agent") {
-          throw new Error("Only an agent takes notes.");
-        }
-
         await save(scope.thread, `${options.prefix}${text}`);
         return "Noted.";
       },
-    },
+    }),
   ],
+  release: async (scope) => {
+    // When a run that had it ends.
+  },
 });
 
-const nest = await createNest({ toolkits: [notes] });
+const writer = definePreset({
+  name: "writer",
+  toolkits: { ...notes.on({ prefix: "- " }), delegation: true },
+});
+const nest = await createNest({ presets: [writer], toolkits: [notes] });
+
+// Off for one dispatch of a preset that has it.
+await nest.dispatch(writer, { message: "Plan.", toolkits: notes.off() });
 ```
 
-`run` gets the decoded input and `{ scope, options, signal }`. What it returns is what the caller
-is told (a string as it is, anything else as JSON, or `structuredContent` with an `output`
-schema); what it throws is told as an error.
+- **`options`** is the schema of what it is switched on with, any Standard Schema that validates at once
+  (not in a Promise). `on` takes the schema's input, and tools get its output, with its defaults filled in.
+  Without one a toolkit takes no options: `notes.on()`.
+- **`tools`** is given `tool`, which types a tool's input by the tool's schema and its options by the
+  toolkit's. A tool of [`defineTool`](tools.md) may be in the list too: agents are offered it, and its
+  `run` is told what it is told in a preset's `tools`.
+- **`run`** gets the decoded input and `{ scope, options, signal }`. `scope` is an agent's for the
+  default audience. For `"both"` it is either's, and `options` may be `undefined`, as a client switches
+  nothing on. What `run` returns is what the caller is told (a string as it is, anything else as JSON, or
+  `structuredContent` with an `output` schema); what it throws is told as an error.
+- **`check(options, { preset, presets, access })`** is for what a schema cannot say, such as whether a
+  preset the options name is one Nest has. It returns the problem in words.
+
+Over HTTP, or from a program that has not the toolkit's value, options are JSON under the toolkit's
+name: `{ "toolkits": { "notes": { "prefix": "- " } } }`.
 
 ## Acting on runs the host started
 
@@ -178,17 +188,11 @@ so is the decision which agent may touch it. The host keeps which runs those are
 agent a tool for them:
 
 ```ts
-{
+tool({
   name: "message_job",
   description: "Tells the agents of a job you started something while they work.",
   input: z.object({ job: z.string(), message: z.string() }),
-  audience: "agent",
-  effect: "write",
   run: async ({ job, message }, { scope }) => {
-    if (scope.kind !== "agent") {
-      throw new Error("Only an agent has jobs.");
-    }
-
     // The host's own record: the runs of a job this thread asked for, and no other's.
     const runs = await runsOfJob(job, scope.thread);
     return Promise.all(
@@ -200,7 +204,7 @@ agent a tool for them:
       }),
     );
   },
-}
+});
 ```
 
 Nest checks nothing here that the tool does not: `run.steer` is the host's own call, and reaches any
@@ -211,30 +215,33 @@ run.
 ```ts
 import { Toolkit } from "@anyrange/nest/effect";
 
-const browser = Toolkit.make<{ url: string }, Browser>({
+const browser = Toolkit.make({
   name: "browser",
+  options: Schema.Struct({ url: Schema.String }),
   layer: Browser.layer, // built once when Nest starts, closed with it
-  tools: [
-    Toolkit.tool({
+  tools: (tool) => [
+    tool({
       name: "open_page",
       description: "Opens a page.",
       input: Schema.Struct({ path: Schema.String }),
-      audience: "agent",
       effect: "read",
-      run: ({ path }, { scope, options }) =>
-        Effect.flatMap(Browser, (b) => b.open(options.url + path)),
+      run: ({ path }, { options }) => Effect.flatMap(Browser, (b) => b.open(options.url + path)),
     }),
   ],
 });
 ```
 
+`on` takes the options' encoded form (what is recorded on the run as JSON); tools get the schema's
+`Type`.
+
 ## Rules
 
 - A toolkit's name is unique, and so is each tool's name per audience across the toolkits Nest
   has; a run's own tool cannot share a name with a toolkit's tool it has mounted.
-- A preset's toolkit options are checked when Nest starts: an unknown toolkit or options its
-  check refuses fail the start (`InvalidOptions`, `bad_toolkit`). A dispatch's are checked when it
-  is made (`InvalidDispatch`, `invalid_toolkits`), and must be JSON: they are recorded on the run.
+- A preset's toolkit options are checked when Nest starts: an unknown toolkit, or options
+  its schema or its `check` refuses, fail the start (`InvalidOptions`, `bad_toolkit`). A dispatch's are checked when it
+  is made (`InvalidDispatch`, `invalid_toolkits`), and must be JSON: they are recorded on the run. A later
+  process decodes them again: a schema that changes keeps to what runs in progress were given.
 - A toolkit's instruction paragraph is appended to the agent's instructions when it is mounted.
 - `release` runs after every end of a run that had the toolkit: an answer, an error, a cancel
   (also while it waited or was paused), an interruption. The run's end adds an outbox row, and

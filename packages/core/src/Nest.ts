@@ -249,7 +249,7 @@ export interface Options {
   readonly captureContent?: Tracing.CaptureContent;
   /**
    * The host's own toolkits, beside the built-in `delegation` and `schedules`: presets and
-   * dispatches switch them on by name (`toolkits: { browser: {...} }`).
+   * dispatches switch them on by name (`toolkits: { ...browser.on({...}) }`).
    */
   readonly toolkits?: ReadonlyArray<Toolkit.Handle>;
 }
@@ -1573,6 +1573,7 @@ const toolkitsOf = (
   Scope.Scope | Services
 > =>
   Effect.gen(function* () {
+    const platform = yield* Effect.context<Services>();
     const kits = new Map<string, Toolkit.Kit<Runtime>>(
       Toolkits.builtins.map((kit) => [kit.name, kit]),
     );
@@ -1603,7 +1604,7 @@ const toolkitsOf = (
                   }),
               ),
             );
-      kits.set(toolkit.name, Toolkit.kitOf<Runtime>(toolkit, services));
+      kits.set(toolkit.name, Toolkit.kitOf<Runtime>(toolkit, Context.merge(platform, services)));
     }
     const clash = Toolkit.clashOf([...kits.values()]);
     if (clash !== undefined) {

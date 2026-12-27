@@ -1,13 +1,17 @@
 // A toolkit is a named set of tools Nest serves, switched on per preset or per dispatch: the
 // delegation and schedule tools are two, and a host adds its own (a preview browser, a
 // device, a canvas) with the same contract. Each tool says who may call it (`audience`), whether
-// it changes anything (`effect`), when it is offered (`enabled`) and its MCP annotations. One
+// it changes anything (`effect`), when it is offered (`enabled`) and its MCP annotations, and the
+// toolkit has a schema of the options it is switched on with. One
 // check decides both what a caller is shown and what it may call, against a `CallerScope`: an
 // agent inside a run (read again from the live run and turn on every call, since a session and
 // its token outlive a run) or a client outside (an MCP client, a host's own code).
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
 
 import type * as Access from "./Access.ts";
 import { answerCall } from "./answerCall.ts";
@@ -57,6 +61,8 @@ export interface AgentCaller {
   readonly depth: number;
   /** The tree's limits as this run has them: what it inherited, lowered by its own options. */
   readonly limits: Events.TreeLimits;
+  /** Who dispatched the run, where the dispatch said. */
+  readonly dispatchedBy: Events.Actor | undefined;
   /** The agent as an actor, for what it writes: `{ kind: "agent", id: <run>, label: <preset> }`. */
   readonly actor: Events.Actor;
 }
@@ -77,48 +83,135 @@ export interface ClientCaller {
 export type CallerScope = AgentCaller | ClientCaller;
 
 /** What a tool's `run` is given beside its input: who calls, and its toolkit's options. */
-export interface Call<Options = unknown> {
-  readonly scope: CallerScope;
+export interface Call<Options = unknown, Scope = CallerScope> {
+  readonly scope: Scope;
   /** The toolkit's options for the run (`undefined` for a client caller). */
   readonly options: Options;
 }
 
+/** Who a tool of this audience is called by. */
+export type CallerOf<A extends Audience> = A extends "agent"
+  ? AgentCaller
+  : A extends "client"
+    ? ClientCaller
+    : CallerScope;
+
+/** The options a tool of this audience is called with: a client has switched nothing on. */
+export type OptionsFor<A extends Audience, Options> = A extends "agent"
+  ? Options
+  : A extends "client"
+    ? undefined
+    : Options | undefined;
+
+// --- options -------------------------------------------------------------------------------------
+
+/** The options of a toolkit that takes none. */
+export type NoOptions = Readonly<Record<string, never>>;
+
+/** A toolkit's options as its schema decodes them, which is how its tools see them. */
+export type OptionsOf<S> = S extends Schemas.Any ? Schemas.TypeOf<S> : NoOptions;
+
+/** A toolkit's options as a preset or a dispatch writes them: JSON, before its schema decodes it. */
+export type GivenOf<S> = S extends Schema.Top
+  ? S["Encoded"]
+  : S extends Schemas.StandardSchemaV1
+    ? Schemas.StandardSchemaV1.InferInput<S>
+    : NoOptions;
+
+const issuesOf = (issues: ReadonlyArray<Schemas.StandardSchemaV1.Issue>): string =>
+  issues.map((issue) => `${issue.message}${Schemas.pathOf(issue)}`).join("\n");
+
+/**
+ * Decodes options with a toolkit's schema, at once: whether a tool is offered depends on them,
+ * and that is asked on every call.
+ */
+const decode = (schema: Schemas.Any, given: unknown): Result.Result<unknown, string> => {
+  const value = given === true ? {} : given;
+  if (Schema.isSchema(schema)) {
+    return Result.mapError(
+      Schema.decodeUnknownResult(schema)(value, { errors: "all" }),
+      (error) => error.message,
+    );
+  }
+  const answer = schema["~standard"].validate(value);
+  if (Predicate.isPromise(answer)) {
+    return Result.fail(
+      "their schema validates asynchronously, and Nest needs their value at once.",
+    );
+  }
+  return answer.issues === undefined
+    ? Result.succeed(answer.value)
+    : Result.fail(issuesOf(answer.issues));
+};
+
 // --- toolkits ------------------------------------------------------------------------------------
 
 const TypeId = "~nest/Toolkit";
+const ToolTypeId = "~nest/Toolkit/Tool";
 
-/** A tool of a toolkit, as `Toolkit.tool` defines one. */
-export interface ToolDefinition<Options = unknown, R = never> {
-  /** snake_case: what the model or client calls. */
+/** A tool of a toolkit, as `Toolkit.tool` or a toolkit's own `tool` makes one. */
+export interface ToolDefinition<R = never> {
+  readonly [ToolTypeId]: typeof ToolTypeId;
   readonly name: string;
   readonly description: string;
   readonly input: Schemas.Any;
   readonly output?: Schemas.Any | undefined;
   readonly audience: Audience;
   readonly effect: ToolEffect;
-  /** MCP's annotations. `readOnlyHint` defaults to `effect === "read"`. */
   readonly annotations?: Annotations | undefined;
-  /** Whether it is offered to this caller with these options. Default: always. */
-  readonly enabled?: ((scope: CallerScope, options: Options) => boolean) | undefined;
-  // oxlint-disable-next-line typescript/no-explicit-any -- the input is decoded with `input` before `run` sees it; `tool` types it.
-  readonly run: (input: any, call: Call<Options>) => Effect.Effect<unknown, unknown, R>;
+  // oxlint-disable-next-line typescript/no-explicit-any -- `kitOf` gives it the options its toolkit's schema decoded; `tool` types them.
+  readonly enabled?: ((scope: any, options: any) => boolean) | undefined;
+  // oxlint-disable-next-line typescript/no-explicit-any -- as `enabled`, and the input is decoded with `input` before `run` sees it.
+  readonly run: (input: any, call: Call<any, any>) => Effect.Effect<unknown, unknown, R>;
 }
 
-/** Defines a toolkit's tool, typing its `run`'s input by its schema. */
-export const tool = <S extends Schemas.Any, Options = unknown, R = never>(definition: {
+/** What every tool of a toolkit says, whichever API defines it. */
+interface ToolBase<S, O, A extends Audience> {
+  /** snake_case: what the model or client calls. */
   readonly name: string;
   readonly description: string;
+  /** Shown to the caller as JSON Schema; the input is decoded with it before `run` sees it. */
   readonly input: S;
-  readonly output?: Schemas.Any;
-  readonly audience: Audience;
-  readonly effect: ToolEffect;
+  /** For a typed answer: MCP's `structuredContent`, and JSON text. */
+  readonly output?: O;
+  /** Who may call it. Default: an agent. */
+  readonly audience?: A;
+  /** Whether it changes anything. Default: it does (`write`). */
+  readonly effect?: ToolEffect;
+  /** MCP's annotations. `readOnlyHint` defaults to `effect === "read"`. */
   readonly annotations?: Annotations;
-  readonly enabled?: (scope: CallerScope, options: Options) => boolean;
-  readonly run: (
-    input: Schemas.TypeOf<S>,
-    call: Call<Options>,
-  ) => Effect.Effect<unknown, unknown, R>;
-}): ToolDefinition<Options, R> => definition;
+}
+
+type Answer<O> = O extends Schemas.Any ? Schemas.InputOf<O> | Tool.RichResult : unknown;
+
+/** Makes a toolkit's tool whose `run` is an Effect, its options typed by the toolkit's schema. */
+export type MakeTool<Options> = <
+  S extends Schemas.Any,
+  O extends Schemas.Any | undefined = undefined,
+  A extends Audience = "agent",
+  R = never,
+>(
+  definition: ToolBase<S, O, A> & {
+    /** Whether it is offered to this caller with these options. Default: always. */
+    readonly enabled?: (scope: CallerOf<A>, options: OptionsFor<A, Options>) => boolean;
+    readonly run: (
+      input: Schemas.TypeOf<S>,
+      call: Call<OptionsFor<A, Options>, CallerOf<A>>,
+    ) => Effect.Effect<Answer<O>, unknown, R>;
+  },
+) => ToolDefinition<R>;
+
+const makeTool =
+  <Options>(): MakeTool<Options> =>
+  (definition) => ({
+    audience: "agent",
+    effect: "write",
+    ...definition,
+    [ToolTypeId]: ToolTypeId,
+  });
+
+/** Defines a tool for a toolkit without options, or for several. */
+export const tool: MakeTool<unknown> = makeTool();
 
 /**
  * What an option check knows: the preset switching the toolkit on (`default` for a dispatch without
@@ -130,54 +223,166 @@ export interface CheckContext {
   readonly access: (preset: string) => Access.Settings | undefined;
 }
 
+/** A toolkit switched on or off, to spread in a preset's or a dispatch's `toolkits`. */
+export type Switched<N extends string, Value> = { readonly [K in N]: Value } & {
+  /** Only a type: what tells a toolkit's own options from a misspelt name. */
+  readonly "~toolkit"?: never;
+};
+
 /**
- * A toolkit: a name presets and dispatches switch it on by, its tools, an instruction paragraph
- * appended to an agent's instructions when it is mounted, and what it needs (services from
- * `layer`, built once in Nest's scope and closed with it) and does when a run that had it ends
- * (`release`).
+ * A toolkit as a Nest takes it, whichever API defined it, with no Effect type in it. `on` and
+ * `off` switch it on and off for a preset or a dispatch, its options typed by its schema:
+ * `toolkits: { ...notes.on({ prefix: "- " }), delegation: true }`.
  */
-export interface Toolkit<Options = unknown, R = never> {
+export interface Handle<
+  N extends string = string,
+  // oxlint-disable-next-line typescript/no-explicit-any -- a toolkit of any options, as a list of them holds.
+  Given = any,
+> {
   readonly [TypeId]: typeof TypeId;
-  readonly name: string;
+  readonly name: N;
+  /** Switched on, with its options, which may be left out where its schema needs none. */
+  readonly on: (
+    ...options: Record<never, never> extends Given ? [options?: Given] : [options: Given]
+  ) => Switched<N, Given>;
+  /** Switched off, for a dispatch of a preset that has it. */
+  readonly off: () => Switched<N, false>;
+}
+
+/**
+ * A toolkit: a name presets and dispatches switch it on by, its options' schema, its tools, an
+ * instruction paragraph appended to an agent's instructions when it is mounted, and what it needs
+ * (services from `layer`, built once in Nest's scope and closed with it) and does when a run that
+ * had it ends (`release`).
+ */
+export interface Toolkit<
+  N extends string = string,
+  // oxlint-disable-next-line typescript/no-explicit-any -- as `Handle`.
+  Given = any,
+  R = never,
+> extends Handle<N, Given> {
   readonly description?: string | undefined;
-  readonly tools: ReadonlyArray<ToolDefinition<Options, R>>;
-  readonly instructions?:
-    | string
-    | ((scope: AgentCaller, options: Options) => string | undefined)
-    | undefined;
-  /** Checks a preset's or a dispatch's options for it: a problem, in words, or `undefined`. */
-  readonly check?: ((options: unknown, context: CheckContext) => string | undefined) | undefined;
-  /**
-   * Runs when a run that had it mounted ends, however it ended. One that dies is logged and run
-   * again, later and later, a few times.
-   */
-  readonly release?:
-    | ((scope: AgentCaller, options: Options) => Effect.Effect<void, never, R>)
-    | undefined;
+  readonly options?: Schemas.Any | undefined;
+  readonly tools: ReadonlyArray<ToolDefinition<R>>;
+  // oxlint-disable-next-line typescript/no-explicit-any -- `kitOf` gives it the options `options` decoded; `make` types them.
+  readonly instructions?: string | ((scope: AgentCaller, options: any) => string | undefined);
+  // oxlint-disable-next-line typescript/no-explicit-any -- as `instructions`.
+  readonly check?: (options: any, context: CheckContext) => string | undefined;
+  // oxlint-disable-next-line typescript/no-explicit-any -- as `instructions`.
+  readonly release?: (scope: AgentCaller, options: any) => Effect.Effect<void, never, R>;
   /** The services its tools need, built when Nest starts. */
   readonly layer?: Layer.Layer<R, unknown, Services> | undefined;
 }
 
 // oxlint-disable-next-line typescript/no-explicit-any -- a toolkit of any options and services.
-export type Any = Toolkit<any, any>;
+export type Any = Toolkit<string, any, any>;
 
-/**
- * A toolkit as a Nest takes it, whichever API defined it: the plain API's `defineToolkit` gives
- * one, with no Effect type in it. `Options` is what presets switch it on with.
- */
-export interface Handle<Options = unknown> {
-  readonly [TypeId]: typeof TypeId;
-  readonly name: string;
-  readonly "~options"?: Options;
+export const isToolkit = (value: unknown): value is Any => Predicate.hasProperty(value, TypeId);
+
+/** What every toolkit says, whichever API defines it. */
+interface Base<N, S> {
+  readonly name: N;
+  readonly description?: string;
+  /**
+   * The schema of its options. A preset's are decoded with it when Nest starts, and a dispatch's
+   * when it is made; what does not match is refused in its words. `true` is `{}`. It must
+   * validate at once, not in a Promise. Without one it takes no options.
+   */
+  readonly options?: S;
+  /**
+   * Checks what the schema cannot: options against the presets Nest has. A problem, in words, or
+   * `undefined`.
+   */
+  readonly check?: (options: OptionsOf<S>, context: CheckContext) => string | undefined;
 }
 
-export const isToolkit = (value: unknown): value is Any =>
-  typeof value === "object" && value !== null && TypeId in value;
+const switches = <N extends string, Given>(name: N): Pick<Handle<N, Given>, "off" | "on"> => {
+  const of = <Value>(value: Value): Switched<N, Value> =>
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an object with the one computed key `name`, which TypeScript widens to any string.
+    ({ [name]: value }) as Switched<N, Value>;
+  return {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- left out only where the schema needs none, which `{}` is.
+    on: (...[options]) => of(options ?? ({} as Given)),
+    off: () => of(false as const),
+  };
+};
+
+/** A `defineTool` tool as one of a toolkit: for agents, told of the call as a preset's own is. */
+const ofTool = (given: Tool.Tool): ToolDefinition<Services> => {
+  const spec = Tool.specOf(given);
+  return tool({
+    name: spec.name,
+    description: spec.description,
+    input: spec.input.schema,
+    ...(spec.output === undefined ? {} : { output: spec.output.schema }),
+    run: (input, { scope }) =>
+      Effect.provideService(
+        spec.run(input),
+        Tool.ToolContext,
+        Tool.ToolContext.of({
+          preset: scope.preset,
+          project: scope.project,
+          thread: scope.thread,
+          run: scope.run,
+          turn: scope.turn,
+          actor: scope.dispatchedBy,
+          data: scope.data,
+          runData: scope.runData,
+          workspace: scope.workspace,
+        }),
+      ),
+  });
+};
+
+/** Whether it is a tool `tool` made: a `PlainTool` is one, with its Effect types left out. */
+const isDefinition = <R>(
+  given: ToolDefinition<R> | PlainTool | Tool.Tool,
+): given is ToolDefinition<R> => ToolTypeId in given;
+
+/** A toolkit's tools as given, those of `defineTool` among them. */
+const toolsOf = <R>(
+  given: ReadonlyArray<ToolDefinition<R> | PlainTool | Tool.Tool>,
+): ReadonlyArray<ToolDefinition<R>> =>
+  given.flatMap((each) => {
+    if (isDefinition(each)) {
+      return [each];
+    }
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Nest's own services, which it needs, are given to every tool (`kitOf`).
+    return Tool.isTool(each) ? [ofTool(each) as ToolDefinition<R>] : [];
+  });
 
 /** Defines a toolkit whose tools are Effects. */
-export const make = <Options = unknown, R = never>(
-  definition: Omit<Toolkit<Options, R>, typeof TypeId>,
-): Toolkit<Options, R> => ({ ...definition, [TypeId]: TypeId });
+export const make = <
+  const N extends string,
+  S extends Schemas.Any | undefined = undefined,
+  R = never,
+>(
+  definition: Base<N, S> & {
+    /** Its tools: a list, or a function given `tool`, which types each one's options. */
+    readonly tools:
+      | ReadonlyArray<ToolDefinition<R> | Tool.Tool>
+      | ((tool: MakeTool<OptionsOf<S>>) => ReadonlyArray<ToolDefinition<R> | Tool.Tool>);
+    readonly instructions?:
+      | string
+      | ((scope: AgentCaller, options: OptionsOf<S>) => string | undefined);
+    /**
+     * Runs when a run that had it mounted ends, however it ended. One that dies is logged and run
+     * again, later and later, a few times.
+     */
+    readonly release?: (scope: AgentCaller, options: OptionsOf<S>) => Effect.Effect<void, never, R>;
+    /** The services its tools need, built when Nest starts. */
+    readonly layer?: Layer.Layer<R, unknown, Services> | undefined;
+  },
+): Toolkit<N, GivenOf<S>, R> => ({
+  ...definition,
+  [TypeId]: TypeId,
+  ...switches<N, GivenOf<S>>(definition.name),
+  tools: toolsOf<R>(
+    typeof definition.tools === "function"
+      ? definition.tools(makeTool<OptionsOf<S>>())
+      : definition.tools,
+  ),
+});
 
 // --- the plain shape -----------------------------------------------------------------------------
 
@@ -187,89 +392,133 @@ export type PlainAgentCaller = Omit<AgentCaller, "workspace"> & {
 };
 export type PlainCallerScope = PlainAgentCaller | ClientCaller;
 
-/** A toolkit's tool whose `run` is an async function, for `defineToolkit`. */
-export interface PlainToolDefinition<Options = unknown> {
+/** `CallerOf`, as an async tool sees it. */
+export type PlainCallerOf<A extends Audience> = A extends "agent"
+  ? PlainAgentCaller
+  : A extends "client"
+    ? ClientCaller
+    : PlainCallerScope;
+
+/** A tool of a toolkit, as the `tool` its `tools` is given makes one. */
+export interface PlainTool {
+  readonly [ToolTypeId]: typeof ToolTypeId;
   readonly name: string;
   readonly description: string;
-  readonly input: Schemas.StandardSchemaV1;
-  readonly output?: Schemas.StandardSchemaV1;
-  readonly audience: Audience;
-  readonly effect: ToolEffect;
-  readonly annotations?: Annotations;
-  readonly enabled?: (scope: PlainCallerScope, options: Options) => boolean;
+}
+
+/** Makes a toolkit's tool whose `run` is an async function, its options typed by the schema. */
+export type PlainMakeTool<Options> = <
+  S extends Schemas.StandardSchemaV1,
+  O extends Schemas.StandardSchemaV1 | undefined = undefined,
+  A extends Audience = "agent",
+>(
+  definition: ToolBase<S, O, A> & {
+    /** Whether it is offered to this caller with these options. Default: always. */
+    readonly enabled?: (scope: PlainCallerOf<A>, options: OptionsFor<A, Options>) => boolean;
+    /**
+     * Answers a call. What it returns is what the caller is told: a string as it is, a
+     * `RichResult` as its blocks, anything else as JSON. What it throws is told as an error.
+     */
+    readonly run: (
+      input: Schemas.TypeOf<S>,
+      call: Call<OptionsFor<A, Options>, PlainCallerOf<A>> & { readonly signal: AbortSignal },
+    ) => Promise<Answer<O>>;
+  },
+) => PlainTool;
+
+/** A toolkit whose tools are async functions, for `defineToolkit`. */
+export interface PlainDefinition<
+  N extends string = string,
+  S extends Schemas.StandardSchemaV1 | undefined = undefined,
+> extends Base<N, S> {
+  /**
+   * Its tools: a function given `tool`, which types each one's input by its schema and its options
+   * by the toolkit's. A tool of `defineTool` may be among them, for agents alone.
+   */
+  readonly tools:
+    | ReadonlyArray<PlainTool | Tool.Tool>
+    | ((tool: PlainMakeTool<OptionsOf<S>>) => ReadonlyArray<PlainTool | Tool.Tool>);
+  readonly instructions?:
+    | string
+    | ((scope: PlainAgentCaller, options: OptionsOf<S>) => string | undefined);
+  /**
+   * Runs when a run that had it ends, however it ended. One that fails is logged and run again,
+   * later and later, a few times.
+   */
+  readonly release?: (scope: PlainAgentCaller, options: OptionsOf<S>) => Promise<void>;
+}
+
+const plainAgent = (scope: AgentCaller, signal?: AbortSignal): PlainAgentCaller => ({
+  ...scope,
+  workspace: Tool.plainWorkspace(scope.workspace, signal),
+});
+
+const plainScope = (scope: CallerScope, signal?: AbortSignal): PlainCallerScope =>
+  scope.kind === "client" ? scope : plainAgent(scope, signal);
+
+/** A tool's functions as they are called: with the caller `reaches` let through, and its options. */
+interface PlainCalls {
+  readonly enabled?: (scope: PlainCallerScope, options: unknown) => boolean;
   readonly run: (
-    // oxlint-disable-next-line typescript/no-explicit-any -- the input as its schema decoded it.
-    input: any,
-    call: {
-      readonly scope: PlainCallerScope;
-      readonly options: Options;
-      readonly signal: AbortSignal;
-    },
+    input: unknown,
+    call: Call<unknown, PlainCallerScope> & { readonly signal: AbortSignal },
     // oxlint-disable-next-line quality/no-unknown-returns -- what the tool answers: checked by `output` when it has one, else told to the caller as text or JSON.
   ) => Promise<unknown>;
 }
 
-/** A toolkit whose tools are async functions, for `defineToolkit`. */
-export interface PlainDefinition<Options = unknown> {
-  readonly name: string;
-  readonly description?: string;
-  readonly tools: ReadonlyArray<PlainToolDefinition<Options>>;
-  readonly instructions?:
-    | string
-    | ((scope: PlainAgentCaller, options: Options) => string | undefined);
-  readonly check?: (options: unknown, context: CheckContext) => string | undefined;
-  readonly release?: (scope: PlainAgentCaller, options: Options) => Promise<void>;
-}
-
-const plainScope = (scope: CallerScope, signal?: AbortSignal): PlainCallerScope =>
-  scope.kind === "client"
-    ? scope
-    : { ...scope, workspace: Tool.plainWorkspace(scope.workspace, signal) };
-
-const plainAgent = (scope: AgentCaller): PlainAgentCaller => ({
-  ...scope,
-  workspace: Tool.plainWorkspace(scope.workspace),
-});
+const plainTool =
+  <Options>(): PlainMakeTool<Options> =>
+  (definition) => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion, quality/no-chained-type-assertions -- the input and the options are decoded with their schemas, and the audience is checked, before either is called.
+    const { enabled, run } = definition as unknown as PlainCalls;
+    const made: ToolDefinition = {
+      audience: "agent",
+      effect: "write",
+      ...definition,
+      [ToolTypeId]: ToolTypeId,
+      enabled:
+        enabled === undefined
+          ? undefined
+          : (scope: CallerScope, options: unknown) => enabled(plainScope(scope), options),
+      run: (input: unknown, { options, scope }: Call) =>
+        Effect.tryPromise({
+          try: (signal) => run(input, { scope: plainScope(scope, signal), options, signal }),
+          catch: (error) => error,
+        }),
+    };
+    return made;
+  };
 
 /** A toolkit of async tools: the plain API's `defineToolkit`. */
-export const define = <Options = unknown>(
-  definition: PlainDefinition<Options>,
-): Toolkit<Options> => {
-  const instructions = definition.instructions;
-  const release = definition.release;
-  return make<Options>({
-    ...definition,
-    instructions:
-      typeof instructions === "function"
-        ? (scope, options) => instructions(plainAgent(scope), options)
-        : instructions,
-    release:
-      release === undefined
-        ? undefined
-        : (scope, options) =>
+export const define = <
+  const N extends string,
+  S extends Schemas.StandardSchemaV1 | undefined = undefined,
+>(
+  definition: PlainDefinition<N, S>,
+): Toolkit<N, GivenOf<S>> => {
+  const { instructions, release, tools, ...rest } = definition;
+  return {
+    ...rest,
+    [TypeId]: TypeId,
+    ...switches<N, GivenOf<S>>(definition.name),
+    tools: toolsOf(typeof tools === "function" ? tools(plainTool<OptionsOf<S>>()) : tools),
+    ...(instructions === undefined
+      ? {}
+      : {
+          instructions:
+            typeof instructions === "function"
+              ? (scope: AgentCaller, options: OptionsOf<S>) =>
+                  instructions(plainAgent(scope), options)
+              : instructions,
+        }),
+    ...(release === undefined
+      ? {}
+      : {
+          release: (scope: AgentCaller, options: OptionsOf<S>) =>
             // A failure is a defect, as the type has none: the worker logs it, and tries again.
             Effect.promise(() => release(plainAgent(scope), options)),
-    tools: definition.tools.map((each) => {
-      const enabled = each.enabled;
-      return {
-        ...each,
-        enabled:
-          enabled === undefined
-            ? undefined
-            : (scope, options) => enabled(plainScope(scope), options),
-        run: (input, call) =>
-          Effect.tryPromise({
-            try: (signal) =>
-              each.run(input, {
-                scope: plainScope(call.scope, signal),
-                options: call.options,
-                signal,
-              }),
-            catch: (error) => error,
-          }),
-      } satisfies ToolDefinition<Options>;
-    }),
-  });
+        }),
+  };
 };
 
 // --- serving -------------------------------------------------------------------------------------
@@ -311,7 +560,7 @@ export const builtin = <S extends Schemas.Any, Rt>(definition: {
   kitTool(definition, definition.run as KitTool<Rt>["run"]);
 
 const kitTool = <Rt>(
-  definition: Omit<ToolDefinition, "run">,
+  definition: Omit<ToolDefinition, "run" | typeof ToolTypeId>,
   run: KitTool<Rt>["run"],
 ): KitTool<Rt> => ({
   ...definition,
@@ -325,26 +574,49 @@ const kitTool = <Rt>(
   run,
 });
 
-/** A host's toolkit as Nest runs it, with the services its layer gave. */
-export const kitOf = <Rt>(toolkit: Any, services: Context.Context<never>): Kit<Rt> => {
-  const instructions = toolkit.instructions;
-  const release = toolkit.release;
+/** A host's toolkit as Nest runs it, with Nest's services and those its layer gave. */
+export const kitOf = <Rt>(toolkit: Any, services: Context.Context<Services>): Kit<Rt> => {
+  const { check, instructions, options: schema, release } = toolkit;
+  const problemOf = (issues: string) => `the options of the toolkit ${toolkit.name}: ${issues}`;
+  /** The options as the schema has them. Those a run was recorded with may not match a later one. */
+  // oxlint-disable-next-line quality/no-unknown-returns -- each toolkit's options are its own: its tools are typed by the schema that decoded them.
+  const read = (given: unknown): unknown => {
+    if (schema === undefined || given === undefined) {
+      return given;
+    }
+    const decoded = decode(schema, given);
+    if (Result.isFailure(decoded)) {
+      throw new Schemas.SchemaProblem(problemOf(decoded.failure));
+    }
+    return decoded.success;
+  };
   return {
     name: toolkit.name,
     instructions: (scope, options) =>
-      typeof instructions === "function" ? instructions(scope, options) : instructions,
-    check: (options, context) => toolkit.check?.(options, context),
+      typeof instructions === "function" ? instructions(scope, read(options)) : instructions,
+    check: (given, context) => {
+      const decoded = schema === undefined ? Result.succeed(given) : decode(schema, given);
+      return Result.isFailure(decoded)
+        ? problemOf(decoded.failure)
+        : check?.(decoded.success, context);
+    },
     release: (scope, options) =>
       release === undefined
         ? Effect.void
-        : // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the toolkit's services are in `services`, built from its own layer.
-          (Effect.provideContext(release(scope, options), services) as Effect.Effect<void>),
+        : Effect.suspend(
+            () =>
+              // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the toolkit's services are in `services`, built from its own layer.
+              Effect.provideContext(release(scope, read(options)), services) as Effect.Effect<void>,
+          ),
     tools: toolkit.tools.map((each) =>
       kitTool<Rt>(
-        each,
+        { ...each, enabled: (scope, options) => each.enabled?.(scope, read(options)) ?? true },
         (input, call) =>
           // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as above: its layer gave what it needs.
-          Effect.provideContext(each.run(input, call), services) as Effect.Effect<unknown, unknown>,
+          Effect.provideContext(
+            each.run(input, { ...call, options: read(call.options) }),
+            services,
+          ) as Effect.Effect<unknown, unknown>,
       ),
     ),
   };

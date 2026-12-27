@@ -1655,6 +1655,7 @@ export const make = Effect.fnUntraced(function* (
       rootRun: current.rootRun,
       depth: current.depth,
       limits: Delegation.limitsOf(current, switched.get(Delegation.DELEGATION)),
+      dispatchedBy: current.origin.kind === "caller" ? current.origin.actor : undefined,
       actor: { kind: "agent", id: current.id, label: Presets.labelOf(current) },
     });
     const liveScope = Effect.gen(function* () {

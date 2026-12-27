@@ -181,19 +181,40 @@ export type {
   PlainAgentCaller as AgentCaller,
   PlainCallerScope as CallerScope,
   PlainDefinition as ToolkitDefinition,
-  PlainToolDefinition as ToolkitTool,
+  PlainTool as ToolkitTool,
   ToolEffect,
 } from "./Toolkit.ts";
 
 /**
- * Defines a toolkit: named tools Nest serves to an agent that switches it on (`toolkits: {
- * [name]: options }`) and, for `audience: "client"` or `"both"`, to an MCP client. Each call is
- * checked against who calls: `call.scope`, an agent inside a run (read again from the live run on
- * every call) or a client.
+ * Defines a toolkit: named tools Nest serves to an agent that switches it on, and, for `audience:
+ * "client"` or `"both"`, to an MCP client. `options` is the schema of what it is switched on with:
+ *
+ * ```ts
+ * const notes = defineToolkit({
+ *   name: "notes",
+ *   options: z.object({ prefix: z.string() }),
+ *   tools: (tool) => [
+ *     tool({
+ *       name: "add_note",
+ *       description: "Adds a note.",
+ *       input: z.object({ text: z.string() }),
+ *       run: async ({ text }, { options, scope }) => save(scope.thread, options.prefix + text),
+ *     }),
+ *   ],
+ * });
+ *
+ * definePreset({ name: "writer", toolkits: { ...notes.on({ prefix: "- " }), delegation: true } });
+ * ```
+ *
+ * Each call is checked against who calls: `scope`, an agent inside a run (read again from the live
+ * run on every call) or a client.
  */
-export const defineToolkit = <Options = unknown>(
-  definition: Toolkit.PlainDefinition<Options>,
-): Toolkit.Handle<Options> => Toolkit.define(definition);
+export const defineToolkit: <
+  const N extends string,
+  S extends StandardSchemaV1 | undefined = undefined,
+>(
+  definition: Toolkit.PlainDefinition<N, S>,
+) => Toolkit.Handle<N, Toolkit.GivenOf<S>> = Toolkit.define;
 export type { ExecResult } from "./Workspace.ts";
 export type { StandardSchemaV1 } from "./Schemas.ts";
 export type { Preset } from "./Preset.ts";

@@ -333,7 +333,8 @@ of the one before, as it is the same harness.
 ## Toolkits
 
 Nest's own tools for agents and clients are toolkits (`Toolkit.ts`): named tool sets, each tool
-with an audience, an effect and an `enabled` rule, served against a `CallerScope`. A run's
+with an audience, an effect and an `enabled` rule, served against a `CallerScope`, and a schema of
+the options a run switches it on with, decoded where they are used (`kitOf`). A run's
 toolkits are mounted with its own tools when its session opens, and each call reads the scope
 again from the store (the session outlives the run). `@anyrange/nest/mcp` serves the client tools of every
 toolkit, which is all it does. See [toolkits.md](../guide/toolkits.md) and

@@ -192,6 +192,8 @@ export interface Spec extends Tool {
   readonly run: (input: unknown) => Effect.Effect<unknown, unknown, Services>;
 }
 
+export const isTool = (value: unknown): value is Tool => Predicate.hasProperty(value, TypeId);
+
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- every tool is made by `build`, as a Spec.
 export const specOf = (tool: Tool): Spec => tool as Spec;
 
