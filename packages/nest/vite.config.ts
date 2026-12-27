@@ -13,6 +13,7 @@ export default defineConfig({
       "src/pi.ts",
       "src/storage/memory.ts",
       "src/storage/sqlite.ts",
+      "src/storage/postgres.ts",
       "src/github.ts",
       "src/mcp.ts",
       "src/project/index.ts",

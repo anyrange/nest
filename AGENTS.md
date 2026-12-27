@@ -9,7 +9,7 @@ A Vite+ workspace (pnpm). Run commands from the root.
 
 - `packages/nest` is the one published package: the entries users import (`nest`, `nest/effect`,
   `nest/core`, `nest/core/effect`, `nest/remote`, `nest/acp`, `nest/pi`, `nest/storage/memory`,
-  `nest/storage/sqlite`, `nest/github`, `nest/mcp`, `nest/project`, `nest/testing`, `nest/testing/storage`,
+  `nest/storage/sqlite`, `nest/storage/postgres`, `nest/github`, `nest/mcp`, `nest/project`, `nest/testing`, `nest/testing/storage`,
   `nest/schemas`, `nest/remote/ssh`, `nest/observability`, `nest/observability/remote`, `nest/otlp`,
   `nest/opentelemetry`, mapped in its `package.json`) and what composes the rest: the
   built-in providers (`src/Builtins.ts`), the CLI (`src/cli.ts`, `src/bin.ts`), the MCP server, the
@@ -18,8 +18,8 @@ A Vite+ workspace (pnpm). Run commands from the root.
 - The rest of the implementation is in private packages, `@nest/<directory>`, each with its own
   `src/`:
   - `core`: the contracts and the runtime (`Harness`, `Preset`, `Job`, `Tool`, `Models`, `Store`, `StorageAdapter`,
-    `Events`, `Workspace`, `ToolHost`, `Nest` with the modules it is split into, `Http`), both
-    stores (`storage/memory.ts`, `storage/sqlite.ts`, adapters of `StorageAdapter.ts`), the JSON-lines child process harnesses
+    `Events`, `Workspace`, `ToolHost`, `Nest` with the modules it is split into, `Http`), the
+    stores (`storage/memory.ts`, `storage/sqlite.ts`, `storage/postgres.ts`, adapters of `StorageAdapter.ts`), the JSON-lines child process harnesses
     share (`JsonLines`), and both entries (`index.ts` with `adapter.ts`, and `effect.ts`). It
     depends on no other package here. `docs/internals/design.md` lists its modules.
   - `provider-acp` and `provider-pi`: the harnesses, named as t3code names its own.
@@ -123,6 +123,8 @@ anything in `.repos/`.
   its reason beside it in `vite.config.ts`.
 - Tests use the fake ACP agent, the fake Pi RPC process and `nest/testing`; they never need a
   login or a network. Add a test with each change in behaviour.
+- `postgres.test.ts` starts a Postgres of its own from the programs on the machine (Homebrew's, Debian's, or
+  `NEST_TEST_POSTGRES_BIN`), and is skipped where there are none: run it after a change to an adapter.
 - A test marked `// Good test. Caught: ...` has stopped a real mistake: fix what it finds, and
   do not delete, loosen or skip it to get a run green.
 - Commits follow Conventional Commits: `feat(acp): ...`, `fix(pi): ...`, `docs: ...`.

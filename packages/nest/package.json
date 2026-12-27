@@ -26,6 +26,7 @@
     "./pi": "./src/pi.ts",
     "./storage/memory": "./src/storage/memory.ts",
     "./storage/sqlite": "./src/storage/sqlite.ts",
+    "./storage/postgres": "./src/storage/postgres.ts",
     "./github": "./src/github.ts",
     "./mcp": "./src/mcp.ts",
     "./project": "./src/project/index.ts",
@@ -75,6 +76,10 @@
       "./storage/sqlite": {
         "types": "./dist/storage/sqlite.d.ts",
         "default": "./dist/storage/sqlite.js"
+      },
+      "./storage/postgres": {
+        "types": "./dist/storage/postgres.d.ts",
+        "default": "./dist/storage/postgres.js"
       },
       "./github": {
         "types": "./dist/github.d.ts",
@@ -154,6 +159,8 @@
     "@opentelemetry/sdk-metrics": "3.2.0",
     "@opentelemetry/sdk-trace": "3.2.0",
     "@types/node": "catalog:",
+    "@types/pg": "catalog:",
+    "pg": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
@@ -162,10 +169,14 @@
   },
   "peerDependencies": {
     "@opentelemetry/api": "^1.9.0",
+    "pg": "^8.0.0",
     "vitest": ">=3"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/api": {
+      "optional": true
+    },
+    "pg": {
       "optional": true
     },
     "vitest": {
