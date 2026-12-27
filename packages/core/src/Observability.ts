@@ -66,8 +66,10 @@ export type Kind = "store" | "exporter";
 
 /** The Nest it is opened for. */
 export interface Host {
-  /** Where its store's file is; none for one in memory. */
+  /** Where its store lets what is beside it be kept; none where it has no place for that. */
   readonly directory: string | undefined;
+  /** Whether the Nest's store goes with the process. */
+  readonly ephemeral: boolean;
   /** What of a conversation it keeps, for what others send as well. */
   readonly captureContent: Tracing.CaptureContent;
 }

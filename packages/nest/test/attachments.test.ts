@@ -19,7 +19,6 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Attachments from "@nest/core/Attachments";
-import * as Storage from "@nest/core/Storage";
 import * as Store from "@nest/core/Store";
 import { memory } from "@nest/core/storage/memory";
 import { sqlite } from "@nest/core/storage/sqlite";
@@ -359,9 +358,9 @@ describe("attachments in a directory", () => {
 
 describe("the files a storage keeps itself in", () => {
   it("are none in memory, and a SQLite file's with its journal and attachments", () => {
-    assert.deepStrictEqual(memory().ownedPaths, []);
+    assert.deepStrictEqual(memory().paths ?? [], []);
     const file = join("relative", "nest.db");
-    assert.deepStrictEqual(sqlite(file).ownedPaths, [
+    assert.deepStrictEqual(sqlite(file).paths, [
       resolve(file),
       `${resolve(file)}-wal`,
       `${resolve(file)}-shm`,
@@ -369,33 +368,17 @@ describe("the files a storage keeps itself in", () => {
     ]);
   });
 
-  it.effect("are the store's too, once open", () =>
-    Effect.gen(function* () {
-      const file = join(tempDir(), "nest.db");
-      const backend = Storage.backendOf(sqlite(file));
-      assert.isDefined(backend);
-      const paths = Effect.gen(function* () {
-        return (yield* Store.Store).ownedPaths;
-      });
-      assert.deepStrictEqual(yield* Effect.provide(paths, backend), sqlite(file).ownedPaths);
-      assert.deepStrictEqual(yield* Effect.provide(paths, Store.layerMemory()), []);
-    }),
-  );
-
   it.effect("refuses SQLite's :memory:, writing nothing, and names the store in memory", () =>
     Effect.gen(function* () {
       const cwd = process.cwd();
       const storage = sqlite(":memory:");
-      assert.deepStrictEqual(storage.ownedPaths, []);
-      const backend = Storage.backendOf(storage);
-      assert.isDefined(backend);
-      const error = yield* Effect.flip(Effect.scoped(Layer.build(backend)));
+      assert.deepStrictEqual(storage.paths ?? [], []);
+      const error = yield* Effect.flip(Effect.scoped(Layer.build(Store.layer(storage))));
       assert.isTrue(Schema.is(Store.StoreError)(error));
       assert.include(error.message, ":memory:");
       assert.include(error.message, "memory()");
       // Its attachments are in memory: no directory named after it.
-      const attachments = Storage.attachmentsOf(storage);
-      yield* attachments?.put({ bytes: "x" }) ?? Effect.void;
+      assert.strictEqual(storage.attachments, "memory");
       assert.isFalse(existsSync(join(cwd, ":memory:")));
       assert.isFalse(existsSync(join(cwd, ":memory:-attachments")));
     }),

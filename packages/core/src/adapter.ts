@@ -45,6 +45,7 @@ import * as Schedules from "./Schedules.ts";
 import * as Following from "./Following.ts";
 import { Active } from "./Observability.ts";
 import type { StandardSchemaV1 } from "./Schemas.ts";
+import type { AttachmentStorage } from "./StorageAdapter.ts";
 import type * as Store from "./Store.ts";
 import * as Tool from "./Tool.ts";
 import type * as Timeline from "./Timeline.ts";
@@ -1196,11 +1197,12 @@ export interface NestOptions extends Omit<
    */
   readonly sessionIdleTimeout?: number;
   /**
-   * The directory `nest.attachments` keeps its files in, from `cwd` when relative: outside any
-   * workspace an agent may write to. Default: beside a SQLite store's file
-   * (`nest.db-attachments`), and in memory for one in memory.
+   * Where `nest.attachments` keeps its files: a directory, from `cwd` when relative and outside any
+   * workspace an agent may write to, or a storage of your own, such as a bucket. Default: where
+   * `storage` says, which is beside a SQLite store's file (`nest.db-attachments`), and in memory
+   * for one in memory.
    */
-  readonly attachments?: string;
+  readonly attachments?: AttachmentStorage | string;
   /**
    * Who may call `fetch`, Nest's HTTP routes. Every request needs `Authorization: Bearer
    * <token>`: this one, or one made with `nest.tokens`. Any other is refused (`401`). `false`

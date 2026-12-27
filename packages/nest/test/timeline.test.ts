@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Events from "@nest/core/Events";
 import type * as Models from "@nest/core/Models";
 import * as Store from "@nest/core/Store";
+import { memory } from "@nest/core/storage/memory";
 import * as Timeline from "@nest/core/Timeline";
 import { applyEvent, buildTimeline } from "../src/schemas.ts";
 
@@ -392,7 +393,7 @@ describe("buildTimeline", () => {
 
   it.effect("gives what the store's own projections say", () =>
     Effect.gen(function* () {
-      const store = Context.get(yield* Layer.build(Store.layerMemory()), Store.Store);
+      const store = Context.get(yield* Layer.build(Store.layer(memory())), Store.Store);
       const log = feed();
       everything(log);
       yield* store.transaction((tx) =>
@@ -908,7 +909,7 @@ describe("usage", () => {
 
   it("is as the thread's row has it, after a run that failed, a compaction and a rollback", () =>
     Effect.gen(function* () {
-      const store = Context.get(yield* Layer.build(Store.layerMemory()), Store.Store);
+      const store = Context.get(yield* Layer.build(Store.layer(memory())), Store.Store);
       const append = (stream: Events.StreamRef, ...events: Array<Events.Fields>) =>
         store.transaction((tx) => tx.append(stream, events));
       const own = Events.threadStream(THREAD);

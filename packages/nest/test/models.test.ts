@@ -9,6 +9,7 @@ import { classifyFailure, HarnessError } from "@nest/core/Harness";
 import * as Failover from "@nest/core/Failover";
 import * as Models from "@nest/core/Models";
 import * as Store from "@nest/core/Store";
+import { memory } from "@nest/core/storage/memory";
 
 const refs = (...names: Array<string>) =>
   names.flatMap((name) => {
@@ -76,7 +77,7 @@ describe("models", () => {
       assert.notMatch(exhausted.message, /down/);
       const first = exhausted.attempts[0]!.cause as HarnessError;
       assert.strictEqual((first.cause as Error).message, "down");
-    }).pipe(Effect.provide(Failover.layer().pipe(Layer.provide(Store.layerMemory())))),
+    }).pipe(Effect.provide(Failover.layer().pipe(Layer.provide(Store.layer(memory()))))),
   );
 
   it.effect("a cancelled turn and other errors are not failed over", () =>
@@ -99,7 +100,7 @@ describe("models", () => {
       );
       assert.instanceOf(other, Other);
       assert.strictEqual(tries, 2);
-    }).pipe(Effect.provide(Failover.layer().pipe(Layer.provide(Store.layerMemory())))),
+    }).pipe(Effect.provide(Failover.layer().pipe(Layer.provide(Store.layer(memory()))))),
   );
 
   it.effect("skips a model that hit its usage limit until its cooldown passes", () =>
@@ -136,7 +137,7 @@ describe("models", () => {
       yield* TestClock.adjust("5 minutes");
       assert.strictEqual(yield* failover.run(models, attempt), "a/1");
       assert.deepStrictEqual(tried, ["a/1"]);
-    }).pipe(Effect.provide(Failover.layer().pipe(Layer.provide(Store.layerMemory())))),
+    }).pipe(Effect.provide(Failover.layer().pipe(Layer.provide(Store.layer(memory()))))),
   );
   it.effect("keeps cooldowns in the store, where another process's failover sees them", () =>
     Effect.gen(function* () {
@@ -158,7 +159,7 @@ describe("models", () => {
       });
       assert.strictEqual(ran, "b/2");
       assert.deepStrictEqual(tried, ["b/2"]);
-    }).pipe(Effect.scoped, Effect.provide(Store.layerMemory())),
+    }).pipe(Effect.scoped, Effect.provide(Store.layer(memory()))),
   );
 
   it.effect("a limit of the whole account passes over every model of its provider", () =>
@@ -188,7 +189,7 @@ describe("models", () => {
       tried.length = 0;
       assert.strictEqual(yield* failover.run(models, attempt("seven_day_opus")), "b/3");
       assert.deepStrictEqual(tried, ["a/1", "a/2", "b/3"]);
-    }).pipe(Effect.provide(Failover.layer().pipe(Layer.provideMerge(Store.layerMemory())))),
+    }).pipe(Effect.provide(Failover.layer().pipe(Layer.provideMerge(Store.layer(memory()))))),
   );
 
   it("cools a model until the reset its limit names, within bounds", () => {
@@ -225,6 +226,6 @@ describe("models", () => {
         yield* failover.run(models, (model) => Effect.succeed(Models.keyOf(model))),
         "b/2",
       );
-    }).pipe(Effect.provide(Failover.layer().pipe(Layer.provide(Store.layerMemory())))),
+    }).pipe(Effect.provide(Failover.layer().pipe(Layer.provide(Store.layer(memory()))))),
   );
 });

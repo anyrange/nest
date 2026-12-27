@@ -27,7 +27,7 @@ import type {
   ToolSet,
 } from "@nest/core/Harness";
 import type * as Events from "@nest/core/Events";
-import * as Storage from "@nest/core/Storage";
+import type * as Storage from "@nest/core/Storage";
 import * as Store from "@nest/core/Store";
 import * as ToolHost from "@nest/core/ToolHost";
 import * as Nest from "@nest/core/Nest";
@@ -346,7 +346,7 @@ export const freePort = Effect.promise(
  * counts the transactions begun.
  */
 export interface Faulty {
-  readonly storage: Storage.Storage;
+  readonly storage: Layer.Layer<Store.Store, Store.StoreError>;
   patch: (tx: Store.Tx) => Store.Tx;
   reads: (reads: Store.Reads) => Store.Reads;
   events: (
@@ -356,11 +356,7 @@ export interface Faulty {
   transactions: number;
 }
 
-export const faulty = (inner: Storage.Storage): Faulty => {
-  const backend = Storage.backendOf(inner);
-  if (backend === undefined) {
-    throw new Error("Not a storage.");
-  }
+export const faulty = (inner: Storage.StorageAdapter): Faulty => {
   const wrapped = Layer.effect(
     Store.Store,
     Effect.map(Store.Store, (store) => {
@@ -420,10 +416,10 @@ export const faulty = (inner: Storage.Storage): Faulty => {
         rebuild: store.rebuild,
       });
     }),
-  ).pipe(Layer.provide(backend));
+  ).pipe(Layer.provide(Store.layer(inner)));
   // The layer reads `faults` once it is built, by when it is set.
   const faults: Faulty = {
-    storage: Storage.make(inner.kind, inner.shared, wrapped),
+    storage: wrapped,
     patch: (tx) => tx,
     reads: (reads) => reads,
     events: (stream) => stream,

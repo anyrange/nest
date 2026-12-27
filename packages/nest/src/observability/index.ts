@@ -48,9 +48,16 @@ export const observability = (options: ObservabilityOptions = {}): Observability
       `observability() has no option ${unknown}: it takes ${Object.keys(OPTIONS).join(", ")}.`,
     );
   }
-  return make("store", ({ captureContent, directory }) => {
+  return make("store", ({ captureContent, directory, ephemeral }) => {
     const given =
       options.file ?? (directory === undefined ? undefined : join(directory, "telemetry.db"));
+    if (given === undefined && !ephemeral) {
+      return Effect.fail(
+        new Error(
+          'this Nest\'s storage has no directory to keep telemetry in: say where, as in observability({ file: "telemetry.db" }).',
+        ),
+      );
+    }
     const file = given === undefined ? undefined : resolve(given);
     return Effect.map(open({ ...options, file, captureContent }), ({ local, ...kept }) => ({
       local,

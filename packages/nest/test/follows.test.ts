@@ -22,7 +22,7 @@ import type { Outcome, Script, ScriptedTurn } from "../src/testing.ts";
 import { lastLine, untilWithin } from "./helpers.ts";
 
 const file = () => join(mkdtempSync(join(tmpdir(), "nest-follows-")), "nest.db");
-const storages: ReadonlyArray<readonly [string, () => Storage.Storage]> = [
+const storages: ReadonlyArray<readonly [string, () => Storage.StorageAdapter]> = [
   ["memory", () => memory()],
   ["sqlite", () => sqlite(file())],
 ];
@@ -42,7 +42,7 @@ const typed = Preset.make({
 
 /** Workers whose message starts with `slow` wait for the gate; the boss does what `lead` says. */
 const setUp = (
-  storage: Storage.Storage,
+  storage: Storage.StorageAdapter,
   options: { readonly lead?: Script; readonly jobs?: ReadonlyArray<Preset.Any> } = {},
 ) =>
   Effect.gen(function* () {

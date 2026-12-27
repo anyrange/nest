@@ -20,7 +20,6 @@ import * as Job from "./Job.ts";
 import type * as Harness from "./Harness.ts";
 import type { StandardSchemaV1 } from "./Schemas.ts";
 import type * as Observabilities from "./Observability.ts";
-import type * as Storages from "./Storage.ts";
 import * as Tool from "./Tool.ts";
 import * as Toolkit from "./Toolkit.ts";
 import { effectCheck, jobBody } from "./adapter.ts";
@@ -217,6 +216,25 @@ export const defineToolkit: <
 ) => Toolkit.Handle<N, Toolkit.GivenOf<S>> = Toolkit.define;
 export type { ExecResult } from "./Workspace.ts";
 export type { StandardSchemaV1 } from "./Schemas.ts";
+export type {
+  AttachmentStorage,
+  Condition as StorageCondition,
+  Query as StorageQuery,
+  Reader as StorageReader,
+  Row as StorageRow,
+  StorageAdapter,
+  StorageConnection,
+  StorageTx,
+  StoredAttachment,
+  Table as StorageTable,
+  Where as StorageWhere,
+} from "./StorageAdapter.ts";
+/**
+ * Types a storage of your own, for `createNest({ storage })`: another database than those Nest has
+ * (`memory()` of `nest/storage/memory`, `sqlite()` of `nest/storage/sqlite`). `docs/integrations/storage.md`
+ * says what it must do, and `nest/testing/storage` checks it.
+ */
+export { defineStorage } from "./Storage.ts";
 export type { Preset } from "./Preset.ts";
 export type {
   ContentBlock,
@@ -231,8 +249,6 @@ export { audio, content, image, resource, resourceLink, result, text } from "./T
 
 /** A harness, as `claude()`, `codex()` or `acp()` from `nest/acp` or `pi()` from `nest/pi` make one. */
 export type HarnessDefinition = Harness.Definition;
-/** Where the store is, as `memory()` from `nest/storage/memory` or `sqlite()` from `nest/storage/sqlite` make one. */
-export type Storage = Storages.Storage;
 /**
  * Where telemetry goes: `observability()` from `nest/observability` keeps it, `otlp()` from
  * `nest/otlp` sends it on, and `opentelemetry()` from `nest/opentelemetry` tells the host's own SDK.

@@ -1,30 +1,32 @@
-// How events change the thread, run, request and steer projections: one fold, run by every store backend
+// How events change the thread, run, request and steer projections: one fold, run by the store
 // as it appends, and again by a rebuild. It reads only the event and what was folded before it,
 // never a clock, so a rebuild from the same events gives the same rows. A rule an event breaks is
-// a problem the backend turns into an error, and its transaction rolls back.
+// a problem `Store` turns into an error, and its transaction rolls back.
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as Events from "./Events.ts";
 import * as Models from "./Models.ts";
-import type { Request, Run, Steer, Thread, ThreadStatus } from "./Store.ts";
+import type { Run, Thread, ThreadStatus } from "./Records.ts";
+import type { Failure, Rows } from "./Rows.ts";
 
 /** What the fold reads and writes: the projections as the transaction sees them. */
-export interface View {
-  readonly thread: (id: string) => Thread | undefined;
-  readonly threadByKey: (project: string, key: string) => Thread | undefined;
-  readonly putThread: (thread: Thread) => void;
-  readonly run: (id: string) => Run | undefined;
-  readonly putRun: (run: Run) => void;
-  /** The thread's earliest run that has not ended: the one holding its slot. */
-  readonly activeRun: (thread: string) => Run | undefined;
-  readonly request: (id: string) => Request | undefined;
-  readonly putRequest: (request: Request) => void;
-  readonly openRequests: (run: string) => ReadonlyArray<Request>;
-  readonly steer: (id: string) => Steer | undefined;
-  readonly steerByKey: (run: string, idempotencyKey: string) => Steer | undefined;
-  readonly putSteer: (steer: Steer) => void;
-}
+export type View = Pick<
+  Rows,
+  | "activeRun"
+  | "putRequest"
+  | "putRun"
+  | "putSteer"
+  | "putThread"
+  | "request"
+  | "requests"
+  | "run"
+  | "steer"
+  | "steerByKey"
+  | "thread"
+  | "threadByKey"
+>;
 
 export type Problem =
   | { readonly reason: "invalid"; readonly detail: string }
@@ -57,13 +59,13 @@ const MAX_CHECKPOINTS = 200;
  * The thread and run an event belongs to, from its stream: a thread's first event and a run's
  * name them, and every later one is its stream's.
  */
-export const ownerOf = (
+export const ownerOf = Effect.fnUntraced(function* (
   view: View,
   stream: Events.StreamRef,
   fields: Events.Fields,
   event: Events.Event | undefined,
   seq: number,
-): Owner | Problem => {
+): Effect.fn.Return<Owner | Problem, Failure> {
   if (stream.kind === "thread") {
     if (RUN_TYPES.test(fields.type) && !EITHER_TYPES.has(fields.type)) {
       return invalid(`a ${fields.type} event belongs on a run's stream, not thread ${stream.id}'s`);
@@ -77,7 +79,7 @@ export const ownerOf = (
       }
       return { project: event.project, thread: stream.id };
     }
-    const thread = view.thread(stream.id);
+    const thread = yield* view.thread(stream.id);
     return thread === undefined
       ? invalid(`there is no thread ${stream.id}: its first event is thread.created`)
       : { project: thread.project, thread: thread.id };
@@ -94,7 +96,7 @@ export const ownerOf = (
     }
     return { project: event.project, thread: event.thread, run: stream.id };
   }
-  const run = view.run(stream.id);
+  const run = yield* view.run(stream.id);
   if (run === undefined) {
     return invalid(`there is no run ${stream.id}: its first event is run.started`);
   }
@@ -103,13 +105,16 @@ export const ownerOf = (
     return invalid(`run ${run.id} has ended (${run.state}): ${fields.type} cannot follow`);
   }
   return { project: run.project, thread: run.thread, run: run.id };
-};
+});
 
 export const isProblem = (value: Owner | Problem): value is Problem => "reason" in value;
 
 /** A thread's status: from the run holding its slot, or from its last run. */
-const statusOf = (view: View, thread: Thread): ThreadStatus => {
-  const active = view.activeRun(thread.id);
+const statusOf = Effect.fnUntraced(function* (
+  view: View,
+  thread: Thread,
+): Effect.fn.Return<ThreadStatus, Failure> {
+  const active = yield* view.activeRun(thread.id);
   if (active !== undefined) {
     switch (active.state) {
       case "queued":
@@ -119,7 +124,7 @@ const statusOf = (view: View, thread: Thread): ThreadStatus => {
       case "paused":
         return "paused";
       default: {
-        const open = view.openRequests(active.id);
+        const open = yield* view.requests({ run: active.id, status: "open" });
         if (open.some(({ kind }) => kind === "question")) {
           return "waiting_question";
         }
@@ -131,36 +136,40 @@ const statusOf = (view: View, thread: Thread): ThreadStatus => {
       }
     }
   }
-  const last = thread.lastRun === undefined ? undefined : view.run(thread.lastRun);
+  const last = thread.lastRun === undefined ? undefined : yield* view.run(thread.lastRun);
   return last?.state === "failed" || last?.state === "interrupted" ? last.state : "idle";
-};
+});
 
-const restatus = (view: View, id: string, at?: string): void => {
-  const thread = view.thread(id);
+const restatus = Effect.fnUntraced(function* (
+  view: View,
+  id: string,
+  at?: string,
+): Effect.fn.Return<void, Failure> {
+  const thread = yield* view.thread(id);
   if (thread === undefined) {
     return;
   }
-  const status = statusOf(view, thread);
+  const status = yield* statusOf(view, thread);
   if (status !== thread.status || at !== undefined) {
-    view.putThread({ ...thread, status, ...(at === undefined ? {} : { updatedAt: at }) });
+    yield* view.putThread({ ...thread, status, ...(at === undefined ? {} : { updatedAt: at }) });
   }
-};
+});
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 /** Folds a steer's event into it: `pending`, perhaps `delivering`, then settled, once. */
-const applySteer = (
+const applySteer = Effect.fnUntraced(function* (
   view: View,
   stored: Events.Stored,
   event:
     | typeof Events.SteerRequested.Type
     | typeof Events.SteerDelivering.Type
     | typeof Events.SteerSettled.Type,
-): Problem | undefined => {
+): Effect.fn.Return<Problem | undefined, Failure> {
   const at = stored.at;
-  const steer = view.steer(event.steer);
+  const steer = yield* view.steer(event.steer);
   if (event.type === "steer.requested") {
-    const run = view.run(event.run);
+    const run = yield* view.run(event.run);
     if (run === undefined || run.thread !== stored.thread) {
       return invalid(`thread ${stored.thread} has no run ${event.run} to steer`);
     }
@@ -169,11 +178,11 @@ const applySteer = (
     }
     if (
       event.idempotencyKey !== undefined &&
-      view.steerByKey(event.run, event.idempotencyKey) !== undefined
+      (yield* view.steerByKey(event.run, event.idempotencyKey)) !== undefined
     ) {
       return invalid(`run ${event.run} has a steer with the key "${event.idempotencyKey}" already`);
     }
-    view.putSteer({
+    yield* view.putSteer({
       id: event.steer,
       gseq: stored.gseq,
       run: run.id,
@@ -195,7 +204,12 @@ const applySteer = (
     if (steer.status !== "pending") {
       return invalid(`steer ${steer.id} is ${steer.status}: it is not handed over again`);
     }
-    view.putSteer({ ...steer, status: "delivering", worker: event.worker, turn: event.turn });
+    yield* view.putSteer({
+      ...steer,
+      status: "delivering",
+      worker: event.worker,
+      turn: event.turn,
+    });
     return undefined;
   }
   if (steer.status !== "pending" && steer.status !== "delivering") {
@@ -204,7 +218,7 @@ const applySteer = (
   if ((event.outcome === "queued") !== (event.queuedRun !== undefined)) {
     return invalid(`steer ${steer.id}: a queued steer, and no other, names its run`);
   }
-  view.putSteer({
+  yield* view.putSteer({
     ...steer,
     status: event.outcome,
     ...(event.queuedRun === undefined ? {} : { queuedRun: event.queuedRun }),
@@ -213,21 +227,21 @@ const applySteer = (
     settledAt: at,
   });
   return undefined;
-};
+});
 
 /** Takes runs back: the conversation goes on from `event.run`, as if they had not been. */
-const rollBack = (
+const rollBack = Effect.fnUntraced(function* (
   view: View,
   thread: Thread,
   next: Mutable<Thread>,
   event: typeof Events.ThreadRolledBack.Type,
-): Problem | undefined => {
-  const target = event.run === undefined ? undefined : view.run(event.run);
+): Effect.fn.Return<Problem | undefined, Failure> {
+  const target = event.run === undefined ? undefined : yield* view.run(event.run);
   if (event.run !== undefined && target?.thread !== thread.id) {
     return invalid(`thread ${thread.id} has no run ${event.run} to go back to`);
   }
   for (const id of event.runs) {
-    const run = view.run(id);
+    const run = yield* view.run(id);
     if (run?.thread !== thread.id) {
       return invalid(`thread ${thread.id} has no run ${id} to take back`);
     }
@@ -246,9 +260,9 @@ const rollBack = (
   // A run from before Nest kept the window it left has only what its own usage says.
   foldContext(next, target?.usage);
   foldContext(next, target);
-  next.status = statusOf(view, next);
+  next.status = yield* statusOf(view, next);
   return undefined;
-};
+});
 
 type Context = Pick<Events.UsageTotals, "contextUsed" | "contextSize">;
 
@@ -263,24 +277,28 @@ const foldContext = (next: Mutable<Context>, told: Context | undefined): void =>
 };
 
 /** The thread's context window, as one of its runs tells it. */
-const tellContext = (view: View, id: string, told: Context): void => {
-  const thread = view.thread(id);
+const tellContext = Effect.fnUntraced(function* (
+  view: View,
+  id: string,
+  told: Context,
+): Effect.fn.Return<void, Failure> {
+  const thread = yield* view.thread(id);
   if (thread !== undefined && (told.contextUsed ?? told.contextSize) !== undefined) {
     const next: Mutable<Thread> = { ...thread };
     foldContext(next, told);
-    view.putThread(next);
+    yield* view.putThread(next);
   }
-};
+});
 
-const applyThread = (
+const applyThread = Effect.fnUntraced(function* (
   view: View,
   stored: Events.Stored,
   event: Events.Event,
-): Problem | undefined => {
+): Effect.fn.Return<Problem | undefined, Failure> {
   const at = stored.at;
   if (event.type === "thread.created") {
     if (event.key !== undefined) {
-      const holder = view.threadByKey(event.project, event.key);
+      const holder = yield* view.threadByKey(event.project, event.key);
       if (holder !== undefined) {
         return {
           reason: "key_taken",
@@ -290,7 +308,7 @@ const applyThread = (
         };
       }
     }
-    view.putThread({
+    yield* view.putThread({
       id: event.thread,
       project: event.project,
       ...(event.key === undefined ? {} : { key: event.key }),
@@ -305,7 +323,7 @@ const applyThread = (
     });
     return undefined;
   }
-  const thread = view.thread(stored.thread);
+  const thread = yield* view.thread(stored.thread);
   if (thread === undefined) {
     return invalid(`there is no thread ${stored.thread}`);
   }
@@ -359,14 +377,14 @@ const applyThread = (
     case "compaction.completed": {
       // Between runs, so the last one is left with the smaller window too.
       foldContext(next, { contextUsed: event.afterTokens });
-      const last = thread.lastRun === undefined ? undefined : view.run(thread.lastRun);
+      const last = thread.lastRun === undefined ? undefined : yield* view.run(thread.lastRun);
       if (last !== undefined && event.afterTokens !== undefined) {
-        view.putRun({ ...last, contextUsed: event.afterTokens });
+        yield* view.putRun({ ...last, contextUsed: event.afterTokens });
       }
       break;
     }
     case "thread.rolled_back": {
-      const problem = rollBack(view, thread, next, event);
+      const problem = yield* rollBack(view, thread, next, event);
       if (problem !== undefined) {
         return problem;
       }
@@ -375,7 +393,7 @@ const applyThread = (
     case "steer.requested":
     case "steer.delivering":
     case "steer.settled": {
-      const problem = applySteer(view, stored, event);
+      const problem = yield* applySteer(view, stored, event);
       if (problem !== undefined) {
         return problem;
       }
@@ -384,16 +402,16 @@ const applyThread = (
     default:
       return undefined;
   }
-  view.putThread(next);
+  yield* view.putThread(next);
   return undefined;
-};
+});
 
-const started = (
+const started = Effect.fnUntraced(function* (
   view: View,
   stored: Events.Stored,
   event: typeof Events.RunStarted.Type,
-): Problem | undefined => {
-  const thread = view.thread(event.thread);
+): Effect.fn.Return<Problem | undefined, Failure> {
+  const thread = yield* view.thread(event.thread);
   if (thread === undefined) {
     return invalid(`run ${event.run} names thread ${event.thread}, which does not exist`);
   }
@@ -405,7 +423,7 @@ const started = (
       `run ${event.run} is in ${event.project}, but thread ${thread.id} is in ${thread.project}`,
     );
   }
-  if (view.run(event.run) !== undefined) {
+  if ((yield* view.run(event.run)) !== undefined) {
     return invalid(`run ${event.run} already exists`);
   }
   const origin = event.origin;
@@ -415,7 +433,7 @@ const started = (
       : origin.kind !== "caller" && origin.rootRun !== undefined
         ? { rootRun: origin.rootRun, depth: origin.depth ?? 0 }
         : { rootRun: event.run, depth: 0 };
-  view.putRun({
+  yield* view.putRun({
     id: event.run,
     gseq: stored.gseq,
     thread: event.thread,
@@ -467,23 +485,41 @@ const started = (
     createdAt: stored.at,
     updatedAt: stored.at,
   });
-  view.putThread({ ...thread, runs: thread.runs + 1, lastRun: event.run, updatedAt: stored.at });
-  restatus(view, thread.id);
+  yield* view.putThread({
+    ...thread,
+    runs: thread.runs + 1,
+    lastRun: event.run,
+    updatedAt: stored.at,
+  });
+  yield* restatus(view, thread.id);
   return undefined;
-};
+});
 
 /** Ends a run's open requests with it: none outlives its run. */
-const cancelOpen = (view: View, run: string, at: string) => {
-  for (const request of view.openRequests(run)) {
-    view.putRequest({ ...request, status: "cancelled", reason: "run_ended", resolvedAt: at });
+const cancelOpen = Effect.fnUntraced(function* (
+  view: View,
+  run: string,
+  at: string,
+): Effect.fn.Return<void, Failure> {
+  for (const request of yield* view.requests({ run, status: "open" })) {
+    yield* view.putRequest({
+      ...request,
+      status: "cancelled",
+      reason: "run_ended",
+      resolvedAt: at,
+    });
   }
-};
+});
 
-const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Problem | undefined => {
+const applyRun = Effect.fnUntraced(function* (
+  view: View,
+  stored: Events.Stored,
+  event: Events.Event,
+): Effect.fn.Return<Problem | undefined, Failure> {
   if (event.type === "run.started") {
-    return started(view, stored, event);
+    return yield* started(view, stored, event);
   }
-  const run = view.run(stored.run ?? "");
+  const run = yield* view.run(stored.run ?? "");
   if (run === undefined) {
     return invalid(`there is no run ${stored.run ?? ""}`);
   }
@@ -594,7 +630,7 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
         }
         if (event.usage !== undefined) {
           next.usage = event.usage;
-          tellContext(view, run.thread, event.usage);
+          yield* tellContext(view, run.thread, event.usage);
         }
       } else if (event.type === "run.failed") {
         next.error = event.error;
@@ -609,12 +645,12 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
           next.supersededBy = event.supersededBy;
         }
       }
-      foldContext(next, view.thread(run.thread));
-      cancelOpen(view, run.id, at);
+      foldContext(next, yield* view.thread(run.thread));
+      yield* cancelOpen(view, run.id, at);
       break;
     }
     case "compaction.completed":
-      tellContext(view, run.thread, { contextUsed: event.afterTokens });
+      yield* tellContext(view, run.thread, { contextUsed: event.afterTokens });
       break;
     case "problem.reported":
       next.problems = [
@@ -630,10 +666,10 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
       if (ended) {
         return invalid(`run ${run.id} has ended: it opens no request`);
       }
-      if (view.request(event.request) !== undefined) {
+      if ((yield* view.request(event.request)) !== undefined) {
         return invalid(`request ${event.request} already exists`);
       }
-      view.putRequest({
+      yield* view.putRequest({
         id: event.request,
         run: run.id,
         thread: run.thread,
@@ -648,14 +684,14 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
     }
     case "request.resolved":
     case "request.cancelled": {
-      const request = view.request(event.request);
+      const request = yield* view.request(event.request);
       if (request === undefined || request.run !== run.id) {
         return invalid(`run ${run.id} has no request ${event.request}`);
       }
       if (request.status !== "open") {
         return invalid(`request ${event.request} is already ${request.status}`);
       }
-      view.putRequest(
+      yield* view.putRequest(
         event.type === "request.resolved"
           ? {
               ...request,
@@ -677,10 +713,10 @@ const applyRun = (view: View, stored: Events.Stored, event: Events.Event): Probl
     default:
       break;
   }
-  view.putRun(next);
-  restatus(view, run.thread, Events.isSettled(next.state) ? at : undefined);
+  yield* view.putRun(next);
+  yield* restatus(view, run.thread, Events.isSettled(next.state) ? at : undefined);
   return undefined;
-};
+});
 
 const decodeUsage = Schema.decodeUnknownOption(Events.UsageTotals);
 const decodeSelection = Schema.decodeUnknownOption(Models.ModelSelection);
@@ -702,8 +738,11 @@ const withUsage = (
 };
 
 /** What a turn used, to the account of the model that was trying: a failed attempt's counts too. */
-const applyUsage = (view: View, stored: Events.Stored): void => {
-  const run = stored.run === undefined ? undefined : view.run(stored.run);
+const applyUsage = Effect.fnUntraced(function* (
+  view: View,
+  stored: Events.Stored,
+): Effect.fn.Return<void, Failure> {
+  const run = stored.run === undefined ? undefined : yield* view.run(stored.run);
   const usage = decodeUsage(stored.event);
   // What a run on another machine used names its model: the run here has none (`Elsewhere`).
   const named = Option.getOrUndefined(decodeSelection(stored.event["model"]));
@@ -711,31 +750,31 @@ const applyUsage = (view: View, stored: Events.Stored): void => {
   if (run === undefined || Option.isNone(usage)) {
     return;
   }
-  tellContext(view, run.thread, usage.value);
+  yield* tellContext(view, run.thread, usage.value);
   if (model === undefined) {
     return;
   }
-  view.putRun({
+  yield* view.putRun({
     ...run,
     ...(named === undefined ? {} : { usage: Events.addUsage(run.usage, usage.value) }),
     usageByModel: withUsage(run.usageByModel ?? [], model, usage.value),
   });
-};
+});
 
 /** Folds one stored event into the projections; an event of a type not folded changes nothing. */
-export const apply = (
+export const apply = Effect.fnUntraced(function* (
   view: View,
   stored: Events.Stored,
   event: Events.Event | undefined,
-): Problem | undefined => {
+): Effect.fn.Return<Problem | undefined, Failure> {
   if (stored.event.type === "usage") {
-    applyUsage(view, stored);
+    yield* applyUsage(view, stored);
     return undefined;
   }
   if (event === undefined) {
     return undefined;
   }
   return stored.stream.kind === "thread"
-    ? applyThread(view, stored, event)
-    : applyRun(view, stored, event);
-};
+    ? yield* applyThread(view, stored, event)
+    : yield* applyRun(view, stored, event);
+});

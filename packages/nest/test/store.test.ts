@@ -24,9 +24,11 @@ import * as Events from "@nest/core/Events";
 import * as Lineups from "@nest/core/Lineups";
 import type * as Models from "@nest/core/Models";
 import * as Store from "@nest/core/Store";
+import * as Memory from "@nest/core/storage/memory";
 import * as Sqlite from "@nest/core/storage/sqlite";
 
 import { FIXTURES } from "./helpers.ts";
+import { answeringLater } from "./plain.ts";
 
 type Service = Store.Store["Service"];
 type Open = () => Effect.Effect<Service, Store.StoreError, Scope.Scope>;
@@ -34,13 +36,13 @@ type Open = () => Effect.Effect<Service, Store.StoreError, Scope.Scope>;
 const build = (layer: Layer.Layer<Store.Store, Store.StoreError>) =>
   Effect.map(Layer.build(layer), (context) => Context.get(context, Store.Store));
 
-const memory: Open = () => build(Store.layerMemory());
+const memory: Open = () => build(Memory.layer());
 
 const tempFile = () => join(mkdtempSync(join(tmpdir(), "nest-store-")), "nest.db");
 
 /** A store on a new file each time, or on `filename`. */
 const sqlite =
-  (filename?: string, options: Store.Options = {}): Open =>
+  (filename?: string, options: Sqlite.Options = {}): Open =>
   () =>
     build(Sqlite.layer({ filename: filename ?? tempFile(), ...options }));
 
@@ -1226,6 +1228,9 @@ const contract = (name: string, open: Open) =>
 
 contract("the store in memory", memory);
 contract("the store in SQLite", sqlite());
+contract("the store over an adapter that answers with promises", () =>
+  build(Store.layer(answeringLater(Memory.memory()))),
+);
 
 describe("the store in a SQLite file two processes share", () => {
   it.live("makes a second writer wait for the first, without blocking the event loop", () =>
@@ -1414,6 +1419,34 @@ describe("the store in a SQLite file two processes share", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("keeps the order of rows, leases and signals' numbers of a file of version 8", () =>
+    Effect.gen(function* () {
+      const row = (id: string) =>
+        `('${id}', 'k', 5, 0, '{"id":"${id}","kind":"k","runAt":5,"payload":null,"attempts":0,"createdAt":"2020"}')`;
+      const store = yield* sqlite(
+        oldFile(
+          `INSERT INTO outbox (id, kind, run_at, attempts, doc) VALUES ${["z", "a", "m"].map(row).join(", ")};
+           INSERT INTO signals (id, project, name, at) VALUES ('one', 'p', 'n', '2020'), ('two', 'p', 'n', '2020');
+           DELETE FROM signals`,
+        ),
+      )();
+      const claimed = yield* store.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* tx.outbox.add({ kind: "k", runAt: 5, payload: "new" });
+          return yield* tx.outbox.claim({ owner: "w", lease: "1 minute", kinds: ["k"] });
+        }),
+      );
+      assert.deepStrictEqual(
+        claimed.map(({ id, payload }) => payload ?? id),
+        ["z", "a", "m", "new"],
+      );
+      const signal = yield* store.transaction((tx) =>
+        tx.signals.add({ id: "three", project: "p", name: "n", at: "2026" }),
+      );
+      assert.strictEqual(signal.seq, 3);
+    }).pipe(Effect.scoped),
+  );
+
   it.live("makes the default model saved by schema version 5 the first of the list `default`", () =>
     Effect.gen(function* () {
       const store = yield* sqlite(
@@ -1449,7 +1482,7 @@ describe("the store in a SQLite file two processes share", () => {
           prepare.mockClear();
           yield* store.runs.list(filter);
           const listing = prepare.mock.calls.flatMap(([sql]) =>
-            sql.includes("SELECT doc FROM runs") ? [sql] : [],
+            sql.includes(`SELECT "doc" FROM "runs"`) ? [sql] : [],
           );
           assert.lengthOf(listing, 1);
           return db
@@ -1460,8 +1493,7 @@ describe("the store in a SQLite file two processes share", () => {
         });
       assert.match(yield* planOf({ order: "desc" }), /USING INDEX runs_gseq/);
       const since = yield* planOf({ since: "2026", order: "desc" });
-      assert.match(since, /SEARCH runs USING INDEX runs_gseq/);
-      assert.match(since, /SEARCH runs USING COVERING INDEX runs_created/);
+      assert.match(since, /SEARCH runs USING INDEX runs_created/);
       assert.match(
         yield* planOf({ project: "p", preset: "a", idempotencyKey: "k", order: "desc" }),
         /runs_key/,

@@ -99,9 +99,12 @@ the package manager.
 | `Errors.ts`, `errorText.ts`                           | The tagged errors; an error's message with its causes, never for an HTTP body                                                                |
 | `Workspace.ts`                                        | Workspaces: choices, worktrees and their mirrors, `exec` on the host, `diff`                                                                 |
 | `Store.ts`, `Events.ts`, `Projection.ts`              | The store's contract, the events, and the fold from events to threads, runs, requests and steers                                             |
-| `storage/memory.ts`, `storage/sqlite.ts`              | The two stores                                                                                                                               |
+| `StorageAdapter.ts`, `Tables.ts`                      | What a database must do to hold a store, and the tables it is given, as data                                                                 |
+| `Rows.ts`, `Records.ts`, `Migrations.ts`              | The rows of those tables, typed; their schemas; what they need when a Nest changes what they hold                                            |
+| `storage/memory.ts`, `storage/sqlite.ts`              | The two adapters                                                                                                                             |
 | `storage/modelFirst.ts`                               | The migration of a store from before models, presets and jobs were said as they are now                                                      |
-| `Storage.ts`                                          | A store as the value given to Nest                                                                                                           |
+| `storage/sql.ts`                                      | The statements an adapter over SQL runs                                                                                                      |
+| `Storage.ts`                                          | `defineStorage`, and what is refused as a storage                                                                                            |
 | `Auth.ts`, `SignIns.ts`                               | The sign-in contract (`Harness.auth`) and its schemas; the sign-ins under way, one for each harness                                          |
 | `Harness.ts`, `Harnesses.ts`                          | The harness contract; Nest's harnesses by name, each built on first use, changed live                                                        |
 | `JsonLines.ts`, `childEnv.ts`                         | A child process that speaks JSON lines, for the harnesses; the environment a child gets, less Nest's own credentials                         |
@@ -161,9 +164,17 @@ The `Store` service is the record of everything: there is no other state on disk
   turn ends: a timeline read in that process during a turn folds them in. Each delta has its
   `offset` in its item's text, so the fold takes one it has already once.
 
+There is one store (`Store.ts`), over any adapter (`StorageAdapter.ts`): an adapter makes the tables of
+`Tables.ts`, finds rows by simple conditions and writes them in a transaction, and has no rule of
+Nest's. Numbers a database could give (`gseq`, a signal's, the order rows were made in) are Nest's, from
+the head and the `counters` table, as each database counts its own way. Rows change with a Nest in one
+list (`Migrations.ts`), for every database. An adapter that answers at once costs no turn of the event
+loop, and one that answers with promises is waited for, one call at a time.
+
 `memory()` keeps it in the process. `sqlite(file)` keeps it in a SQLite file on `node:sqlite`: WAL,
 `BEGIN IMMEDIATE` for every write (retried on the event loop while another process holds the
-lock), a schema version with migrations. Version 8 (`storage/modelFirst.ts`) rewrote the
+lock). Its files had a schema version with migrations of their own up to version 9, which gave them
+the tables every adapter has. Version 8 (`storage/modelFirst.ts`) rewrote the
 events with the projections, since both are read: an agent's name became the run's `preset` or `job`, a
 `harness/model` text a selection, and a thread's key its project's (where two agents had
 one key, the thread used last keeps it and the other's becomes `<agent>:<key>`). A reader in another process sees a commit through

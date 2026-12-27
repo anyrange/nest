@@ -394,8 +394,8 @@ await nest.attachments.remove(shot.id); // whether there was one
 - One is at most 25 MiB.
 - Where they are kept is Nest's `attachments` option, a directory (from `cwd` when relative),
   outside any workspace an agent may write to. By default they are beside a SQLite store's file
-  (`nest.db-attachments`), and in memory (250 MiB in all) for a store in memory. In
-  `@anyrange/nest/effect` it may also be a store of your own (`Attachments.Attachments`).
+  (`nest.db-attachments`), and in memory (250 MiB in all) for a store in memory. It may
+  also be [a storage of your own](../integrations/storage.md#attachments-elsewhere), such as a bucket.
 - A run reads one as it sends it: one removed by then is refused (`invalid_attachments`).
 - Over HTTP: `POST /attachments` and the rest ([http.md](../integrations/http.md#attachments)).
 
@@ -804,6 +804,8 @@ await nest.dispatch(triage, { key: GitHub.key(issue), message, idempotencyKey: d
 | -------------- | ------------------------------- | -------------------------------------------------------------------- |
 | `memory()`     | `@anyrange/nest/storage/memory` | The default. In this process only, gone when it exits                |
 | `sqlite(file)` | `@anyrange/nest/storage/sqlite` | A SQLite file (`node:sqlite`), shared by every process that opens it |
+
+Any other database takes an adapter of your own: [Storage](../integrations/storage.md).
 
 One process at a time is a store's worker: it holds a lease in the store, renewed while it
 lives, and is the only one that opens provider sessions and runs runs. Every other process on the
