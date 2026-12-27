@@ -3,6 +3,7 @@ import {
   Archive,
   Cog,
   FolderGit2,
+  Gauge,
   FolderPlus,
   MessageSquare,
   PanelLeft,
@@ -78,6 +79,12 @@ export const Palette = () => {
         label: "Settings",
         sub: `${mod},`,
         run: () => openSettings(),
+      },
+      {
+        key: "usage",
+        icon: <Gauge size={15} />,
+        label: "Usage",
+        run: () => openSettings("usage"),
       },
     ];
     const threadEntries = [...threads, ...(archived ?? [])].map((thread): Entry => ({

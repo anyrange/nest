@@ -30,6 +30,7 @@ import {
   PRESET,
   Project,
   Projects,
+  UsageReport,
 } from "../../../shared/api.ts";
 import type { AccessMode, AddProjectBody, ThreadData } from "../../../shared/api.ts";
 
@@ -205,6 +206,12 @@ export const api = {
   projects: () => call(Projects, "/api/projects"),
   addProject: (body: AddProjectBody) => call(Project, "/api/projects", { body }),
   places: () => call(Places, "/api/places"),
+  /** What the runs of the last days used, a day being one on this window's clock. */
+  usage: (days: number) =>
+    call(
+      UsageReport,
+      `/api/usage?days=${days}&timeZone=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`,
+    ),
   checkout: (project: string, branch: string) =>
     call(GitInfo, `/api/projects/${project}/checkout`, { body: { branch } }),
   renameProject: (id: string, name: string) =>

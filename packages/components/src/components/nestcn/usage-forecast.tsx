@@ -106,14 +106,14 @@ export function UsageForecast({
         />
       </div>
       <div aria-hidden className="relative h-4 text-xs text-muted-foreground tabular-nums">
-        {nowX < 22 ? null : <span className="absolute left-0">{formatWhen(start, now)}</span>}
+        {nowX < 35 ? null : <span className="absolute left-0">{formatWhen(start, now)}</span>}
         <span
           className="absolute -translate-x-1/2 text-foreground"
           style={{ left: `clamp(0.9rem, ${nowX}%, calc(100% - 0.9rem))` }}
         >
           Now
         </span>
-        {nowX > 78 ? null : <span className="absolute right-0">{formatWhen(reset, now)}</span>}
+        {nowX > 65 ? null : <span className="absolute right-0">{formatWhen(reset, now)}</span>}
       </div>
       <dl className="flex flex-col gap-1">
         <Fact label="Runs out">

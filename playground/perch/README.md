@@ -8,7 +8,8 @@ A desktop app for coding with any model, built on [Nest](../../README.md). Claud
 ## What you get
 
 - **Every model in one place.** Pick any model of any provider in the composer, star the ones you use, and change models mid-thread.
-- **Your subscriptions.** Perch drives the CLIs you are already signed in to. Settings shows each provider's account and models, signs it in, updates it, and has a page of plan usage.
+- **Your subscriptions.** Perch drives the CLIs you are already signed in to. Settings shows each provider's account and models, signs it in and updates it.
+- **What it costs.** A page of cost and tokens by day, provider and model, and what is left of each plan, with when it runs out at the pace it is used.
 - **Threads by project.** A sidebar of projects and their threads, each marked Working, Waiting or Done, and settled threads folded away at the bottom. Drag a thread into the composer to give it as context.
 - **Attachments that open.** An image opens in a viewer in the window, with the message's other images beside it; any other file opens in its default app.
 - **Answers in place.** Approvals, questions and plans appear in the transcript as the run streams.

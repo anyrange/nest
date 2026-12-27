@@ -790,7 +790,8 @@ export const items: ReadonlyArray<Item> = [
   {
     name: "usage",
     title: "Usage",
-    description: "Sums of usage by day, provider and model, provider colors, and a limit's forecast.",
+    description:
+      "Sums of usage by day, provider and model, provider colors, and a limit's forecast.",
     group: "Foundations",
     kind: "lib",
   },

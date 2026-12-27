@@ -33,17 +33,19 @@ describe("agent-format", () => {
   });
 
   it("writes tokens, cost and age", () => {
-    expect([840, 12_400, 999_950, 1_200_000].map(formatTokens)).toEqual([
+    expect([840, 12_400, 999_950, 1_200_000, 1_745_000_000].map(formatTokens)).toEqual([
       "840",
       "12.4k",
       "1M",
       "1.2M",
+      "1.7B",
     ]);
-    expect([0, 0.0004, 0.004, 12.4].map(formatCost)).toEqual([
+    expect([0, 0.0004, 0.004, 12.4, 2320.5].map(formatCost)).toEqual([
       "$0.00",
       "<$0.001",
       "$0.004",
       "$12.40",
+      "$2,320.50",
     ]);
     expect(formatAgo(0, 10_000)).toBe("now");
     expect(formatAgo(0, 3 * 3_600_000)).toBe("3h");

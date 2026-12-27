@@ -176,11 +176,7 @@ function ProviderPick({
       <ProviderIcon of={id} />
       <span className="flex min-w-0 items-center gap-2 font-medium">
         <span className="truncate">{name}</span>
-        <span
-          aria-hidden
-          className="size-2 shrink-0 rounded-[2px]"
-          style={{ background: color }}
-        />
+        <span aria-hidden className="size-2 shrink-0 rounded-[2px]" style={{ background: color }} />
       </span>
       <span className="text-right font-medium tabular-nums">{amount}</span>
       <span className="col-start-2 text-xs text-muted-foreground">{plural(runs, "run")}</span>
@@ -381,7 +377,7 @@ const useVerdict = (windows: ReadonlyArray<UsageWindow>): string | undefined => 
     ? undefined
     : first.emptyAt === Infinity
       ? "Enough at this pace"
-      : `${first.label} runs out ${formatWhen(first.emptyAt, now)} at this pace`;
+      : `${first.label} runs out ${formatWhen(first.emptyAt, now)}`;
 };
 
 function Plan({

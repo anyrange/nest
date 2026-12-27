@@ -41,8 +41,7 @@ const scaleOf = (most: number) => {
   return { top: count * step, ticks: Array.from({ length: count + 1 }, (_, at) => at * step) };
 };
 
-const percent = (part: number) =>
-  part > 0 && part < 0.01 ? "<1%" : `${Math.round(part * 100)}%`;
+const percent = (part: number) => (part > 0 && part < 0.01 ? "<1%" : `${Math.round(part * 100)}%`);
 
 export function UsageChart({
   periods,
@@ -91,7 +90,7 @@ export function UsageChart({
             style={{ bottom: `${(tick / top) * 100}%` }}
           >
             <span className="absolute right-full mr-3 -translate-y-1/2 whitespace-nowrap">
-              {share ? percent(tick) : tick === 0 ? "0" : format(tick)}
+              {share ? percent(tick) : tick === 0 ? "0" : format(tick).replace(".00", "")}
             </span>
           </div>
         ))}
@@ -104,13 +103,15 @@ export function UsageChart({
                 onPointerEnter={() => setOver(index)}
                 className={cn(
                   "flex h-full min-w-0 flex-1 items-end justify-center transition-opacity duration-150 motion-reduce:transition-none",
-                  count > 45 ? "px-px" : "px-[8%]",
                   over !== undefined && over !== index && "opacity-60",
                 )}
               >
                 {total === 0 ? null : (
                   <div
-                    className="flex min-h-0.5 w-full max-w-9 flex-col-reverse gap-0.5 overflow-hidden rounded-t-sm"
+                    className={cn(
+                      "flex min-h-0.5 max-w-9 flex-col-reverse overflow-hidden rounded-t-sm",
+                      count > 45 ? "w-3/4 gap-px" : "w-4/5 gap-0.5",
+                    )}
                     style={{ height: share ? "100%" : `${(total / top) * 100}%` }}
                   >
                     {series.map(({ id, color }) =>
@@ -150,7 +151,7 @@ export function UsageChart({
               return value === 0 ? null : (
                 <div key={id} className="flex items-center gap-2">
                   <span className="h-0.5 w-2.5 rounded-full" style={{ background: color }} />
-                  <span className="text-muted-foreground">{name}</span>
+                  <span className="whitespace-nowrap text-muted-foreground">{name}</span>
                   <span className="ml-auto pl-4">{format(value)}</span>
                   <span className="w-8 text-right text-muted-foreground">
                     {percent(value / hoveredTotal)}
@@ -166,8 +167,12 @@ export function UsageChart({
           (count - 1 - index) % every === 0 ? (
             <span
               key={day}
-              className="absolute -translate-x-1/2 whitespace-nowrap"
-              style={{ left: `${place(index)}%` }}
+              // The last one ends with the chart, not past it.
+              className={cn(
+                "absolute whitespace-nowrap",
+                index === count - 1 ? "right-0" : "-translate-x-1/2",
+              )}
+              style={index === count - 1 ? undefined : { left: `${place(index)}%` }}
             >
               {dayName(day, false)}
             </span>

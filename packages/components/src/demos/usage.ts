@@ -61,7 +61,13 @@ export const plans: ReadonlyArray<UsagePlan> = [
     provider: "claude",
     plan: "max",
     windows: [
-      { id: "5h", label: "Session", usedPercent: 34, resetsAt: now + 2.7 * HOUR, lengthMs: 5 * HOUR },
+      {
+        id: "5h",
+        label: "Session",
+        usedPercent: 34,
+        resetsAt: now + 2.7 * HOUR,
+        lengthMs: 5 * HOUR,
+      },
       { id: "7d", label: "Weekly", usedPercent: 68, resetsAt: now + 40 * HOUR, lengthMs: 7 * DAY },
     ],
   },

@@ -126,9 +126,15 @@
       ],
       "type": "registry:block",
       "registryDependencies": [
-        "anyrange/nest/activity-grid",
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/usage",
         "anyrange/nest/usage-breakdown",
-        "anyrange/nest/usage-limits"
+        "anyrange/nest/usage-chart",
+        "anyrange/nest/usage-forecast",
+        "anyrange/nest/usage-limits",
+        "anyrange/nest/usage-split",
+        "anyrange/nest/use-now"
       ],
       "files": [
         {
