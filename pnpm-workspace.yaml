@@ -11,8 +11,8 @@ catalog:
   "@agentclientprotocol/sdk": 2.12.1
   "@changesets/cli": ^3.1.0
   "@cloudflare/oxlint-config": ^0.2.0
-  "@effect/platform-node": 4.2.1
-  "@effect/vitest": 4.2.1
+  "@effect/platform-node": 4.2.2
+  "@effect/vitest": 4.2.2
   "@octokit/webhooks-types": 7.6.1
   "@tanstack/highlight": 1.2.12
   "@tanstack/react-hotkeys": ^1.1.0
@@ -21,7 +21,7 @@ catalog:
   "@types/node": ^26.6.11
   alchemy: 2.0.0-beta.88
   cn: ^0.5.2
-  effect: 4.2.1
+  effect: 4.2.2
   shadcn: 4.21.0
   typescript: ^7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@8.4.2000
