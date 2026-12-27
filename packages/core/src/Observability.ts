@@ -74,22 +74,32 @@ export interface Host {
 
 export type Backend = (host: Host) => Effect.Effect<Opened, Error, Scope.Scope>;
 
+/**
+ * Where a value holds what opens it: a key of the whole process, as one may hold two copies of this
+ * package (a bundler's layers, another package's own), and the one may be given the other's values.
+ * The number goes up when `Made` changes.
+ */
+const MadeId: unique symbol = Symbol.for("nest/Observability/v1");
+
 interface Made {
   readonly kind: Kind;
   readonly backend: Backend;
 }
 
-const backends = new WeakMap<object, Made>();
+interface Holder extends Observability {
+  readonly [MadeId]: Made;
+}
 
 export const make = (kind: Kind, backend: Backend): Observability => {
-  const observability: Observability = { [TypeId]: TypeId };
-  backends.set(observability, { kind, backend });
+  const observability: Holder = { [TypeId]: TypeId, [MadeId]: { kind, backend } };
   return observability;
 };
 
+const isHolder = (value: Observability): value is Holder => MadeId in value;
+
 /** What a value `make` gave is, and what opens it; `undefined` for any other. */
 export const backendOf = (observability: Observability): Made | undefined =>
-  backends.get(observability);
+  isHolder(observability) ? observability[MadeId] : undefined;
 
 /** One value, a list of them, or none, as a list. */
 export const listOf = (

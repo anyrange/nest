@@ -2,6 +2,11 @@
 
 `@anyrange/nest/effect` is Nest's Effect 4 API (services, layers, streams, tagged errors). The plain `@anyrange/nest` entry is a thin `ManagedRuntime` adapter over this exact implementation, so presets, tools, harnesses and storages are interchangeable between both entries.
 
+Effect comes with Nest, at the version Nest is tested on (`effect` `~4.2.2`), so an app of the plain API
+may have another Effect of its own, Effect 3 too. A program on `@anyrange/nest/effect` shares Nest's: keep
+your `effect` in the same range, or the package manager installs two, whose types and services
+are not each other's (`pnpm why effect` lists them).
+
 ## Example
 
 ```ts
