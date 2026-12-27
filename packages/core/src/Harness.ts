@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import type * as JsonSchema from "effect/JsonSchema";
 import type * as FileSystem from "effect/FileSystem";
 import type * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
@@ -1679,24 +1680,34 @@ export interface Definition {
   readonly [DefinitionTypeId]: typeof DefinitionTypeId;
 }
 
-const builds = new WeakMap<object, Build>();
+/**
+ * Where a definition holds its `Build`: a key of the whole process, as one may hold two copies of
+ * this package (a bundler's layers, another package's own), and the one may be given the other's
+ * definitions. The number goes up when `Harness` changes in a way an older one does not fit.
+ */
+const BuildId: unique symbol = Symbol.for("nest/Harness/Build/v1");
+
+interface Holder extends Definition {
+  readonly [BuildId]: Build;
+}
 
 /** A harness definition from the Effect that builds the harness. */
 export const define = (build: Build): Definition => {
-  const definition: Definition = { [DefinitionTypeId]: DefinitionTypeId };
-  builds.set(definition, build);
+  const definition: Holder = { [DefinitionTypeId]: DefinitionTypeId, [BuildId]: build };
   return definition;
 };
 
-export const isDefinition = (value: unknown): value is Definition =>
-  typeof value === "object" && value !== null && builds.has(value);
+export const isDefinition = (value: unknown): value is Definition => isHolder(value);
+
+const isHolder = (value: unknown): value is Holder => Predicate.hasProperty(value, BuildId);
 
 /** The Effect that builds the harness a definition names. */
 export const build = (definition: Definition): Build =>
-  builds.get(definition) ??
-  Effect.die(
-    new TypeError("Not a harness: make one with claude(), acp(), pi() or Harness.define."),
-  );
+  isHolder(definition)
+    ? definition[BuildId]
+    : Effect.die(
+        new TypeError("Not a harness: make one with claude(), acp(), pi() or Harness.define."),
+      );
 
 const USAGE_LIMIT =
   /usage.?limit|rate.?limit|quota|limit reached|hit your (usage )?limit|out of (extra )?usage|too many requests|\b429\b|credit balance/i;

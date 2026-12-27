@@ -131,11 +131,12 @@
   },
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "catalog:",
-    "@octokit/webhooks-types": "catalog:"
+    "@effect/platform-node": "~4.2.2",
+    "@octokit/webhooks-types": "catalog:",
+    "effect": "~4.2.2"
   },
   "devDependencies": {
     "@agentclientprotocol/sdk": "catalog:",
-    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@nest/channel-github": "workspace:*",
     "@nest/core": "workspace:*",
@@ -148,7 +149,6 @@
     "@opentelemetry/sdk-metrics": "3.2.0",
     "@opentelemetry/sdk-trace": "3.2.0",
     "@types/node": "catalog:",
-    "effect": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
@@ -156,9 +156,7 @@
     "zod": "catalog:"
   },
   "peerDependencies": {
-    "@effect/platform-node": "^4.2.1",
-    "@opentelemetry/api": "^1.9.0",
-    "effect": "^4.2.1"
+    "@opentelemetry/api": "^1.9.0"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/api": {
