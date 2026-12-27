@@ -120,15 +120,21 @@
     {
       "name": "usage-page",
       "title": "Usage page",
-      "description": "Plan limits, tokens and cost by model, and runs a day.",
+      "description": "Usage dashboard: cost and tokens by day, provider and model, and plan limits with a forecast.",
       "categories": [
         "Blocks"
       ],
       "type": "registry:block",
       "registryDependencies": [
-        "anyrange/nest/activity-grid",
+        "anyrange/nest/agent-format",
+        "anyrange/nest/provider-icon",
+        "anyrange/nest/usage",
         "anyrange/nest/usage-breakdown",
-        "anyrange/nest/usage-limits"
+        "anyrange/nest/usage-chart",
+        "anyrange/nest/usage-forecast",
+        "anyrange/nest/usage-limits",
+        "anyrange/nest/usage-split",
+        "anyrange/nest/use-now"
       ],
       "files": [
         {
@@ -1543,6 +1549,61 @@
       ]
     },
     {
+      "name": "usage-chart",
+      "title": "Usage chart",
+      "description": "Stacked bars by day, as amounts or as shares of each day.",
+      "categories": [
+        "Usage"
+      ],
+      "type": "registry:component",
+      "files": [
+        {
+          "path": "src/components/nestcn/usage-chart.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/usage-chart.tsx"
+        }
+      ]
+    },
+    {
+      "name": "usage-split",
+      "title": "Usage split",
+      "description": "One bar of a total's parts, with a legend of amounts.",
+      "categories": [
+        "Usage"
+      ],
+      "type": "registry:component",
+      "files": [
+        {
+          "path": "src/components/nestcn/usage-split.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/usage-split.tsx"
+        }
+      ]
+    },
+    {
+      "name": "usage-forecast",
+      "title": "Usage forecast",
+      "description": "Where a plan limit ends up at its average pace, and when it runs out.",
+      "categories": [
+        "Usage"
+      ],
+      "type": "registry:component",
+      "registryDependencies": [
+        "anyrange/nest/agent-format",
+        "anyrange/nest/tokens",
+        "anyrange/nest/usage",
+        "anyrange/nest/usage-limits",
+        "anyrange/nest/use-now"
+      ],
+      "files": [
+        {
+          "path": "src/components/nestcn/usage-forecast.tsx",
+          "type": "registry:component",
+          "target": "@components/nestcn/usage-forecast.tsx"
+        }
+      ]
+    },
+    {
       "name": "activity-grid",
       "title": "Activity grid",
       "description": "Contribution-style heatmap of daily counts.",
@@ -2585,6 +2646,25 @@
           "path": "src/lib/series.ts",
           "type": "registry:lib",
           "target": "@lib/series.ts"
+        }
+      ]
+    },
+    {
+      "name": "usage",
+      "title": "Usage",
+      "description": "Sums of usage by day, provider and model, provider colors, and a limit's forecast.",
+      "categories": [
+        "Foundations"
+      ],
+      "type": "registry:lib",
+      "registryDependencies": [
+        "anyrange/nest/series"
+      ],
+      "files": [
+        {
+          "path": "src/lib/usage.ts",
+          "type": "registry:lib",
+          "target": "@lib/usage.ts"
         }
       ]
     },

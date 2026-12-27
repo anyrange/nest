@@ -74,6 +74,34 @@ export type GitInfo = typeof GitInfo.Type;
 export const FileHits = Schema.Struct({ files: Schema.Array(Schema.String) });
 export type FileHits = typeof FileHits.Type;
 
+/** What one model used on one day, on the window's clock. */
+export const UsageRow = Schema.Struct({
+  /** `2026-01-31`. */
+  day: Schema.String,
+  provider: Schema.String,
+  model: Schema.String,
+  runs: Schema.Int,
+  /** What no cache had. */
+  input: Schema.Number,
+  cacheRead: Schema.Number,
+  cacheWrite: Schema.Number,
+  /** Its thinking too, which `reasoning` has alone. */
+  output: Schema.Number,
+  reasoning: Schema.Number,
+  /** In US dollars; left out where the provider told none. */
+  cost: Schema.optional(Schema.Number),
+  /** The tokens nobody told a cost of. */
+  uncosted: Schema.Number,
+});
+export type UsageRow = typeof UsageRow.Type;
+
+export const UsageReport = Schema.Struct({
+  /** Every day asked for, oldest first. */
+  days: Schema.Array(Schema.String),
+  rows: Schema.Array(UsageRow),
+});
+export type UsageReport = typeof UsageReport.Type;
+
 export const Boot = Schema.Struct({
   dataDir: Schema.String,
   fake: Schema.Boolean,

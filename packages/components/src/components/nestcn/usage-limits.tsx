@@ -1,7 +1,6 @@
 "use client";
 
-// What is left of a plan's windows. The bar is what is left, the hatch what is gone, and the
-// tick how much of the window's time is left: a bar short of its tick runs out early.
+// What is left of a plan's windows. The bar is what is left, and the tick how much of the window's time is left: a bar short of its tick runs out early.
 import type { ComponentProps, ReactNode } from "react";
 
 import { ProviderIcon } from "@/components/nestcn/provider-icon";
@@ -39,9 +38,14 @@ export const useUsageLeft = (window: UsageWindow) => {
 
 export function UsageLimit({
   window,
+  color,
   className,
   ...props
-}: Omit<ComponentProps<"div">, "children"> & { window: UsageWindow }) {
+}: Omit<ComponentProps<"div">, "children"> & {
+  window: UsageWindow;
+  /** A CSS color for the bar, such as its provider's. One nearly used up is red all the same. */
+  color?: string | undefined;
+}) {
   const { left, until, pace, early } = useUsageLeft(window);
   const reset =
     until === undefined
@@ -70,19 +74,25 @@ export function UsageLimit({
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(left)}
-        className="relative h-5 overflow-hidden rounded-md bg-[repeating-linear-gradient(135deg,color-mix(in_oklab,var(--foreground)_12%,transparent)_0_1px,transparent_1px_6px)] ring-1 ring-border ring-inset"
+        className="relative h-2 rounded-sm bg-foreground/8"
       >
         <div
           className={cn(
-            "h-full rounded-md",
-            left <= 10 ? "bg-destructive" : early ? "bg-warning" : "bg-foreground/75",
+            "h-full rounded-sm",
+            left <= 10
+              ? "bg-destructive"
+              : color === undefined
+                ? early
+                  ? "bg-warning"
+                  : "bg-foreground/75"
+                : undefined,
           )}
-          style={{ width: `${left}%` }}
+          style={{ width: `${left}%`, ...(left <= 10 ? {} : { background: color }) }}
         />
         {pace === undefined ? null : (
           <span
             title={`${Math.round(pace)}% of its time left`}
-            className="absolute inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground ring-2 ring-background"
+            className="absolute -inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground ring-2 ring-background"
             style={{ left: `clamp(3px, ${pace}%, calc(100% - 3px))` }}
           />
         )}

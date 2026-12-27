@@ -1,6 +1,6 @@
 // Settings, as a dialog over the window, as t3code has it: sections in a rail (search, groups),
 // the open one beside it. The providers are nestcn's screen over Nest's page of them; the access each
-// holds is from the catalog, and its plan's usage has a section of its own.
+// holds is from the catalog, and what the runs used has a section of its own (`Usage.tsx`).
 import {
   Bot,
   Gauge,
@@ -22,7 +22,7 @@ import { ProvidersSettings } from "@/components/blocks/providers-settings";
 
 import { addProjectFlow, removeProject } from "./actions.ts";
 import { api } from "./lib/api.ts";
-import type { CatalogEntry, Usage } from "./lib/api.ts";
+import type { CatalogEntry } from "./lib/api.ts";
 import {
   changeProviders,
   closeSettings,
@@ -39,6 +39,7 @@ import { Machines } from "./Machines.tsx";
 import { ProviderLogo } from "./ModelPicker.tsx";
 import { ProjectIcon } from "./Picker.tsx";
 import { MenuButton } from "./ui.tsx";
+import { Usage } from "./Usage.tsx";
 
 interface Section {
   readonly id: string;
@@ -66,7 +67,13 @@ const SECTIONS: readonly [Section, ...ReadonlyArray<Section>] = [
     group: 1,
     words: "access sandbox approvals network read workspace full",
   },
-  { id: "usage", label: "Usage", icon: Gauge, group: 1, words: "plan limits session weekly" },
+  {
+    id: "usage",
+    label: "Usage",
+    icon: Gauge,
+    group: 1,
+    words: "cost spend tokens plan limits session weekly forecast",
+  },
   {
     id: "projects",
     label: "Projects",
@@ -86,35 +93,6 @@ const SECTIONS: readonly [Section, ...ReadonlyArray<Section>] = [
 
 /** The sections that show nothing of the providers. */
 const CATALOG_FREE = new Set(["projects", "machines", "about"]);
-
-const NUMBERS: Record<string, string> = {
-  one: "1",
-  two: "2",
-  three: "3",
-  five: "5",
-  seven: "7",
-  thirty: "30",
-};
-
-/** A usage window's id as words, where its provider gives no label: `five_hour` is "5-hour". */
-const windowLabel = (id: string) => {
-  const words = id.split(/[_-]/).map((word) => NUMBERS[word] ?? word);
-  const [count, unit, ...rest] = words;
-  if (count !== undefined && unit !== undefined && /^\d+$/.test(count)) {
-    return [`${count}-${unit}`, ...rest].join(" ");
-  }
-  const text = words.join(" ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-};
-
-/** When a window resets: the time today, else the day and time. */
-const resetLabel = (at: string) => {
-  const date = new Date(at);
-  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return date.getTime() - Date.now() < 20 * 3600 * 1000
-    ? time
-    : `${date.toLocaleDateString([], { weekday: "short" })} ${time}`;
-};
 
 /** The catalog's access rows folded to one per level: how it is held, with what approvals. */
 const levelsOf = (entry: CatalogEntry) => {
@@ -227,76 +205,6 @@ const Permissions = () => {
       ))}
     </Card>
   ));
-};
-
-const UsageCard = ({
-  entry,
-  checks,
-}: {
-  readonly entry: CatalogEntry;
-  /** Read again each time this changes. */
-  readonly checks: number;
-}) => {
-  const [usage, setUsage] = useState<Usage | undefined>();
-  const [error, setError] = useState<string | undefined>();
-  useEffect(() => {
-    if (!entry.available) {
-      return;
-    }
-    let isLast = true;
-    void api.planUsage(entry.name).then(
-      (read) => {
-        if (isLast) {
-          setUsage(read);
-          setError(undefined);
-        }
-      },
-      (error_: unknown) => {
-        if (isLast) {
-          setError(error_ instanceof Error ? error_.message : String(error_));
-        }
-      },
-    );
-    return () => {
-      isLast = false;
-    };
-  }, [entry.name, entry.available, checks]);
-  const why =
-    error ?? (usage?.available === false ? usage.message : undefined) ?? "No plan usage to show";
-  return (
-    <Card
-      head={
-        <>
-          <ProviderLogo id={entry.name} />
-          <b>{entry.label}</b>
-        </>
-      }
-    >
-      {error !== undefined || usage?.available !== true || usage.windows.length === 0 ? (
-        <Row label={<span className="set-dim">{why}</span>} />
-      ) : (
-        usage.windows.map((window) => (
-          <Row
-            key={window.id}
-            label={window.label ?? windowLabel(window.id)}
-            detail={
-              window.resetsAt === undefined ? undefined : `Resets ${resetLabel(window.resetsAt)}`
-            }
-          >
-            <span className="set-meter">
-              <span
-                style={{
-                  width: `${Math.min(100, window.usedPercent)}%`,
-                  background: window.usedPercent > 85 ? "var(--remove)" : undefined,
-                }}
-              />
-            </span>
-            <span className="set-dim set-figure">{Math.round(window.usedPercent)}%</span>
-          </Row>
-        ))
-      )}
-    </Card>
-  );
 };
 
 const Projects = () => {
@@ -501,7 +409,7 @@ export const Settings = ({ section: open }: { readonly section: string }) => {
             </button>
           </div>
           <div className="settings-body">
-            <div className="settings-inner">
+            <div className={`settings-inner${section.id === "usage" ? " wide" : ""}`}>
               {catalog === undefined && !CATALOG_FREE.has(section.id) ? (
                 <span className="spinner" />
               ) : section.id === "providers" ? (
@@ -509,9 +417,7 @@ export const Settings = ({ section: open }: { readonly section: string }) => {
               ) : section.id === "permissions" ? (
                 <Permissions />
               ) : section.id === "usage" ? (
-                (catalog ?? []).map((entry) => (
-                  <UsageCard key={entry.name} entry={entry} checks={checks} />
-                ))
+                <Usage catalog={catalog ?? []} checks={checks} />
               ) : section.id === "projects" ? (
                 <Projects />
               ) : section.id === "machines" ? (

@@ -29,6 +29,7 @@ import { findIcon } from "./icon.ts";
 import { shared } from "./preset.ts";
 import { openProjects, ProjectError } from "./projects.ts";
 import type { Projects } from "./projects.ts";
+import { usageReport, usageSince } from "./usage.ts";
 
 export interface PerchOptions {
   /** Where the store, the projects and the worktrees are. */
@@ -237,6 +238,22 @@ export const openPerch = async (options: PerchOptions): Promise<Perch> => {
     if (resource === "places" && method === "GET") {
       const places: Places = { parent: await projects.parent() };
       return json(response, 200, places);
+    }
+    if (resource === "usage" && method === "GET") {
+      const days = Number(url.searchParams.get("days") ?? 30);
+      const timeZone = url.searchParams.get("timeZone") ?? "UTC";
+      if (!Number.isInteger(days) || days < 1 || days > 366) {
+        throw new HttpError(400, "`days` is a number of days, from 1 to 366.");
+      }
+      const now = Date.now();
+      const runs = await nest.runs.list({ since: usageSince(days, now) });
+      try {
+        return json(response, 200, usageReport(runs, days, timeZone, now));
+      } catch (error) {
+        throw error instanceof RangeError
+          ? new HttpError(400, "`timeZone` is not one there is.")
+          : error;
+      }
     }
     if (resource === "projects") {
       if (id === undefined && method === "GET") {

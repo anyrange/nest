@@ -1210,6 +1210,10 @@ pre {
   flex-direction: column;
   gap: 14px;
 }
+/* A page of charts takes more of the pane. */
+.settings-inner.wide {
+  max-width: 1040px;
+}
 .set-block + .set-block {
   margin-top: 14px;
 }
@@ -1764,23 +1768,6 @@ kbd {
 }
 
 /* --- attachments: opening one, and the image viewer ----------------------------------------- */
-
-.set-meter {
-  width: 180px;
-  height: 4px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--ink) 9%, transparent);
-  overflow: hidden;
-}
-.set-meter span {
-  display: block;
-  height: 100%;
-  background: var(--tint);
-}
-.set-figure {
-  width: 36px;
-  text-align: right;
-}
 
 /* --- machines ----------------------------------------------------------------------------- */
 

@@ -60,7 +60,12 @@ export const formatTokens = (count: number): string => {
     return String(Math.round(count));
   }
   // The unit is chosen after rounding, so 999,950 is "1M" and not "1000k".
-  const [value, unit] = count < 999_500 ? [count / 1000, "k"] : [count / 1_000_000, "M"];
+  const [value, unit] =
+    count < 999_500
+      ? [count / 1000, "k"]
+      : count < 999_500_000
+        ? [count / 1_000_000, "M"]
+        : [count / 1_000_000_000, "B"];
   return `${value < 100 ? Number(value.toFixed(1)) : Math.round(value)}${unit}`;
 };
 
@@ -70,7 +75,7 @@ export const formatCost = (dollars: number): string =>
     ? dollars < 0.001
       ? "<$0.001"
       : `$${dollars.toFixed(3)}`
-    : `$${dollars.toFixed(2)}`;
+    : `$${dollars.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** "1 file", "3 files". */
 export const plural = (count: number, one: string, many = `${one}s`): string =>

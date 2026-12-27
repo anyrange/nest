@@ -299,3 +299,22 @@ message, then cancels the paused run; the new one is told what that had done. Ca
 cancels the children it started, so Perch asks first where some still work.
 
 **Open in Nest:** a dispatch that takes the place of a paused run, and its children with it.
+
+## 26. Usage is summed by one thing at a time
+
+A chart of cost by day, split by provider, needs both at once. `nest.usage.totals` groups by one, so
+it would be a call for each day, each reading every run since. Its sums also keep `inputTokens` as
+each harness counts it, with what was cached inside or beside, so tokens by type do not add up.
+
+Perch reads the runs and sums them itself (`server/usage.ts`), with Nest's rule for cached tokens
+written again. Prices set with `nest.usage.setPrice` are not in it: Perch sets none.
+
+**Open in Nest:** `totals` by two keys, and the input no cache had as a field of its own.
+
+## 27. A plan's limits have no past, and no length
+
+`nest.usage.limits` tells how much of a window is used now and when it resets. How it got there is
+in no record, and how long the window is only in its id (`five_hour`). Perch knows the lengths by id,
+and its forecast is from the average pace since the window began, not the last hours'.
+
+**Open in Nest:** a window's length, and its readings kept.
