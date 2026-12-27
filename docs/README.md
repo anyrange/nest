@@ -44,6 +44,7 @@ Importing `@anyrange/nest` loads the core and the definitions of the built-in pr
 | `@anyrange/nest/mcp`                  | `handler()`, `serveStdio()`, `route()`, `routes()`, `stdio`, `toolSet()`                                                                         |
 | `@anyrange/nest/project`              | `defineConfig()`, `loadProject()`, `load()`, `loadApp()`, `loadPresets()`, `loadJobs()`, `loadConfig()`                                          |
 | `@anyrange/nest/testing`              | `scripted()`, `HarnessFailure`, `scriptedEffect()`, `layer()`, `projectLayer()`                                                                  |
+| `@anyrange/nest/testing/storage`      | `runStorageConformance()`: what a storage of your own must pass                                                                                  |
 | `@anyrange/nest/schemas`              | `Run`, `Thread`, `Request`, `Steer`, `ModelSelection`, `FeedEvent`, `ThreadTimeline`, ..., and `applyEvent` (browser-safe)                       |
 | `@anyrange/nest/remote`               | `connectNest()`, `Remote`, `PROTOCOL`: a Nest on another machine (browser-safe, no Node)                                                         |
 | `@anyrange/nest/observability`        | `observability()`: traces, logs, metrics and errors kept by Nest, and taken in by OTLP                                                           |

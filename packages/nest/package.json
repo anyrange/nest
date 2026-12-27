@@ -30,6 +30,7 @@
     "./mcp": "./src/mcp.ts",
     "./project": "./src/project/index.ts",
     "./testing": "./src/testing.ts",
+    "./testing/storage": "./src/testing/storage.ts",
     "./schemas": "./src/schemas.ts",
     "./remote": "./src/remote.ts",
     "./remote/ssh": "./src/remote/ssh.ts",
@@ -90,6 +91,10 @@
       "./testing": {
         "types": "./dist/testing.d.ts",
         "default": "./dist/testing.js"
+      },
+      "./testing/storage": {
+        "types": "./dist/testing/storage.d.ts",
+        "default": "./dist/testing/storage.js"
       },
       "./schemas": {
         "types": "./dist/schemas.d.ts",
@@ -156,10 +161,14 @@
     "zod": "catalog:"
   },
   "peerDependencies": {
-    "@opentelemetry/api": "^1.9.0"
+    "@opentelemetry/api": "^1.9.0",
+    "vitest": ">=3"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/api": {
+      "optional": true
+    },
+    "vitest": {
       "optional": true
     }
   },

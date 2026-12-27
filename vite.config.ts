@@ -73,14 +73,14 @@ export default defineConfig({
       {
         // Tests, their fakes and helpers read the JSON they are sent or answered, and the errors
         // they expect, as the shape they expect: the assertion that follows is the check.
-        files: ["**/test/**"],
+        files: ["**/test/**", "packages/nest/src/testing/**"],
         rules: {
           "quality/no-unsafe-dictionary-type": "off",
           "typescript/no-unsafe-type-assertion": "off",
         },
       },
       {
-        files: ["**/*.test.ts"],
+        files: ["**/*.test.ts", "packages/nest/src/testing/**"],
         rules: {
           // A helper beside the one test that uses it reads better than one hoisted away from it.
           "unicorn/consistent-function-scoping": "off",

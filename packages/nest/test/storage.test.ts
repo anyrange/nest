@@ -6,14 +6,13 @@ import { DatabaseSync } from "node:sqlite";
 
 import { assert, describe, it } from "@effect/vitest";
 
-import type { Row, StorageAdapter, StorageConnection, StorageTx } from "@nest/core/Storage";
-
 import { createNest, defineStorage } from "../src/index.ts";
-import type { AttachmentStorage, StoredAttachment } from "../src/index.ts";
+import type { AttachmentStorage, StorageAdapter, StoredAttachment } from "../src/index.ts";
 import { observability } from "../src/observability/index.ts";
 import { memory } from "../src/storage/memory.ts";
 import { sqlite } from "../src/storage/sqlite.ts";
 import { scripted } from "../src/testing.ts";
+import { runStorageConformance } from "../src/testing/storage.ts";
 import { answeringLater } from "./plain.ts";
 
 const agent = () => ({ claude: scripted(async () => "ok").harness });
@@ -91,80 +90,6 @@ describe("a storage of the host's own", () => {
   });
 });
 
-/** Works in the one write transaction there is. */
-const writing = async (
-  connection: StorageConnection,
-  body: (tx: StorageTx) => Promise<void>,
-): Promise<void> => {
-  const tx = await connection.begin();
-  assert.isDefined(tx);
-  await body(tx);
-  await tx.commit();
-};
-
-const WORDS = {
-  name: "words",
-  key: ["word"],
-  columns: { word: { type: "text" }, value: { type: "integer", nullable: true } },
-  indexes: [{ name: "words_value", columns: ["value", "word"] }],
-} as const;
-
-describe.each([
-  ["memory", memory],
-  ["SQLite", () => sqlite(join(mkdtempSync(join(tmpdir(), "nest-storage-")), "nest.db"))],
-] as const)("rows in %s", (_name, storage) => {
-  it("order text by code points, and nulls match nothing but isNull", async () => {
-    const connection = await storage().connect();
-    await connection.prepare([WORDS]);
-    // UTF-16 order, which JavaScript compares by, puts the emoji before U+FF5E.
-    const words = ["é", "～", "a", "😀", "Z", "_"];
-    await writing(connection, async (tx) => {
-      for (const word of words) {
-        await tx.put("words", { word, value: word === "a" ? 1 : null });
-      }
-    });
-    const found = async (query: Parameters<StorageConnection["find"]>[1]) =>
-      (await connection.find("words", query)).map(({ word }) => word);
-    const sorted = ["Z", "_", "a", "é", "～", "😀"];
-    const orderBy = [{ column: "word" }];
-    assert.deepStrictEqual(await found({ orderBy }), sorted);
-    assert.deepStrictEqual(await found({ orderBy, where: { word: { gt: "é" } } }), ["～", "😀"]);
-    assert.deepStrictEqual(await found({ where: { value: { lt: 5 } } }), ["a"]);
-    assert.deepStrictEqual(
-      await found({
-        orderBy: [{ column: "word", desc: true }],
-        where: { value: { isNull: true } },
-      }),
-      sorted.filter((word) => word !== "a").toReversed(),
-    );
-    assert.strictEqual(await connection.count("words", { word: { in: ["a", "Z", "q"] } }), 2);
-    await connection.close();
-  });
-
-  it("gain the columns a later Nest adds, without losing what they hold", async () => {
-    const adapter = storage();
-    if (adapter.ephemeral === true) {
-      return;
-    }
-    const before = await adapter.connect();
-    await before.prepare([WORDS]);
-    await writing(before, async (tx) => tx.put("words", { word: "a", value: 1 }));
-    await before.close();
-    const after = await adapter.connect();
-    const more = {
-      ...WORDS,
-      columns: { ...WORDS.columns, extra: { type: "text", nullable: true } },
-    } as const;
-    await after.prepare([more]);
-    const rows: ReadonlyArray<Row> = await after.find("words", {});
-    assert.deepStrictEqual(
-      rows.map((row) => ({ ...row })),
-      [{ word: "a", value: 1, extra: null }],
-    );
-    await after.close();
-  });
-});
-
 describe("a SQLite file", () => {
   it("has the indexes of its tables once, however often it is opened", async () => {
     const file = join(mkdtempSync(join(tmpdir(), "nest-storage-")), "nest.db");
@@ -180,3 +105,15 @@ describe("a SQLite file", () => {
     assert.strictEqual(await indexes(), first);
   });
 });
+
+const file = () => join(mkdtempSync(join(tmpdir(), "nest-storage-")), "nest.db");
+
+runStorageConformance("the storage in memory", memory);
+runStorageConformance(
+  "the storage in SQLite",
+  () => sqlite(file(), { pollInterval: "20 millis" }),
+  {
+    shared: true,
+  },
+);
+runStorageConformance("a storage that answers with promises", () => answeringLater(memory()));

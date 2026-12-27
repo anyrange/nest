@@ -68,6 +68,23 @@ written to (`contract: 1`), and a Nest with another refuses it when it starts.
 A database without transactions that stay open between statements (Cloudflare D1, an HTTP-only
 driver) cannot hold a store.
 
+### Checking yours
+
+`@anyrange/nest/testing/storage` has the tests every storage of Nest's own passes, as a
+[Vitest](https://vitest.dev) suite (`vitest` 3 or later, which you install):
+
+```ts
+import { runStorageConformance } from "@anyrange/nest/testing/storage";
+import { myStorage } from "../src/myStorage.ts";
+
+runStorageConformance("my database", () => myStorage(freshTestUrl()), { shared: true });
+```
+
+The function gives an adapter of an empty storage each time it is called, one for every test: a new file,
+or a schema or a prefix of its own. `shared: true` adds what several processes on one store need, with
+two `connect()`s of one adapter in the place of two processes. An `AttachmentStorage` it names is
+checked too.
+
 ### The connection
 
 | Member                                            | What it does                                                                                                                                                   |
