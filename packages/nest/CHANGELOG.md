@@ -1,5 +1,32 @@
 # @anyrange/nest
 
+## 0.21.0
+
+### Minor Changes
+
+- cf85381: `toUIMessageStream(run)`, from the new entry `@anyrange/nest/ai-sdk`, gives a run as the AI SDK's UI message stream, for `useChat` (AI SDK 5, 6 and 7). It holds nothing of the run: a client that goes away leaves it running, and the same message can be streamed again.
+- cf85381: `defineHarness({ label, open })` makes a provider of your own in plain TypeScript: an agent loop over a model API, or a program Nest has no adapter for. `HarnessFailure`, which it throws to have the next model tried, is exported from `@anyrange/nest` as well as `@anyrange/nest/testing`.
+- 2ca4cc4: Nest brings its own Effect. `effect` and `@effect/platform-node` are dependencies now and no longer peers, so `@anyrange/nest` installs in an app that has another Effect, Effect 3 included. A program on `@anyrange/nest/effect` keeps its `effect` in the range Nest has (`~4.2.2`), so that both share one.
+
+  A provider or an `observability` made by one copy of the package works in a Nest of another, as when a bundler puts Nest in two layers of a server.
+
+- 6d36554: `@anyrange/nest/testing/storage` has `runStorageConformance(name, make, { shared? })`: the tests a storage must pass to hold a Nest's store, as a Vitest suite for an adapter of your own. `vitest` (3 or later) is an optional peer dependency, needed for that entry alone.
+- 2426421: Any database can hold a Nest's store. `defineStorage` types an adapter: it makes the tables it is given, finds rows by simple conditions and writes them in a transaction, with promises or without, and Nest does the rest the same on every database. `attachments` takes an `AttachmentStorage` (`put`, `get`, `meta`, `list`, `remove`), such as a bucket, as well as a directory. `docs/integrations/storage.md` has the contract, which is experimental.
+
+  `memory()` and `sqlite(file)` are used as before. A SQLite file is brought to a new schema version when it is first opened, and an older Nest then refuses it: stop every process on the file before you upgrade, and keep a copy if you may go back.
+
+  To migrate, where you used what is below them: the type `Storage` is `StorageAdapter`; `Storage.make(kind, shared, layer)` is `defineStorage({ ... })`, and `storage` in `nest/effect` takes a layer of `Store` as it is; `Store.layerMemory()` is `layer()` of `nest/storage/memory`; `ownedPaths` is `paths`. `observability()` over a storage that outlives the process and has no `directory` has to be given its `file`.
+
+- 53dd5c6: A Nest's store can be in Postgres: `createNest({ storage: postgres(process.env.DATABASE_URL) })`, from `@anyrange/nest/storage/postgres`. A worker and its clients may then be on different machines. It takes a URL or a `pg` pool of your own, keeps its tables under a `prefix` (and a `schema`), and makes them by itself, or leaves that to you with `migrate: false` and `schemaSql()`. `pg` is an optional peer dependency.
+- e0f200a: A timeline's run says until when it is paused (`pausedUntil`), and one that tells its thread of the runs it started has each one's thread, title, state and answer (`children`), beside the same as text.
+- ea13da9: A toolkit has a schema of its options, and its tools are typed by their schemas. `defineToolkit` takes `options` (any Standard Schema) and `tools: (tool) => [tool({ ... })]`, whose `run` has its input, options and caller typed; `audience` and `effect` default to `"agent"` and `"write"`, and a tool of `defineTool` may be in the list. A preset or a dispatch switches it on with `toolkits: { ...notes.on({ prefix: "- " }), delegation: true }`, and off with `notes.off()`. A misspelt toolkit or option no longer compiles.
+
+  To migrate: give the options' type as a schema (`defineToolkit<{ prefix: string }>({ ... })` becomes `options: z.object({ prefix: z.string() })`), wrap each tool in `tool(...)`, and write `...notes.on({ ... })` for `notes: { ... }`. `check` now gets the decoded options, and is only for what a schema cannot say, such as which presets there are. With `Toolkit.make` it is the same, with an Effect Schema.
+
+### Patch Changes
+
+- 27da3fa: An ACP session asked for the model it already runs on keeps it, even when the agent's model picker leaves that model out, instead of failing with `unknown_model`.
+
 ## 0.20.0
 
 ### Minor Changes
