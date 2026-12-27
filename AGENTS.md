@@ -9,7 +9,7 @@ A Vite+ workspace (pnpm). Run commands from the root.
 
 - `packages/nest` is the one published package: the entries users import (`nest`, `nest/effect`,
   `nest/core`, `nest/core/effect`, `nest/remote`, `nest/acp`, `nest/pi`, `nest/storage/memory`,
-  `nest/storage/sqlite`, `nest/github`, `nest/mcp`, `nest/project`, `nest/testing`,
+  `nest/storage/sqlite`, `nest/github`, `nest/mcp`, `nest/project`, `nest/testing`, `nest/testing/storage`,
   `nest/schemas`, `nest/remote/ssh`, `nest/observability`, `nest/observability/remote`, `nest/otlp`,
   `nest/opentelemetry`, mapped in its `package.json`) and what composes the rest: the
   built-in providers (`src/Builtins.ts`), the CLI (`src/cli.ts`, `src/bin.ts`), the MCP server, the
@@ -100,7 +100,8 @@ anything in `.repos/`.
   closes.
 - Effects are run (`runPromise`, `runFork`, a `ManagedRuntime`) only in `core/src/adapter.ts`
   and `core/src/connect.ts`, which make the plain API (of a Nest here, and of one on another
-  machine), `observability/src/connect.ts` (of telemetry elsewhere), and `nest/src/bin.ts`. The one exception is `Tool.plainWorkspace`
+  machine), `observability/src/connect.ts` (of telemetry elsewhere), `nest/src/testing/storage.ts` (a
+  suite for any Vitest), and `nest/src/bin.ts`. The one exception is `Tool.plainWorkspace`
   (`core/src/Tool.ts`), which runs a workspace's own `exec` (a closed Effect that needs no
   service) for an async tool's or check's context. Effect tests run effects with
   `@effect/vitest`; the plain API's tests import nothing from Effect.

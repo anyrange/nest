@@ -2,6 +2,8 @@
 
 `@anyrange/nest/testing` provides a scripted harness so tests run without a model, login, or network. It is an in-process harness (`inProcessTools`): a script calls the agent's tools directly, as Nest gives them to a session, and no MCP server is opened. Nest's MCP server itself is tested with a real ACP or Pi harness, or `mcpClient`.
 
+To test a storage of your own, see [Checking yours](./storage.md#checking-yours).
+
 ## Plain API (`scripted`)
 
 A test gives Nest a scripted harness as a provider and names it as the `model`, so that no built-in one

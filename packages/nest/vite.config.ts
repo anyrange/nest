@@ -17,6 +17,7 @@ export default defineConfig({
       "src/mcp.ts",
       "src/project/index.ts",
       "src/testing.ts",
+      "src/testing/storage.ts",
       "src/schemas.ts",
       "src/remote.ts",
       "src/remote/ssh.ts",
