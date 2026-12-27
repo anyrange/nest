@@ -14,30 +14,45 @@ export interface UsageRow {
   readonly output: number;
   /** Of the input, what was read from the cache. */
   readonly cached?: number | undefined;
-  readonly cost: number;
+  /** In US dollars; left out where nobody told one. */
+  readonly cost?: number | undefined;
 }
 
-/** Where the tokens and the money went, the costliest first, each with its part of the whole. */
+const tokensOf = (row: UsageRow) => row.input + row.output;
+const costOf = (row: UsageRow) => row.cost ?? 0;
+
+/** Where the tokens and the money went, the most first, each beside the most there was. */
 export function UsageBreakdown({
   rows,
   heading = "Model",
+  by = "cost",
+  inOrder = false,
   className,
   ...props
 }: Omit<ComponentProps<"div">, "children"> & {
   rows: ReadonlyArray<UsageRow>;
   /** What the rows are. */
   heading?: string | undefined;
+  /** What the rows are sorted and measured by. */
+  by?: "cost" | "tokens" | undefined;
+  /** Keep the rows as they are given: days. */
+  inOrder?: boolean | undefined;
 }) {
-  const sorted = rows.toSorted((a, b) => b.cost - a.cost);
+  const measure = by === "cost" ? costOf : tokensOf;
+  // Those with no cost come after, the most tokens first.
+  const sorted = inOrder
+    ? rows
+    : rows.toSorted((a, b) => measure(b) - measure(a) || tokensOf(b) - tokensOf(a));
   const total = rows.reduce(
     (sum, row) => ({
       input: sum.input + row.input,
       output: sum.output + row.output,
-      cost: sum.cost + row.cost,
+      cost: sum.cost + costOf(row),
     }),
     { input: 0, output: 0, cost: 0 },
   );
-  const most = sorted[0]?.cost ?? 0;
+  const most = Math.max(0, ...rows.map(measure));
+  const isPriced = rows.some((row) => row.cost !== undefined);
   const number = "py-2 pl-3 text-right text-muted-foreground tabular-nums";
   return (
     <div data-slot="usage-breakdown" className={cn("@container min-w-0", className)} {...props}>
@@ -63,7 +78,7 @@ export function UsageBreakdown({
                 <span aria-hidden className="mt-1.5 block h-1 rounded-full bg-foreground/6">
                   <span
                     className="block h-full rounded-full bg-primary"
-                    style={{ width: `${most === 0 ? 0 : (row.cost / most) * 100}%` }}
+                    style={{ width: `${most === 0 ? 0 : (measure(row) / most) * 100}%` }}
                   />
                 </span>
               </th>
@@ -76,7 +91,13 @@ export function UsageBreakdown({
                 )}
               </td>
               <td className={cn(number, "hidden @sm:table-cell")}>{formatTokens(row.output)}</td>
-              <td className="py-2 pl-3 text-right tabular-nums">{formatCost(row.cost)}</td>
+              <td className="py-2 pl-3 text-right tabular-nums">
+                {row.cost === undefined ? (
+                  <span className="text-muted-foreground">Not told</span>
+                ) : (
+                  formatCost(row.cost)
+                )}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -91,7 +112,9 @@ export function UsageBreakdown({
             <td className="hidden py-2 pl-3 text-right tabular-nums @sm:table-cell">
               {formatTokens(total.output)}
             </td>
-            <td className="py-2 pl-3 text-right tabular-nums">{formatCost(total.cost)}</td>
+            <td className="py-2 pl-3 text-right tabular-nums">
+              {isPriced ? formatCost(total.cost) : "Not told"}
+            </td>
           </tr>
         </tfoot>
       </table>

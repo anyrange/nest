@@ -19,7 +19,7 @@ Components take plain props and depend on no agent framework.
 - `agent-chat`: A thread with tool calls, a diff, an approval, a queue, and a composer with model and access.
 - `thread-sidebar`: Threads that wait as cards and the rest by project, with search and hover details.
 - `environments`: Environments as a map or a list, with search and a summary.
-- `usage-page`: Plan limits, tokens and cost by model, and runs a day.
+- `usage-page`: Usage dashboard: cost and tokens by day, provider and model, and plan limits with a forecast.
 - `providers-settings`: Settings page of an app's agent providers: default models, accounts, sign-in, installs, commands and variables.
 - `add-provider`: Dialog that adds a provider in three steps: its kind or an agent of a registry, its name, id and color, then its settings.
 - `agent-lineage`: Panel of a thread's parents and nested subagents, with live status and stop.
@@ -102,6 +102,9 @@ Components take plain props and depend on no agent framework.
 - `usage-tiles`: Collapsible provider row that opens to a tile per limit, with pace notches.
 - `usage-limits`: Plan limit bars with percent left, a pace marker, and reset time.
 - `usage-breakdown`: Table of tokens and cost by model, agent, or project.
+- `usage-chart`: Stacked bars by day, as amounts or as shares of each day.
+- `usage-split`: One bar of a total's parts, with a legend of amounts.
+- `usage-forecast`: Where a plan limit ends up at its average pace, and when it runs out.
 - `activity-grid`: Contribution-style heatmap of daily counts.
 
 ## Observability
@@ -161,5 +164,6 @@ Components take plain props and depend on no agent framework.
 - `series-tokens`: CSS variables for six colors that tell things apart. Source: `src/styles/agent.css`
 - `highlight`: Syntax-highlighted code with TanStack Highlight. Synchronous, SSR-safe, themed with CSS classes.
 - `series`: Categorical colors in a fixed, color-blind-safe order. Source: `src/lib/series.ts`
+- `usage`: Sums of usage by day, provider and model, provider colors, and a limit's forecast. Source: `src/lib/usage.ts`
 - `context-layout`: Squarified treemap and proportional cell allocation. Source: `src/lib/context-layout.ts`
 - `environment-icon`: Icon for a laptop, desktop, server, cloud environment, browser, or app.

@@ -63,7 +63,8 @@ export const items: ReadonlyArray<Item> = [
   {
     name: "usage-page",
     title: "Usage page",
-    description: "Plan limits, tokens and cost by model, and runs a day.",
+    description:
+      "Usage dashboard: cost and tokens by day, provider and model, and plan limits with a forecast.",
     group: "Blocks",
     kind: "block",
   },
@@ -460,6 +461,24 @@ export const items: ReadonlyArray<Item> = [
     group: "Usage",
   },
   {
+    name: "usage-chart",
+    title: "Usage chart",
+    description: "Stacked bars by day, as amounts or as shares of each day.",
+    group: "Usage",
+  },
+  {
+    name: "usage-split",
+    title: "Usage split",
+    description: "One bar of a total's parts, with a legend of amounts.",
+    group: "Usage",
+  },
+  {
+    name: "usage-forecast",
+    title: "Usage forecast",
+    description: "Where a plan limit ends up at its average pace, and when it runs out.",
+    group: "Usage",
+  },
+  {
     name: "activity-grid",
     title: "Activity grid",
     description: "Contribution-style heatmap of daily counts.",
@@ -765,6 +784,13 @@ export const items: ReadonlyArray<Item> = [
     name: "series",
     title: "Series",
     description: "Categorical colors in a fixed, color-blind-safe order.",
+    group: "Foundations",
+    kind: "lib",
+  },
+  {
+    name: "usage",
+    title: "Usage",
+    description: "Sums of usage by day, provider and model, provider colors, and a limit's forecast.",
     group: "Foundations",
     kind: "lib",
   },

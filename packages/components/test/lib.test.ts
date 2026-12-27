@@ -16,6 +16,7 @@ import { parseAnsi } from "../src/lib/ansi.ts";
 import { allocate, squarify } from "../src/lib/context-layout.ts";
 import { markdownBlocks } from "../src/lib/markdown-blocks.ts";
 import { countFile, diffTexts, parsePatch } from "../src/lib/patch.ts";
+import { allTokens, forecastUsage, providerColors, sumUsage } from "../src/lib/usage.ts";
 
 describe("agent-format", () => {
   it("writes durations", () => {
@@ -210,5 +211,45 @@ describe("markdown-blocks", () => {
       before = blocks;
     }
     expect(before).toHaveLength(4);
+  });
+});
+
+describe("usage", () => {
+  const row = {
+    day: "2026-06-14",
+    provider: "claude",
+    model: "opus",
+    runs: 1,
+    input: 1,
+    cacheRead: 8,
+    cacheWrite: 1,
+    output: 2,
+    reasoning: 1,
+    uncosted: 0,
+  };
+
+  it("keeps a cost nobody told apart from one of nothing", () => {
+    expect(sumUsage([row, row]).cost).toBeUndefined();
+    expect(sumUsage([row, { ...row, cost: 0.5 }]).cost).toBe(0.5);
+    expect(allTokens(sumUsage([row, row]))).toBe(24);
+  });
+
+  it("gives a provider one color whatever others there are", () => {
+    const alone = providerColors(["claude"]).get("claude");
+    const all = providerColors(["pi", "codex", "claude-work", "claude", "goose"]);
+    expect(providerColors(["pi", "codex", "claude"]).get("claude")).toBe(alone);
+    expect(new Set(all.values()).size).toBe(5);
+  });
+
+  it("tells where a window ends up at its average pace", () => {
+    const hour = 3_600_000;
+    const week = { resetsAt: 168 * hour, lengthMs: 168 * hour };
+    const half = forecastUsage({ ...week, usedPercent: 25 }, 84 * hour);
+    expect(half?.leftAtReset).toBeCloseTo(50);
+    expect(half?.emptyAt).toBeUndefined();
+    expect(forecastUsage({ ...week, usedPercent: 80 }, 84 * hour)?.emptyAt).toBe(105 * hour);
+    expect(forecastUsage({ ...week, usedPercent: 100 }, 84 * hour)?.emptyAt).toBe(84 * hour);
+    expect(forecastUsage({ ...week, usedPercent: 1 }, hour)).toBeUndefined();
+    expect(forecastUsage({ usedPercent: 50 }, hour)).toBeUndefined();
   });
 });
