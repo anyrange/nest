@@ -37,6 +37,7 @@
     "./remote/ssh": "./src/remote/ssh.ts",
     "./observability": "./src/observability/index.ts",
     "./observability/remote": "./src/observability/remote.ts",
+    "./ai-sdk": "./src/ai-sdk.ts",
     "./otlp": "./src/otlp.ts",
     "./opentelemetry": "./src/opentelemetry.ts"
   },
@@ -121,6 +122,10 @@
         "types": "./dist/observability/remote.d.ts",
         "default": "./dist/observability/remote.js"
       },
+      "./ai-sdk": {
+        "types": "./dist/ai-sdk.d.ts",
+        "default": "./dist/ai-sdk.js"
+      },
       "./otlp": {
         "types": "./dist/otlp.d.ts",
         "default": "./dist/otlp.js"
@@ -160,6 +165,7 @@
     "@opentelemetry/sdk-trace": "3.2.0",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
+    "ai": "catalog:",
     "pg": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",

@@ -533,7 +533,7 @@ Two providers whose programs share one sign-in (two `claude()` with the same `CL
 
 ## Writing a custom provider
 
-Use `Harness.define(build)` from `@anyrange/nest/effect` to make one of your own, for `createNest({ providers })` and the Effect API alike. What runs a provider is a `Harness`:
+In plain TypeScript, use `defineHarness` ([A provider of your own](../integrations/harness.md)). With Effect, use `Harness.define(build)` from `@anyrange/nest/effect` to make one of your own, for `createNest({ providers })` and the Effect API alike. What runs a provider is a `Harness`:
 
 ```ts
 interface Harness {

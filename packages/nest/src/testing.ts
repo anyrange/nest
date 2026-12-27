@@ -8,7 +8,6 @@ import * as Effect from "effect/Effect";
 import type * as JsonSchema from "effect/JsonSchema";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
-import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
@@ -19,7 +18,6 @@ import {
   ContentBlock,
   contentText,
   define,
-  FailureKind,
   HarnessError,
   turn as turnOf,
 } from "@nest/core/Harness";
@@ -44,6 +42,7 @@ import type {
 import * as Nest from "@nest/core/Nest";
 import * as Project from "./project/index.ts";
 import type * as Storage from "@nest/core/Storage";
+import { isHarnessFailure } from "@nest/core/plainHarness";
 import { memory } from "@nest/core/storage/memory";
 import type { Descriptor, Outcome } from "@nest/core/ToolHost";
 
@@ -633,26 +632,7 @@ export const projectLayer = (
 
 // --- the plain shape ---------------------------------------------------------------------------
 
-const HarnessFailureTypeId = "~nest/testing/HarnessFailure";
-
-/**
- * A harness failure for a script to throw: `usage_limit`, `auth`, `provider` and `timeout` make
- * Nest try the next model, `cancelled` stops the run.
- */
-export class HarnessFailure extends Error {
-  readonly [HarnessFailureTypeId] = HarnessFailureTypeId;
-  override readonly name = "HarnessFailure";
-  readonly kind: FailureKind;
-  /** For `usage_limit`: when the limit resets, as a `Date` or Unix seconds. */
-  readonly resetsAt: number | undefined;
-  constructor(kind: FailureKind, message?: string, options: { resetsAt?: Date | number } = {}) {
-    super(message ?? `The scripted harness failed: ${kind}.`);
-    this.kind = kind;
-    this.resetsAt = Predicate.isDate(options.resetsAt)
-      ? Math.floor(options.resetsAt.getTime() / 1000)
-      : options.resetsAt;
-  }
-}
+export { HarnessFailure } from "@nest/core/plainHarness";
 
 /** One turn of a `scripted` harness, as its async script sees it. */
 export interface Turn extends Omit<
@@ -697,10 +677,6 @@ export interface Turn extends Omit<
  */
 export type AsyncScript = (turn: Turn) => Promise<string | Reply>;
 
-const isHarnessFailure = (error: unknown): error is HarnessFailure =>
-  Predicate.hasProperty(error, HarnessFailureTypeId);
-const isFailureKind = Schema.is(FailureKind);
-
 /**
  * A harness whose turns are an async script, for tests of the plain API:
  *
@@ -730,7 +706,7 @@ export const scripted = (script: AsyncScript, options: ScriptedOptions = {}): Sc
         catch: (error) => error,
       }).pipe(
         Effect.catch((error) =>
-          isHarnessFailure(error) && isFailureKind(error.kind)
+          isHarnessFailure(error)
             ? Effect.fail(
                 new HarnessError({
                   kind: error.kind,

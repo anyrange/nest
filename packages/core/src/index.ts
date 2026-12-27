@@ -235,6 +235,13 @@ export type {
  * says what it must do, and `nest/testing/storage` checks it.
  */
 export { defineStorage } from "./Storage.ts";
+export { defineHarness, HarnessFailure } from "./plainHarness.ts";
+export type {
+  HarnessOptions,
+  HarnessSession,
+  HarnessSessionOptions,
+  HarnessTurn,
+} from "./plainHarness.ts";
 export type { Preset } from "./Preset.ts";
 export type {
   ContentBlock,

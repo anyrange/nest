@@ -107,6 +107,7 @@ the package manager.
 | `Storage.ts`                                                    | `defineStorage`, and what is refused as a storage                                                                                            |
 | `Auth.ts`, `SignIns.ts`                                         | The sign-in contract (`Harness.auth`) and its schemas; the sign-ins under way, one for each harness                                          |
 | `Harness.ts`, `Harnesses.ts`                                    | The harness contract; Nest's harnesses by name, each built on first use, changed live                                                        |
+| `plainHarness.ts`                                               | `defineHarness`: the harness contract with Promises, for a host                                                                              |
 | `JsonLines.ts`, `childEnv.ts`                                   | A child process that speaks JSON lines, for the harnesses; the environment a child gets, less Nest's own credentials                         |
 | `Catalog.ts`, `Models.ts`, `Failover.ts`, `Access.ts`           | Discovery and the catalog; model lists; failover with its cooldowns in the store; what each harness holds                                    |
 | `Providers.ts`, `ProviderRecord.ts`                             | The providers a person set up: kept in the store, made real in each process over those the host gave; their schemas                          |
