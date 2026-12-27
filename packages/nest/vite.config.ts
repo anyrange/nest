@@ -24,6 +24,7 @@ export default defineConfig({
       "src/remote/ssh.ts",
       "src/observability/index.ts",
       "src/observability/remote.ts",
+      "src/ai-sdk.ts",
       "src/otlp.ts",
       "src/opentelemetry.ts",
       "src/bin.ts",

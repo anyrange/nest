@@ -19,6 +19,7 @@ catalog:
   "@tanstack/react-router": ^1.171.0
   "@tanstack/react-start": 1.170.1
   "@types/node": ^26.6.11
+  ai: 7.1.5
   alchemy: 2.0.0-beta.88
   cn: ^0.5.2
   effect: 4.2.2
