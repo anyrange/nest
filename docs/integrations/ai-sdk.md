@@ -33,7 +33,7 @@ Check who asks before you take a chat's `id` as a key: whoever knows it may read
 | Failed, cancelled         | An error, whose text `onError(message)` may change; an abort                                       |
 
 - **The run is not the request's.** A client that goes away ends the stream, and the run goes on. To
-  stop it, call `run.cancel()`. To show it again, get it by its id (`nest.runs.get(id)`) and stream it: the
+  stop it, call `run.cancel()`. To show it again, get it by its id (`nest.runs.handle(id)`) and stream it: the
   message is the same, from its start.
 - An approval is answered with `run.requests.answer(request, { outcome: "allow_once" })`, in a route of your
   own: it is not the AI SDK's tool approval, which sends the whole message back.
