@@ -2,14 +2,47 @@
 
 A Nest keeps its threads, runs and events in one store. `storage` says where:
 
-| Storage        | Import                          | Where                                                                |
-| -------------- | ------------------------------- | -------------------------------------------------------------------- |
-| `memory()`     | `@anyrange/nest/storage/memory` | This process, gone when it exits. The default                        |
-| `sqlite(file)` | `@anyrange/nest/storage/sqlite` | A SQLite file (`node:sqlite`), shared by every process that opens it |
-| your own       | `defineStorage({ ... })`        | Any database with transactions                                       |
+| Storage         | Import                            | Where                                                                        |
+| --------------- | --------------------------------- | ---------------------------------------------------------------------------- |
+| `memory()`      | `@anyrange/nest/storage/memory`   | This process, gone when it exits. The default                                |
+| `sqlite(file)`  | `@anyrange/nest/storage/sqlite`   | A SQLite file (`node:sqlite`), shared by every process that opens it         |
+| `postgres(url)` | `@anyrange/nest/storage/postgres` | A Postgres database, shared by every process that reaches it, on any machine |
+| your own        | `defineStorage({ ... })`          | Any database with transactions                                               |
 
 `sqlite(file, { busyTimeout, pollInterval })`: how long a transaction waits for another process's (5
 seconds), and how often it looks for what another process wrote (200 ms).
+
+## Postgres
+
+```ts
+import { createNest } from "@anyrange/nest";
+import { postgres } from "@anyrange/nest/storage/postgres";
+
+const nest = await createNest({ storage: postgres(process.env.DATABASE_URL) });
+```
+
+Install [`pg`](https://node-postgres.com) beside Nest: it is loaded when a Nest starts. The database is
+Postgres 11 or later with the encoding UTF8. In place of a URL, `postgres()` takes a pool of your own (that of
+`pg`, or one with its methods), which stays open when Nest closes and needs room for 3 clients at least.
+
+| Option         | Default              | What it is                                                                                                       |
+| -------------- | -------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `prefix`       | `nest_`              | What the names of its tables and indexes begin with. Two prefixes are two stores                                 |
+| `schema`       | of the `search_path` | The schema its tables are in, which must exist                                                                   |
+| `migrate`      | `true`               | Whether it makes the tables it lacks. With `false`, run `schemaSql({ prefix, schema })` with your own migrations |
+| `attachments`  | a table              | Where the bytes messages carry go: a bucket keeps them out of the database                                       |
+| `busyTimeout`  | 5 seconds            | How long a transaction waits for another process's                                                               |
+| `pollInterval` | 2 seconds            | How often it looks for what others wrote, beside being told by `LISTEN`                                          |
+
+- One process is the [worker](../guide/runs-and-threads.md#storage-workers-and-clients) and runs every run, as with
+  SQLite; the others are its clients, and one takes over when its lease runs out. A database adds
+  machines to reach the store from, not workers.
+- One transaction writes at a time, under an advisory lock, so a distant database makes a run slower:
+  a turn takes a few transactions of some round trips each.
+- Behind PgBouncer in transaction mode there is no `LISTEN`: a client then sees a commit within `pollInterval`.
+- `observability()` has to be told where to keep its telemetry: `observability({ file })`.
+- A new Nest may add tables and columns. With `migrate: false`, run the new `schemaSql()` before you start it:
+  it changes nothing that is there.
 
 ## A storage of your own
 

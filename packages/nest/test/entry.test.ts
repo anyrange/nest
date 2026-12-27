@@ -190,6 +190,8 @@ describe("entries", () => {
     assert.include(graphOf(`${SRC}storage/sqlite.ts`), "core/storage/sqlite.ts");
     // Loaded when a store is opened, not on import.
     assert.isFalse(loadsSqlite(`${SRC}storage/sqlite.ts`));
+    // Nor does Postgres's load `pg`, which its host may not have.
+    assert.notInclude(graphOf(`${SRC}storage/postgres.ts`).join(" "), "pkg:pg");
     // The project convention keeps its store in SQLite.
     assert.include(graphOf(`${SRC}project/index.ts`), "core/storage/sqlite.ts");
   });

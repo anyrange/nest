@@ -805,7 +805,8 @@ await nest.dispatch(triage, { key: GitHub.key(issue), message, idempotencyKey: d
 | `memory()`     | `@anyrange/nest/storage/memory` | The default. In this process only, gone when it exits                |
 | `sqlite(file)` | `@anyrange/nest/storage/sqlite` | A SQLite file (`node:sqlite`), shared by every process that opens it |
 
-Any other database takes an adapter of your own: [Storage](../integrations/storage.md).
+`postgres(url)` (`@anyrange/nest/storage/postgres`) keeps it in a [Postgres database](../integrations/storage.md#postgres), for
+processes on several machines. Any other database takes an adapter of your own: [Storage](../integrations/storage.md).
 
 One process at a time is a store's worker: it holds a lease in the store, renewed while it
 lives, and is the only one that opens provider sessions and runs runs. Every other process on the

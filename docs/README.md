@@ -40,6 +40,7 @@ Importing `@anyrange/nest` loads the core and the definitions of the built-in pr
 | `@anyrange/nest/pi`                   | `pi()`                                                                                                                                           |
 | `@anyrange/nest/storage/memory`       | `memory()` (default), `layer`                                                                                                                    |
 | `@anyrange/nest/storage/sqlite`       | `sqlite(file)`, `layer`                                                                                                                          |
+| `@anyrange/nest/storage/postgres`     | `postgres(url)`, `schemaSql()`, `layer`                                                                                                          |
 | `@anyrange/nest/github`               | `handler()`, `webhook()`, `signalsOf`, `issueOf`, `key`, `parseKey`                                                                              |
 | `@anyrange/nest/mcp`                  | `handler()`, `serveStdio()`, `route()`, `routes()`, `stdio`, `toolSet()`                                                                         |
 | `@anyrange/nest/project`              | `defineConfig()`, `loadProject()`, `load()`, `loadApp()`, `loadPresets()`, `loadJobs()`, `loadConfig()`                                          |
