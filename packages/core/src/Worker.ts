@@ -142,7 +142,11 @@ export const Tuning = Context.Reference<Tuning>("nest/Worker/Tuning", {
   defaultValue: () => ({ outboxBackoff: 1000, outboxBackoffMax: 60_000, outboxAttempts: 10 }),
 });
 
-/** Store errors after which a worker cannot go on: the store is closed, or not one it reads. */
+/**
+ * Store errors after which a worker cannot go on: the store is closed, or not one it reads. A
+ * damaged run, thread or outbox row never comes to this: it is left out, or left alone
+ * (`Store.apart`), and `corrupt` here is of what the whole store hangs on, such as its lease.
+ */
 const isFatal = (error: unknown) =>
   Predicate.isTagged(error, "StoreError") &&
   Predicate.hasProperty(error, "reason") &&
@@ -997,7 +1001,10 @@ export const make = Effect.fnUntraced(function* (
               if (run === undefined || stopHere) {
                 return undefined;
               }
-              const current = yield* tx.runs.get(run);
+              // One that cannot be read is why, or cannot be told: the row is parked all the same.
+              const current = yield* tx.runs
+                .get(run)
+                .pipe(Effect.catchIf(Store.isDamaged, () => Effect.succeedNone));
               if (Option.isNone(current) || Events.isSettled(current.value.state)) {
                 return undefined;
               }
@@ -1193,6 +1200,46 @@ export const make = Effect.fnUntraced(function* (
       }
     });
 
+  /** The runs left as they are, as something of them does not decode: each is said once. */
+  const damaged = new Set<string>();
+
+  /** Starts, recovers or resumes the first open run of a thread, as its state asks. */
+  const takeUp = (run: Store.Run) =>
+    Effect.gen(function* () {
+      // Read before the run is taken: every event of a run is folded into its thread too, so on one
+      // that does not decode the run could begin and never end.
+      yield* store.threads.get(run.thread);
+      if (run.state === "queued") {
+        if (hasPlace()) {
+          yield* start(run, false);
+        }
+      } else if (run.state === "running") {
+        const lease = yield* store.runs.lease(run.id);
+        if (
+          Option.isSome(lease) &&
+          lease.value.owner !== owner &&
+          lease.value.expiresAt > Date.now()
+        ) {
+          return;
+        }
+        yield* recover(run);
+      } else if (run.state === "paused") {
+        // A pause written without its resume (an older Nest): resumed at its reset.
+        const resume = yield* store.outbox.byKey(`resume:${run.id}`);
+        if (Option.isNone(resume)) {
+          const until = run.pausedUntil === undefined ? Date.now() : Date.parse(run.pausedUntil);
+          yield* asWorker((tx) =>
+            tx.outbox.add({
+              kind: "run.resume",
+              payload: { run: run.id },
+              runAt: Number.isFinite(until) ? until : Date.now(),
+              dedupeKey: `resume:${run.id}`,
+            }),
+          );
+        }
+      }
+    });
+
   /**
    * One pass: the steers asked for, the outbox, then the schedules that are due and the executions
    * that waited for their run, then each thread's run in turn. The runs to take up again come from
@@ -1226,37 +1273,8 @@ export const make = Effect.fnUntraced(function* (
         continue;
       }
       seen.add(run.thread);
-      if (running.has(run.id)) {
-        continue;
-      }
-      if (run.state === "queued") {
-        if (hasPlace()) {
-          yield* start(run, false);
-        }
-      } else if (run.state === "running") {
-        const lease = yield* store.runs.lease(run.id);
-        if (
-          Option.isSome(lease) &&
-          lease.value.owner !== owner &&
-          lease.value.expiresAt > Date.now()
-        ) {
-          continue;
-        }
-        yield* recover(run);
-      } else if (run.state === "paused") {
-        // A pause written without its resume (an older Nest): resumed at its reset.
-        const resume = yield* store.outbox.byKey(`resume:${run.id}`);
-        if (Option.isNone(resume)) {
-          const until = run.pausedUntil === undefined ? Date.now() : Date.parse(run.pausedUntil);
-          yield* asWorker((tx) =>
-            tx.outbox.add({
-              kind: "run.resume",
-              payload: { run: run.id },
-              runAt: Number.isFinite(until) ? until : Date.now(),
-              dedupeKey: `resume:${run.id}`,
-            }),
-          );
-        }
+      if (!running.has(run.id)) {
+        yield* takeUp(run).pipe(Store.apart(damaged, `run ${run.id}`));
       }
     }
   });

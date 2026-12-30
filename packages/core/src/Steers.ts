@@ -475,6 +475,8 @@ export const makeDelivery = Effect.fnUntraced(function* (options: {
   const busy = new Map<string, { again: boolean }>();
   /** The steers this worker is asking a harness to take. */
   const asking = new Set<string>();
+  /** The steers left as they are, as their run or thread does not decode: each is said once. */
+  const damaged = new Set<string>();
 
   /** Tried again while the store fails: what came of a steer must not be dropped. */
   const write = <A, E>(f: (tx: Store.Tx) => Effect.Effect<A, E | Store.ThreadKeyTaken>) =>
@@ -627,10 +629,12 @@ export const makeDelivery = Effect.fnUntraced(function* (options: {
                 ? settled(tx, left.value, { outcome: "uncertain", reason: "no_answer" })
                 : Effect.void,
             ),
-          );
+          ).pipe(Store.apart(damaged, `steer ${steer.id}`));
         }
       } else {
-        yield* once((tx) => settleLeft(tx, steer.id, Number.POSITIVE_INFINITY));
+        yield* once((tx) => settleLeft(tx, steer.id, Number.POSITIVE_INFINITY)).pipe(
+          Store.apart(damaged, `steer ${steer.id}`),
+        );
       }
     }
   });

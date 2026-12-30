@@ -4,12 +4,14 @@
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -892,4 +894,60 @@ describe("closing while a turn runs", () => {
       20_000,
     );
   }
+});
+
+describe("a row that does not decode", () => {
+  it.live("is that run's trouble alone: the others run, and the worker goes on", () => {
+    const file = fresh();
+    const harness = scriptedEffect((turn) => Effect.succeed(lastLine(turn.prompt)));
+    const logged: Array<string> = [];
+    const logger = Logger.make(({ message }) => {
+      logged.push(String(message));
+    });
+    return Effect.gen(function* () {
+      const { badRun, badThread, badRow, good } = yield* Effect.gen(function* () {
+        const client = yield* open(nestOn(harness, { storage: sqlite(file), role: "client" }));
+        const of = (message: string) => client.dispatch("echo", { message });
+        return {
+          badRun: yield* of("one"),
+          badThread: yield* of("two"),
+          badRow: yield* of("three"),
+          good: yield* of("four"),
+        };
+      }).pipe(Effect.scoped);
+      const db = new DatabaseSync(file);
+      const damage = (table: string, id: string) =>
+        db.prepare(`UPDATE ${table} SET doc = '{"id"' WHERE id = ?`).run(id);
+      damage("runs", badRun.id);
+      damage("threads", badThread.thread);
+      db.prepare(
+        `INSERT INTO outbox (id, kind, run_at, lease_expires_at, attempts, place, doc)
+         VALUES ('out_bad', 'run.cancel', 0, 0, 0, 0, '[]')`,
+      ).run();
+      db.close();
+
+      const nest = yield* open(nestOn(harness, { storage: sqlite(file), role: "worker" }));
+      assert.strictEqual(
+        yield* until(stateOf(nest, good.id), (s) => s === "succeeded"),
+        "succeeded",
+      );
+      assert.strictEqual(
+        yield* until(stateOf(nest, badRow.id), (s) => s === "succeeded"),
+        "succeeded",
+      );
+      // Several passes later it still works, and has said of each only once what is wrong.
+      for (const message of ["five", "six"]) {
+        assert.strictEqual(
+          (yield* Effect.flatMap(nest.dispatch("echo", { message }), (run) => run.await)).text,
+          message,
+        );
+      }
+      const saidOf = (id: string) =>
+        logged.filter((line) => line.includes(id) && /is left (?:out|as it is)/.test(line)).length;
+      assert.deepStrictEqual([badRun.id, badThread.id, "out_bad"].map(saidOf), [1, 1, 1]);
+      assert.isFalse(logged.some((line) => line.includes("stops for good")));
+      const error = yield* Effect.flip(nest.runs.read(badRun.id));
+      assert.strictEqual(error.reason, "corrupt");
+    }).pipe(Effect.scoped, Effect.provide(Logger.layer([logger])));
+  });
 });
