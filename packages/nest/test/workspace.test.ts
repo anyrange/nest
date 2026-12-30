@@ -287,6 +287,23 @@ describe("workspaces", () => {
     );
   });
 
+  it.live("a directory that is gone fails the run with its name, before any model is tried", () => {
+    const { project } = projectRepository();
+    let turns = 0;
+    const harness = scriptedEffect(() => Effect.sync(() => `turn ${++turns}`));
+    return Effect.gen(function* () {
+      const error = yield* Effect.flip(
+        Nest.run("reader", { message: "pwd", workspace: { path: "gone" } }),
+      );
+      assert.include(error.message, join(project, "gone"));
+      assert.include(error.message, "does not exist");
+      assert.strictEqual(turns, 0);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(projectLayer({ root: project, config: configOf(harness) })),
+    );
+  });
+
   it.live("a command run in a workspace does not inherit Nest's own credentials", () =>
     Effect.gen(function* () {
       yield* withEnv("NEST_MCP_TOKEN", "operator-secret");

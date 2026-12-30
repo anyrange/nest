@@ -1422,6 +1422,7 @@ describe("HTTP", () => {
         ...(
           [
             "not_found",
+            "no_directory",
             "not_git",
             "command_failed",
             "uncommitted",

@@ -3,6 +3,7 @@
 // written to the store as they come, the result taken and checked, and a pause when every model
 // is cooling after a usage limit. What it returns is the answer, or the time to resume at; the
 // worker settles the run.
+import { existsSync } from "node:fs";
 import * as NodePath from "node:path";
 
 import * as Cause from "effect/Cause";
@@ -1813,6 +1814,10 @@ export const make = Effect.fnUntraced(function* (
         preset: spec.name,
         issues: `its cwd (${run.cwd ?? "."}) leads out of its workspace.`,
       });
+    }
+    // Every model would fail in it, each saying only that its process did not start.
+    if (!existsSync(cwd)) {
+      return yield* new Workspace.WorkspaceError({ workspace: cwd, reason: "no_directory" });
     }
     const timeoutMillis = run.turnTimeout ?? config.turnTimeoutMillis;
     const idleMillis = run.idleTimeout ?? spec.idleTimeout ?? config.idleTimeoutMillis;
