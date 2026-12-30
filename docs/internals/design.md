@@ -90,6 +90,7 @@ the package manager.
 | `Checkpoints.ts`                                                | A working tree's files as a commit under `refs/nest/checkpoints/<id>`: capture, restore, diff                                                |
 | `Snapshots.ts`                                                  | The schemas of a diff and a checkpoint, with nothing of Node, for a client                                                                   |
 | `Steers.ts`                                                     | A steer as a stored operation: asking for one, the worker's delivery, and each way it settles                                                |
+| `TimeLimits.ts`                                                 | How long a run may work: the rows of its `timeout` and `wrapUp`, and what one that comes due is to do                                        |
 | `Worker.ts`                                                     | The worker: its lease, taking queued runs, the outbox, recovery                                                                              |
 | `Attempt.ts`                                                    | Running one run: its workspace, models in order, sessions, turns, results, failover and pauses                                               |
 | `Presets.ts`                                                    | A run's options resolved over its preset's and Nest's: models, access, tools, workspace                                                      |
@@ -327,7 +328,12 @@ runs: a paused or waiting run has none. Each pass first works the outbox, whose 
 `run.wake` rows take runs up again, then the queued runs in dispatch order. While there is no place
 those rows are not claimed and stay due, so a run that goes on gets the next place before a queued
 one; the end of any run wakes the next pass. Once a pass turned a run away for want of a place it
-starts no other, or a later run could get a place that freed up meanwhile.
+starts no other, or a later run could get a place that freed up meanwhile. A group of `concurrency` has
+the same rule for its own runs. Its rows cannot be left unclaimed, as a row does not say which group its
+run is of: they are given back, still due, at the end of the pass, and do not wake the next.
+
+A run's `timeout` and `wrapUp` are outbox rows too (`TimeLimits.ts`), written as it first starts. One
+that comes due reads the run's pauses from its events, and is put off by them.
 
 ## Live harnesses
 

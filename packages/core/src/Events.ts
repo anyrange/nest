@@ -666,6 +666,12 @@ export const RunStarted = Schema.Struct({
   idleTimeout: Schema.optional(Schema.Number),
   /** How long it may wait for a usage limit to reset, in milliseconds, when the dispatch said. */
   maxPause: Schema.optional(Schema.Number),
+  /** How long the run may work, in milliseconds, from its start, when the dispatch said. */
+  timeout: Schema.optional(Schema.Number),
+  /** When its agent is told to finish, in milliseconds from its start, and with what words. */
+  wrapUp: Schema.optional(Schema.Struct({ after: Schema.Number, message: Schema.String })),
+  /** The group it is counted in, of Nest's `concurrency`. */
+  concurrency: Schema.optional(Schema.String),
   /**
    * The toolkits the dispatch switched on or off, by name, over the preset's: each one's options
    * as JSON, or `false`.

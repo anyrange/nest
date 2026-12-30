@@ -612,6 +612,10 @@ const dispatchBody = (
     turnTimeout: span(options.turnTimeout),
     idleTimeout: span(options.idleTimeout),
     maxPause: span(options.maxPause),
+    timeout: span(options.timeout),
+    ...(options.wrapUp === undefined
+      ? {}
+      : { wrapUp: { ...options.wrapUp, after: span(options.wrapUp.after) } }),
   });
 };
 

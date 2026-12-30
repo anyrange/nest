@@ -311,3 +311,107 @@ describe("maxConcurrentRuns", () => {
     }),
   );
 });
+
+describe("concurrency", () => {
+  const groups = { concurrency: { heavy: 1 } };
+  const heavy = Preset.make({ name: "heavy", instructions: "Render.", concurrency: "heavy" });
+
+  it.live("holds back the runs over a group's limit alone, and none of the places", () =>
+    Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      const { nest, seen } = yield* open(
+        (turn) => {
+          const message = lastLine(turn.prompt);
+          return message.startsWith("heavy")
+            ? Effect.as(Deferred.await(gate), message)
+            : Effect.succeed(message);
+        },
+        { ...groups, presets: [echo, heavy], maxConcurrentRuns: 2 },
+      );
+      const first = yield* nest.dispatch("heavy", { message: "heavy 1" });
+      const second = yield* nest.dispatch("echo", { message: "heavy 2", concurrency: "heavy" });
+      yield* untilState(first, "running");
+      // There is a place beside the group's, and it is for the others.
+      yield* ended(yield* nest.dispatch("echo", { message: "light" }));
+      assert.strictEqual((yield* second.status).state, "queued");
+      assert.strictEqual((yield* second.status).concurrency, "heavy");
+      // The thread's next message is of the group too.
+      const third = yield* nest.dispatch({ thread: first.thread, message: "heavy 3" });
+      assert.strictEqual((yield* third.status).concurrency, "heavy");
+      yield* Deferred.succeed(gate, undefined);
+      for (const run of [first, second, third]) {
+        yield* ended(run);
+      }
+      assert.deepStrictEqual(seen.order, ["heavy 1", "light", "heavy 2", "heavy 3"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("a run that goes on waits for its group without a spin, and goes before its queue", () =>
+    Effect.gen(function* () {
+      const faults = faulty(memory());
+      const gate = yield* Deferred.make<void>();
+      let limited = true;
+      const { nest, seen } = yield* open(
+        (turn) =>
+          Effect.suspend(() => {
+            const message = lastLine(turn.prompt);
+            if (message === "limited" && limited) {
+              limited = false;
+              const resetsAt = (Date.now() + 1200) / 1000;
+              return Effect.fail(
+                new HarnessError({ kind: "usage_limit", harness: "s", reason: "failed", resetsAt }),
+              );
+            }
+            return message === "long"
+              ? Effect.as(Deferred.await(gate), "long")
+              : Effect.succeed(message);
+          }),
+        { ...groups, storage: faults.storage, model: { provider: "s", model: "a" } },
+      );
+      const start = (message: string, model = "b") =>
+        nest.dispatch("echo", {
+          message,
+          concurrency: "heavy",
+          model: { provider: "s", model },
+        });
+      const paused = yield* start("limited", "a");
+      yield* untilState(paused, "paused");
+      const long = yield* start("long");
+      yield* untilState(long, "running");
+      const queued = yield* start("queued");
+      const reset = Date.parse((yield* paused.status).pausedUntil ?? "");
+      yield* Effect.sleep(Math.max(0, reset - Date.now()) + 100);
+      const before = faults.transactions;
+      yield* Effect.sleep("300 millis");
+      assert.isBelow(faults.transactions - before, 20);
+      assert.strictEqual((yield* paused.status).state, "paused");
+      yield* ended(
+        yield* nest.dispatch("echo", { message: "light", model: { provider: "s", model: "b" } }),
+      );
+      yield* Deferred.succeed(gate, undefined);
+      for (const run of [long, paused, queued]) {
+        yield* ended(run);
+      }
+      assert.deepStrictEqual(seen.order, ["limited", "long", "light", "limited", "queued"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("refuses a group there is not, and a limit that is no count", () =>
+    Effect.gen(function* () {
+      const { nest } = yield* open(() => Effect.succeed("x"), groups);
+      const refused = yield* Effect.flip(nest.dispatch("echo", { message: "x", concurrency: "y" }));
+      assert.include(refused, { _tag: "InvalidDispatch", reason: "invalid_concurrency" });
+      assert.include(refused.message, "heavy");
+      for (const options of [
+        { concurrency: { heavy: 0 } },
+        { concurrency: { "": 1 } },
+        { presets: [heavy] },
+      ]) {
+        const error = yield* Effect.flip(
+          open(() => Effect.succeed("x"), options).pipe(Effect.scoped),
+        );
+        assert.include(error, { _tag: "InvalidOptions", reason: "bad_limit" });
+      }
+    }).pipe(Effect.scoped),
+  );
+});

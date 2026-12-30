@@ -280,7 +280,8 @@ curl -H "Authorization: Bearer $NEST_TOKEN" -H "content-type: application/json" 
 `ceiling`, `workspace`, `cwd`, `ref`, `toolkits`, `mcpServers`, `skills` (by name or path),
 `checkpoints`, `reportProblems`, `onInterrupted`, `idempotencyKey`, `idempotency`, `supersede`, `actor`,
 `notify` (`{ thread, message? }`: [a thread to tell](../guide/follows.md#a-dispatch-that-tells-a-thread)),
-`budget` (`{ cost?, tokens? }`), `turnTimeout`, `idleTimeout` and `maxPause` (milliseconds, or a number and its unit: `"90
+`budget` (`{ cost?, tokens? }`), `concurrency` (a [group](../guide/runs-and-threads.md#a-limit-for-some-of-them) of the server's), `turnTimeout`, `idleTimeout`, `maxPause`, `timeout` and `wrapUp`
+(`{ after, message }`: [how long the run may take](../guide/runs-and-threads.md#how-long-a-run-may-take)); each time is milliseconds, or a number and its unit (`"90
 seconds"`, `"1.5 minutes"`). A duration that is negative, endless or in other words (`"-5
 seconds"`, `".5 seconds"`, `"1e3 seconds"`, `"Infinity"`) is `400`. What a request
 may not raise without `raiseAccess` is [above](#who-may-call-them).

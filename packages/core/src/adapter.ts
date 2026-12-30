@@ -516,6 +516,16 @@ export interface DispatchOptions<
    * instead of Nest's; 0 fails it at once, with when each model is back in its `attempts`.
    */
   readonly maxPause?: number;
+  /**
+   * How long the run may work, in milliseconds, from its start: past it, it is cancelled, with the
+   * reason `timeout`. Time paused for a usage limit does not count. Default: as long as it takes.
+   */
+  readonly timeout?: number;
+  /**
+   * Tells the agent, once the run has worked for `after` milliseconds, what `message` says: to hand
+   * in what it has. The turn goes on with it, as with a steer. Counted as `timeout` is, and shorter.
+   */
+  readonly wrapUp?: { readonly after: number; readonly message: string };
   /** Aborting it cancels the run: it settles `cancelled`. */
   readonly signal?: AbortSignal;
 }

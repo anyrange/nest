@@ -754,6 +754,8 @@ describe("HTTP", () => {
           turnTimeout: "1 minute",
           idleTimeout: 0,
           maxPause: "2 days",
+          timeout: "1 hour",
+          wrapUp: { after: "50 minutes", message: "Finish." },
           model: { provider: "s", model: "default", options: { effort: "high", verbose: true } },
           freshContext: true,
           onInterrupted: "report",
@@ -796,7 +798,7 @@ describe("HTTP", () => {
         400,
       );
       // Words a duration's schema would take but Nest cannot wait for: refused, never a 500.
-      for (const field of ["turnTimeout", "idleTimeout", "maxPause"]) {
+      for (const field of ["turnTimeout", "idleTimeout", "maxPause", "timeout"]) {
         for (const duration of [
           ".5 seconds",
           "+1 second",

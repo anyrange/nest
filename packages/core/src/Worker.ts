@@ -41,6 +41,7 @@ import { accessOf } from "./Policy.ts";
 import * as Steers from "./Steers.ts";
 import * as Store from "./Store.ts";
 import type * as Toolkit from "./Toolkit.ts";
+import * as TimeLimits from "./TimeLimits.ts";
 import * as Tracing from "./Tracing.ts";
 import * as Workspace from "./Workspace.ts";
 
@@ -88,6 +89,8 @@ interface Running {
   /** Its lease is another worker's: it ends without writing. */
   lost: boolean;
   readonly done: Deferred.Deferred<void>;
+  /** The group it is counted in, of `concurrency`. */
+  readonly group: string | undefined;
 }
 
 const logged = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -110,15 +113,20 @@ const KINDS: ReadonlyArray<string> = [
   "run.release",
   Executions.TIMEOUT,
   Executions.NOTIFY,
+  TimeLimits.TIMEOUT,
+  TimeLimits.WRAP_UP,
 ];
 /** Those that tell a thread something, once it is free. */
 const TOLD: ReadonlySet<string> = new Set(["child.notify", Follows.TELL]);
-/** Those that take a run up again, which needs a place under `maxConcurrentRuns`. */
+/** Those that take a run up again, which needs a place under `maxConcurrentRuns` and `concurrency`. */
 const RESUMES: ReadonlySet<string> = new Set(["run.resume", "run.wake"]);
 
 /** How soon a row is tried again when its run is still ending here, or its thread is busy. */
 const RETRY_SOON = 50;
 const RETRY_BUSY = 1000;
+/** How often an agent is told to finish at most, where no turn took it. */
+const WRAP_UPS = 10;
+const WRAP_UP_KEY = "nest:wrap-up:";
 /** The least the loop sleeps between passes, whatever is due. */
 const MIN_SLEEP = 10;
 /** The first pause after a pass, or the feed, failed on the store; it doubles to the interval. */
@@ -244,7 +252,38 @@ export const make = Effect.fnUntraced(function* (
    * though a place may free up meanwhile: the next pass, which that wakes, gives it in order.
    */
   let turnedAway = false;
-  const hasPlace = () => {
+  /** The groups a run had to wait for a place of in this pass. */
+  const awayOf = new Set<string>();
+  /** The rows of runs to take up again that found no place in this pass. */
+  let turned: Array<Store.OutboxItem> = [];
+  /** Those of them that wait for a place of their group. */
+  const awaiting = new Map<string, string>();
+  /** Whether as many runs of a group work here as may at once. */
+  const isGroupFull = (group: string) => {
+    const most = config.concurrency.get(group);
+    if (most === undefined) {
+      return false;
+    }
+    let working = 0;
+    for (const entry of running.values()) {
+      working += entry.group === group ? 1 : 0;
+    }
+    return working >= most;
+  };
+  /** Whether the row of a run to take up again waits for its group, which has no place still. */
+  const waitsForGroup = (id: string) => {
+    const group = awaiting.get(id);
+    return group !== undefined && isGroupFull(group);
+  };
+  /** Whether there is a place for `run`: of its group first, so that it takes none of the others'. */
+  const hasPlace = (run?: Store.Run) => {
+    const group = run?.concurrency;
+    if (group !== undefined && !turnedAway) {
+      if (awayOf.has(group) || isGroupFull(group)) {
+        awayOf.add(group);
+        return false;
+      }
+    }
     turnedAway ||= isFull();
     return !turnedAway;
   };
@@ -559,7 +598,11 @@ export const make = Effect.fnUntraced(function* (
   const launch = (run: Store.Run, cutOff: boolean) =>
     Effect.gen(function* () {
       const done = yield* Deferred.make<void>();
-      const entry = { stopped: undefined as Cancel | undefined, lost: false };
+      const entry = {
+        stopped: undefined as Cancel | undefined,
+        lost: false,
+        group: run.concurrency,
+      };
       const retained: { id: string | undefined } = { id: undefined };
       const job = Jobs.asJob(Presets.baseOf(rt, run));
       const lost = lostRun(run.id);
@@ -609,6 +652,7 @@ export const make = Effect.fnUntraced(function* (
             ]);
           } else {
             yield* Executions.onRunStart(tx, current.value);
+            yield* TimeLimits.onRunStart(tx, current.value);
           }
           return yield* tx.runs.get(run.id);
         }),
@@ -644,7 +688,10 @@ export const make = Effect.fnUntraced(function* (
           const { cutOff, armed } = interruptedTurn(yield* tx.stream(Events.runStream(run.id)));
           const reported = spec === undefined || (policy === "report" && cutOff);
           // One to resume waits for a place, and for a rollback that puts its files back.
-          if (!reported && (!hasPlace() || (yield* Commands.heldBack(rt, tx, current.value)))) {
+          if (
+            !reported &&
+            (!hasPlace(current.value) || (yield* Commands.heldBack(rt, tx, current.value)))
+          ) {
             return Option.none<{ run: Store.Run; cutOff: boolean }>();
           }
           if (!(yield* tx.runs.acquireLease({ run: run.id, owner, ttl }))) {
@@ -859,16 +906,46 @@ export const make = Effect.fnUntraced(function* (
     );
 
   /**
+   * Tells the agent of a run past its `wrapUp.after` to finish, by a steer of the turn it is in; with
+   * none to steer (it waits, or its turn has just begun), a little later.
+   */
+  const wrapUp = (run: Store.Run) =>
+    Effect.gen(function* () {
+      const later = { later: Date.now() + RETRY_BUSY };
+      const asked = (yield* store.steers.list({ run: run.id })).filter(
+        ({ idempotencyKey }) => idempotencyKey?.startsWith(WRAP_UP_KEY) === true,
+      );
+      const last = asked.at(-1);
+      if (last !== undefined && last.status !== "not_taken") {
+        return Store.isOpenSteer(last) ? later : ("done" as const);
+      }
+      if (asked.length >= WRAP_UPS) {
+        yield* Effect.logWarning(`Nest: no turn of run ${run.id} took its wrapUp's message.`);
+        return "done" as const;
+      }
+      if (run.wrapUp !== undefined && executor.steerTarget(run.id) !== undefined) {
+        // What came of it is seen the next time: the loop does not wait for a harness.
+        yield* Steers.tell(store, run.id, {
+          input: { kind: "steer", text: run.wrapUp.message },
+          by: Commands.SYSTEM,
+          idempotencyKey: `${WRAP_UP_KEY}${asked.length}`,
+          queue: false,
+        }).pipe(Effect.catchTag("ThreadError", () => Effect.void));
+      }
+      return later;
+    });
+
+  /**
    * Does an outbox row: a cancel; an interrupt; a compaction another process asked for; a resume
    * (of a paused run, or of one whose children have
    * ended); a wait's timeout; a child's outcome for its parent's thread; a scheduled run past its
-   * schedule's timeout; a schedule's outcome for the thread it tells. `retry` gives it back
-   * for later, without counting it as failed, and `no_place` for when a run ends; a failure is
+   * schedule's timeout, or its own, or one whose agent is to be told to finish; a schedule's outcome for the thread it tells. `retry` gives it back
+   * for later (`later`: for then), without counting it as failed, and `no_place` for when a run ends; a failure is
    * tried again, later and later.
    */
   const handle = (
     item: Store.OutboxItem,
-  ): Effect.Effect<"done" | "retry" | "no_place" | "held", unknown> =>
+  ): Effect.Effect<"done" | "retry" | "no_place" | "held" | { readonly later: number }, unknown> =>
     Effect.gen(function* () {
       if (item.kind === "run.cancel") {
         const payload = decodeCancel(item.payload);
@@ -917,7 +994,11 @@ export const make = Effect.fnUntraced(function* (
         }
         const run = yield* store.runs.get(payload.value.run);
         const waits = Option.isSome(run) && run.value.waiting !== undefined;
-        if (Option.isSome(run) && (run.value.state === "paused" || waits) && !hasPlace()) {
+        if (Option.isSome(run) && (run.value.state === "paused" || waits) && !hasPlace(run.value)) {
+          const group = run.value.concurrency;
+          if (group !== undefined) {
+            awaiting.set(item.id, group);
+          }
           return "no_place";
         }
         if (Option.isSome(run) && run.value.state === "paused") {
@@ -960,6 +1041,20 @@ export const make = Effect.fnUntraced(function* (
         return (yield* stop(payload.run, cancel))
           ? "done"
           : yield* cancelUnheld(payload.run, cancel);
+      }
+      if (item.kind === TimeLimits.TIMEOUT || item.kind === TimeLimits.WRAP_UP) {
+        const due = yield* TimeLimits.look(store, item, Date.now());
+        if (due === undefined) {
+          return "done";
+        }
+        if (due.run === undefined) {
+          return { later: due.later };
+        }
+        if (item.kind === TimeLimits.WRAP_UP) {
+          return yield* wrapUp(due.run);
+        }
+        const cancel: Cancel = { by: Commands.SYSTEM, reason: "timeout", supersededBy: undefined };
+        return (yield* stop(due.run.id, cancel)) ? "done" : yield* cancelUnheld(due.run.id, cancel);
       }
       if (item.kind === Elsewhere.CANCEL) {
         const payload = Option.getOrUndefined(decodeResume(item.payload));
@@ -1052,6 +1147,11 @@ export const make = Effect.fnUntraced(function* (
         if (came === "held") {
           return;
         }
+        // Given back at the end of the pass, so that what is due after it is claimed too.
+        if (came === "no_place") {
+          turned.push(item);
+          return;
+        }
         return yield* came === "done"
           ? write((tx) =>
               Effect.tap(tx.outbox.complete({ id: item.id, owner }), () =>
@@ -1064,10 +1164,9 @@ export const make = Effect.fnUntraced(function* (
                 id: item.id,
                 owner,
                 error: "not yet",
-                // One without a place stays due, before those due after it.
                 retryAt:
-                  came === "no_place"
-                    ? item.runAt
+                  typeof came === "object"
+                    ? came.later
                     : Date.now() + (TOLD.has(item.kind) ? RETRY_BUSY : RETRY_SOON),
                 failure: false,
               }),
@@ -1210,7 +1309,7 @@ export const make = Effect.fnUntraced(function* (
       // that does not decode the run could begin and never end.
       yield* store.threads.get(run.thread);
       if (run.state === "queued") {
-        if (hasPlace()) {
+        if (hasPlace(run)) {
           yield* start(run, false);
         }
       } else if (run.state === "running") {
@@ -1247,14 +1346,26 @@ export const make = Effect.fnUntraced(function* (
    */
   const tick = Effect.gen(function* () {
     turnedAway = false;
+    awayOf.clear();
+    awaiting.clear();
+    turned = [];
     yield* steers.sweep;
-    // With no place, the runs to take up again stay due: the end of a run wakes the next pass.
-    const kinds = hasPlace() ? KINDS : KINDS.filter((kind) => !RESUMES.has(kind));
-    const items = yield* asWorker((tx) =>
-      tx.outbox.claim({ owner, lease: Duration.minutes(1), kinds }),
-    );
-    for (const item of items) {
-      yield* work(item);
+    for (let away = -1; away < turned.length;) {
+      away = turned.length;
+      // With no place, the runs to take up again stay due: the end of a run wakes the next pass.
+      const kinds = hasPlace() ? KINDS : KINDS.filter((kind) => !RESUMES.has(kind));
+      const items = yield* asWorker((tx) =>
+        tx.outbox.claim({ owner, lease: Duration.minutes(1), kinds }),
+      );
+      for (const item of items) {
+        yield* work(item);
+      }
+    }
+    // Still due, before those due after them.
+    for (const { id, runAt } of turned) {
+      yield* write((tx) =>
+        tx.outbox.fail({ id, owner, error: "not yet", retryAt: runAt, failure: false }),
+      );
     }
     // The schedules that are due, each fired once; then what waited, for a place or a retry.
     for (const schedule of yield* store.schedules.due({ limit: 100 })) {
@@ -1281,7 +1392,7 @@ export const make = Effect.fnUntraced(function* (
 
   /**
    * When there is next something to do: the earliest outbox row of a kind the worker does (not
-   * parked, nor a run to take up again while there is no place), and the earliest schedule or
+   * parked, nor a run to take up again while there is no place, of its group's or at all), and the earliest schedule or
    * execution that waits, after the pause of one whose firing failed.
    */
   const nextDue = Effect.gen(function* () {
@@ -1293,7 +1404,7 @@ export const make = Effect.fnUntraced(function* (
       if (
         KINDS.includes(item.kind) &&
         item.parked === undefined &&
-        !(RESUMES.has(item.kind) && isFull())
+        !(RESUMES.has(item.kind) && (isFull() || waitsForGroup(item.id)))
       ) {
         consider(
           item.lease === undefined ? item.runAt : Math.max(item.runAt, item.lease.expiresAt),

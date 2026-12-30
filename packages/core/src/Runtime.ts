@@ -51,6 +51,8 @@ export interface Config {
   readonly leaseMillis: number;
   /** The most runs the worker works at once; `Infinity` for no limit. */
   readonly maxConcurrentRuns: number;
+  /** The most runs of each group the worker works at once, by the group's name. */
+  readonly concurrency: ReadonlyMap<string, number>;
   /** How long a session no run uses stays open; 0 until something else closes it. */
   readonly sessionIdleMillis: number;
   /** The most sessions open at once, as far as idle ones can be closed; `Infinity` for any. */

@@ -206,6 +206,50 @@ const nest = await createNest({ maxConcurrentRuns: 4 });
   a full limit waits for ever: have the agent start it with
   [`delegate`](delegation.md) instead.
 
+### A limit for some of them
+
+`concurrency` gives a kind of run a limit of its own, by a name for the kind. A preset or a dispatch
+says which it is of:
+
+```ts
+const nest = await createNest({
+  maxConcurrentRuns: 24,
+  concurrency: { render: 4 },
+  presets: [definePreset({ name: "render", concurrency: "render" })],
+});
+await nest.dispatch({ message: "Render the intro", concurrency: "render" });
+```
+
+A run over its group's limit waits as one over `maxConcurrentRuns` does, and takes none of the places
+of the others meanwhile. A run holds a place of its group while it holds one of Nest's, so one that
+waits or is paused holds neither. The group goes on with the thread, and to a child that runs as its
+parent does. A name Nest's `concurrency` does not have is refused (`InvalidDispatch`,
+`invalid_concurrency`).
+
+## How long a run may take
+
+`turnTimeout` and `idleTimeout` are limits of a turn ([models.md](models.md#failover)). A dispatch,
+and a job's `delegate`, may limit the run:
+
+```ts
+await nest.dispatch({
+  message: "Research the market",
+  wrapUp: { after: 10 * 60_000, message: "Your time is up. Hand in what you have." },
+  timeout: 15 * 60_000,
+});
+```
+
+- Past `timeout` the run is cancelled, and what waits for it fails with `RunCancelled`, whose `reason`
+  is `timeout`.
+- Once the run has worked for `wrapUp.after`, its agent is told `wrapUp.message` in the turn it is in,
+  as by a [steer](#steering). With no turn to tell (the run waits for its children), it is told in the
+  next one. A provider that takes no steers is not told, and a job has no agent to tell
+  (`is_a_job`).
+- Both count from the run's start: not the time in the queue, nor any it was paused for a usage limit.
+  Waiting for children or an approval counts, and so does the time its worker was gone.
+- They are the run's alone, not the thread's next one's. A turn still ends at its `turnTimeout` (30
+  minutes by default), so give that too for a longer one.
+
 ## Events
 
 A run's events are stored as it goes: `run.started`, `attempt.started`, `turn.started`,

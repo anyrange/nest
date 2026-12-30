@@ -178,6 +178,12 @@ const DispatchBody = Schema.Struct({
   idleTimeout: Schema.optional(DurationInput),
   /** How long the run may wait in all for a usage limit to reset; 0 fails it at once. */
   maxPause: Schema.optional(DurationInput),
+  /** How long the run may work, from its start; past it, it is cancelled. */
+  timeout: Schema.optional(DurationInput),
+  /** Tells the agent `message` once the run has worked for `after`. */
+  wrapUp: Schema.optional(Schema.Struct({ after: DurationInput, message: Schema.String })),
+  /** The group the run is counted in, of the server's `concurrency`. */
+  concurrency: Schema.optional(Schema.String),
   /** What the run and all it leads to may use; its preset's, where it is lower. */
   budget: Schema.optional(Events.Budget),
   /** The most the run, and what it causes, may do, whatever its preset says. */
