@@ -1316,6 +1316,12 @@ export interface Capabilities {
    */
   readonly inProcessTools: boolean;
   /**
+   * Whether its agent sends the keys of a free-form object in a tool's input as JSON string
+   * literals (`"\"effort\""` for `effort`), as Antigravity's does: Nest then reads each once before
+   * the tool sees it. Left out is no.
+   */
+  readonly quotesKeys?: boolean | undefined;
+  /**
    * Whether the harness carries out `SessionOptions.subagents`: it can allow its agent
    * subagents of its own with no more than the agent has, and reports what each does. Left out
    * is no.

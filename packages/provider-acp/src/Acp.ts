@@ -1514,6 +1514,17 @@ interface Preset {
   readonly cwd?: string | undefined;
   /** The agent's environment, in place of `AcpOptions.env`; `undefined` takes a variable away. */
   readonly env?: Readonly<Record<string, string | undefined>> | undefined;
+  /**
+   * What holds a session to its access that only the agent's environment can say: the variables
+   * its process gets over `env`, one process for each set of them, or why it cannot be held.
+   */
+  readonly held?:
+    | ((
+        session: Pick<SessionOptions, "access">,
+      ) => Effect.Effect<Codex.Held, never, ChildProcessSpawner.ChildProcessSpawner>)
+    | undefined;
+  /** Whether its agent quotes the keys of a tool's input (`Capabilities.quotesKeys`). */
+  readonly quotesKeys?: boolean | undefined;
   /** Runs before the agent starts: what it fails with, the run does. */
   readonly before?: Effect.Effect<void, HarnessError> | undefined;
   /** Why the agent, by the version it says, cannot be used. */
@@ -1877,7 +1888,11 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         routes.get(root)?.update(update, root === sessionId ? undefined : sessionId);
       });
 
-  const start = Effect.fnUntraced(function* (subagents: boolean, questions: boolean) {
+  const start = Effect.fnUntraced(function* (
+    subagents: boolean,
+    questions: boolean,
+    held: Readonly<Record<string, string>>,
+  ) {
     const scope = yield* Scope.fork(harnessScope);
     const router = makeRouter();
     return yield* Effect.gen(function* () {
@@ -1886,7 +1901,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
         label,
         command: options.command,
         args: options.args ?? [],
-        env: preset.env ?? options.env ?? {},
+        env: { ...(preset.env ?? options.env), ...held },
         ...(preset.cwd === undefined ? {} : { cwd: preset.cwd }),
         debug,
         onRequest: (method, params) => {
@@ -1966,10 +1981,18 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
   });
 
   /** The agent process for such sessions, started again when it has died. */
-  const ensure = ({ subagents = false, questions = false } = {}) =>
+  const ensure = ({
+    subagents = false,
+    questions = false,
+    held = {},
+  }: {
+    readonly subagents?: boolean;
+    readonly questions?: boolean;
+    readonly held?: Readonly<Record<string, string>>;
+  } = {}) =>
     lock.withPermits(1)(
       Effect.gen(function* () {
-        const which = `${subagents ? "subagents" : ""}/${questions ? "questions" : ""}`;
+        const which = `${subagents ? "subagents" : ""}/${questions ? "questions" : ""}/${JSON.stringify(held)}`;
         const live = lives.get(which);
         if (live !== undefined && !(yield* live.peer.isClosed)) {
           return live;
@@ -1978,7 +2001,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
           yield* Scope.close(live.scope, Exit.void);
         }
         lives.delete(which);
-        const started = yield* start(subagents, questions);
+        const started = yield* start(subagents, questions, held);
         lives.set(which, started);
         return started;
       }),
@@ -1992,13 +2015,20 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
     session: SessionOptions,
     setup: { close?: Effect.Effect<void> },
   ) {
-    const concern = preset.concern?.(session);
+    const held: Codex.Held =
+      preset.held === undefined
+        ? {}
+        : yield* preset
+            .held(session)
+            .pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+    const concern = preset.concern?.(session) ?? held.concern;
     if (concern !== undefined && session.enforce !== "best") {
       return yield* refuse(concern);
     }
     const { peer, capabilities, steering, router } = yield* ensure({
       subagents: preset.subagents?.(session) === true,
       questions: session.ask !== undefined,
+      ...(held.env === undefined ? {} : { held: held.env }),
     });
     const { routes, parents, announced, rootOf } = router;
     /** A failure of the process that ended, with its exit code and the end of its stderr. */
@@ -3653,6 +3683,7 @@ const make: (options: AcpOptions, preset?: Preset) => Build = Effect.fnUntraced(
       nativeSkills: false,
       inProcessTools: false,
       ...(preset.subagents === undefined ? {} : { subagents: true }),
+      ...(preset.quotesKeys === true ? { quotesKeys: true } : {}),
       ...preset.sessions,
       attachments: true,
       externalMcp: true,
@@ -3755,6 +3786,9 @@ const preset = (
 /** The Claude adapter's variable for how a session's thinking is shown: `summarized` or `omitted`. */
 const THINKING_DISPLAY = "CLAUDE_CODE_THINKING_DISPLAY";
 
+/** Claude Code's variable for how long it waits for an MCP server's tool, in milliseconds. */
+const TOOL_TIMEOUT = "MCP_TOOL_TIMEOUT";
+
 /** A `homeDir` as a path: `~` is the machine's user's, and a relative one is from Nest's directory. */
 const homePath = (directory: string) =>
   resolve(
@@ -3827,6 +3861,11 @@ export const claude = ({
             // they think is their effort's. The machine's or the host's own setting wins.
             ...(process.env[THINKING_DISPLAY] === undefined
               ? { [THINKING_DISPLAY]: "summarized" }
+              : {}),
+            // Claude Code gives up on a tool after a minute, though the tool goes on. How long one of
+            // Nest's may take is the tool's own to say (`timeout`), and the turn's.
+            ...(process.env[TOOL_TIMEOUT] === undefined
+              ? { [TOOL_TIMEOUT]: String(24 * 60 * 60 * 1000) }
               : {}),
             ...env,
           },
@@ -3964,6 +4003,7 @@ export const codex = ({
           allowsMode: Codex.allowsMode,
           access: Codex.table,
           concern: Codex.concern,
+          held: Codex.held({ command: executable, env, label }),
           ...refusing(label, () => wrong() ?? wrapped?.ensure()),
           sessions: ADAPTER_SESSIONS,
         },
@@ -4056,6 +4096,7 @@ export const antigravity = ({
             ),
           ),
           sessions: { resume: true, fork: true },
+          quotesKeys: true,
         },
       ).pipe(
         Effect.flatMap((harness) =>

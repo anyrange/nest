@@ -92,6 +92,51 @@ export const dynamicToolSet = (initial: ToolSet): DynamicToolSet => {
   };
 };
 
+/** A key that is a JSON string literal, as the text it is of; any other as it is. */
+const unquotedKey = (key: string): string => {
+  if (!key.startsWith('"') || !key.endsWith('"')) {
+    return key;
+  }
+  try {
+    const read: unknown = JSON.parse(key);
+    return typeof read === "string" ? read : key;
+  } catch {
+    return key;
+  }
+};
+
+/** JSON whose objects' keys are each unquoted once; keys that would become one stay as sent. */
+// oxlint-disable-next-line quality/no-unknown-returns -- the JSON it was given, of any shape, its keys alone changed.
+const unquotedKeys = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map(unquotedKeys);
+  }
+  if (!Predicate.isObject(value)) {
+    return value;
+  }
+  const entries = Object.entries(value).map(([key, each]) => ({
+    key,
+    plain: unquotedKey(key),
+    value: unquotedKeys(each),
+  }));
+  const times = new Map<string, number>();
+  for (const { plain } of entries) {
+    times.set(plain, (times.get(plain) ?? 0) + 1);
+  }
+  return Object.fromEntries(
+    entries.map(({ key, plain, value: each }) => [times.get(plain) === 1 ? plain : key, each]),
+  );
+};
+
+/** A tool set for an agent that quotes the keys of its input's objects (`Capabilities.quotesKeys`). */
+export const unquoted = (tools: ToolSet): ToolSet => ({
+  // Read each time, as a dynamic set's changes.
+  get list() {
+    return tools.list;
+  },
+  call: (name, input) => tools.call(name, unquotedKeys(input)),
+});
+
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 
 const Message = Schema.Struct({

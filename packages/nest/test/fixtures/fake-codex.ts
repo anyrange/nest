@@ -8,7 +8,7 @@
 // the error; a browser or a device code as FAKE_CODEX_LOGIN says: `ok` (the default) finishes by
 // itself soon after, after the end of another login; `wait` never does; `fail` ends without an
 // account; `disabled` refuses to start. FAKE_CODEX_STATE, a file, then holds whether it is signed in,
-// for `account/read` and `account/logout`.
+// for `account/read` and `account/logout`. `mcp list` prints FAKE_CODEX_SERVERS, or an empty list.
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -22,6 +22,11 @@ const note = (value: unknown) => {
 note({ args: process.argv.slice(2) });
 if (process.argv[2] === "--version") {
   process.stdout.write("codex-cli 0.9.1\n");
+  process.exit(0);
+}
+
+if (process.argv.slice(2, 4).join(" ") === "mcp list") {
+  process.stdout.write(process.env["FAKE_CODEX_SERVERS"] ?? "[]");
   process.exit(0);
 }
 
