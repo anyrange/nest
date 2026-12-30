@@ -324,7 +324,8 @@ export class WorkerUnavailable extends Schema.TaggedError<WorkerUnavailable>()(
  * - `invalid_notify`: the thread to tell when the run ends is not there, or is the run's own.
  * - `invalid_budget`: a budget that is not `{ cost?, tokens? }`, each more than 0.
  * - `invalid_time`: `turnTimeout`, `idleTimeout` or `maxPause` is no length of time, or one without
- *   end (`issues` names it).
+ *   end (`issues` names it); or `timeout` or `wrapUp` is not one, or not the longer of the two.
+ * - `invalid_concurrency`: a group that Nest's `concurrency` does not have.
  * - `invalid_toolkits`: a toolkit the dispatch names that Nest does not have, or its options.
  * - `is_a_job`: something only a run of a model takes (a model, tools, a steer), for a job
  *   (`issues`).
@@ -352,6 +353,7 @@ const DispatchProblem = Schema.Literals([
   "invalid_notify",
   "invalid_budget",
   "invalid_time",
+  "invalid_concurrency",
   "no_provider",
   "unknown_model",
   "invalid_model_options",
@@ -509,7 +511,9 @@ export class RunCancelled extends Schema.TaggedError<RunCancelled>()("RunCancell
 }) {
   override get message(): string {
     return this.supersededBy === undefined
-      ? `Run ${this.run} was cancelled${this.by === undefined ? "" : ` by ${this.by.label ?? this.by.id}`}.`
+      ? this.reason === "timeout"
+        ? `Run ${this.run} was cancelled: it took longer than its timeout.`
+        : `Run ${this.run} was cancelled${this.by === undefined ? "" : ` by ${this.by.label ?? this.by.id}`}.`
       : `Run ${this.run} was superseded by ${this.supersededBy}.`;
   }
 }

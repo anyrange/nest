@@ -96,7 +96,8 @@ Beside them, `job` has `message`, `data` (the thread's), `runData` (this run's),
 
 - **`job.step`**: `signal` is aborted when the run is cancelled; `progress("frame 40")` goes to whoever
   watches now, and is not kept.
-- **`job.delegate`** takes a dispatch's options (`message`, `model`, `result`, `access`, `key`, ...). To go on
+- **`job.delegate`** takes a dispatch's options (`message`, `model`, `result`, `access`, `key`, `timeout`,
+  `wrapUp`, ...). To go on
   in a child's thread, give its `thread` to a later step. A child that does not succeed fails the step.
 - **`job.ask`** opens a [request](runs-and-threads.md#requests) of kind `question`: it is listed by
   `nest.requests.list()` and answered with `nest.requests.answer(id, { answers })`, from any process or

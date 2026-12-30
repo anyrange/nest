@@ -204,6 +204,12 @@ export interface Options {
    */
   readonly maxConcurrentRuns?: number;
   /**
+   * The most runs of a kind that work at the same time, by a name for the kind: `{ render: 4 }`. A
+   * preset or a dispatch says which it is of (`concurrency: "render"`). One over it stays `queued`,
+   * as with `maxConcurrentRuns`, and takes none of its places meanwhile.
+   */
+  readonly concurrency?: Readonly<Record<string, number>>;
+  /**
    * How long a harness's session that no run uses stays open, its process with it: the thread's
    * next run opens it again. Default 5 minutes; 0 keeps each open until Nest stops.
    */
@@ -277,6 +283,7 @@ const OPTIONS = {
   idleTimeout: true,
   openTimeout: true,
   maxConcurrentRuns: true,
+  concurrency: true,
   sessionIdleTimeout: true,
   maxLiveSessions: true,
   attachments: true,
@@ -1176,6 +1183,7 @@ const make = Effect.fnUntraced(function* (
       maxPauseMillis: millis(options.maxPause ?? DEFAULT_MAX_PAUSE),
       leaseMillis: millis(options.lease ?? DEFAULT_LEASE),
       maxConcurrentRuns: options.maxConcurrentRuns ?? Number.POSITIVE_INFINITY,
+      concurrency: new Map(Object.entries(options.concurrency ?? {})),
       sessionIdleMillis: millis(options.sessionIdleTimeout ?? DEFAULT_SESSION_IDLE),
       maxLiveSessions: options.maxLiveSessions ?? DEFAULT_MAX_SESSIONS,
       session: {
@@ -1727,6 +1735,27 @@ export const layer = (
         if (limit !== undefined && !(Number.isInteger(limit) && limit >= 1)) {
           return yield* new InvalidOptions({ reason: "bad_limit", name });
         }
+      }
+      const groups = options.concurrency ?? {};
+      const notCount = Object.entries(groups).find(
+        ([group, most]) => group.trim() === "" || !(Number.isInteger(most) && most >= 1),
+      );
+      if (notCount !== undefined) {
+        return yield* new InvalidOptions({
+          reason: "bad_limit",
+          name: `concurrency "${notCount[0]}"`,
+          problem: "is a group's name, and a whole number, 1 or more.",
+        });
+      }
+      const ungrouped = [...presets.values()].find(
+        ({ concurrency }) => concurrency !== undefined && !Object.hasOwn(groups, concurrency),
+      );
+      if (ungrouped !== undefined) {
+        return yield* new InvalidOptions({
+          reason: "bad_limit",
+          name: `Preset ${ungrouped.name}'s concurrency "${ungrouped.concurrency}"`,
+          problem: "is no group of Nest's concurrency.",
+        });
       }
       const lease = options.lease === undefined ? DEFAULT_LEASE : options.lease;
       if (!(millis(lease) > 0 && Number.isFinite(millis(lease)))) {

@@ -180,6 +180,8 @@ export interface Spec extends Any {
   readonly context: (data: unknown) => string | undefined;
   /** Whether its workspace's files are kept before and after each run. Default: Nest's. */
   readonly checkpoints: boolean | undefined;
+  /** The group its runs are counted in (Nest's `concurrency`). */
+  readonly concurrency: string | undefined;
   /** For a job (`Job.make`): the code that does its work, where no model does. */
   readonly job: Body | undefined;
 }
@@ -243,6 +245,11 @@ export interface RunOptions {
   readonly skills?: ReadonlyArray<string | Skill>;
   /** Whether it has the `report_problem` tool. Default true. */
   readonly reportProblems?: boolean;
+  /**
+   * The group its runs are counted in, one of Nest's `concurrency`: no more of a group work at once
+   * than that says.
+   */
+  readonly concurrency?: string;
   /** Default `resume` for `none` and `read` access, `report` for `workspace` and `full`. */
   readonly onInterrupted?: OnInterrupted;
   /**
@@ -496,6 +503,7 @@ const build = (
     instructionsMode: options.instructionsMode,
     context: typeof context === "function" ? context : () => context,
     checkpoints: options.checkpoints,
+    concurrency: options.concurrency,
     job: undefined,
   };
 };

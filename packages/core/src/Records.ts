@@ -135,6 +135,12 @@ export const Run = Schema.Struct({
   turnTimeout: Schema.optional(Schema.Number),
   idleTimeout: Schema.optional(Schema.Number),
   maxPause: Schema.optional(Schema.Number),
+  /** How long the run may work, in milliseconds, from its start, when the dispatch said. */
+  timeout: Schema.optional(Schema.Number),
+  /** When its agent is told to finish, in milliseconds from its start, and with what words. */
+  wrapUp: Schema.optional(Schema.Struct({ after: Schema.Number, message: Schema.String })),
+  /** The group it is counted in, of Nest's `concurrency`. */
+  concurrency: Schema.optional(Schema.String),
   /** The toolkits its dispatch switched on or off, over its preset's. */
   toolkits: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   /** For a child: the limits of its tree. */

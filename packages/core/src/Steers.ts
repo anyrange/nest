@@ -161,6 +161,7 @@ export const settingsOf = (run: Store.Run) =>
     "turnTimeout",
     "idleTimeout",
     "maxPause",
+    "concurrency",
     "toolkits",
     "instructions",
     "instructionsMode",
@@ -425,6 +426,10 @@ const isLeft = Effect.fnUntraced(function* (store: Reads, steer: Store.Steer, pa
     now - Date.parse(steer.createdAt) > patience
   );
 });
+
+/** Asks for a steer of `run`, and does not wait for what comes of it: for the worker itself. */
+export const tell = (store: Reads, run: string, given: Ask) =>
+  Store.keyNotTaken(request(store, run, given));
 
 /**
  * Asks for a steer of `run` and waits until it has settled. Asked for, it goes on whatever becomes

@@ -38,6 +38,7 @@ import * as Schemas from "./Schemas.ts";
 import * as Steers from "./Steers.ts";
 import * as Tracing from "./Tracing.ts";
 import * as Store from "./Store.ts";
+import * as TimeLimits from "./TimeLimits.ts";
 import * as Tool from "./Tool.ts";
 import * as Workspace from "./Workspace.ts";
 
@@ -166,6 +167,16 @@ export interface DispatchOptions<
   readonly raiseAccess?: boolean;
   /** Where the run works, instead of the thread's or the preset's. */
   readonly workspace?: Workspace.Choice;
+  /**
+   * How long the run may work, from its start: past it, it is cancelled, with the reason `timeout`.
+   * Time paused for a usage limit does not count. Default: as long as it takes.
+   */
+  readonly timeout?: Duration.Input;
+  /**
+   * Tells the agent, once the run has worked for `after`, what `message` says: to hand in what it
+   * has. The turn goes on with it, as with a steer. Counted as `timeout` is, and shorter.
+   */
+  readonly wrapUp?: { readonly after: Duration.Input; readonly message: string };
 }
 
 /** The preset and options of a dispatch's arguments: `(preset, options)`, or `(options)`. */
@@ -598,6 +609,7 @@ export const afterSettle = Effect.fnUntraced(function* (
     `cancel:${id}`,
     `interrupt:${id}`,
     `timeout:${id}`,
+    ...TimeLimits.keysOf(id),
   ]) {
     yield* Follows.dropRow(tx, key);
   }
@@ -667,6 +679,7 @@ export interface Plan {
     | "access"
     | "asChild"
     | "code"
+    | "concurrency"
     | "idleTimeout"
     | "job"
     | "maxPause"
@@ -676,8 +689,10 @@ export interface Plan {
     | "resultRetries"
     | "runData"
     | "skills"
+    | "timeout"
     | "tools"
     | "turnTimeout"
+    | "wrapUp"
   >;
   readonly inline: Presets.Inline | undefined;
   readonly models: ReadonlyArray<Models.ModelRef>;
@@ -791,8 +806,38 @@ const modelOnly = (options: DispatchOptions, called: boolean): string | undefine
       "workspace",
       "ref",
       "cwd",
+      "wrapUp",
     ] as const
   ).find((name) => options[name] !== undefined);
+
+/** How long the run may work in all, in milliseconds. */
+const limitsOf = Effect.fnUntraced(function* (preset: string, options: DispatchOptions) {
+  const invalid = (issues: string) =>
+    new InvalidDispatch({ reason: "invalid_time", preset, issues });
+  const millisOf = (name: string, given: Duration.Input) => {
+    const millis = Option.map(Duration.fromInput(given), Duration.toMillis);
+    return Option.isSome(millis) && millis.value > 0 && Number.isFinite(millis.value)
+      ? Effect.succeed(millis.value)
+      : Effect.fail(invalid(`${name} is a duration of more than 0, and not without end.`));
+  };
+  const { wrapUp } = options;
+  const timeout =
+    options.timeout === undefined ? undefined : yield* millisOf("timeout", options.timeout);
+  if (wrapUp === undefined) {
+    return timeout === undefined ? {} : { timeout };
+  }
+  const after = yield* millisOf("wrapUp.after", wrapUp.after);
+  if (typeof wrapUp.message !== "string" || wrapUp.message.trim() === "") {
+    return yield* invalid("wrapUp.message is what the agent is told, and says something.");
+  }
+  if (timeout !== undefined && after >= timeout) {
+    return yield* invalid("wrapUp.after is shorter than timeout.");
+  }
+  return {
+    ...(timeout === undefined ? {} : { timeout }),
+    wrapUp: { after, message: wrapUp.message },
+  };
+});
 
 /** Time limits, in milliseconds. */
 const timesOf = Effect.fnUntraced(function* (preset: string, options: Preset.TimeOptions) {
@@ -844,6 +889,7 @@ const goingOn = (rt: Runtime, last: Store.Run): DispatchOptions => {
     ...definedOf(
       Struct.pick(last, [
         "checkpoints",
+        "concurrency",
         "cwd",
         "idleTimeout",
         "instructions",
@@ -872,6 +918,7 @@ const goingOn = (rt: Runtime, last: Store.Run): DispatchOptions => {
 export const childOf = (rt: Runtime, parent: Store.Run) =>
   Struct.pick(goingOn(rt, parent), [
     "checkpoints",
+    "concurrency",
     "idleTimeout",
     "maxPause",
     "mcpServers",
@@ -965,6 +1012,7 @@ const inlined = Effect.fnUntraced(function* (
       permissions: spec.permissions,
       ...Struct.pick(spec, [
         "checkpoints",
+        "concurrency",
         "idleTimeout",
         "instructionsMode",
         "maxPause",
@@ -1085,7 +1133,16 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     }
   }
   const skills = yield* Presets.skillsOf(rt, name, options.skills ?? []);
-  const times = yield* timesOf(name, options);
+  const times = { ...(yield* timesOf(name, options)), ...(yield* limitsOf(name, options)) };
+  const concurrency = options.concurrency ?? base.concurrency;
+  if (concurrency !== undefined && !rt.config.concurrency.has(concurrency)) {
+    const known = [...rt.config.concurrency.keys()];
+    return yield* new InvalidDispatch({
+      reason: "invalid_concurrency",
+      preset: name,
+      issues: `there is no group "${concurrency}". Nest's concurrency has ${known.length === 0 ? "none" : known.join(", ")}.`,
+    });
+  }
   const overlay = {
     ...(options.instructions === undefined || options.instructions.trim() === ""
       ? {}
@@ -1199,6 +1256,7 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
       ...(name === Presets.DEFAULT ? {} : job ? { job: name } : { preset: name }),
       ...(runData === undefined ? {} : { runData }),
       ...times,
+      ...(concurrency === undefined ? {} : { concurrency }),
       ...parts,
     },
     inline: Object.keys(inline).length === 0 ? undefined : inline,
