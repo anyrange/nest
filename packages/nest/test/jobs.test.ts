@@ -597,6 +597,48 @@ describe("failures", () => {
   );
 });
 
+describe("the error of a run a job started", () => {
+  it.live("has the run and its own error, or why it was refused, after a restart too", () =>
+    Effect.gen(function* () {
+      const seen: Array<JobError> = [];
+      const careful = Job.make({
+        name: "careful",
+        run: (job) =>
+          Effect.gen(function* () {
+            const failed = yield* Effect.flip(job.delegate("fails", echo, { message: "fail" }));
+            const refused = yield* Effect.flip(
+              job.delegate("refused", echo, {
+                message: "go",
+                model: { provider: "nobody", model: "none" },
+              }),
+            );
+            seen.push(failed, refused);
+            yield* job.ask("then", VERDICT);
+          }),
+      });
+      const nest = yield* open(nestOn([careful]));
+      const run = yield* nest.dispatch(careful, { message: "go" });
+      yield* reach(nest, run.id, "waiting");
+      yield* nest.requests.answer((yield* asked(nest, run.id)).id, saying("ok"));
+      yield* awaitRun(nest, run.id);
+      const [child] = yield* nest.runs.children(run.id);
+      // The first two as they failed, the rest as the store gave them back.
+      assert.isAtLeast(seen.length, 4);
+      seen.forEach((error, index) => {
+        if (index % 2 === 0) {
+          assert.strictEqual(error.run, child?.id);
+          assert.deepStrictEqual(error.error, child?.error);
+          assert.isString(error.error?._tag);
+        } else {
+          assert.isUndefined(error.run);
+          assert.strictEqual(error.error?._tag, "InvalidDispatch");
+          assert.strictEqual(error.error?.reason, "unknown_provider");
+        }
+      });
+    }).pipe(Effect.scoped),
+  );
+});
+
 describe("a cancel", () => {
   it.live("stops the step at work and the runs it started", () =>
     Effect.gen(function* () {
@@ -635,6 +677,74 @@ describe("a cancel", () => {
       yield* run.cancel();
       assert.strictEqual((yield* read(nest, run.id)).state, "cancelled");
       assert.strictEqual((yield* nest.requests.list({ run: run.id })).length, 0);
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("what a job no longer waits for", () => {
+  it.live("ends with the job, whether it succeeded or failed", () =>
+    Effect.gen(function* () {
+      const limited = Job.make({
+        name: "limited",
+        run: (job) =>
+          Effect.raceFirst(
+            Effect.as(job.delegate("work", echo, { message: "slow" }), "done"),
+            Effect.as(job.sleep("limit", "300 millis"), "limit"),
+          ),
+      });
+      const broken = Job.make({
+        name: "broken",
+        run: (job) =>
+          Effect.all(
+            [
+              job.delegate("work", echo, { message: "slow" }),
+              Effect.andThen(
+                job.sleep("a while", "300 millis"),
+                job.step("break", Effect.fail(new Error("no"))),
+              ),
+            ],
+            { concurrency: "unbounded" },
+          ),
+      });
+      const nest = yield* open(nestOn([limited, broken]));
+      for (const [job, state] of [
+        ["limited", "succeeded"],
+        ["broken", "failed"],
+      ] as const) {
+        const run = yield* nest.dispatch(job, { message: "go" });
+        yield* reach(nest, run.id, state);
+        const [child] = yield* nest.runs.children(run.id);
+        const ended = yield* reach(nest, child?.id ?? "", "cancelled");
+        assert.strictEqual(ended.cancelReason, "parent_ended");
+      }
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("does not hold up a branch between its steps", () =>
+    Effect.gen(function* () {
+      const quick = Job.make({
+        name: "quick",
+        run: (job) =>
+          Effect.all(
+            [
+              Effect.gen(function* () {
+                yield* job.delegate("fast", echo, { message: "fast" });
+                for (let index = 0; index < 200; index++) {
+                  yield* job.step(`step ${index}`, Effect.succeed(index));
+                }
+              }),
+              job.delegate("slow", echo, { message: "slow" }),
+            ],
+            { concurrency: "unbounded" },
+          ),
+      });
+      const nest = yield* open(nestOn([quick]));
+      const run = yield* nest.dispatch(quick, { message: "go" });
+      yield* until(typesOf(nest, run.id), (types) => types.includes("run.waiting"));
+      // Suspended once, with nothing left to do but wait: every step was done before.
+      const steps = (yield* typesOf(nest, run.id)).filter((type) => type === "step.completed");
+      assert.strictEqual(steps.length, 201);
+      yield* run.cancel();
     }).pipe(Effect.scoped),
   );
 });

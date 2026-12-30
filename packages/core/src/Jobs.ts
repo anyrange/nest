@@ -24,7 +24,16 @@ import * as Presets from "./Presets.ts";
 import * as Attempt from "./Attempt.ts";
 import * as Commands from "./Commands.ts";
 import { withCauses } from "./errorText.ts";
-import { InvalidDispatch, JobError, storedErrorMessage, ThreadError } from "./Errors.ts";
+import {
+  ErrorFacts,
+  InvalidDispatch,
+  JobError,
+  RunCancelled,
+  RunInterrupted,
+  storedErrorMessage,
+  storeError,
+  ThreadError,
+} from "./Errors.ts";
 import type { RunError } from "./Errors.ts";
 import * as Budget from "./Budget.ts";
 import * as Events from "./Events.ts";
@@ -143,9 +152,21 @@ const endOf = (step: string, end: End, cause?: unknown): Effect.Effect<unknown, 
           reason: end.error.reason,
           step,
           detail: end.error.message,
+          ...childFacts(end.error),
           ...(cause === undefined ? {} : { cause }),
         }),
       );
+
+const decodeFacts = Schema.decodeUnknownOption(ErrorFacts);
+
+/** What a failed step keeps of the run it started, as its `JobError` has it. */
+const childFacts = ({ run, error }: StepError): Pick<JobError, "run" | "error"> => {
+  const facts = Option.getOrUndefined(decodeFacts(error));
+  return {
+    ...(run === undefined ? {} : { run }),
+    ...(facts === undefined ? {} : { error: facts }),
+  };
+};
 
 const failed = (message: string, reason: StepError["reason"] = "failed"): End => ({
   ok: false,
@@ -194,13 +215,37 @@ const ChildValue = Schema.Struct({
 });
 const decodeChild = Schema.decodeUnknownOption(ChildValue);
 
+/** The error of a run that did not succeed, as the store keeps one. */
+// oxlint-disable-next-line quality/no-unknown-returns -- the encoded error, JSON, as `run.failed` has it.
+const childError = (child: Store.Run): unknown =>
+  child.state === "failed"
+    ? child.error
+    : storeError(
+        child.state === "cancelled"
+          ? new RunCancelled({
+              run: child.id,
+              ...(child.cancelledBy === undefined ? {} : { by: child.cancelledBy }),
+              ...(child.cancelReason === undefined ? {} : { reason: child.cancelReason }),
+              ...(child.supersededBy === undefined ? {} : { supersededBy: child.supersededBy }),
+            })
+          : new RunInterrupted({ run: child.id }),
+      );
+
 const childEnd = (child: Store.Run): End => {
   if (child.state !== "succeeded") {
     const why =
       child.state === "failed"
         ? storedErrorMessage(child.error)
         : `it was ${child.state}${child.cancelReason === undefined ? "" : ` (${child.cancelReason})`}.`;
-    return failed(`run ${child.id} of ${Presets.labelOf(child)}: ${why}`);
+    return {
+      ok: false,
+      error: {
+        reason: "failed",
+        message: `run ${child.id} of ${Presets.labelOf(child)}: ${why}`,
+        run: child.id,
+        error: childError(child),
+      },
+    };
   }
   return {
     ok: true,
@@ -430,6 +475,11 @@ export const make = (
     const waits = new Map<string, Wait>();
     /** How many steps are at work: the code is let go of only when none is. */
     let active = 0;
+    /** When a step last ended, or a wait was met: the code goes on from there. */
+    let stirred = 0;
+    const stir = Effect.map(Clock.currentTimeMillis, (now) => {
+      stirred = now;
+    });
     /** Set once the code was let go of: whatever is left of it does nothing more. */
     let closed = false;
     /** The run was suspended, or Nest itself failed, which is not the code's to catch. */
@@ -446,7 +496,9 @@ export const make = (
           return;
         }
         const waiting = [...waits.values()];
-        const quiet = active === 0;
+        // Between two steps nothing is at work either: the code has its time from the last one's end.
+        const still = (yield* Clock.currentTimeMillis) - stirred >= Duration.toMillis(SETTLE);
+        const quiet = active === 0 && still;
         const met = yield* fence((tx) =>
           Effect.gen(function* () {
             const found = [];
@@ -491,6 +543,9 @@ export const make = (
         }
         // The code may have nothing to go on with until the rest is met too.
         if (met.length > 0) {
+          yield* stir;
+        }
+        if (met.length > 0 || (active === 0 && !still)) {
           yield* lookSoon;
         }
       }),
@@ -564,7 +619,7 @@ export const make = (
               : work(entry);
           }),
         (began) =>
-          Effect.suspend(() => {
+          Effect.flatMap(stir, () => {
             active -= began ? 1 : 0;
             return active === 0 && waits.size > 0 ? lookSoon : Effect.void;
           }),
@@ -619,7 +674,14 @@ export const make = (
     const failStep = (step: string, error: StepError, started: ReadonlyArray<Events.Fields>) =>
       Effect.andThen(
         write([...started, endEvent(step, { ok: false, error })]),
-        Effect.fail(new JobError({ reason: error.reason, step, detail: error.message })),
+        Effect.fail(
+          new JobError({
+            reason: error.reason,
+            step,
+            detail: error.message,
+            ...childFacts(error),
+          }),
+        ),
       );
 
     const progress = (step: string, message: string) =>
@@ -707,13 +769,13 @@ export const make = (
       stepOf<Job.Delegated>(name, "delegate", (entry) =>
         Effect.gen(function* () {
           const [preset, options] = Commands.argumentsOf<Job.DelegateOptions>(first, second);
-          const refused = (message: string) =>
-            failStep(name, { reason: "failed", message }, [
+          const refused = (message: string, error: unknown) =>
+            failStep(name, { reason: "failed", message, error: storeError(error) }, [
               Events.encode({ type: "step.started", step: name, kind: "delegate" }),
             ]);
           const wanted = yield* Effect.result(answerOf(full(), preset, options));
           if (wanted._tag === "Failure") {
-            return yield* refused(wanted.failure.message);
+            return yield* refused(wanted.failure.message, wanted.failure);
           }
           const read = (value: unknown) => readChild(name, wanted.success, value);
           if (entry?.end !== undefined) {
@@ -723,7 +785,7 @@ export const make = (
             return Effect.flatMap(yield* waitFor(name, entry), read);
           }
           const started = yield* startChild(name, preset, options).pipe(
-            Effect.catchIf(isRefusal, (error) => refused(withCauses(error))),
+            Effect.catchIf(isRefusal, (error) => refused(withCauses(error), error)),
           );
           return Effect.flatMap(yield* waitFor(name, { run: started }), read);
         }),

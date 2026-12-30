@@ -925,6 +925,10 @@ export const StepFailed = Schema.Struct({
     /** `interrupted`: its process stopped in the middle of it, so it may have been done. */
     reason: Schema.Literals(["failed", "interrupted", "not_json"]),
     message: Schema.String,
+    /** For `delegate`: the run that did not succeed, where one was started. */
+    run: Schema.optional(Schema.String),
+    /** For `delegate`: that run's own error, or the refused dispatch's, as a run's is kept. */
+    error: Schema.optional(Schema.Unknown),
   }),
 });
 
