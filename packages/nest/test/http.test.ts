@@ -1071,6 +1071,10 @@ describe("HTTP", () => {
       assert.strictEqual(listed.status, 200);
       assert.deepStrictEqual(yield* readJson(listed), []);
       assert.strictEqual((yield* send(get("/workspaces/wsp_nope/diff"))).status, 404);
+      const cleaned = yield* send(post("/workspaces/clean", { idle: "7 days", merged: true }));
+      assert.deepStrictEqual(yield* readJson(cleaned), { cleaned: [], kept: [] });
+      const bad = yield* send(post("/workspaces/clean", { idle: "a while" }));
+      assert.strictEqual(bad.status, 400);
       assert.strictEqual((yield* send(remove("/workspaces/wsp_nope?force=true"))).status, 404);
     }).pipe(Effect.scoped, Effect.provide(nest)),
   );

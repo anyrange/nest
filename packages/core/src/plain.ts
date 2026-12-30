@@ -365,6 +365,7 @@ export const plainCalls = (
   workspaces: {
     list: (filter = {}) => run(service.workspaces.list(filter)),
     remove: (id, removeOptions = {}) => run(service.workspaces.remove(id, removeOptions)),
+    clean: (rules) => run(service.workspaces.clean(rules)),
     diff: (id, diffOptions = {}) => run(service.workspaces.diff(id, diffOptions)),
   },
   planUsage: (provider) => run(service.planUsage(provider)),

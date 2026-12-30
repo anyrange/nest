@@ -510,6 +510,36 @@ const delegate = Toolkit.builtin({
     }),
 });
 
+const moveToWorktree = Toolkit.builtin({
+  name: "move_to_worktree",
+  description:
+    "Moves your own thread to a git worktree of its own, for work that should not touch the checkout you are in. Call it last in your turn: your next turn starts there, with `message`, and every later one is there too. It is at the commit you are at, without your uncommitted changes.",
+  input: Schema.Struct({
+    message: NonEmpty.annotate({ description: "What to go on with there, for yourself to read." }),
+    base: Schema.optional(
+      NonEmpty.annotate({
+        description: "The commit, branch or tag it starts from. Default: your commit.",
+      }),
+    ),
+  }),
+  output: Schema.Struct({ run: Schema.String, next: Schema.String }),
+  audience: "agent",
+  effect: "write",
+  // A child's outcome is the end of its run, and it was sent where it is.
+  enabled: (scope, options) =>
+    scope.kind === "agent" &&
+    scope.depth === 0 &&
+    scope.workspace.kind !== "worktree" &&
+    Delegation.delegationOf(options).worktrees,
+  run: (input, call, rt: Rt) =>
+    Effect.gen(function* () {
+      const scope = yield* callerIn(call);
+      const options = Delegation.delegationOf(call.options);
+      const run = yield* Delegation.moveToWorktree(rt, scope, options, input);
+      return { run: run.id, next: "End your turn now: your next one starts in the worktree." };
+    }),
+});
+
 const threadSend = Toolkit.builtin({
   name: "thread_send",
   description:
@@ -1204,6 +1234,7 @@ const delegation: Toolkit.Kit<Rt> = {
   tools: [
     capabilities,
     delegate,
+    moveToWorktree,
     threadRead,
     threadSend,
     threadCancel,

@@ -537,10 +537,85 @@ const worktreeFor = Effect.fnUntraced(function* (
   );
   // A preset whose host has it work in worktrees keeps where its own are made and how long they
   // stay; the repository and the commit are its parent's.
-  return typeof own === "object" && "kind" in own
-    ? Workspace.worktree({ ...own, ...at })
-    : Workspace.worktree(at);
+  // What of that is the host's alone (its setup, say) the run gets from the preset itself, and a
+  // branch one names is its own.
+  const { branch: _branch, ...kept } = Workspace.recordedOptions(
+    typeof own === "object" && "kind" in own ? own : Workspace.worktree(),
+  );
+  return Workspace.worktree({ ...kept, ...at });
 });
+
+/**
+ * Moves the thread of the calling run to a git worktree of its own: its next run, which `message`
+ * starts once this one has ended, works there, and so does every later one.
+ */
+export const moveToWorktree = (
+  rt: Runtime,
+  scope: Toolkit.AgentCaller,
+  options: Delegation,
+  request: { readonly message: string; readonly base?: string | undefined },
+): Effect.Effect<Store.Run, string> =>
+  Effect.gen(function* () {
+    if (!options.worktrees) {
+      return yield* Effect.fail("Refused: you may not work in a worktree of your own.");
+    }
+    const run = Option.getOrUndefined(yield* rt.store.runs.get(scope.run));
+    const spec = run === undefined ? undefined : Presets.of(rt, run);
+    const cause = run === undefined ? undefined : causeOf(rt, run);
+    if (run === undefined || spec === undefined || cause === undefined) {
+      return yield* Effect.fail(`Run ${scope.run} is not running.`);
+    }
+    if (spec.result !== undefined) {
+      return yield* Effect.fail(
+        "Refused: you answer with a result, which this run owes where it is.",
+      );
+    }
+    const plan = yield* Commands.prepare(
+      rt,
+      undefined,
+      {
+        thread: scope.thread,
+        message: request.message,
+        actor: scope.actor,
+        workspace: yield* worktreeFor(
+          rt,
+          spec,
+          spec.data === undefined ? undefined : scope.data,
+          scope.workspace.path,
+          request.base,
+        ),
+      },
+      cause.ceiling,
+      false,
+      Commands.keptFor(rt, run),
+    );
+    const { run: next } = yield* rt.store
+      .transaction((tx) =>
+        Effect.gen(function* () {
+          yield* checkLive(tx, rt, scope.run);
+          const moved = yield* tx.runs.list({ thread: scope.thread, states: ["queued"] });
+          if (moved.some(({ origin }) => "parentRun" in origin && origin.parentRun === scope.run)) {
+            return yield* Effect.fail("You are moving already: end your turn.");
+          }
+          const full = yield* Budget.full(tx, scope.rootRun, scope.limits);
+          if (full !== undefined) {
+            return yield* Effect.fail(`Refused: ${full}`);
+          }
+          return yield* Commands.write(tx, plan, {
+            origin: {
+              kind: "agent",
+              parentRun: scope.run,
+              parentThread: scope.thread,
+              rootRun: scope.rootRun,
+              depth: scope.depth,
+            },
+            limits: scope.limits,
+          });
+        }),
+      )
+      .pipe(Commands.withCode(rt, plan, ({ run: written }) => written.id === plan.id));
+    return next;
+  }).pipe(Tracing.withSpan("nest.move"), Effect.catch(failWith));
 
 /** Where a parent works, as a child that shares it is sent there. */
 const sharedWith = ({ id, kind, path }: Workspace.Workspace): Workspace.Choice =>

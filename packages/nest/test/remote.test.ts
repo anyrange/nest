@@ -412,6 +412,10 @@ describe.each(["in this process", "over HTTP"])("the calls of a Nest %s", (where
     await the().defaultModel.clear();
     assert.isUndefined(await the().defaultModel.get());
     assert.deepStrictEqual([...(await the().workspaces.list())], []);
+    assert.deepStrictEqual(await the().workspaces.clean({ idle: 1000, merged: true }), {
+      cleaned: [],
+      kept: [],
+    });
   });
 
   it("throw the same errors", async () => {

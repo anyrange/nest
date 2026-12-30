@@ -30,6 +30,7 @@ import * as Preset from "./Preset.ts";
 import { AttachmentMeta } from "./Attachments.ts";
 import * as Auth from "./Auth.ts";
 import * as Catalog from "./Catalog.ts";
+import { Cleaned } from "./Records.ts";
 import * as Changes from "./Changes.ts";
 import { Cooldown } from "./Cooldowns.ts";
 import type * as Commands from "./Commands.ts";
@@ -565,7 +566,15 @@ const sinceQuery = (since: Duration.Input | string | undefined): string | undefi
 };
 
 /** What of a worktree's options is the server's to say: code, a credential, its directories. */
-const HOST_ONLY = ["auth", "directory", "mirrors", "mirrorTimeout"] as const;
+const HOST_ONLY = [
+  "auth",
+  "copy",
+  "directory",
+  "mirrors",
+  "mirrorTimeout",
+  "setup",
+  "teardown",
+] as const;
 
 /** The refusal of code that a dispatch cannot take along. */
 export const notSent = (option: "check" | "tools") =>
@@ -1196,6 +1205,10 @@ export const connect: (
           ask(Schema.Array(Store.WorkspaceRecord), "GET", "workspaces", { query: { ...filter } }),
         remove: (id, { force } = {}) =>
           tell("DELETE", `workspaces/${segment(id)}`, { query: { force } }),
+        clean: ({ idle, archived, merged } = {}) =>
+          ask(Cleaned, "POST", "workspaces/clean", {
+            body: { idle: span(idle), archived, merged },
+          }),
         diff: (id, given) => diff(`workspaces/${segment(id)}`, given),
       },
       planUsage: (name) => ask(Harness.PlanUsage, "GET", `plan-usage/${segment(name)}`),

@@ -48,7 +48,7 @@ import type * as ProviderRecord from "@nest/core/ProviderRecord";
 import * as Schedules from "@nest/core/Schedules";
 import type * as Store from "@nest/core/Store";
 import * as Usage from "@nest/core/Usage";
-import type * as Workspace from "@nest/core/Workspace";
+import * as Workspace from "@nest/core/Workspace";
 import * as Builtins from "./Builtins.ts";
 import * as McpServer from "./McpServer.ts";
 import * as Project from "./project/index.ts";
@@ -483,6 +483,12 @@ const runCommand = Command.make(
       "Where the run works: current (the root), worktree (a worktree of the thread's own), or a directory.",
     ),
     worktree: optional("worktree", "Work in this worktree, by its id (`nest workspace ls`)."),
+    branch: optional("branch", "Work in a worktree on this branch, made where there is none."),
+    base: optional("base", "Work in a worktree started from this commit, branch or tag."),
+    fetch: Flag.Boolean("fetch").pipe(
+      Flag.withDescription("Fetch the remote first, for a new worktree to start from what it has."),
+      Flag.withDefault(false),
+    ),
     ref: optional("ref", "The commit, branch or tag the run's worktree is put at."),
     data: optional("data", "The thread's creation data, as JSON, for a new thread."),
     runData: optional("run-data", "This run's own data, as JSON, for its tools and its check."),
@@ -501,11 +507,27 @@ const runCommand = Command.make(
       if (Option.isSome(input.worktree) && Option.isSome(input.workspace)) {
         return yield* new BadOptions({ issue: "Give --worktree or --workspace, not both." });
       }
+      const isNew = Option.isSome(input.branch) || Option.isSome(input.base) || input.fetch;
+      if (
+        isNew &&
+        (Option.isSome(input.worktree) ||
+          Option.getOrElse(input.workspace, () => "worktree") !== "worktree")
+      ) {
+        return yield* new BadOptions({
+          issue: "--branch, --base and --fetch are for a new worktree (--workspace worktree).",
+        });
+      }
       const workspace = Option.isSome(input.worktree)
         ? { worktree: input.worktree.value }
-        : Option.isSome(input.workspace)
-          ? workspaceOf(input.workspace.value, path.resolve(input.workspace.value))
-          : undefined;
+        : isNew
+          ? Workspace.worktree({
+              ...given("branch", input.branch),
+              ...given("base", input.base),
+              ...(input.fetch ? { fetch: true } : {}),
+            })
+          : Option.isSome(input.workspace)
+            ? workspaceOf(input.workspace.value, path.resolve(input.workspace.value))
+            : undefined;
       const [preset, words] = presetAndWords(nest, input.preset, input.message);
       const access = accessOfFlags(input);
       const started = yield* nest.dispatch(preset, {
@@ -763,6 +785,7 @@ const workspaceList = Command.make(
             workspace.thread,
             workspace.retain === "run" ? "for a run" : "for the thread",
             workspace.path,
+            ...(workspace.details["cleanedAt"] === undefined ? [] : ["cleaned"]),
           ].join("\t"),
         )
         .join("\n"),
@@ -792,9 +815,58 @@ const workspaceRemove = Command.make(
   }, onNest),
 ).pipe(Command.withDescription("Remove worktrees, and what Nest kept of them."));
 
+const workspaceClean = Command.make(
+  "clean",
+  {
+    idle: optional("idle", 'Those nothing happened in for this long: "7 days".'),
+    archived: Flag.Boolean("archived").pipe(
+      Flag.withDescription("Those of archived threads."),
+      Flag.withDefault(false),
+    ),
+    merged: Flag.Boolean("merged").pipe(
+      Flag.withDescription("Those whose commits are all in the branch they were started from."),
+      Flag.withDefault(false),
+    ),
+    json,
+    root,
+  },
+  Effect.fnUntraced(function* (input) {
+    const nest = yield* Nest.Nest;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- what is no duration's words, `fromInput` gives none for.
+    const idle = Option.map(input.idle, (text) => Duration.fromInput(text as Duration.Input));
+    if (Option.isSome(idle) && Option.isNone(idle.value)) {
+      return yield* new BadOptions({ issue: '--idle is a length of time, such as "7 days".' });
+    }
+    const rules = {
+      ...given("idle", Option.flatten(idle)),
+      ...(input.archived ? { archived: true } : {}),
+      ...(input.merged ? { merged: true } : {}),
+    };
+    const { cleaned, kept } = yield* nest.workspaces.clean(
+      Object.keys(rules).length === 0 ? undefined : rules,
+    );
+    if (input.json) {
+      return yield* Console.log(JSON.stringify({ cleaned, kept }, null, 2));
+    }
+    for (const { id, because } of cleaned) {
+      yield* Console.error(`[nest] cleaned ${id} (${because})`);
+    }
+    for (const { id, because, reason } of kept) {
+      yield* Console.error(`[nest] kept ${id} (${because}): ${reason}`);
+    }
+    if (cleaned.length === 0 && kept.length === 0) {
+      yield* Console.error("[nest] nothing to clean");
+    }
+  }, onNest),
+).pipe(
+  Command.withDescription(
+    "Remove the directories of worktrees no one needs, by these rules or the config's. Their threads have them again when they go on.",
+  ),
+);
+
 const workspaceCommand = Command.make("workspace").pipe(
-  Command.withDescription("List and remove the worktrees threads work in."),
-  Command.withSubcommands([workspaceList, workspaceRemove]),
+  Command.withDescription("List, clean and remove the worktrees threads work in."),
+  Command.withSubcommands([workspaceList, workspaceClean, workspaceRemove]),
 );
 
 // --- threads -----------------------------------------------------------------------------------

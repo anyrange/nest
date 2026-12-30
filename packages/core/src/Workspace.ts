@@ -3,7 +3,19 @@
 // its store and removes. The agent's harness runs its own tools there; a tool or a result check of
 // the application's runs commands there with `exec`, on the host.
 import { createHash, randomUUID } from "node:crypto";
-import { link, readFile, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import {
+  cp,
+  link,
+  lstat,
+  mkdir,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  unlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
 
@@ -39,6 +51,8 @@ import type { DiffFile, DiffResult } from "./Snapshots.ts";
  * - `invalid_repository`: its repository URL carries a credential; give it through `auth`, git's
  *   credential helpers or the environment instead.
  * - `auth`: the credential for its repository could not be had.
+ * - `setup_failed`: its `setup` command failed; `output` has the end of what it printed.
+ * - `teardown_failed`: its `teardown` command failed, so it was kept.
  * - `io`: a directory could not be read or made.
  */
 export const WorkspaceProblem = Schema.Literals([
@@ -51,6 +65,8 @@ export const WorkspaceProblem = Schema.Literals([
   "invalid_ref",
   "invalid_repository",
   "auth",
+  "setup_failed",
+  "teardown_failed",
   "io",
 ]);
 
@@ -59,6 +75,8 @@ export class WorkspaceError extends Schema.TaggedError<WorkspaceError>()("Worksp
   reason: WorkspaceProblem,
   command: Schema.optional(Schema.String),
   name: Schema.optional(Schema.String),
+  /** For a `setup` or a `teardown`: how it ended, and the end of what it printed. */
+  output: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
@@ -82,6 +100,10 @@ export class WorkspaceError extends Schema.TaggedError<WorkspaceError>()("Worksp
         return `${prefix}: a repository URL must not carry a credential; give it with \`auth\`, or let git's credential helper or the environment give it.`;
       case "auth":
         return `${prefix}: the credential for its repository could not be had (auth failed).`;
+      case "setup_failed":
+        return `${prefix}: its setup command (${this.command ?? ""}) failed. ${this.output ?? ""}`;
+      case "teardown_failed":
+        return `${prefix}: its teardown command failed, so it was kept (remove it with force to go on). ${this.output ?? ""}`;
       default:
         return `${prefix}: a directory could not be read or made.`;
     }
@@ -180,14 +202,87 @@ export interface PlainWorktreeOptions {
   readonly base?: string | undefined;
   /** `thread` (the default): until it is removed. `run`: removed when each run settles. */
   readonly retain?: "thread" | "run" | undefined;
+  /**
+   * The branch to work on: the one of this name, here or on `origin`, or a new one from `base`.
+   * Default: a new one, `nest/<id>`. A preset's options may have a function that names a new one.
+   */
+  readonly branch?: string | undefined;
+  /**
+   * For a repository on this machine: fetches its remote first, and starts from what the remote has
+   * of `base` (or of the branch `HEAD` is on), rather than from what was last fetched. Default
+   * `false`. A repository by URL is always fetched.
+   */
+  readonly fetch?: boolean | undefined;
+  /**
+   * Which of its submodules are checked out. Default: `recursive`, where one that cannot be had is
+   * logged; given here, it fails the run.
+   */
+  readonly submodules?: "recursive" | "top-level" | "none" | undefined;
+  /** Checks out only what these patterns, as a `.gitignore` has them, match. Default: all of it. */
+  readonly sparse?: ReadonlyArray<string> | undefined;
   /** Where worktrees go. Default `$NEST_HOME/worktrees` (`~/.nest/worktrees`). */
   readonly directory?: string | undefined;
   /** Where mirrors of repositories by URL go. Default `$NEST_HOME/repos` (`~/.nest/repos`). */
   readonly mirrors?: string | undefined;
 }
 
-/** A worktree's options, as an agent gives them: a dispatch gives the same, but no `auth`. */
-export interface WorktreeOptions extends PlainWorktreeOptions {
+/** What a worktree is made for: what a `BranchNamer` names its branch by. */
+export interface WorktreeAbout {
+  /** The worktree's id. */
+  readonly id: string;
+  readonly thread: string;
+  readonly project: string;
+  readonly title: string;
+  /** The title as part of a branch's name: `fix-the-parser`. */
+  readonly slug: string;
+  /** The message of the run it is made for. */
+  readonly message: string;
+}
+
+/**
+ * Names a new worktree's branch. One that is taken gets a number after it; where it fails, or gives
+ * no branch's name, the branch is `nest/<id>`.
+ */
+export type BranchNamer = (
+  about: WorktreeAbout,
+) => string | Promise<string> | Effect.Effect<string, unknown>;
+
+/** What of a worktree's options runs commands, or takes files git does not have: the host's alone. */
+export interface HostWorktreeOptions {
+  /**
+   * Files and directories to copy into a new worktree from the repository's checkout, by their paths
+   * from its root: what git ignores and the work needs, as `.env`. One that is not there is passed
+   * over, and none replaces a file the worktree has.
+   */
+  readonly copy?: ReadonlyArray<string> | undefined;
+  /**
+   * A command run on the host (`sh -c`) in a new worktree, before the agent starts in it:
+   * `pnpm install`. The run waits for it, and fails where it fails; the next one tries it again.
+   *
+   * It runs outside any sandbox, with what is in the worktree. So where an agent with less than
+   * `full` access may have committed what is there, it is skipped, unless `always`.
+   */
+  readonly setup?: string | SetupOptions | undefined;
+  /**
+   * A command run on the host before the worktree is removed, in the repository rather than in the
+   * worktree, whose directory is in `$NEST_WORKTREE`. Where it fails, the worktree is kept, unless
+   * it is removed with `force`.
+   */
+  readonly teardown?: string | undefined;
+}
+
+export interface SetupOptions {
+  readonly command: string;
+  /** Default 15 minutes. */
+  readonly timeout?: Duration.Input | undefined;
+  /** Runs it at commits an agent may have made too. Default `false`. */
+  readonly always?: boolean | undefined;
+}
+
+/** A worktree's options, as a preset gives them: a dispatch gives those of `PlainWorktreeOptions`. */
+export interface WorktreeOptions extends Omit<PlainWorktreeOptions, "branch">, HostWorktreeOptions {
+  /** The branch to work on, or what names a new one. */
+  readonly branch?: string | BranchNamer | undefined;
   /**
    * The credential for a repository by an `http(s)` URL, asked for before each clone or fetch of
    * its mirror. It reaches git only in that one command's environment, as an `Authorization`
@@ -235,13 +330,38 @@ export const recorded = (choice: Choice): Events.WorkspaceChoice => {
   if (typeof choice === "string" || "path" in choice || "worktree" in choice) {
     return choice;
   }
-  return {
-    kind: "worktree",
-    ...(choice.repository === undefined ? {} : { repository: choice.repository }),
-    ...(choice.base === undefined ? {} : { base: choice.base }),
-    ...(choice.retain === undefined ? {} : { retain: choice.retain }),
-  };
+  return recordedOptions(choice);
 };
+
+/** A worktree's options as a dispatch records them. */
+export const recordedOptions = (choice: WorktreeOptions): Events.WorktreeOptions => ({
+  kind: "worktree",
+  ...(choice.repository === undefined ? {} : { repository: choice.repository }),
+  ...(choice.base === undefined ? {} : { base: choice.base }),
+  ...(choice.retain === undefined ? {} : { retain: choice.retain }),
+  ...(typeof choice.branch === "string" ? { branch: choice.branch } : {}),
+  ...(choice.fetch === undefined ? {} : { fetch: choice.fetch }),
+  ...(choice.submodules === undefined ? {} : { submodules: choice.submodules }),
+  ...(choice.sparse === undefined ? {} : { sparse: choice.sparse }),
+});
+
+/** What of a dispatch's choice is a preset's or Nest's own to give: it is code, or runs some. */
+export const hostOnly = (choice: Choice): ReadonlyArray<string> =>
+  typeof choice === "object" && "kind" in choice
+    ? [
+        ...(["copy", "setup", "teardown"] as const).filter((name) => choice[name] !== undefined),
+        ...(typeof choice.branch === "function" ? ["branch as a function"] : []),
+      ]
+    : [];
+
+/** A few words as part of a branch's name: `Fix the parser!` is `fix-the-parser`. */
+export const slugOf = (text: string): string =>
+  text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replaceAll(/[^a-z0-9]+/g, "-")
+    .slice(0, 40)
+    .replaceAll(/^-+|-+$/g, "") || "work";
 
 /** The id of a worktree of a thread's own: readable, and safe as a directory and branch name. */
 export const idOf = (thread: string): string => {
@@ -260,6 +380,8 @@ export const idOf = (thread: string): string => {
 const MAX_OUTPUT = 32_000;
 const DEFAULT_TIMEOUT = Duration.minutes(2);
 const MIRROR_TIMEOUT = Duration.minutes(30);
+const SETUP_TIMEOUT = Duration.minutes(15);
+const TEARDOWN_TIMEOUT = Duration.minutes(5);
 
 /**
  * What a mirror fetches, and where: the remote's branches under `refs/remotes/origin/`, its tags
@@ -452,6 +574,17 @@ export const authEnv = (
   };
 };
 
+/** The credential of a repository by URL, for its submodules on the same server. */
+const submoduleAuth = (id: string, options: Omit<WorktreeOptions, "kind">) =>
+  options.auth !== undefined && /^https?:\/\//i.test(options.repository ?? "")
+    ? Effect.map(credentialOf(id, options.auth), (credential) =>
+        authEnv(options.repository ?? "", credential),
+      )
+    : Effect.succeed({});
+
+/** Whatever is at a path, a link itself rather than where it leads. */
+const entryAt = (file: string) => lstat(file).catch(() => undefined);
+
 /** A mirror's directory name: the repository's name and a hash of its URL. */
 const mirrorName = (url: string) => {
   const name = (url.replace(/\/+$/, "").split(/[/:]/).at(-1) ?? "repo")
@@ -470,6 +603,9 @@ export interface AcquireRequest {
   readonly details: Readonly<Record<string, string>> | undefined;
   /** The commit or ref the run wants it at. Never starts with `-`. */
   readonly ref: string | undefined;
+  readonly about?: WorktreeAbout | undefined;
+  /** Whether git may ask the servers its submodules name for them. Default `true`. */
+  readonly submodulesAllowed?: boolean | undefined;
 }
 
 /** A worktree as `acquire` made or found it. */
@@ -477,6 +613,18 @@ export interface Made {
   /** The directory the agent works in: the repository's root, or the project's in it. */
   readonly path: string;
   readonly details: Readonly<Record<string, string>>;
+  /** Whether it was made now, and is still to be set up. */
+  readonly fresh: boolean;
+  /** Whether it is at the commit it was asked for, rather than at what was committed since. */
+  readonly asGiven: boolean;
+}
+
+/** What is copied to a new worktree, and run in it. */
+export interface SetUpRequest extends Pick<HostWorktreeOptions, "copy"> {
+  readonly id: string;
+  readonly made: Pick<Made, "path" | "details">;
+  readonly setup: SetupOptions | undefined;
+  readonly env: Readonly<Record<string, string>>;
 }
 
 /** What a run did in a worktree: `Worktrees.report`. */
@@ -511,6 +659,34 @@ export interface Worktrees {
     worktree: string,
     start: string,
   ) => Effect.Effect<WorkReport, WorkspaceError>;
+  /** Copies what a new worktree is to have, and runs its setup. */
+  readonly setUp: (request: SetUpRequest) => Effect.Effect<void, WorkspaceError>;
+  /** One at a time for a worktree, in this process: making it, setting it up, cleaning it. */
+  readonly exclusively: (
+    id: string,
+  ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+  /** Whether its directory is there. */
+  readonly present: (
+    details: Readonly<Record<string, string>>,
+  ) => Effect.Effect<boolean, WorkspaceError>;
+  /** Whether the commit it is at would be lost with it: it is on no branch and no tag. */
+  readonly isLoose: (
+    id: string,
+    details: Readonly<Record<string, string>>,
+  ) => Effect.Effect<boolean, WorkspaceError>;
+  /**
+   * Whether what was committed in it is all in the branch it was started from, as its remote has it
+   * or here: merged, rebased, or squashed into one commit. `false` where nothing was committed.
+   */
+  readonly isMerged: (
+    id: string,
+    details: Readonly<Record<string, string>>,
+  ) => Effect.Effect<boolean, WorkspaceError>;
+  /** Fetches the remote of a worktree's repository; not of a mirror, which its runs fetch. */
+  readonly refresh: (
+    id: string,
+    details: Readonly<Record<string, string>>,
+  ) => Effect.Effect<void, WorkspaceError>;
   /** Refuses when the worktree has uncommitted changes, unless `force`. */
   readonly remove: (
     id: string,
@@ -518,6 +694,21 @@ export interface Worktrees {
     force: boolean,
   ) => Effect.Effect<void, WorkspaceError>;
 }
+
+/** How a command ended, and the end of what it printed. */
+const endOf = ({ exitCode, output, timedOut }: ExecResult): string =>
+  `It ${timedOut ? "took too long" : `exited with ${exitCode ?? "a signal"}`}:\n${output.slice(-2000).trim()}`;
+
+/** What a worktree's `setup` and `teardown` are told, in their environment. */
+const hostEnv = (
+  id: string,
+  { path = "", repo = "", branch = "" }: Readonly<Record<string, string>>,
+): Record<string, string> => ({
+  NEST_WORKTREE: path,
+  NEST_WORKTREE_ID: id,
+  NEST_REPOSITORY: repo,
+  NEST_BRANCH: branch,
+});
 
 const isProcessAlive = (pid: number): boolean => {
   try {
@@ -542,7 +733,16 @@ export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.g
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const mirrorLocks = new Map<string, Semaphore.Semaphore>();
+  const locks = new Map<string, Semaphore.Semaphore>();
+  /** One at a time for a key: a mirror, a repository, a worktree. */
+  const exclusively =
+    (key: string) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+      Effect.suspend(() => {
+        const lock = locks.get(key) ?? Semaphore.makeUnsafe(1);
+        locks.set(key, lock);
+        return lock.withPermits(1)(effect);
+      });
   const home = () => process.env["NEST_HOME"] ?? path.join(homedir(), ".nest");
 
   /** Runs git for its stdout alone: what it warns of, or traces, is no part of its answer. */
@@ -560,6 +760,7 @@ export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.g
           new WorkspaceError({ workspace: id, reason: "command_failed", command: "git", cause }),
       ),
     );
+  const head = (id: string, worktree: string) => git(id, worktree, ["rev-parse", "HEAD"]);
   /** Whether a ref names a commit there. */
   const resolves = (id: string, repo: string, ref: string) =>
     git(id, repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).pipe(
@@ -568,7 +769,30 @@ export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.g
     );
   /** What is not committed, whatever the user's configuration has `git status` leave out. */
   const statusOf = (id: string, worktree: string) =>
-    git(id, worktree, ["status", "--porcelain", "--untracked-files=normal"]);
+    git(id, worktree, [
+      "status",
+      "--porcelain",
+      "--untracked-files=normal",
+      "--ignore-submodules=none",
+    ]);
+  /**
+   * What removing it would lose: what is not committed, and commits in a submodule that no remote
+   * has, as the submodule's repository goes with the worktree.
+   */
+  const unsavedIn = Effect.fnUntraced(function* (id: string, worktree: string) {
+    const status = yield* statusOf(id, worktree);
+    if (!(yield* exists(id, path.join(worktree, ".gitmodules")))) {
+      return status;
+    }
+    const unpushed = yield* git(id, worktree, [
+      "submodule",
+      "--quiet",
+      "foreach",
+      "--recursive",
+      'n=$(git rev-list --count HEAD --not --remotes --tags) && { [ "$n" = 0 ] || echo "?? $displaypath: commits no remote has"; }',
+    ]);
+    return [status, unpushed].filter((part) => part !== "").join("\n");
+  });
   const exists = (id: string, file: string) =>
     fs
       .exists(file)
@@ -721,12 +945,7 @@ export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.g
     const timeout = options.mirrorTimeout ?? MIRROR_TIMEOUT;
     const mirrors = path.resolve(options.mirrors ?? path.join(home(), "repos"));
     const target = path.join(mirrors, mirrorName(url));
-    let lock = mirrorLocks.get(target);
-    if (lock === undefined) {
-      lock = yield* Semaphore.make(1);
-      mirrorLocks.set(target, lock);
-    }
-    yield* lock.withPermits(1)(
+    yield* exclusively(target)(
       withMirrorFileLock(
         id,
         mirrors,
@@ -801,48 +1020,296 @@ export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.g
       ),
     );
 
+  /** Checks out the submodules of the commit a worktree is at. */
+  const checkOutSubmodules = Effect.fnUntraced(function* (
+    { id, submodulesAllowed }: AcquireRequest,
+    worktree: string,
+    options: Omit<WorktreeOptions, "kind">,
+  ) {
+    const which = options.submodules ?? "recursive";
+    if (which === "none" || !(yield* exists(id, path.join(worktree, ".gitmodules")))) {
+      return;
+    }
+    if (submodulesAllowed === false) {
+      return yield* Effect.logWarning(
+        `Nest: the submodules of ${id} are not checked out: an agent without the network may have named them.`,
+      );
+    }
+    const update = Effect.flatMap(submoduleAuth(id, options), (env) =>
+      git(
+        id,
+        worktree,
+        [
+          "submodule",
+          "--quiet",
+          "update",
+          "--init",
+          ...(which === "recursive" ? ["--recursive"] : []),
+        ],
+        { env, timeout: options.mirrorTimeout ?? MIRROR_TIMEOUT },
+      ),
+    );
+    yield* options.submodules === undefined
+      ? update.pipe(
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `Nest: the submodules of ${id} could not all be checked out: ${error.cause instanceof Error ? error.cause.message : error.message}`,
+            ),
+          ),
+        )
+      : update;
+  });
+
+  /** `git worktree add` with what of the files is wanted; one that fails leaves no worktree. */
+  const addWorktree = (
+    request: AcquireRequest,
+    repo: string,
+    worktree: string,
+    options: Omit<WorktreeOptions, "kind">,
+    args: ReadonlyArray<string>,
+  ) =>
+    Effect.gen(function* () {
+      const { id } = request;
+      const sparse = options.sparse ?? [];
+      const timeout = options.mirrorTimeout ?? MIRROR_TIMEOUT;
+      yield* git(
+        id,
+        repo,
+        ["worktree", "add", ...(sparse.length === 0 ? [] : ["--no-checkout"]), ...args],
+        { timeout },
+      );
+      if (sparse.length > 0) {
+        yield* git(id, worktree, ["sparse-checkout", "set", "--no-cone", "--stdin"], {
+          stdin: `${sparse.join("\n")}\n`,
+        });
+        yield* git(id, worktree, ["read-tree", "-m", "-u", "HEAD"], { timeout });
+      }
+      yield* checkOutSubmodules(request, worktree, options);
+    }).pipe(
+      Effect.onError(() =>
+        git(request.id, repo, ["worktree", "remove", "--force", worktree]).pipe(Effect.ignore),
+      ),
+    );
+
+  /** The remote a ref names (`upstream/main`), else `origin`; none where there is neither. */
+  const remoteOf = Effect.fnUntraced(function* (id: string, repo: string, ref: string) {
+    const remotes = (yield* git(id, repo, ["remote"])).split("\n");
+    return (
+      remotes.find((remote) => remote !== "" && ref.startsWith(`${remote}/`)) ??
+      remotes.find((remote) => remote === "origin")
+    );
+  });
+
+  /** A ref as the remote has it now, in a repository on this machine (`fetch`). */
+  const fetched = Effect.fnUntraced(function* (
+    id: string,
+    repo: string,
+    ref: string,
+    options: Omit<WorktreeOptions, "kind">,
+  ) {
+    if (/^[0-9a-f]{40,64}$/.test(ref) && (yield* resolves(id, repo, ref))) {
+      return ref;
+    }
+    const remote = yield* remoteOf(id, repo, ref);
+    if (remote === undefined) {
+      return ref;
+    }
+    yield* exclusively(repo)(
+      git(id, repo, ["fetch", "--quiet", remote], {
+        timeout: options.mirrorTimeout ?? MIRROR_TIMEOUT,
+      }).pipe(
+        Effect.retry({ while: isHalfMade, schedule: Schedule.spaced("100 millis"), times: 50 }),
+      ),
+    );
+    const branch =
+      ref === "HEAD"
+        ? yield* git(id, repo, ["symbolic-ref", "--quiet", "--short", "HEAD"]).pipe(
+            Effect.orElseSucceed(() => ""),
+          )
+        : ref.replace(/^refs\/heads\//, "");
+    const there = `refs/remotes/${remote}/${branch}`;
+    return branch !== "" && (yield* resolves(id, repo, there)) ? there : ref;
+  });
+
+  const isBranchName = (id: string, repo: string, name: string) =>
+    name === "" || name.startsWith("-") || name === "HEAD"
+      ? Effect.succeed(false)
+      : git(id, repo, ["check-ref-format", `refs/heads/${name}`]).pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+
+  /** The name a `BranchNamer` gives, where it gives one. */
+  const namedBy = (id: string, repo: string, namer: BranchNamer, about: WorktreeAbout) => {
+    const asked: Effect.Effect<string, unknown> = Effect.suspend(() => {
+      const given = namer(about);
+      return Effect.isEffect(given)
+        ? given
+        : Effect.tryPromise({ try: async () => given, catch: (cause) => cause });
+    });
+    return asked.pipe(
+      Effect.catchDefect((cause) => Effect.fail(cause)),
+      Effect.flatMap((name) =>
+        Effect.flatMap(
+          typeof name === "string" ? isBranchName(id, repo, name) : Effect.succeed(false),
+          (valid) =>
+            valid
+              ? Effect.succeed(name)
+              : Effect.fail(new Error(`${JSON.stringify(name)} is not a branch's name.`)),
+        ),
+      ),
+      Effect.catch((error) =>
+        Effect.as(
+          Effect.logWarning(
+            `Nest: the branch of ${id} could not be named, so it is nest/${id}: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+          undefined,
+        ),
+      ),
+    );
+  };
+
+  /**
+   * The branch of a new worktree, made where it is not there: its name, the commit it began at, and
+   * whether it was there before.
+   */
+  const branchFor = Effect.fnUntraced(function* (
+    request: AcquireRequest,
+    repo: string,
+    options: Omit<WorktreeOptions, "kind">,
+    baseCommit: string,
+  ) {
+    const { id, about } = request;
+    const make = (name: string, commit: string) =>
+      Effect.as(git(id, repo, ["branch", "--no-track", name, commit]), {
+        branch: name,
+        baseCommit: commit,
+        existing: false,
+      });
+    const isThere = (name: string) => resolves(id, repo, `refs/heads/${name}`);
+    if (typeof options.branch === "function" && about !== undefined) {
+      const name = yield* namedBy(id, repo, options.branch, about);
+      if (name !== undefined) {
+        return yield* exclusively(repo)(
+          Effect.gen(function* () {
+            let free = name;
+            for (let suffix = 2; yield* isThere(free); suffix++) {
+              free = `${name}-${suffix}`;
+            }
+            return yield* make(free, baseCommit);
+          }),
+        );
+      }
+    }
+    const asked = typeof options.branch === "string" ? options.branch : undefined;
+    if (asked !== undefined && !(yield* isBranchName(id, repo, asked))) {
+      return yield* new WorkspaceError({ workspace: id, reason: "invalid_ref", name: asked });
+    }
+    const branch = asked ?? `nest/${id}`;
+    if (yield* isThere(branch)) {
+      // Its own, left by a worktree removed before, counts from its base as it did.
+      const start =
+        asked === undefined
+          ? baseCommit
+          : yield* git(id, repo, ["rev-parse", `refs/heads/${branch}^{commit}`]);
+      return { branch, baseCommit: start, existing: true };
+    }
+    const remote = `refs/remotes/origin/${branch}`;
+    return yield* make(
+      branch,
+      asked !== undefined && (yield* resolves(id, repo, remote))
+        ? yield* git(id, repo, ["rev-parse", `${remote}^{commit}`])
+        : baseCommit,
+    );
+  });
+
+  /** The branch git has for a worktree whose directory is gone: an agent may have changed it. */
+  const branchLeft = (id: string, repo: string, worktree: string) =>
+    git(id, repo, ["worktree", "list", "--porcelain", "-z"]).pipe(
+      Effect.map((list) =>
+        list
+          .split("\0\0")
+          .map((entry) => entry.split("\0"))
+          .find((lines) => lines.includes(`worktree ${worktree}`))
+          ?.find((line) => line.startsWith("branch refs/heads/"))
+          ?.slice("branch refs/heads/".length),
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+
+  /** Makes a worktree Nest had again: at the run's ref, on its branch, or at its commit. */
+  const makeAgain = Effect.fnUntraced(function* (
+    request: AcquireRequest,
+    repo: string,
+    stored: Readonly<Record<string, string>>,
+    options: Omit<WorktreeOptions, "kind">,
+    commit: string | undefined,
+    base: Effect.Effect<string, WorkspaceError>,
+  ) {
+    const { id } = request;
+    const worktree = stored["path"] ?? "";
+    const left = yield* branchLeft(id, repo, worktree);
+    yield* git(id, repo, ["worktree", "prune"]);
+    const branch = left ?? stored["branch"];
+    if (commit !== undefined || branch === undefined) {
+      const at = commit ?? stored["commit"] ?? (yield* base);
+      yield* addWorktree(request, repo, worktree, options, ["--detach", worktree, at]);
+      return { asGiven: true };
+    }
+    const start = stored["baseCommit"] ?? (yield* base);
+    // Deleted with the worktree, as nothing was committed on it: it begins where it did.
+    if (!(yield* resolves(id, repo, `refs/heads/${branch}`))) {
+      yield* git(id, repo, ["branch", "--no-track", branch, start]);
+    }
+    yield* addWorktree(request, repo, worktree, options, [worktree, branch]);
+    return { branch, asGiven: (yield* head(id, worktree)) === start };
+  });
+
   const acquire = Effect.fn("Workspace.acquire")(function* (request: AcquireRequest) {
-    const { id, ref, options } = request;
+    const { id, ref } = request;
     const stored = request.details;
-    // A worktree found again is made from the repository it was made from.
-    const repoOptions =
-      stored?.["repository"] !== undefined && options.repository === undefined
-        ? { ...options, repository: stored["repository"] }
-        : options;
+    // A worktree found again is made from the repository it was made from, with the same files.
+    const options: Omit<WorktreeOptions, "kind"> =
+      stored === undefined
+        ? request.options
+        : {
+            ...request.options,
+            repository: request.options.repository ?? stored["repository"],
+            sparse: stored["sparse"]?.split("\n"),
+          };
     const { repo, prefix } =
-      stored?.["repo"] !== undefined && !isUrl(repoOptions.repository ?? "")
+      stored?.["repo"] !== undefined && !isUrl(options.repository ?? "")
         ? { repo: stored["repo"], prefix: stored["prefix"] ?? "" }
-        : yield* repositoryOf(id, request.root, repoOptions);
-    const mirrored = isUrl(repoOptions.repository ?? "");
-    const commit = ref === undefined ? undefined : yield* commitOf(id, repo, ref, mirrored);
+        : yield* repositoryOf(id, request.root, options);
+    const mirrored = isUrl(options.repository ?? "");
+    const at = (name: string) =>
+      (options.fetch === true && !mirrored
+        ? fetched(id, repo, name, options)
+        : Effect.succeed(name)
+      ).pipe(Effect.flatMap((found) => commitOf(id, repo, found, mirrored)));
+    const commit = ref === undefined ? undefined : yield* at(ref);
     const atRef = commit === undefined ? {} : { ref: ref ?? "", commit };
     const base = options.base ?? stored?.["base"] ?? "HEAD";
     if (stored?.["path"] !== undefined) {
       const worktree = stored["path"];
+      const { cleanedAt: _cleanedAt, tip: _tip, ...kept } = stored;
+      const found = path.resolve(worktree, prefix);
       if (!(yield* exists(id, worktree))) {
-        // Removed by hand: made again at the run's ref, or on its branch, or at its commit.
-        yield* git(id, repo, ["worktree", "prune"]);
-        yield* git(
-          id,
-          repo,
-          commit === undefined && stored["branch"] !== undefined
-            ? ["worktree", "add", worktree, stored["branch"]]
-            : [
-                "worktree",
-                "add",
-                "--detach",
-                worktree,
-                commit ?? stored["commit"] ?? (yield* commitOf(id, repo, base, mirrored)),
-              ],
-        );
-      } else if (commit !== undefined) {
-        // Moved to the run's ref; refused when what is there would be lost.
-        yield* git(id, worktree, ["checkout", "--quiet", "--detach", commit]);
+        const again = makeAgain(request, repo, stored, options, commit, at(base));
+        const { asGiven, ...on } = yield* again;
+        const details = { ...kept, ...on, ...atRef };
+        return { path: found, details, fresh: true, asGiven } satisfies Made;
       }
-      return {
-        path: path.resolve(worktree, prefix),
-        details: { ...stored, ...atRef },
-      } satisfies Made;
+      if (commit !== undefined) {
+        // Moved to the run's ref; refused when what is there would be lost.
+        const before = yield* head(id, worktree);
+        yield* git(id, worktree, ["checkout", "--quiet", "--detach", commit]);
+        if (before !== commit) {
+          yield* checkOutSubmodules(request, worktree, options);
+        }
+      }
+      const details = { ...kept, ...atRef };
+      return { path: found, details, fresh: false, asGiven: false } satisfies Made;
     }
     const directory = path.resolve(options.directory ?? path.join(home(), "worktrees"));
     const repoName = path.basename(repo).replace(/\.git$/, "");
@@ -851,34 +1318,107 @@ export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.g
       worktree = path.join(directory, repoName, `${id}-${suffix}`);
     }
     yield* makeDirectory(id, path.dirname(worktree));
-    const kept = {
+    const sparse = options.sparse ?? [];
+    const details = {
       repo,
       path: worktree,
+      base,
       ...(prefix === "" ? {} : { prefix }),
       ...(options.repository === undefined ? {} : { repository: options.repository }),
+      ...(sparse.length === 0 ? {} : { sparse: sparse.join("\n") }),
+      ...(options.teardown === undefined ? {} : { teardown: options.teardown }),
     };
     if (commit !== undefined) {
       // At a ref, the worktree is detached: it is for looking at that commit.
-      yield* git(id, repo, ["worktree", "add", "--detach", worktree, commit]);
+      yield* addWorktree(request, repo, worktree, options, ["--detach", worktree, commit]);
       return {
         path: path.resolve(worktree, prefix),
-        details: { ...kept, base, ...atRef },
+        details: { ...details, ...atRef },
+        fresh: true,
+        asGiven: true,
       } satisfies Made;
     }
-    const baseCommit = yield* commitOf(id, repo, base, mirrored);
-    const branch = `nest/${id}`;
-    const branchExists = yield* resolves(id, repo, `refs/heads/${branch}`);
-    yield* git(
-      id,
-      repo,
-      branchExists
-        ? ["worktree", "add", worktree, branch]
-        : ["worktree", "add", "-b", branch, worktree, baseCommit],
+    const baseCommit = yield* at(base);
+    const own = yield* branchFor(request, repo, options, baseCommit);
+    yield* addWorktree(request, repo, worktree, options, [worktree, own.branch]).pipe(
+      Effect.onError(() =>
+        own.existing
+          ? Effect.void
+          : git(id, repo, ["branch", "-D", own.branch]).pipe(Effect.ignore),
+      ),
     );
     return {
       path: path.resolve(worktree, prefix),
-      details: { ...kept, branch, base, baseCommit },
+      details: {
+        ...details,
+        branch: own.branch,
+        baseCommit: own.baseCommit,
+        // One that was there before Nest is not Nest's to delete.
+        ...(own.existing && options.branch !== undefined ? { keepBranch: "true" } : {}),
+      },
+      fresh: true,
+      // A branch that was there may have what an agent committed.
+      asGiven: !own.existing || (yield* head(id, worktree)) === baseCommit,
     } satisfies Made;
+  });
+
+  /** Copies one path of the repository's checkout into a worktree, and nothing out of either. */
+  const copyInto = (id: string, repo: string, worktree: string, given: string) =>
+    Effect.tryPromise({
+      try: async () => {
+        const from = path.resolve(repo, given);
+        const to = path.resolve(worktree, given);
+        const isIn = (root: string, file: string) => file.startsWith(`${root}${path.sep}`);
+        if (!isIn(repo, from) || path.relative(repo, from).split(path.sep)[0] === ".git") {
+          throw new Error(`copy: ${given} is not a path in the repository.`);
+        }
+        if ((await entryAt(from)) === undefined) {
+          return;
+        }
+        // A directory above it may be a link out, in the checkout or among the commit's files.
+        let above = path.dirname(to);
+        while ((await entryAt(above)) === undefined) {
+          above = path.dirname(above);
+        }
+        const [source, target] = [await realpath(path.dirname(from)), await realpath(above)];
+        const [repoRoot, root] = [await realpath(repo), await realpath(worktree)];
+        if (
+          (source !== repoRoot && !isIn(repoRoot, source)) ||
+          (target !== root && !isIn(root, target))
+        ) {
+          throw new Error(`copy: ${given} is behind a link that leads out.`);
+        }
+        await mkdir(path.dirname(to), { recursive: true });
+        // A link where the file goes would be written through.
+        if ((await entryAt(to))?.isSymbolicLink() !== true) {
+          await cp(from, to, { recursive: true, force: false, verbatimSymlinks: true });
+        }
+      },
+      catch: (cause) => new WorkspaceError({ workspace: id, reason: "io", cause }),
+    });
+
+  const setUp = Effect.fn("Workspace.setUp")(function* (request: SetUpRequest) {
+    const { id, made, setup, env } = request;
+    const { repo = "", path: worktree = made.path } = made.details;
+    yield* Effect.forEach(request.copy ?? [], (given) => copyInto(id, repo, worktree, given), {
+      discard: true,
+    });
+    if (setup === undefined) {
+      return;
+    }
+    const ran = yield* run(spawner, id, ["sh", "-c", setup.command], {
+      cwd: made.path,
+      env: { ...env, ...hostEnv(id, made.details) },
+      timeout: setup.timeout ?? SETUP_TIMEOUT,
+    });
+    if (ran.exitCode !== 0) {
+      return yield* new WorkspaceError({
+        workspace: id,
+        reason: "setup_failed",
+        command: setup.command,
+        output: endOf(ran),
+      });
+    }
   });
 
   const remove = Effect.fn("Workspace.remove")(function* (
@@ -886,12 +1426,12 @@ export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.g
     details: Readonly<Record<string, string>>,
     force: boolean,
   ) {
-    const { repo, path: worktree, branch, baseCommit } = details;
+    const { repo, path: worktree, branch, baseCommit, teardown } = details;
     if (repo === undefined || worktree === undefined) {
       return;
     }
     if (yield* exists(id, worktree)) {
-      const status = yield* statusOf(id, worktree);
+      const status = yield* unsavedIn(id, worktree);
       if (status !== "" && !force) {
         return yield* new WorkspaceError({
           workspace: id,
@@ -899,12 +1439,36 @@ export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.g
           cause: new Error(`${worktree} has uncommitted changes:\n${status}`),
         });
       }
-      yield* git(id, repo, ["worktree", "remove", ...(force ? ["--force"] : []), worktree]);
+    }
+    if (teardown !== undefined && details["cleanedAt"] === undefined) {
+      const ran = yield* run(spawner, id, ["sh", "-c", teardown], {
+        cwd: repo,
+        env: hostEnv(id, details),
+        timeout: TEARDOWN_TIMEOUT,
+      });
+      if (ran.exitCode !== 0) {
+        const failed = new WorkspaceError({
+          workspace: id,
+          reason: "teardown_failed",
+          command: teardown,
+          output: endOf(ran),
+        });
+        if (!force) {
+          return yield* failed;
+        }
+        yield* Effect.logWarning(`Nest: ${failed.message}`);
+      }
+    }
+    // The teardown may have removed it.
+    if (yield* exists(id, worktree)) {
+      // Git removes none with submodules without force, and what is in them was looked at above.
+      const forced = force || (yield* exists(id, path.join(worktree, ".gitmodules")));
+      yield* git(id, repo, ["worktree", "remove", ...(forced ? ["--force"] : []), worktree]);
     }
     yield* git(id, repo, ["worktree", "prune"]);
     // The branch goes too when nothing was committed on it; otherwise, or when git cannot tell, it
     // keeps the work.
-    if (branch !== undefined && baseCommit !== undefined) {
+    if (branch !== undefined && baseCommit !== undefined && details["keepBranch"] !== "true") {
       const ahead = yield* git(id, repo, ["rev-list", "--count", `${baseCommit}..${branch}`]).pipe(
         Effect.orElseSucceed(() => undefined),
       );
@@ -922,7 +1486,7 @@ export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.g
     if (worktree === undefined || !(yield* exists(id, worktree))) {
       return "";
     }
-    return yield* statusOf(id, worktree);
+    return yield* unsavedIn(id, worktree);
   });
 
   const report = Effect.fn("Workspace.report")(function* (
@@ -956,9 +1520,105 @@ export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.g
     } satisfies WorkReport;
   });
 
-  const head = (id: string, worktree: string) => git(id, worktree, ["rev-parse", "HEAD"]);
+  const present = (details: Readonly<Record<string, string>>) =>
+    details["path"] === undefined
+      ? Effect.succeed(false)
+      : exists(details["path"], details["path"]);
 
-  return { acquire, uncommitted, head, report, remove };
+  const isLoose = Effect.fn("Workspace.isLoose")(function* (
+    id: string,
+    details: Readonly<Record<string, string>>,
+  ) {
+    const holding = yield* git(id, details["path"] ?? "", [
+      "for-each-ref",
+      "--count=1",
+      "--contains=HEAD",
+      "--format=%(refname)",
+      "refs/heads",
+      "refs/remotes",
+      "refs/tags",
+      "refs/pull",
+    ]);
+    return holding === "";
+  });
+
+  /** The branch a worktree's work goes to: its base, where that is a branch, else the default one. */
+  const targetOf = Effect.fnUntraced(function* (
+    id: string,
+    { repo = "", base = "HEAD" }: Readonly<Record<string, string>>,
+  ) {
+    const name = base.replace(/^(?:refs\/heads\/|refs\/remotes\/origin\/|origin\/)/, "");
+    const targets =
+      base === "HEAD"
+        ? ["refs/remotes/origin/HEAD", "HEAD"]
+        : [`refs/remotes/origin/${name}`, `refs/heads/${name}`, "refs/remotes/origin/HEAD"];
+    for (const target of targets) {
+      if (yield* resolves(id, repo, target)) {
+        return yield* git(id, repo, ["rev-parse", `${target}^{commit}`]);
+      }
+    }
+    return undefined;
+  });
+
+  const isMerged = Effect.fn("Workspace.isMerged")(function* (
+    id: string,
+    details: Readonly<Record<string, string>>,
+  ) {
+    const { path: worktree = "", baseCommit } = details;
+    const target = yield* targetOf(id, details);
+    if (target === undefined || baseCommit === undefined) {
+      return false;
+    }
+    const tip = yield* head(id, worktree);
+    if ((yield* git(id, worktree, ["rev-list", "--count", `${baseCommit}..${tip}`])) === "0") {
+      return false;
+    }
+    // `+` is before a commit whose change the target does not have.
+    const isMissing = (commit: string) =>
+      Effect.map(git(id, worktree, ["cherry", target, commit]), (lines) => /^\+/m.test(lines));
+    if (!(yield* isMissing(tip))) {
+      return true;
+    }
+    // Squashed: the whole of it as one commit, which is made only to compare.
+    const fork = yield* git(id, worktree, ["merge-base", target, tip]);
+    const whole = yield* git(
+      id,
+      worktree,
+      ["commit-tree", `${tip}^{tree}`, "-p", fork, "-m", "squashed"],
+      {
+        env: {
+          GIT_AUTHOR_NAME: "nest",
+          GIT_AUTHOR_EMAIL: "nest@localhost",
+          GIT_COMMITTER_NAME: "nest",
+          GIT_COMMITTER_EMAIL: "nest@localhost",
+        },
+      },
+    );
+    return !(yield* isMissing(whole));
+  });
+
+  const refresh = Effect.fnUntraced(function* (
+    id: string,
+    { repo = "", repository = "" }: Readonly<Record<string, string>>,
+  ) {
+    if (!isUrl(repository) && (yield* remoteOf(id, repo, "")) !== undefined) {
+      yield* exclusively(repo)(git(id, repo, ["fetch", "--quiet", "origin"]));
+    }
+  });
+
+  return {
+    acquire,
+    setUp,
+    exclusively: (id) => exclusively(`worktree ${id}`),
+    present,
+    isLoose,
+    isMerged,
+    refresh,
+    uncommitted,
+    head,
+    report,
+    remove,
+  };
 });
 
 // --- diffs -------------------------------------------------------------------------------------

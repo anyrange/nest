@@ -356,6 +356,12 @@ describe("cli", () => {
             run(["run", "hi", "--worktree=main", "--workspace=/tmp", ...root]),
           );
           assert.match(String(both), /--worktree or --workspace, not both/);
+          const newOne = yield* Effect.flip(
+            run(["run", "hi", "--branch=x", "--workspace=current", ...root]),
+          );
+          assert.match(String(newOne), /--branch, --base and --fetch are for a new worktree/);
+          const idle = yield* Effect.flip(run(["workspace", "clean", "--idle=ages", ...root]));
+          assert.match(String(idle), /--idle is a length of time/);
           const folder = yield* Effect.flip(
             run(["machine", "add", "box", "--url=https://x", "--directory=/a", ...root]),
           );

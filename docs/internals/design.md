@@ -98,6 +98,7 @@ the package manager.
 | `History.ts`                                                    | A turn's input as text, and a thread's title                                                                                                 |
 | `Policy.ts`                                                     | The access policy that answers permission requests in `auto` mode                                                                            |
 | `Errors.ts`, `errorText.ts`                                     | The tagged errors; an error's message with its causes, never for an HTTP body                                                                |
+| `Cleanup.ts`                                                    | Which worktrees no one needs, and the removal of their directories                                                                           |
 | `Workspace.ts`                                                  | Workspaces: choices, worktrees and their mirrors, `exec` on the host, `diff`                                                                 |
 | `Store.ts`, `Events.ts`, `Projection.ts`                        | The store's contract, the events, and the fold from events to threads, runs, requests and steers                                             |
 | `StorageAdapter.ts`, `Tables.ts`                                | What a database must do to hold a store, and the tables it is given, as data                                                                 |
@@ -451,7 +452,13 @@ worker knows of machines but one outbox row.
   runs is open, a message to a thread archived since, an agent's schedule past `maxSchedules`: each
   is checked where it is written, not read before.
 - **A workspace is chosen per run and recorded only for a worktree**, which the thread keeps; a
-  dispatch's choice is recorded as JSON, so a worktree's `auth` and directories are the preset's.
+  dispatch's choice is recorded as JSON, so a worktree's `auth`, commands and directories are the
+  preset's.
+- **A worktree's setup is outside the sandbox**, so it runs only on what the host gave: at the commit
+  a run no agent started asked for, or where the agent has `full` access. The record says `pending`
+  from before it runs until it has, so one a dead worker left is run again (`Attempt.ts`).
+- **Cleaning keeps the record** and removes the directory (`Cleanup.ts`), under the lock a run takes
+  its worktree under, so the two never meet.
   A run without a `ref` records the ref it inherited.
 - **Errors read back lose their cause.** A failed run is stored with its error's tag, message
   and fields, not its `cause`, which may hold a harness's stderr. The message is the one its class
