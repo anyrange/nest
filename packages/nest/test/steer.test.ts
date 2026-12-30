@@ -273,6 +273,10 @@ describe("a steer from another process", () => {
       assert.strictEqual(again.steer, steered.steer);
       assert.strictEqual((yield* threadRuns(client, run.thread)).length, 2);
       assert.deepStrictEqual(yield* statusesOf(client, run.id), ["queued: no_turn"]);
+      // A blank key is no key: two steers with one are two steers.
+      const blank = yield* run.steer("third", { idempotencyKey: "" });
+      const blankAgain = yield* run.steer("fourth", { idempotencyKey: "" });
+      assert.notStrictEqual(blankAgain.steer, blank.steer);
     }).pipe(Effect.scoped),
   );
 
