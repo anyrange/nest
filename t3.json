@@ -1,0 +1,11 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Dev Perch",
+      "command": "pnpm --filter perch dev",
+      "icon": "play",
+      "stopOnSettle": true
+    }
+  ]
+}
