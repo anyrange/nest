@@ -58,6 +58,7 @@ export const ModelPicker = ({
       favorites={favorites.map(keyOf)}
       onFavoriteChange={toggleFavorite}
       disabled={catalog === undefined}
+      align="start"
       title="Model and reasoning"
       className="text-muted-foreground hover:text-foreground"
     />

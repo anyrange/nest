@@ -156,7 +156,7 @@ export const Composer = ({
   readonly under?: ReactNode;
   /** The branch it works on (a picker, or its name), on the right under the box. */
   readonly branch?: ReactNode;
-  /** How full the thread's context is, beside the model. */
+  /** How full the thread's context is, on the right by the send button. */
   readonly meter?: ReactNode;
   readonly draftKey: string;
   readonly settings: SendSettings;
@@ -433,6 +433,7 @@ export const Composer = ({
                   },
                 ]}
               />
+              <ModelPicker model={settings.model} onPick={(model) => onSettings({ model })} />
               <AccessPicker
                 value={LEVELS.find((each) => each.mode === settings.access)?.id ?? "workspace"}
                 unavailable={unavailable}
@@ -467,7 +468,6 @@ export const Composer = ({
                   <ListChecksIcon />
                 </ComposerButton>
               ) : null}
-              <ModelPicker model={settings.model} onPick={(model) => onSettings({ model })} />
             </>
           }
         />
