@@ -174,6 +174,11 @@ interface ToolBase<S, O, A extends Audience> {
   readonly input: S;
   /** For a typed answer: MCP's `structuredContent`, and JSON text. */
   readonly output?: O;
+  /**
+   * How long a call may take, in milliseconds, before it is stopped and the caller is told so.
+   * Default: as long as its turn.
+   */
+  readonly timeout?: number;
   /** Who may call it. Default: an agent. */
   readonly audience?: A;
   /** Whether it changes anything. Default: it does (`write`). */
@@ -315,6 +320,7 @@ const ofTool = (given: Tool.Tool): ToolDefinition<Services> => {
     description: spec.description,
     input: spec.input.schema,
     ...(spec.output === undefined ? {} : { output: spec.output.schema }),
+    ...(spec.timeout === undefined ? {} : { timeout: spec.timeout }),
     run: (input, { scope }) =>
       Effect.provideService(
         spec.run(input),

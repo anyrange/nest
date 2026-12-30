@@ -1533,7 +1533,12 @@ export const make = Effect.fnUntraced(function* (
           ? {}
           : { instructionsMode: settings.instructionsMode }),
         tools: toolSet,
-        mountMcp: set.list.length > 0 ? host.mount(toolSet) : Effect.succeed(undefined),
+        mountMcp:
+          set.list.length > 0
+            ? host.mount(
+                harness.capabilities.quotesKeys === true ? ToolHost.unquoted(toolSet) : toolSet,
+              )
+            : Effect.succeed(undefined),
         ...(settings.mcpServers.length === 0 ? {} : { mcpServers: settings.mcpServers }),
         output:
           native && spec.result !== undefined ? Schemas.objectSchemaOf(spec.result) : undefined,

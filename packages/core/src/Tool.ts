@@ -4,6 +4,7 @@
 // value, which either API takes.
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import * as Predicate from "effect/Predicate";
@@ -184,6 +185,8 @@ export interface Spec extends Tool {
   readonly input: Schemas.Codec;
   /** The output's codec, for a tool whose answer is typed (MCP's `structuredContent`). */
   readonly output: Schemas.Codec | undefined;
+  /** How long a call may take, in milliseconds. Default: as long as its turn. */
+  readonly timeout: number | undefined;
   /**
    * Answers a call. What it succeeds with is what the agent is told: a string as it is, a
    * `RichResult` as its blocks, anything else as JSON. A failure is told to the agent as an error
@@ -202,6 +205,7 @@ const build = (
   description: string,
   input: Schemas.Any,
   output: Schemas.Any | undefined,
+  timeout: Duration.Input | undefined,
   run: Spec["run"],
 ): Spec => ({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the input type is only a type: nothing is there at run time.
@@ -210,6 +214,7 @@ const build = (
   description,
   input: Schemas.inputCodecOf(input, `Tool ${name}'s input`),
   output: output === undefined ? undefined : Schemas.codecOf(output, `Tool ${name}'s output`),
+  timeout: timeout === undefined ? undefined : Duration.toMillis(Duration.fromInputUnsafe(timeout)),
   run,
 });
 
@@ -231,6 +236,8 @@ export const make: {
       readonly description: string;
       readonly input: S;
       readonly output: O;
+      /** How long a call may take before it is stopped. Default: as long as its turn. */
+      readonly timeout?: Duration.Input;
       readonly run: (
         input: Schemas.TypeOf<S>,
       ) => Effect.Effect<Schemas.InputOf<O> | RichResult, unknown, Services>;
@@ -241,6 +248,8 @@ export const make: {
     definition: {
       readonly description: string;
       readonly input: S;
+      /** How long a call may take before it is stopped. Default: as long as its turn. */
+      readonly timeout?: Duration.Input;
       readonly run: (input: Schemas.TypeOf<S>) => Effect.Effect<unknown, unknown, Services>;
     },
   ): Tool<Schemas.TypeOf<S>>;
@@ -250,9 +259,18 @@ export const make: {
     readonly description: string;
     readonly input: InputSchema;
     readonly output?: InputSchema;
+    readonly timeout?: Duration.Input;
     readonly run: (input: unknown) => Effect.Effect<unknown, unknown, Services>;
   },
-): Tool => build(name, definition.description, definition.input, definition.output, definition.run);
+): Tool =>
+  build(
+    name,
+    definition.description,
+    definition.input,
+    definition.output,
+    definition.timeout,
+    definition.run,
+  );
 
 /** The run's workspace as an async tool or check sees it: its `exec` a Promise. */
 export interface PlainWorkspace {
@@ -332,6 +350,11 @@ export interface Definition<S extends InputSchema, O extends InputSchema | undef
   /** For a typed answer: the agent gets it as MCP's `structuredContent`, and as JSON text. */
   readonly output?: O;
   /**
+   * How long a call may take, in milliseconds, before its `signal` is aborted and the agent is told
+   * so. Default: as long as its turn.
+   */
+  readonly timeout?: number;
+  /**
    * Answers a call. What it returns is what the agent is told: a string as it is, a `RichResult`
    * as its blocks, anything else as JSON. What it throws is told to the agent as an error it can
    * correct.
@@ -351,6 +374,7 @@ export const define = <S extends InputSchema, O extends InputSchema | undefined 
     definition.description,
     definition.input,
     definition.output,
+    definition.timeout,
     Effect.fnUntraced(function* (input) {
       const context = yield* ToolContext;
       return yield* Effect.tryPromise({

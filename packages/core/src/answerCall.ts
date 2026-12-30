@@ -22,13 +22,27 @@ export const answerCall = (
     readonly name: string;
     readonly input: Schemas.Codec;
     readonly output: Schemas.Codec | undefined;
+    /** How long a call may take, in milliseconds. */
+    readonly timeout?: number | undefined;
   },
   input: unknown,
   run: (input: unknown) => Effect.Effect<unknown, unknown>,
 ): Effect.Effect<Outcome> =>
   tool.input.decode(input).pipe(
     Effect.mapError((issues) => `The input does not match the tool's schema:\n${issues}`),
-    Effect.flatMap(({ value }) => run(value).pipe(Effect.mapError((error) => withCauses(error)))),
+    Effect.flatMap(({ value }) => {
+      const answered = run(value).pipe(Effect.mapError((error) => withCauses(error)));
+      const { timeout } = tool;
+      return timeout === undefined
+        ? answered
+        : Effect.timeoutOrElse(answered, {
+            duration: timeout,
+            orElse: () =>
+              Effect.fail(
+                `${tool.name} was stopped: it took longer than its timeout (${timeout / 1000} seconds).`,
+              ),
+          });
+    }),
     Effect.flatMap((value) => outcomeOf(tool.name, value, tool.output)),
     Effect.catchCause((cause) => {
       if (Cause.hasInterruptsOnly(cause)) {

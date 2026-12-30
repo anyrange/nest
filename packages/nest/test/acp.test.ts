@@ -43,6 +43,7 @@ import {
   access,
   ADD_TOOLS,
   FAKE_ACP,
+  FIXTURES,
   json,
   kindOf,
   mcpTools,
@@ -66,7 +67,23 @@ const fake = (caps: Record<string, unknown> = {}, mode?: string) =>
   );
 
 const fakeClaude = build(claude({ command: process.execPath, args: [FAKE_ACP], label: "fake" }));
-const fakeCodex = build(codex({ command: process.execPath, args: [FAKE_ACP], label: "fake" }));
+/** What stands for the machine's `codex`, a program to start by its path. */
+const CODEX_PATH = join(mkdtempSync(join(tmpdir(), "nest-codex-")), "codex");
+writeFileSync(
+  CODEX_PATH,
+  `#!/bin/sh\nexec '${process.execPath}' '${join(FIXTURES, "fake-codex.ts")}' "$@"\n`,
+  { mode: 0o755 },
+);
+const codexWith = (env: Readonly<Record<string, string>>) =>
+  build(
+    codex({
+      command: process.execPath,
+      args: [FAKE_ACP],
+      label: "fake",
+      env: { CODEX_PATH, ...env },
+    }),
+  );
+const fakeCodex = codexWith({});
 
 it.live("a program's stderr is kept by lines, however it was written", () =>
   Effect.gen(function* () {
@@ -350,6 +367,73 @@ describe("acp harness", () => {
           assert.strictEqual(yield* modeAt("workspace"), "workspace-write");
           assert.strictEqual(yield* modeAt("full"), "agent-full-access");
           assert.isFalse(harness.access?.(access("none")).held);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("keeps the user's own MCP servers from a Codex session below full", () =>
+        Effect.gen(function* () {
+          const servers = [
+            {
+              name: "local",
+              enabled: true,
+              transport: { type: "stdio", command: "run", args: [] },
+            },
+            { name: "web", transport: { type: "streamable_http", url: "https://example.com/mcp" } },
+            { name: "kept", transport: { type: "stdio", command: "keep" } },
+          ];
+          const own = {
+            model_verbosity: "low",
+            features: { apps: true, web: true },
+            mcp_servers: { kept: { command: "keep", enabled: true } },
+          };
+          const harness = yield* codexWith({
+            FAKE_CODEX_SERVERS: JSON.stringify(servers),
+            CODEX_CONFIG: JSON.stringify(own),
+          });
+          const configAt = (level: "read" | "workspace" | "full") =>
+            Effect.gen(function* () {
+              const session = yield* harness.open(sessionOptions({ access: access(level) }));
+              return json(String(json((yield* reply(session, "hi")).text)["CODEX_CONFIG"]));
+            });
+          const held = {
+            model_verbosity: "low",
+            features: { apps: false, plugins: false, web: true },
+            mcp_servers: {
+              local: { enabled: false, command: "run" },
+              web: { enabled: false, url: "https://example.com/mcp" },
+              // The host's own word on a server stands.
+              kept: { command: "keep", enabled: true },
+            },
+          };
+          assert.deepStrictEqual(yield* configAt("read"), held);
+          assert.deepStrictEqual(yield* configAt("workspace"), held);
+          assert.deepStrictEqual(yield* configAt("full"), own);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("refuses a Codex session below full whose user's servers it cannot learn", () =>
+        Effect.gen(function* () {
+          const harness = yield* codexWith({ FAKE_CODEX_SERVERS: "an error" });
+          const refused = yield* Effect.flip(harness.open(sessionOptions()));
+          assert.strictEqual(refused.reason, "access_not_held");
+          assert.include(refused.message, "did not say which MCP servers its user has");
+          const best = yield* harness.open(sessionOptions({ enforce: "best" }));
+          const { events } = yield* turnOf(best, "hi");
+          assert.isTrue(noticesOf(events).some((notice) => notice.includes("MCP servers")));
+          yield* harness.open(sessionOptions({ access: access("full", "auto", true) }));
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("has Claude Code wait for a tool as long as the tool takes, unless told", () =>
+        Effect.gen(function* () {
+          const waits = (env: Readonly<Record<string, string>>) =>
+            Effect.gen(function* () {
+              const options = { command: process.execPath, args: [FAKE_ACP], label: "fake", env };
+              const session = yield* (yield* build(claude(options))).open(sessionOptions());
+              return String(json((yield* reply(session, "hi")).text)["MCP_TOOL_TIMEOUT"]);
+            });
+          assert.strictEqual(yield* waits({}), "86400000");
+          assert.strictEqual(yield* waits({ MCP_TOOL_TIMEOUT: "5000" }), "5000");
         }).pipe(Effect.scoped),
       );
 

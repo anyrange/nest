@@ -13,11 +13,13 @@ import { join } from "node:path";
 
 import { afterEach, assert, describe, it, vi } from "vite-plus/test";
 
+import { z } from "zod";
+
 import type { Nest } from "@nest/core";
 import { pastedCode, signInPage } from "@nest/provider-acp/AntigravityAuth";
 import { antigravity } from "../src/acp.ts";
 import type { AntigravityOptions } from "../src/acp.ts";
-import { createNest } from "../src/index.ts";
+import { createNest, defineTool } from "../src/index.ts";
 import { FIXTURES } from "./helpers.ts";
 
 afterEach(() => {
@@ -150,6 +152,31 @@ describe("antigravity()", () => {
       await answer(nest, "4/s3cr3t");
       await phaseIs(nest, "failed");
       assert.notInclude(JSON.stringify(await nest.auth.state("antigravity")), "s3cr3t");
+    });
+  });
+
+  it("gives a tool its input's keys without the quotes Antigravity sends them in", async () => {
+    const agy = setUp({ FAKE_ACP_CAPS: "{}" });
+    agy.signIn();
+    const seen: Array<unknown> = [];
+    const tool = defineTool({
+      name: "set_options",
+      description: "Sets options",
+      input: z.object({ options: z.record(z.string(), z.unknown()) }),
+      run: async (input) => {
+        seen.push(input);
+        return "set";
+      },
+    });
+    await using(agy, async (nest) => {
+      const run = await nest.dispatch({
+        message: `tool:set_options:${JSON.stringify({ options: { '"effort"': "high" } })}`,
+        model: { provider: "antigravity", model: "default" },
+        tools: [tool],
+        access: "full",
+      });
+      assert.strictEqual((await run.wait()).status, "succeeded");
+      assert.deepStrictEqual(seen, [{ options: { effort: "high" } }]);
     });
   });
 

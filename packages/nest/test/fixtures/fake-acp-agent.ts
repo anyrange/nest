@@ -1251,6 +1251,8 @@ acp
             "CODEX_HOME",
             "FAKE_ACCOUNT",
             "CLAUDE_CODE_THINKING_DISPLAY",
+            "CODEX_CONFIG",
+            "MCP_TOOL_TIMEOUT",
           ].flatMap((name) => {
             const value = process.env[name];
             return value === undefined ? [] : [[name, value]];

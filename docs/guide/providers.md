@@ -553,6 +553,8 @@ interface Harness {
     readonly modes?: boolean;
     readonly questions?: boolean;
     readonly externalMcp?: boolean;
+    /** Its agent quotes the keys of a tool's input (`"\\"effort\\""`): Nest reads each once. */
+    readonly quotesKeys?: boolean;
   };
   readonly open: (options: SessionOptions) => Effect<Session, HarnessError, Scope>;
   readonly planUsage?: Effect<PlanUsage>; // never fails: `available: false` says why

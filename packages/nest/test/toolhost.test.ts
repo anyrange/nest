@@ -258,6 +258,66 @@ describe("tools", () => {
         }),
       );
 
+      it.effect("a call over its tool's timeout is stopped, and the agent is told", () =>
+        Effect.gen(function* () {
+          let stopped = false;
+          const tools = ToolHost.toolSet(
+            [
+              Tool.make("stuck", {
+                description: "Never ends",
+                input: Schema.Struct({}),
+                timeout: "50 millis",
+                run: () =>
+                  Effect.never.pipe(
+                    Effect.onInterrupt(() =>
+                      Effect.sync(() => {
+                        stopped = true;
+                      }),
+                    ),
+                  ),
+              }),
+            ],
+            <A, E>(effect: Effect.Effect<A, E, unknown>) => effect as Effect.Effect<A, E>,
+          );
+          const host = yield* ToolHost.ToolHost;
+          const client = yield* mcpClient(yield* host.mount(tools));
+          assert.deepStrictEqual(yield* client.callTool("stuck", {}), {
+            text: "stuck was stopped: it took longer than its timeout (0.05 seconds).",
+            isError: true,
+          });
+          assert.isTrue(stopped);
+        }),
+      );
+
+      it.effect("reads quoted keys once, and leaves those that would become one", () =>
+        Effect.gen(function* () {
+          const seen: Array<unknown> = [];
+          const { call } = ToolHost.unquoted({
+            list: [],
+            call: (_name, input) => {
+              seen.push(input);
+              return Effect.succeed({ text: "", isError: false });
+            },
+          });
+          yield* call("any", {
+            model: { options: { '"effort"': '"high"', plain: 1 } },
+            list: [{ '"a\\"b"': 1 }],
+            twice: { '"\\"x\\""': 1 },
+            both: { a: 1, '"a"': 2 },
+            odd: { '"': 1, '"no': 2, '"a"b"': 3 },
+          });
+          assert.deepStrictEqual(seen, [
+            {
+              model: { options: { effort: '"high"', plain: 1 } },
+              list: [{ 'a"b': 1 }],
+              twice: { '"x"': 1 },
+              both: { a: 1, '"a"': 2 },
+              odd: { '"': 1, '"no': 2, '"a"b"': 3 },
+            },
+          ]);
+        }),
+      );
+
       it.effect("the stdio bridge carries MCP to the HTTP endpoint, its calls side by side", () =>
         Effect.gen(function* () {
           const host = yield* ToolHost.ToolHost;

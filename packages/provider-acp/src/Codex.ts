@@ -142,6 +142,98 @@ export const concern = (session: {
     : `the checkout has its own Codex config, ${config}, which Codex reads after Nest's settings and may loosen its sandbox.`;
 };
 
+// --- the machine user's own servers ------------------------------------------------------------
+
+/** What holds a session: variables for the adapter's process, or why it cannot be held. */
+export interface Held {
+  readonly env?: Readonly<Record<string, string>> | undefined;
+  readonly concern?: string | undefined;
+}
+
+/** What Nest reads of `codex mcp list --json`. */
+const ServerList = Schema.fromJsonString(
+  Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      transport: Schema.Struct({
+        command: Schema.optional(Schema.NullOr(Schema.String)),
+        url: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    }),
+  ),
+);
+const decodeServers = Schema.decodeUnknownOption(ServerList);
+
+const Table = Schema.Record(Schema.String, Schema.Unknown);
+const decodeTable = Schema.decodeUnknownOption(Table);
+const decodeOwn = Schema.decodeUnknownOption(Schema.fromJsonString(Table));
+const tableOf = (value: unknown) => Option.getOrElse(decodeTable(value), () => ({}));
+
+/** The adapter's variable for settings it gives Codex with each thread. */
+const CONFIG = "CODEX_CONFIG";
+
+/**
+ * Keeps a session below `full` from the machine user's own MCP servers, plugins and apps, which run
+ * outside Codex's sandbox, by the adapter's `CODEX_CONFIG`: it goes with each thread, where a launch
+ * argument's tables are replaced. Codex puts the table together with the user's, so each server is
+ * turned off by its name, with its `command` or `url`, without which Codex refuses the entry. A
+ * `CODEX_CONFIG` of the host's own wins, server by server. Asked at each session, as the user may
+ * add a server meanwhile.
+ */
+export const held =
+  (program: {
+    readonly command: string | undefined;
+    readonly env?: Readonly<Record<string, string>> | undefined;
+    readonly label: string;
+  }) =>
+  (session: {
+    readonly access: Access.Settings;
+  }): Effect.Effect<Held, never, ChildProcessSpawner.ChildProcessSpawner> =>
+    Effect.gen(function* () {
+      if (session.access.level === "full") {
+        return {};
+      }
+      const { command, env } = program;
+      const home = env?.["CODEX_HOME"] ?? process.env["CODEX_HOME"] ?? join(homedir(), ".codex");
+      const servers =
+        command === undefined
+          ? existsSync(join(home, "config.toml"))
+            ? undefined
+            : []
+          : Option.getOrUndefined(
+              decodeServers(
+                yield* JsonLines.output({ command, args: ["mcp", "list", "--json"], env }),
+              ),
+            );
+      if (servers === undefined) {
+        return {
+          concern: `${program.label} did not say which MCP servers its user has, which run outside its sandbox, so they cannot be kept from it.`,
+        };
+      }
+      const given = env?.[CONFIG] ?? process.env[CONFIG];
+      const own = given === undefined ? {} : Option.getOrUndefined(decodeOwn(given));
+      if (own === undefined) {
+        return { concern: `${CONFIG} is not a JSON object.` };
+      }
+      const off = servers.map(({ name, transport: { command: runs, url } }): [string, unknown] => [
+        name,
+        {
+          enabled: false,
+          ...(Predicate.isNotNullish(runs) ? { command: runs } : {}),
+          ...(Predicate.isNotNullish(url) ? { url } : {}),
+        },
+      ]);
+      return {
+        env: {
+          [CONFIG]: JSON.stringify({
+            ...own,
+            features: { ...tableOf(own["features"]), apps: false, plugins: false },
+            mcp_servers: { ...Object.fromEntries(off), ...tableOf(own["mcp_servers"]) },
+          }),
+        },
+      };
+    });
+
 // --- discovery ---------------------------------------------------------------------------------
 
 const Effort = Schema.Struct({

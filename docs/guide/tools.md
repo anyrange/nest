@@ -26,13 +26,14 @@ export const searchIssues = defineTool({
 
 ### Options
 
-| Option        | Required | Description                                                                         |
-| ------------- | -------- | ----------------------------------------------------------------------------------- |
-| `name`        | yes      | `snake_case` identifier. Nest keeps `submit_result` and `report_problem` for itself |
-| `description` | yes      | Shown to the model                                                                  |
-| `input`       | yes      | Standard Schema with JSON Schema. Validated before `run` is called.                 |
-| `output`      | no       | Optional output schema; adds MCP `structuredContent` alongside JSON text            |
-| `run`         | yes      | `async (input, context) => result`                                                  |
+| Option        | Required | Description                                                                                     |
+| ------------- | -------- | ----------------------------------------------------------------------------------------------- |
+| `name`        | yes      | `snake_case` identifier. Nest keeps `submit_result` and `report_problem` for itself             |
+| `description` | yes      | Shown to the model                                                                              |
+| `input`       | yes      | Standard Schema with JSON Schema. Validated before `run` is called.                             |
+| `output`      | no       | Optional output schema; adds MCP `structuredContent` alongside JSON text                        |
+| `timeout`     | no       | Milliseconds a call may take ([below](#how-long-a-call-may-take)). Default: as long as its turn |
+| `run`         | yes      | `async (input, context) => result`                                                              |
 
 ### `context` (`ToolContext`)
 
@@ -88,6 +89,15 @@ const screenshot = defineTool({
   for an in-process provider), each other block is named instead, never its bytes. The run's events keep a block's bytes only when they are small
   ([providers.md](providers.md#session-events)).
 - A plain value that looks like one is not taken for a `RichResult`: only these helpers make one.
+
+### How long a call may take
+
+A call may take as long as its turn. With `timeout`, one that takes longer is stopped: its `signal` is aborted, and the agent is told so as an error it can answer (`<tool> was stopped: it took longer than its timeout (30 seconds).`). `Tool.make` takes a `Duration` (`"30 seconds"`), and a tool of a [toolkit](toolkits.md) takes `timeout` too.
+
+An agent may give up on a call by itself while the tool goes on:
+
+- **Claude Code** does after a minute by default. `claude()` raises that to a day (`MCP_TOOL_TIMEOUT`, in milliseconds), unless the environment or its `env` sets the variable. It applies to every MCP server of the session.
+- **Codex** was seen to wait for a call of 130 seconds. Its adapter has no setting for a server's limit.
 
 ### The run's workspace
 
