@@ -985,6 +985,7 @@ const WORKSPACE_STATUS: Readonly<Partial<Record<Workspace.WorkspaceError["reason
   not_found: 404,
   in_use: 409,
   uncommitted: 409,
+  no_directory: 400,
   not_git: 400,
   invalid_ref: 400,
   invalid_repository: 400,
@@ -1014,6 +1015,7 @@ const ATTACHMENT_MESSAGE: Readonly<Record<Attachments.AttachmentProblem, string>
 
 const WORKSPACE_MESSAGE: Readonly<Record<Workspace.WorkspaceError["reason"], string>> = {
   not_found: "There is no such workspace.",
+  no_directory: "The directory the run is to work in does not exist.",
   not_git: "The directory is not in a git repository, so it cannot have worktrees.",
   command_failed: "A command the workspace needs failed.",
   uncommitted:

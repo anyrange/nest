@@ -30,6 +30,7 @@ import type { DiffFile, DiffResult } from "./Snapshots.ts";
 
 /**
  * - `not_found`: there is no such workspace.
+ * - `no_directory`: the directory a run is to work in (`workspace`) does not exist: moved, or deleted.
  * - `not_git`: a worktree was asked for outside a git repository.
  * - `command_failed`: a command it needs (`command`, such as `git`) failed; `cause` has its output.
  * - `uncommitted`: its worktree has uncommitted changes, so it was kept.
@@ -42,6 +43,7 @@ import type { DiffFile, DiffResult } from "./Snapshots.ts";
  */
 export const WorkspaceProblem = Schema.Literals([
   "not_found",
+  "no_directory",
   "not_git",
   "command_failed",
   "uncommitted",
@@ -64,6 +66,8 @@ export class WorkspaceError extends Schema.TaggedError<WorkspaceError>()("Worksp
     switch (this.reason) {
       case "not_found":
         return `${prefix}: there is no such workspace.`;
+      case "no_directory":
+        return `The directory ${this.workspace} does not exist: it may have been moved or deleted.`;
       case "not_git":
         return `${prefix}: the directory is not in a git repository, so it cannot have worktrees.`;
       case "command_failed":
