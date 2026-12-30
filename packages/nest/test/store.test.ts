@@ -156,7 +156,7 @@ describe("the store in a SQLite file", () => {
           prepare.mockClear();
           yield* store.runs.list(filter);
           const listing = prepare.mock.calls.flatMap(([sql]) =>
-            sql.includes(`SELECT "doc" FROM "runs"`) ? [sql] : [],
+            sql.includes(`SELECT "id", "doc" FROM "runs"`) ? [sql] : [],
           );
           assert.lengthOf(listing, 1);
           return db
