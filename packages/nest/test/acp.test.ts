@@ -1063,6 +1063,22 @@ describe("acp helpers", () => {
     assert.strictEqual(limited.kind, "usage_limit");
     assert.strictEqual(limited.message, "fake hit its usage limit.");
     assert.match((limited.cause as Error).message, /\/home\/me\/.claude/);
+    // An agent that takes no MCP servers from its client cannot have Nest's tools: it says so in
+    // words alone, which the message does not repeat.
+    for (const refused of [
+      rpc(-32_602, "Invalid params: session-level mcpServers declarations are not supported"),
+      rpc(-32_603, "Internal error", {
+        details: "ACP bridge mode does not support per-session MCP servers. Private hint.",
+      }),
+    ]) {
+      assert.strictEqual(refused.kind, "provider");
+      assert.match(refused.message, /^fake failed: it takes no MCP servers from its client/);
+      assert.notMatch(refused.message, /session-level|Private hint/);
+    }
+    assert.strictEqual(
+      rpc(-32_602, "Invalid params: cwd is not supported").message,
+      "fake failed.",
+    );
     const passed = new HarnessError({ kind: "auth", harness: "fake", reason: "failed" });
     assert.strictEqual(harnessErrorOf("fake", passed), passed);
   });

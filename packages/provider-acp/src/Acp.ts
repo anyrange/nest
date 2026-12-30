@@ -546,6 +546,18 @@ const notInstalled = (label: string, detail: string): Discovery => ({
 });
 
 /**
+ * How an agent says it takes no MCP servers from its client: ACP has no code for it, only words,
+ * such as "session-level mcpServers declarations are not supported" or "does not support
+ * per-session MCP servers". Nest's tools reach an agent that way, so it cannot run in Nest.
+ */
+const MCP_SERVERS_REFUSAL =
+  /\bmcp ?servers(?: \w+){0,3} (?:is|are) not supported\b|\bnot support(?: [\w-]+){0,3} mcp ?servers\b/iu;
+
+/** What a failure says of an agent that refuses MCP servers: Nest's words, not the agent's. */
+const MCP_SERVERS_REFUSED =
+  "it takes no MCP servers from its client, and Nest's tools reach it by one.";
+
+/**
  * An ACP failure as a `HarnessError`. The Claude adapter puts the SDK's failure kind in
  * `data.errorKind` (`rate_limit`, `billing_error`, ...); everything else falls back to the words
  * of the message and of the agent's last stderr lines, which stay in the cause.
@@ -578,6 +590,16 @@ export const harnessErrorOf = (
   }
   if (errorKind === "rate_limit" || errorKind === "billing_error") {
     return make("usage_limit");
+  }
+  // Its words may name its own settings, so they stay in the cause; the detail is Nest's.
+  if (MCP_SERVERS_REFUSAL.test(said)) {
+    return new HarnessError({
+      kind: "provider",
+      harness: label,
+      reason: "failed",
+      detail: MCP_SERVERS_REFUSED,
+      cause,
+    });
   }
   return make(classifyFailure(said));
 };
