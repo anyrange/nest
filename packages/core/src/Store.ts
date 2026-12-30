@@ -87,6 +87,34 @@ export class StoreError extends Schema.TaggedError<StoreError>()("StoreError", {
   }
 }
 
+/** Whether a read came by a value that does not decode: that row's trouble, not the store's. */
+export const isDamaged = (error: unknown): boolean =>
+  Predicate.isTagged(error, "StoreError") &&
+  Predicate.hasProperty(error, "reason") &&
+  error.reason === "corrupt";
+
+/**
+ * Work on one row of many (`what`), whose own damage, or that of what it belongs to, leaves the
+ * others be: it is said once (`told`), and the work is tried again when it is next come to.
+ */
+export const apart =
+  (told: Set<string>, what: string) =>
+  <A, E, R>(work: Effect.Effect<A, E, R>): Effect.Effect<void, E, R> =>
+    work.pipe(
+      Effect.asVoid,
+      Effect.catchIf(isDamaged, (error) =>
+        Effect.suspend(() => {
+          if (told.has(what)) {
+            return Effect.void;
+          }
+          told.add(what);
+          return Effect.logError(
+            `Nest: ${what} is left as it is: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }),
+      ),
+    );
+
 /** A thread's key is taken: another thread of the project, not deleted, has it. */
 export class ThreadKeyTaken extends Schema.TaggedError<ThreadKeyTaken>()("ThreadKeyTaken", {
   project: Schema.String,

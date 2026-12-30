@@ -309,6 +309,19 @@ export interface EventQuery extends Records.EventFilter {
   readonly limit?: number;
 }
 
+/** The damaged rows said so far: each once, however often it is come by. */
+const told = new Set<string>();
+
+const tellDamaged = (damaged: ReadonlyArray<string>) =>
+  Effect.forEach(
+    damaged.filter((row) => !told.has(row)),
+    (row) => {
+      told.add(row);
+      return Effect.logError(`Nest: a damaged row of the store is left out: ${row}`);
+    },
+    { discard: true },
+  );
+
 /** Rows read from an adapter: a connection's committed ones, or a transaction's. */
 export const readsOf = (reader: Reader) => {
   const all = <A>(table: Tables.Table, query: Query, of: (row: Row) => A) =>
@@ -323,13 +336,35 @@ export const readsOf = (reader: Reader) => {
     );
   const doc = <A>(table: Tables.Table, docs: Docs<A>, where: Where) =>
     first(table, { where, columns: DOC }, docs.read);
+  /**
+   * The rows of a list that decode. One that does not is that row's trouble alone: it is left out
+   * and said once, so that it stops nothing else. Read by itself (`doc`), it fails.
+   */
   const list = <A>(
     table: Tables.Table,
     docs: Docs<A>,
     where: Where,
     orderBy: ReadonlyArray<Order>,
     limit?: number,
-  ) => all(table, { where, orderBy, ...limitOf(limit), columns: DOC }, docs.read);
+  ): Read<ReadonlyArray<A>> => {
+    const [key = ""] = table.key;
+    const damaged: Array<string> = [];
+    const read = (row: Row): ReadonlyArray<A> => {
+      try {
+        return [docs.read(row)];
+      } catch (error) {
+        if (!isFailure(error) || error.reason !== "corrupt") {
+          throw error;
+        }
+        damaged.push(`${table.name} ${String(row[key])}: ${error.message}`);
+        return [];
+      }
+    };
+    return ask(
+      () => reader.find(table.name, { where, orderBy, ...limitOf(limit), columns: [key, ...DOC] }),
+      (rows) => rows.flatMap(read),
+    ).pipe(Effect.tap(() => tellDamaged(damaged)));
+  };
 
   return {
     lastSeq: (stream: Events.StreamRef) =>
