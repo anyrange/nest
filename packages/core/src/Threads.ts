@@ -630,6 +630,19 @@ const checkpointOf = (
   return (when === "before" ? kept[0] : kept.at(-1))?.checkpoint;
 };
 
+/**
+ * Where to look and what to compare to for a worktree whose directory was cleaned: its repository,
+ * and the commit it was at, as nothing in it was not committed.
+ */
+const cleanedAt = Effect.fnUntraced(function* (rt: Runtime, dir: string, id: string | undefined) {
+  const record =
+    id === undefined ? undefined : Option.getOrUndefined(yield* rt.store.workspaces.get(id));
+  const { repo, tip } = record?.details ?? {};
+  return record?.path === dir && repo !== undefined && tip !== undefined && !existsSync(dir)
+    ? { repo, tip }
+    : undefined;
+});
+
 const noDirectory = (thread: Store.Thread) =>
   new Workspace.WorkspaceError({
     workspace: thread.workspace?.id ?? Workspace.idOf(thread.id),
@@ -654,7 +667,10 @@ export const diffThread = Effect.fn("Nest.diffThread")(function* (
   if (dir === undefined) {
     return yield* noDirectory(thread);
   }
-  return yield* diffIn(rt, dir, from, options.toRef, options);
+  const cleaned = yield* cleanedAt(rt, dir, thread.workspace?.id);
+  return yield* cleaned === undefined
+    ? diffIn(rt, dir, from, options.toRef, options)
+    : diffIn(rt, cleaned.repo, from, options.toRef ?? cleaned.tip, options);
 });
 
 /**
@@ -684,7 +700,10 @@ export const diffRun = Effect.fn("Nest.diffRun")(function* (
   if (dir === undefined) {
     return yield* noDirectory(thread);
   }
-  return yield* diffIn(rt, dir, from, to, options);
+  const cleaned = yield* cleanedAt(rt, dir, thread.workspace?.id);
+  return yield* cleaned === undefined
+    ? diffIn(rt, dir, from, to, options)
+    : diffIn(rt, cleaned.repo, from, to ?? cleaned.tip, options);
 });
 
 /** What changed in a worktree Nest made: by default, what is not committed. */
@@ -697,7 +716,17 @@ export const diffWorkspace = Effect.fn("Nest.diffWorkspace")(function* (
   if (Option.isNone(record)) {
     return yield* new Workspace.WorkspaceError({ workspace: id, reason: "not_found" });
   }
-  return yield* diffIn(rt, record.value.path, options.fromRef, options.toRef, options);
+  const { path } = record.value;
+  const cleaned = yield* cleanedAt(rt, path, id);
+  return yield* cleaned === undefined
+    ? diffIn(rt, path, options.fromRef, options.toRef, options)
+    : diffIn(
+        rt,
+        cleaned.repo,
+        options.fromRef ?? cleaned.tip,
+        options.toRef ?? cleaned.tip,
+        options,
+      );
 });
 
 // --- removal -----------------------------------------------------------------------------------

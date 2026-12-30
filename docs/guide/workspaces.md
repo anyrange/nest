@@ -27,14 +27,16 @@ const run = await nest.dispatch({
   [options](#worktrees). A preset's `workspace` may be a function of the thread's creation data:
   `workspace: (data) => worktree({ repository: data.repository, retain: "run" })`.
 - A dispatch's `workspace` is for this run, in place of the thread's or the preset's. A worktree
-  choice from a dispatch takes no `auth`, `directory` or `mirrors`: those are the preset's to give,
-  and the run's worktree gets them from the preset's own choice.
+  choice from a dispatch takes no `auth`, `directory`, `mirrors`, `setup`, `copy` or `teardown`:
+  those are the preset's to give, or [every worktree's](#for-every-worktree), and the run's
+  worktree gets them from there.
 - A thread that has a worktree keeps it: later runs without a `workspace` go on in it, from any
   process. A thread that works in `current` or a path records nothing: each run says where
   it works, or goes on where the last one did.
 - `{ worktree: id }` attaches the thread to a worktree another thread made, which its later runs
   go on in. The worktree stays recorded as the first thread's.
-- From the CLI: `nest run --workspace current|worktree|<dir>`, and `--worktree <id>`.
+- From the CLI: `nest run --workspace current|worktree|<dir>`, `--worktree <id>`, and for a new
+  worktree `--branch <name>`, `--base <ref>` and `--fetch`.
 
 ## Worktrees
 
@@ -44,19 +46,97 @@ A worktree is made from `repository` (default: the repository Nest's `cwd` is in
 checkout is untouched. A worktree of the repository Nest runs in has the agent work in the same
 subdirectory of it as Nest's `cwd`.
 
-| Option          | Type                                    | Default                                      | Description                                                                                                            |
-| --------------- | --------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `repository`    | `string`                                | The repository of Nest's `cwd`               | A local path, or a URL, cloned once as a bare mirror and fetched before each run                                       |
-| `base`          | `string`                                | `"HEAD"`                                     | The commit, branch or tag a new worktree starts from, when the run gives no `ref`                                      |
-| `retain`        | `"thread" \| "run"`                     | `"thread"`                                   | `thread`: until it is removed. `run`: removed when each run settles, and made again for the next                       |
-| `directory`     | `string`                                | `$NEST_HOME/worktrees` (`~/.nest/worktrees`) | Where worktrees go                                                                                                     |
-| `mirrors`       | `string`                                | `$NEST_HOME/repos` (`~/.nest/repos`)         | Where mirrors of repositories by URL go                                                                                |
-| `mirrorTimeout` | `number` (ms)                           | 30 minutes                                   | How long one clone or fetch of a mirror may take; a failed clone leaves no mirror behind                               |
-| `auth`          | `() => Promise<{ username, password }>` | —                                            | The credential for an `http(s)` repository, asked for before each clone or fetch ([below](#private-repositories-auth)) |
+| Option          | Type                                       | Default                                      | Description                                                                                                                           |
+| --------------- | ------------------------------------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `repository`    | `string`                                   | The repository of Nest's `cwd`               | A local path, or a URL, cloned once as a bare mirror and fetched before each run                                                      |
+| `base`          | `string`                                   | `"HEAD"`                                     | The commit, branch or tag a new worktree starts from, when the run gives no `ref`                                                     |
+| `branch`        | `string`, or a function                    | `nest/<id>`                                  | The branch to work on ([below](#branches))                                                                                            |
+| `fetch`         | `boolean`                                  | `false`                                      | Fetch a local repository's remote first, and start from what it has of `base`, or of the branch `HEAD` is on. A URL is always fetched |
+| `setup`         | `string \| { command, timeout?, always? }` | —                                            | A command run in it before the agent starts ([below](#setup))                                                                         |
+| `copy`          | `string[]`                                 | —                                            | What git ignores and the work needs, copied from the repository's checkout                                                            |
+| `teardown`      | `string`                                   | —                                            | A command run before it is removed                                                                                                    |
+| `submodules`    | `"recursive" \| "top-level" \| "none"`     | `"recursive"`                                | Which submodules are checked out. One that cannot be had is logged; where the option is given, it fails the run                       |
+| `sparse`        | `string[]`                                 | —                                            | Check out only what these patterns match, as a `.gitignore` has them                                                                  |
+| `retain`        | `"thread" \| "run"`                        | `"thread"`                                   | `thread`: until it is removed. `run`: removed when each run settles, and made again for the next                                      |
+| `directory`     | `string`                                   | `$NEST_HOME/worktrees` (`~/.nest/worktrees`) | Where worktrees go                                                                                                                    |
+| `mirrors`       | `string`                                   | `$NEST_HOME/repos` (`~/.nest/repos`)         | Where mirrors of repositories by URL go                                                                                               |
+| `mirrorTimeout` | `number` (ms)                              | 30 minutes                                   | How long one clone or fetch of a mirror may take; a failed clone leaves no mirror behind                                              |
+| `auth`          | `() => Promise<{ username, password }>`    | —                                            | The credential for an `http(s)` repository, asked for before each clone or fetch ([below](#private-repositories-auth))                |
 
 A worktree removed by hand is made again on its branch (or at its commit) when the thread's next
 run needs it. A run whose worker died keeps its worktree, `retain: "run"` included, for the run's
 recovery.
+
+### Setup
+
+A new worktree has what git tracks and nothing else: no `node_modules`, no `.env`. `copy` and
+`setup` give it the rest before the agent starts:
+
+```ts
+worktree({
+  copy: [".env", "config/local.json"],
+  setup: "pnpm install --frozen-lockfile",
+  teardown: 'docker compose -p "$NEST_WORKTREE_ID" down',
+});
+```
+
+- `copy` takes files and directories by their paths from the repository's root. One that is not there
+  is passed over, and none replaces a file of the commit. A repository by URL has no checkout to copy
+  from.
+- `setup` runs with `sh -c` in the directory the agent will work in, for at most 15 minutes
+  (`timeout`). The run waits for it. Where it fails the run fails (`WorkspaceError`, `setup_failed`,
+  with the end of what it printed), and the thread's next run tries again.
+- It runs once for each time the worktree is made: again after it was deleted by hand or
+  [cleaned](#cleaning), and for each run with `retain: "run"`.
+- `teardown` runs in the repository, not in the worktree. Where it fails, the worktree is kept, unless
+  removed with `force`.
+- Both have `NEST_WORKTREE` (the worktree's root), `NEST_WORKTREE_ID`, `NEST_REPOSITORY` and
+  `NEST_BRANCH`; a setup has `NEST_THREAD` and `NEST_PROJECT` too.
+- The run's events have a `workspace.setup` for each `state`: `started`, `succeeded`, `failed` or
+  `skipped`.
+
+> [!IMPORTANT]
+> A setup runs on the host, outside the agent's sandbox, and most run what is in the worktree
+> (`pnpm install` runs its scripts). So it is **skipped** where an agent with less than `full` access
+> may have committed what is there: in a child's worktree, and in one made again on a branch with
+> commits. `setup: { command, always: true }` runs it there too; give it only where what the agent
+> writes may run on the host. A run you dispatch at a `ref` or a `base` is set up, so do not name an
+> untrusted commit (a fork's pull request) with a setup that runs its code.
+
+### Branches
+
+- `branch: "feature"` works on the branch of that name: the one in the repository, else the one on
+  `origin`, else a new one from `base`. Git has a branch in one worktree at a time. One that was there
+  is never deleted with the worktree.
+- `branch: ({ slug }) => \`agent/${slug}\``names a new branch, from the thread's`title`, its `slug`
+  (`fix-the-parser`), its `thread`, `project`and`id`, and the run's `message`. It may be async, and
+  ask a model. A name that is taken gets a number after it; where the function fails, the branch is
+  `nest/<id>`.
+- An agent may rename its branch, or change to another: a worktree made again is on the one it was
+  left on.
+
+### For every worktree
+
+`worktrees.defaults` has the options of every worktree Nest makes, a child's and one a dispatch asks
+for by `"worktree"` alone too. What a preset or a dispatch says goes before them:
+
+```ts
+const nest = createNest({
+  worktrees: {
+    defaults: { copy: [".env"], setup: "pnpm install", fetch: true },
+    cleanup: { idle: 7 * 24 * 60 * 60 * 1000, merged: true },
+  },
+});
+```
+
+`defaults` may be a function of `{ project, repository }`, for a host whose projects each have a setup
+of their own.
+
+### Moving a thread to one
+
+A dispatch with `workspace: "worktree"` moves its thread there, and later runs stay. An agent with the
+[`delegation` toolkit](delegation.md) moves its own thread with `move_to_worktree`. Changes that are
+not committed do not move along.
 
 ## What a run did in its worktree
 
@@ -248,14 +328,44 @@ await nest.workspaces.diff(id);
 
 ```sh
 nest workspace ls [--json]
+nest workspace clean [--idle <time>] [--archived] [--merged] [--json]
 nest workspace rm [--force] <id...>
 ```
 
-- Removal is refused while a run of a thread that works in it has not ended (`in_use`), and when
-  the worktree has uncommitted changes (`uncommitted`), unless `force`.
-- The `nest/<id>` branch is deleted when nothing was committed on it, and kept otherwise.
+- Removal is refused while a run of a thread that works in it has not ended (`in_use`), when the
+  worktree has uncommitted changes, or commits in a submodule that no remote has (`uncommitted`), and
+  when its `teardown` fails (`teardown_failed`), unless `force`.
+- The branch Nest made is deleted when nothing was committed on it, and kept otherwise.
 - Deleting a thread (`nest.threads.remove`, `nest thread rm`) removes its worktree when no other
   thread works in it, with the same check.
+
+### Cleaning
+
+Worktrees kept for their threads fill a disk. Cleaning removes the directories of those no one needs,
+and nothing else: the commits stay on their branch, Nest keeps the worktree's record, and the thread's
+next run has it made and set up again.
+
+```ts
+const { cleaned, kept } = await nest.workspaces.clean({ idle: 7 * 24 * 60 * 60 * 1000 });
+```
+
+A worktree is cleaned when any rule given is true of it:
+
+| Rule       | True of a worktree when                                                                              |
+| ---------- | ---------------------------------------------------------------------------------------------------- |
+| `idle`     | Nothing happened for this long on a thread that works in it (ms; a `Duration.Input` in Effect)       |
+| `archived` | Every thread that works in it is archived or deleted                                                 |
+| `merged`   | What was committed in it is all in its `base` branch, here or on `origin`: merged, rebased, squashed |
+
+- `worktrees.cleanup` of `createNest` has the worker do it as it starts and every hour. Without it
+  nothing is cleaned by itself. `clean()` without rules goes by it too.
+- It never forces. A worktree is `kept`, with its `reason`, while a run is to work in it (`in_use`),
+  with changes not committed (`uncommitted`), with commits on no branch (`unreachable`), or where it
+  could not be removed (`failed`).
+- Files git ignores go with the directory: build output, and a `.env` the agent changed.
+- `merged` fetches a local repository's `origin` first; a repository by URL is as its last run fetched
+  it.
+- `runs.diff` and `threads.diff` go on telling what was changed, from the repository.
 
 > [!NOTE]
 > A worktree separates your checkout from the agent's edits; it is not isolation. The provider

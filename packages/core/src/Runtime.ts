@@ -22,6 +22,7 @@ import type * as Store from "./Store.ts";
 import type * as Timeline from "./Timeline.ts";
 import type * as Toolkit from "./Toolkit.ts";
 import type * as Tracing from "./Tracing.ts";
+import type * as Cleanup from "./Cleanup.ts";
 import type * as Workspace from "./Workspace.ts";
 
 /** The services Nest runs harnesses and tools with. */
@@ -59,6 +60,8 @@ export interface Config {
   readonly maxLiveSessions: number;
   /** What every run's session is given, beneath its preset's and its dispatch's. */
   readonly session: Presets.SessionDefaults;
+  /** The options every worktree has, and which are cleaned. */
+  readonly worktrees: Cleanup.Options;
   /** Whether spans hold what was said. */
   readonly captureContent: Tracing.CaptureContent;
 }

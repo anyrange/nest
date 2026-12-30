@@ -604,6 +604,25 @@ export const WorkspaceRecord = Schema.Struct({
 });
 export type WorkspaceRecord = typeof WorkspaceRecord.Type;
 
+const Because = Schema.Literals(["idle", "archived", "merged"]);
+
+/**
+ * What came of a cleaning: the worktrees cleaned, and those a rule was true of that were kept, as a
+ * run that has not ended is to work in them (`in_use`), as they have changes that are not committed
+ * (`uncommitted`) or commits on no branch (`unreachable`), or as they could not be removed (`failed`).
+ */
+export const Cleaned = Schema.Struct({
+  cleaned: Schema.Array(Schema.Struct({ id: Schema.String, because: Because })),
+  kept: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      because: Because,
+      reason: Schema.Literals(["in_use", "uncommitted", "unreachable", "failed"]),
+    }),
+  ),
+});
+export type Cleaned = typeof Cleaned.Type;
+
 /** A model, or every model of an account, is not tried until `until`, after a usage limit. */
 export const Cooldown = Schema.Struct({
   /** `provider/model`, or `provider/*` for a limit of the account it is signed in with. */

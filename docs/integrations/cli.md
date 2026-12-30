@@ -92,6 +92,9 @@ message; otherwise all of it is the message. `--preset <name>` says it outright.
 | `--permissions <how>`  | `auto` answers by the access; `ask` waits for `nest answer`                        |
 | `--workspace <w>`      | `current` (the root), `worktree` (a worktree of the thread's own), or a directory  |
 | `--worktree <id>`      | Work in this worktree, by its id (`nest workspace ls`)                             |
+| `--branch <name>`      | Work in a worktree on this branch, made where there is none                        |
+| `--base <ref>`         | Work in a worktree started from this commit, branch or tag                         |
+| `--fetch`              | Fetch the remote first, for a new worktree to start from what it has               |
 | `--ref <ref>`          | The commit, branch or tag the run's worktree is put at                             |
 | `--cwd <dir>`          | Where the agent works, from its workspace                                          |
 | `--data <json>`        | The creation data of a new thread, as JSON                                         |
@@ -303,12 +306,16 @@ It fails when given neither, or both.
 
 ### `nest workspace`
 
-List and remove the worktrees Nest made:
+List, clean and remove the worktrees Nest made:
 
 ```sh
 nest workspace ls [--json]
+nest workspace clean [--idle "7 days"] [--archived] [--merged] [--json]
 nest workspace rm [--force] <id...>
 ```
+
+`clean` removes the directories of those a flag is true of, or the config's `worktrees.cleanup` without
+flags; their threads have them again when they go on.
 
 See [workspaces.md](../guide/workspaces.md#listing-and-removing-worktrees).
 

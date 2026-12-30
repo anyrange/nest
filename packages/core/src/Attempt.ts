@@ -1073,7 +1073,7 @@ export const make = Effect.fnUntraced(function* (
     return given;
   });
 
-  /** The thread's workspace for the run: chosen, made or found again, and recorded. */
+  /** The thread's workspace for the run: chosen, made or found again, recorded and set up. */
   const workspaceFor = Effect.fnUntraced(function* (
     spec: Presets.Named,
     run: Store.Run,
@@ -1113,34 +1113,95 @@ export const make = Effect.fnUntraced(function* (
       typeof choice === "object" && "worktree" in choice
         ? choice.worktree
         : yield* Commands.worktreeOf(store, thread);
+    return yield* rt.worktrees.exclusively(id)(
+      worktreeFor({ id, choice, presetOptions, spec, run, thread, retained, fence }),
+    );
+  });
+
+  /** The worktree `id` for a run: one run at a time takes one, and none while it is cleaned. */
+  const worktreeFor = Effect.fnUntraced(function* ({
+    id,
+    choice,
+    presetOptions,
+    spec,
+    run,
+    thread,
+    retained,
+    fence,
+  }: {
+    readonly id: string;
+    readonly choice: Workspace.Choice | Events.WorkspaceChoice;
+    readonly presetOptions: Workspace.WorktreeOptions | undefined;
+    readonly spec: Presets.Named;
+    readonly run: Store.Run;
+    readonly thread: Store.Thread;
+    readonly retained: { id: string | undefined };
+    readonly fence: Fence;
+  }) {
     const record = Option.getOrUndefined(yield* store.workspaces.get(id));
     const given = typeof choice === "object" && "kind" in choice ? choice : undefined;
-    const options: Omit<Workspace.WorktreeOptions, "kind"> = {
-      ...presetOptions,
-      ...given,
+    const named = { ...presetOptions, ...given };
+    const { defaults } = config.worktrees;
+    const about = {
+      project: thread.project,
+      repository: named.repository ?? record?.details["repository"],
     };
+    const options: Omit<Workspace.WorktreeOptions, "kind"> = {
+      ...(yield* Effect.try({
+        try: () => (typeof defaults === "function" ? defaults(about) : defaults),
+        catch: (cause) =>
+          new InvalidDispatch({ reason: "invalid_workspace", preset: spec.name, cause }),
+      })),
+      ...named,
+    };
+    const access = accessOf(spec, run.permissions);
+    // What an agent with less than full access started may be at a commit that agent made.
+    const isCaused = run.ceiling !== undefined;
     const made = yield* rt.worktrees.acquire({
       id,
       root: config.root,
       options,
       details: record?.details,
       ref: run.ref,
+      about: {
+        id,
+        thread: thread.id,
+        project: thread.project,
+        title: thread.title,
+        slug: Workspace.slugOf(thread.title),
+        message: run.input.kind === "message" ? run.input.text : "",
+      },
+      submodulesAllowed: !isCaused || access.network,
     });
+    const setup = typeof options.setup === "string" ? { command: options.setup } : options.setup;
+    // `pending` where what is in it is as the host gave it, which it is until an agent starts in it,
+    // and `withheld` where it may be an agent's own.
+    const setUpState = !made.fresh
+      ? made.details["setup"]
+      : setup === undefined && options.copy === undefined
+        ? undefined
+        : made.asGiven && !isCaused
+          ? "pending"
+          : "withheld";
+    const isTrusted = setUpState === "pending" || access.level === "full" || setup?.always === true;
+    const { setup: _setup, ...facts } = made.details;
+    const detailsWith = (state: string | undefined) =>
+      state === undefined ? facts : { ...facts, setup: state };
     const retain = record?.retain ?? options.retain ?? "thread";
     const now = yield* Clock.currentTimeMillis;
+    const kept = {
+      id,
+      thread: record?.thread ?? thread.id,
+      project: thread.project,
+      kind: "worktree",
+      path: made.path,
+      retain,
+      createdAt: record?.createdAt ?? new Date(now).toISOString(),
+    };
     yield* fence((tx) =>
       Store.keyNotTaken(
         Effect.gen(function* () {
-          yield* tx.workspaces.put({
-            id,
-            thread: record?.thread ?? thread.id,
-            project: thread.project,
-            kind: "worktree",
-            path: made.path,
-            retain,
-            details: { ...made.details },
-            createdAt: record?.createdAt ?? new Date(now).toISOString(),
-          });
+          yield* tx.workspaces.put({ ...kept, details: detailsWith(setUpState) });
           if (thread.workspace?.id !== id || thread.workspace.path !== made.path) {
             yield* tx.append(Events.threadStream(thread.id), [
               Events.encode({ type: "workspace.attached", id, kind: "worktree", path: made.path }),
@@ -1151,6 +1212,40 @@ export const make = Effect.fnUntraced(function* (
     );
     if (retain === "run") {
       retained.id = id;
+    }
+    if (setUpState === "pending" || setUpState === "withheld") {
+      // Still so in the store until it has been: a run that failed at it, or whose worker died,
+      // leaves it to the next.
+      const tell = (state: "started" | "succeeded" | "failed" | "skipped") =>
+        fence((tx) =>
+          Store.keyNotTaken(
+            tx.append(Events.runStream(run.id), [{ type: "workspace.setup", id, state }]),
+          ),
+        );
+      const runs = setup !== undefined && isTrusted;
+      if (setup !== undefined) {
+        yield* tell(runs ? "started" : "skipped");
+      }
+      if (setup !== undefined && !isTrusted) {
+        yield* Effect.logWarning(
+          `Nest: the setup of ${id} was skipped: an agent without full access may have committed what is in it. \`always: true\` runs it all the same.`,
+        );
+      }
+      yield* rt.worktrees
+        .setUp({
+          id,
+          made,
+          copy: options.copy,
+          setup: runs ? setup : undefined,
+          env: { NEST_THREAD: thread.id, NEST_PROJECT: thread.project },
+        })
+        .pipe(Effect.tapError(() => (runs ? tell("failed") : Effect.void)));
+      yield* fence((tx) =>
+        tx.workspaces.put({ ...kept, details: detailsWith(runs ? "done" : "skipped") }),
+      );
+      if (runs) {
+        yield* tell("succeeded");
+      }
     }
     // Where the run's report counts its commits from: the worktree's commit when the run first
     // took it, kept on the run's stream so that a run picked up again counts from there too.

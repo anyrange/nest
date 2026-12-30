@@ -115,7 +115,7 @@ other, but for:
 
 - `dispatch` takes what it takes there, a `result` too, which is typed, and checked against its schema
   here. A preset is one the server has, by its name or its value. `tools` and `check` are code, so they
-  cannot be sent: give them to a preset or a toolkit there. Nor can a worktree's `auth`, `directory`, `mirrors` or
+  cannot be sent: give them to a preset or a toolkit there. Nor can a worktree's `auth`, `copy`, `setup`, `teardown`, `directory`, `mirrors` or
   `mirrorTimeout`.
 - A dispatch is held to its preset's own access (`read`, without one) unless the server has `raiseAccess`
   ([http.md](http.md#who-may-call-them)).

@@ -968,7 +968,12 @@ const threadBefore = Effect.fnUntraced(function* (rt: Runtime, options: Dispatch
   while (own?.ceiling !== undefined && own.previousRun !== undefined) {
     own = Option.getOrUndefined(yield* rt.store.runs.get(own.previousRun));
   }
-  return { thread, last: own === undefined || own.ceiling !== undefined ? last : own };
+  if (own === undefined || own.ceiling !== undefined || last === undefined) {
+    return { thread, last };
+  }
+  // But where it works: an agent that moved its thread to a worktree moved it for good.
+  const moved = last.workspace !== undefined && Steers.isWorktree(last.workspace);
+  return { thread, last: moved ? { ...own, workspace: last.workspace } : own };
 });
 
 /**
@@ -1123,7 +1128,11 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
     // What the thread goes on with, then what the dispatch asks for itself.
     const raised =
       (before === undefined ? undefined : Presets.goesOnRaised(base, before)) ??
-      Presets.raisedOver(base, { ...asked, access: Events.runAccessOf(asked.access) });
+      Presets.raisedOver(base, {
+        ...asked,
+        access: Events.runAccessOf(asked.access),
+        workspace: asked.workspace === undefined ? undefined : Workspace.recorded(asked.workspace),
+      });
     if (raised !== undefined) {
       return yield* new InvalidDispatch({
         reason: "access_raised",
@@ -1217,6 +1226,14 @@ export const prepare = Effect.fn("Nest.prepare")(function* (
   const workspace = options.workspace;
   if (workspace !== undefined && !Workspace.isChoice(workspace)) {
     return yield* new InvalidDispatch({ reason: "invalid_workspace", preset: name });
+  }
+  const own = workspace === undefined ? [] : Workspace.hostOnly(workspace);
+  if (own.length > 0) {
+    return yield* new InvalidDispatch({
+      reason: "invalid_workspace",
+      preset: name,
+      issues: `a dispatch takes no ${own.join(", ")} for its worktree: give it to a preset with a name, or to Nest's \`worktrees.defaults\`.`,
+    });
   }
   if (workspace !== undefined && typeof workspace === "object" && "worktree" in workspace) {
     const record = yield* rt.store.workspaces.get(workspace.worktree);
@@ -1971,7 +1988,7 @@ export const setArchived = Effect.fn("Nest.archive")(function* (
 });
 
 /** The threads, not deleted, that work in a workspace record. */
-const threadsIn = (rt: Runtime, id: string) =>
+export const threadsIn = (rt: Runtime, id: string) =>
   Effect.map(rt.store.threads.list(), (threads) =>
     threads.filter((thread) => thread.workspace?.id === id),
   );
@@ -1979,6 +1996,12 @@ const threadsIn = (rt: Runtime, id: string) =>
 /** Whether a run was sent to a worktree by its id: one still queued has yet to begin there. */
 const isSentTo = ({ workspace }: Store.Run, id: string) =>
   typeof workspace === "object" && "worktree" in workspace && workspace.worktree === id;
+
+/** Whether a run that has not ended is of a thread in it (`users`), or was sent to it. */
+export const isInUse = (rt: Runtime, id: string, users: ReadonlyArray<Store.Thread>) =>
+  Effect.map(rt.store.runs.list({ states: OPEN_STATES }), (open) =>
+    open.some((run) => users.some((thread) => thread.id === run.thread) || isSentTo(run, id)),
+  );
 
 /**
  * Removes a workspace record and its worktree for good. Refuses while a run sent to it, or of a
@@ -1996,11 +2019,8 @@ export const removeWorkspace = Effect.fn("Nest.removeWorkspace")(function* (
   const force = options.force === true;
   const users = yield* threadsIn(rt, id);
   const ids = users.map((thread) => thread.id);
-  if (!force) {
-    const open = yield* rt.store.runs.list({ states: OPEN_STATES });
-    if (open.some((run) => ids.includes(run.thread) || isSentTo(run, id))) {
-      return yield* new Workspace.WorkspaceError({ workspace: id, reason: "in_use" });
-    }
+  if (!force && (yield* isInUse(rt, id, users))) {
+    return yield* new Workspace.WorkspaceError({ workspace: id, reason: "in_use" });
   }
   yield* rt.local.closeThreads(ids);
   yield* rt.worktrees.remove(id, record.value.details, force);

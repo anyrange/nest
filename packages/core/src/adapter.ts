@@ -51,6 +51,8 @@ import * as Tool from "./Tool.ts";
 import type * as Timeline from "./Timeline.ts";
 import type * as Tokens from "./Tokens.ts";
 import type * as Usage from "./Usage.ts";
+import type * as Cleanup from "./Cleanup.ts";
+import type * as Records from "./Records.ts";
 import type * as Workspace from "./Workspace.ts";
 import {
   abortable,
@@ -333,8 +335,49 @@ export interface GitCredential {
   readonly password: string;
 }
 
+/** The setup of a new worktree: a command, and how long it may take, in milliseconds. */
+export interface WorktreeSetup {
+  readonly command: string;
+  /** Default 15 minutes. */
+  readonly timeout?: number | undefined;
+  /** Runs it at commits an agent may have made too. Default `false`. */
+  readonly always?: boolean | undefined;
+}
+
+/** Which worktrees are cleaned: those any one of these is true of. */
+export interface CleanupRules extends Omit<Cleanup.Rules, "idle"> {
+  /** Nothing happened on a thread that works in it for this long, in milliseconds. */
+  readonly idle?: number | undefined;
+}
+/** What came of a cleaning: the worktrees cleaned, and those kept, each with why. */
+export type CleanedWorkspaces = Records.Cleaned;
+
+/** What holds for every worktree (`createNest({ worktrees })`). */
+export interface WorktreesOptions {
+  /** The options one has where neither its preset nor its dispatch says. */
+  readonly defaults?:
+    | WorktreeDefaults
+    | ((about: Cleanup.DefaultsAbout) => WorktreeDefaults)
+    | undefined;
+  /** Which give their disk space back, looked at every hour. Default: none. */
+  readonly cleanup?: CleanupRules | undefined;
+}
+export type WorktreeDefaults = Omit<WorktreeOptions, "kind" | "repository">;
+
 /** A worktree's options, as `worktree()` makes them. */
-export interface WorktreeOptions extends Workspace.PlainWorktreeOptions {
+export interface WorktreeOptions extends Omit<Workspace.PlainWorktreeOptions, "branch"> {
+  /** The branch to work on, or a function that names a new one. */
+  readonly branch?: string | ((about: Workspace.WorktreeAbout) => string | Promise<string>);
+  /** What git ignores and the work needs, copied from the repository's checkout: `[".env"]`. */
+  readonly copy?: ReadonlyArray<string> | undefined;
+  /**
+   * A command run on the host in a new worktree before the agent starts in it: `pnpm install`. It is
+   * skipped where an agent with less than `full` access may have committed what is there, unless
+   * `always`.
+   */
+  readonly setup?: string | WorktreeSetup | undefined;
+  /** A command run on the host, in the repository, before the worktree (`$NEST_WORKTREE`) goes. */
+  readonly teardown?: string | undefined;
   /** The credential for a repository by an `http(s)` URL, asked for before each clone or fetch. */
   readonly auth?: (() => Promise<GitCredential>) | undefined;
   /** How long one clone or fetch of a mirror may take, in milliseconds. Default 30 minutes. */
@@ -1127,6 +1170,12 @@ export interface Nest {
     }): Promise<ReadonlyArray<WorkspaceInfo>>;
     /** Removes a worktree for good: refuses while it is in use, or to lose work, unless `force`. */
     remove(id: string, options?: { readonly force?: boolean }): Promise<void>;
+    /**
+     * Gives the disk space of worktrees no one needs back, by `rules` (default: `worktrees.cleanup` of
+     * `createNest`). Never one in use, nor one with work that would be lost; its thread's next run
+     * has it made again.
+     */
+    clean(rules?: CleanupRules): Promise<CleanedWorkspaces>;
     /** What changed in a worktree: by default, what is not committed. */
     diff(id: string, options?: DiffOptions): Promise<DiffResult>;
   };
@@ -1161,7 +1210,10 @@ export interface NestOptions extends Omit<
   | "sessionIdleTimeout"
   | "attachments"
   | "secrets"
+  | "worktrees"
 > {
+  /** The options every worktree has by default, and which of them give their disk space back. */
+  readonly worktrees?: WorktreesOptions;
   /**
    * The providers, by the name a model selection has as its `provider`. `nest` has Claude Code
    * (`claude`), Codex (`codex`), Antigravity (`antigravity`) and Pi (`pi`) without them being

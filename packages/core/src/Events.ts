@@ -377,6 +377,14 @@ export const WorktreeOptions = Schema.Struct({
   base: Schema.optional(Schema.String),
   /** `thread` (until it is removed) or `run` (removed when each run settles). */
   retain: Schema.optional(Schema.Literals(["thread", "run"])),
+  /** The branch to work on, made where there is none. Default: a new one, `nest/<id>`. */
+  branch: Schema.optional(Schema.String),
+  /** Fetches a repository on this machine first, to start from what its remote has. */
+  fetch: Schema.optional(Schema.Boolean),
+  /** Which submodules are checked out. Default `recursive`. */
+  submodules: Schema.optional(Schema.Literals(["recursive", "top-level", "none"])),
+  /** Patterns, as a `.gitignore` has them, of what is checked out. Default: all of it. */
+  sparse: Schema.optional(Schema.Array(Schema.String)),
 });
 export type WorktreeOptions = typeof WorktreeOptions.Type;
 
@@ -801,6 +809,17 @@ export const RunResumed = Schema.Struct({
   reason: Schema.String,
   /** What its next turn takes, when not what it took last (the children it waited for). */
   input: Schema.optional(TurnInput),
+});
+
+/**
+ * How the setup of a run's new worktree went: `skipped` where an agent without full access may have
+ * committed what is in it. On the run's stream; it folds into nothing.
+ */
+export const WorkspaceSetup = Schema.Struct({
+  type: Schema.Literal("workspace.setup"),
+  /** The worktree. */
+  id: Schema.String,
+  state: Schema.Literals(["started", "succeeded", "failed", "skipped"]),
 });
 
 /**

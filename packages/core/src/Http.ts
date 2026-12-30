@@ -476,6 +476,13 @@ const WorkspacesQuery = Schema.Struct({
   thread: Schema.optional(Schema.String),
 });
 
+/** What `POST /workspaces/clean` takes: rules, or none for the server's own. */
+const CleanBody = Schema.Struct({
+  idle: Schema.optional(DurationInput),
+  archived: Schema.optional(Schema.Boolean),
+  merged: Schema.optional(Schema.Boolean),
+});
+
 /** What `PUT /default-model` takes. */
 const DefaultModelBody = Models.ModelSelection;
 
@@ -992,6 +999,7 @@ const WORKSPACE_STATUS: Readonly<Partial<Record<Workspace.WorkspaceError["reason
   in_use: 409,
   uncommitted: 409,
   no_directory: 400,
+  teardown_failed: 409,
   not_git: 400,
   invalid_ref: 400,
   invalid_repository: 400,
@@ -1031,6 +1039,8 @@ const WORKSPACE_MESSAGE: Readonly<Record<Workspace.WorkspaceError["reason"], str
   invalid_repository:
     "A repository URL must not carry a credential; give it with `auth`, or let git's credential helper or the environment give it.",
   auth: "The credential for its repository could not be had.",
+  setup_failed: "Its setup command failed.",
+  teardown_failed: "Its teardown command failed, so it was kept (remove it with force to go on).",
   io: "A directory could not be read or made.",
 };
 
@@ -1648,6 +1658,10 @@ const workspaceRoutes = Layer.mergeAll(
     const query = yield* HttpServerRequest.schemaSearchParams(ForceQuery);
     yield* nest.workspaces.remove(id, definedOf({ force: flag(query.force) }));
     return noContent();
+  }),
+  route("POST", "/workspaces/clean", function* (nest) {
+    const rules = definedOf(yield* bodyOf(CleanBody));
+    return json(yield* nest.workspaces.clean(Object.keys(rules).length === 0 ? undefined : rules));
   }),
   route("GET", "/workspaces/:id/diff", function* (nest) {
     const id = yield* param("id");

@@ -63,6 +63,8 @@ export type {
   AuthState,
   CatalogEntry,
   CheckpointInfo,
+  CleanedWorkspaces,
+  CleanupRules,
   CompactionResult,
   CompactOptions,
   CooldownInfo,
@@ -161,8 +163,11 @@ export type {
   UsageWindow,
   WorkspaceChoice,
   WorkspaceInfo,
+  WorktreeDefaults,
   WorktreeOptions,
   WorktreeReport,
+  WorktreeSetup,
+  WorktreesOptions,
 } from "./adapter.ts";
 export type {
   CheckOutcome,

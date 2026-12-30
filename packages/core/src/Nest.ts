@@ -23,6 +23,7 @@ import * as Presets from "./Presets.ts";
 import * as Attachments from "./Attachments.ts";
 import type * as Auth from "./Auth.ts";
 import * as Catalog from "./Catalog.ts";
+import * as Cleanup from "./Cleanup.ts";
 import * as Changes from "./Changes.ts";
 import type * as Checkpoints from "./Checkpoints.ts";
 import * as Commands from "./Commands.ts";
@@ -54,6 +55,7 @@ import * as Installs from "./Installs.ts";
 import * as Lineups from "./Lineups.ts";
 import * as Limits from "./Limits.ts";
 import type * as Models from "./Models.ts";
+import type * as Records from "./Records.ts";
 import type * as ProviderRecord from "./ProviderRecord.ts";
 import * as Machines from "./Machines.ts";
 import * as Observability from "./Observability.ts";
@@ -242,6 +244,12 @@ export interface Options {
    */
   readonly checkpoints?: boolean;
   /**
+   * What holds for every worktree Nest makes: `defaults`, the options one has where its preset and
+   * its dispatch say nothing (`setup`, `copy`, `branch`), and `cleanup`, which of them give their
+   * disk space back.
+   */
+  readonly worktrees?: Cleanup.Options;
+  /**
    * Where the telemetry of this Nest goes. `observability()` of `nest/observability` keeps it, and
    * that of what sends it some over OTLP, to look at and to ask: its routes are among Nest's own.
    * `otlp()` of `nest/otlp` sends it to a collector, and `opentelemetry()` of `nest/opentelemetry`
@@ -292,6 +300,7 @@ const OPTIONS = {
   instructionsMode: true,
   mcpServers: true,
   checkpoints: true,
+  worktrees: true,
   observability: true,
   captureContent: true,
   toolkits: true,
@@ -938,6 +947,15 @@ export class Nest extends Context.Service<
         id: string,
         options?: { readonly force?: boolean },
       ) => Effect.Effect<void, Workspace.WorkspaceError | Store.StoreError>;
+      /**
+       * Gives the disk space of worktrees no one needs back, by `rules` (default: `worktrees.cleanup`
+       * of Nest's options): those idle for a while, of archived threads, or whose work was merged.
+       * Never one in use, nor one with work that would be lost. Its commits stay on its branch, and
+       * its thread's next run has it made again.
+       */
+      readonly clean: (
+        rules?: Cleanup.Rules,
+      ) => Effect.Effect<Records.Cleaned, InvalidOptions | Store.StoreError>;
       /** What changed in a worktree: by default, what is not committed. */
       readonly diff: (
         id: string,
@@ -1193,6 +1211,7 @@ const make = Effect.fnUntraced(function* (
         mcpServers: options.mcpServers ?? [],
         checkpoints: options.checkpoints ?? false,
       },
+      worktrees: options.worktrees ?? {},
       captureContent: options.captureContent ?? "none",
     },
     presets: Elsewhere.reaching(presets, full),
@@ -1215,6 +1234,10 @@ const make = Effect.fnUntraced(function* (
   const rt: Runtime = { ...base, local };
   made = rt;
   yield* worker.start;
+  const { cleanup } = rt.config.worktrees;
+  if (cleanup !== undefined && options.role !== "client") {
+    yield* Effect.forkIn(Cleanup.watch(rt, cleanup), scope);
+  }
   const signIns = yield* SignIns.make(harnesses, {
     onState: tell("auth"),
     // The idle sessions on the one before close, so that it can stop; and what was used up was
@@ -1556,6 +1579,12 @@ const make = Effect.fnUntraced(function* (
     workspaces: {
       list: (filter = {}) => store.workspaces.list(filter),
       remove: (id, removeOptions) => Commands.removeWorkspace(rt, id, removeOptions),
+      clean: (rules = rt.config.worktrees.cleanup ?? {}) => {
+        const problem = Cleanup.problemOf(rules);
+        return problem === undefined
+          ? Cleanup.clean(rt, rules)
+          : Effect.fail(new InvalidOptions({ reason: "bad_limit", name: "idle", problem }));
+      },
       diff: (id, diffOptions) => Threads.diffWorkspace(rt, id, diffOptions),
     },
     planUsage: (name) =>
@@ -1770,6 +1799,14 @@ export const layer = (
           reason: "bad_limit",
           name: "cooldownMillis",
           problem: "is a number of milliseconds, 0 or more.",
+        });
+      }
+      const rules = Cleanup.problemOf(options.worktrees?.cleanup ?? {});
+      if (rules !== undefined) {
+        return yield* new InvalidOptions({
+          reason: "bad_limit",
+          name: "worktrees.cleanup.idle",
+          problem: rules,
         });
       }
       const servers = Presets.mcpServersProblem(options.mcpServers ?? []);

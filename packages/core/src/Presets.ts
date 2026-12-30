@@ -749,6 +749,9 @@ const reachRaised = (spec: Preset.Spec, body: Reach): string | undefined => {
   ) {
     return `workspace ${JSON.stringify(workspace)} is another than that of ${name}; a worktree of Nest's repository is all that may be asked for.`;
   }
+  if (typeof workspace === "object" && "kind" in workspace && workspace.branch !== undefined) {
+    return `branch ${JSON.stringify(workspace.branch)} may be one that ${name} was not given to work on.`;
+  }
   if (cwd !== undefined && (isAbsolute(cwd) || cwd.split(/[\\/]/).includes(".."))) {
     return `cwd ${JSON.stringify(cwd)} is outside the run's workspace.`;
   }
