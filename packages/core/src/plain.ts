@@ -23,6 +23,7 @@ import type {
 } from "./adapter.ts";
 import * as Models from "./Models.ts";
 import type * as NestCore from "./Nest.ts";
+import type { ErrorFacts, JobError } from "./Errors.ts";
 import type * as Preset from "./Preset.ts";
 import type * as Store from "./Store.ts";
 
@@ -34,25 +35,41 @@ import type * as Store from "./Store.ts";
  * `wait()`, never thrown. `tag` is the kind of error (`UnknownPreset`, `InvalidDispatch`,
  * `InvalidOptions`, `ThreadError`, ...), `reason` its reason where it has one, and `cause` the
  * error itself.
+ *
+ * Of a `job.delegate` that failed, `run` is the run that did not succeed, where one was started, and
+ * `error` its own error as `nest.runs` has it (`_tag`, `message`, `reason`, ...), or that of the
+ * dispatch that was refused.
  */
 export class NestError extends Error {
   override readonly name = "NestError";
   readonly tag: string;
   readonly reason: string | undefined;
+  readonly run: string | undefined;
+  readonly error: ErrorFacts | undefined;
   constructor(
     tag: string,
     message: string,
-    options: { reason?: string | undefined; cause?: unknown } = {},
+    options: {
+      reason?: string | undefined;
+      run?: string | undefined;
+      error?: ErrorFacts | undefined;
+      cause?: unknown;
+    } = {},
   ) {
     super(message, { cause: options.cause });
     this.tag = tag;
     this.reason = options.reason;
+    this.run = options.run;
+    this.error = options.error;
   }
 }
 
 /** A field of a value that may have it, as text. */
 export const fieldOf = (value: unknown, field: string): string | undefined =>
   Predicate.hasProperty(value, field) ? String(value[field]) : undefined;
+
+/** By its tag alone: the module of the errors loads Node's, which a browser has not. */
+const isJobError = (error: unknown): error is JobError => Predicate.isTagged(error, "JobError");
 
 /** An error of the implementation as a `NestError`. */
 export const toNestError = (error: unknown): NestError => {
@@ -61,7 +78,11 @@ export const toNestError = (error: unknown): NestError => {
   }
   const tag = fieldOf(error, "_tag") ?? (error instanceof Error ? error.name : "Error");
   const message = error instanceof Error ? error.message : String(error);
-  return new NestError(tag, message, { reason: fieldOf(error, "reason"), cause: error });
+  return new NestError(tag, message, {
+    reason: fieldOf(error, "reason"),
+    ...(isJobError(error) ? { run: error.run, error: error.error } : {}),
+    cause: error,
+  });
 };
 
 /** The tag of an error of the implementation. */

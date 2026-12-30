@@ -124,6 +124,21 @@ for (let attempt = 1; ; attempt++) {
 }
 ```
 
+The error of a failed `job.delegate` says what became of the run: `error.run` is its id, and
+`error.error` its own error, as `nest.runs` has it. For a dispatch that was refused there is no run, and
+`error.error` says why it was. Both are there after a restart too:
+
+```ts
+try {
+  return await job.delegate("write", writer, { message });
+} catch (error) {
+  if (error instanceof NestError && error.error?._tag === "ModelsExhausted") {
+    return await job.delegate("write-elsewhere", writer, { message, model: other });
+  }
+  throw error;
+}
+```
+
 A step whose process stopped in the middle of it is begun again (`attempt` counts from 1), five times at
 most, or as often as its `attempts` says. Work that must not happen twice, such as a payment or a post, takes `onInterrupted: "report"`: it
 fails with the reason `interrupted` instead, and the job can ask a person whether it went through.
@@ -136,6 +151,8 @@ its thread's next message waits behind it. An answer, a child's end or the time 
 whichever process is the worker then.
 
 `run.cancel()` stops the step at work, closes the job's open question and cancels the agents it started.
+However the job ends, no agent it started is left at work: one it stopped waiting for (in a
+`Promise.race`, or beside a branch that failed) is cancelled then, with the reason `parent_ended`.
 
 ## Where a job may stand
 

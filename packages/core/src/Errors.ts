@@ -542,6 +542,17 @@ export class RunInterrupted extends Schema.TaggedError<RunInterrupted>()("RunInt
   }
 }
 
+/** An error as the store keeps it: its kind (`_tag`), its message, its reason, and its other fields. */
+export const ErrorFacts = Schema.StructWithRest(
+  Schema.Struct({
+    _tag: Schema.String,
+    message: Schema.optional(Schema.String),
+    reason: Schema.optional(Schema.String),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
+export type ErrorFacts = typeof ErrorFacts.Type;
+
 /**
  * Why a job, or a step of one, failed:
  *
@@ -554,11 +565,17 @@ export class RunInterrupted extends Schema.TaggedError<RunInterrupted>()("RunInt
  *
  * `step` is the step's name; none for the job's own code. `cause` is what was thrown, in the
  * process that saw it: a step that failed is not done again, and later has only its message.
+ *
+ * Of a `job.delegate`, `run` is the run that did not succeed, where one was started, and `error` its
+ * own error as `nest.runs` has it, or that of the dispatch that was refused. Both are kept with the
+ * step, so they are there after a restart too.
  */
 export class JobError extends Schema.TaggedError<JobError>()("JobError", {
   reason: Schema.Literals(["failed", "interrupted", "not_json", "duplicate_step", "changed_step"]),
   step: Schema.optional(Schema.String),
   detail: Schema.String,
+  run: Schema.optional(Schema.String),
+  error: Schema.optional(ErrorFacts),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
@@ -611,6 +628,8 @@ const StoredError = Schema.Union([
   Harness.HarnessError,
   Models.ModelsExhausted,
   NoResult,
+  RunCancelled,
+  RunInterrupted,
   JobError,
   InvalidDispatch,
   ThreadError,

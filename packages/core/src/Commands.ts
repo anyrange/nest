@@ -568,7 +568,7 @@ export const onAsked = Effect.fnUntraced(function* (tx: Store.Tx, id: string, re
 
 /**
  * What follows a run's end, in the transaction that ended it: its own wait and resume rows go;
- * a cancel cascades to its descendants; a run waiting on it whose wait is now met is resumed (an
+ * a cancel cascades to its descendants, and a job's end to the runs it no longer waits for; a run waiting on it whose wait is now met is resumed (an
  * outbox row for the worker); a child started with `notify` is delivered to its parent's thread;
  * a thread that follows it is told (`Follows`);
  * the steers no harness was asked to take are queued, or cancelled with it (`Steers`); the execution
@@ -612,6 +612,15 @@ export const afterSettle = Effect.fnUntraced(function* (
   }
   if (run.state === "cancelled") {
     yield* cascade(tx, id);
+  } else if (run.job !== undefined) {
+    // What its code had stopped waiting for: nobody is left to take what it comes to.
+    for (const child of yield* tx.runs.list({ parentRun: id, states: OPEN_STATES })) {
+      yield* cancelIn(tx, child, {
+        by: SYSTEM,
+        reason: "parent_ended",
+        supersededBy: undefined,
+      });
+    }
   }
   for (const waiter of yield* tx.waits.waiters(id)) {
     const targets = yield* runsIn(tx, waiter.targets);
