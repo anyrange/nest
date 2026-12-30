@@ -104,7 +104,8 @@ export interface PlainDispatchOptions<D = unknown, E = unknown> extends Preset.R
   readonly tools?: ReadonlyArray<Tool.Tool>;
   /**
    * A second dispatch with the same key in the project (and thread, when it names one) gets the
-   * first one's run instead of a new one, unless that run failed or was cancelled.
+   * first one's run instead of a new one, unless that run failed or was cancelled. A blank key is
+   * no key.
    */
   readonly idempotencyKey?: string;
   /**
@@ -911,9 +912,20 @@ const threadBefore = Effect.fnUntraced(function* (rt: Runtime, options: Dispatch
   return { thread, last: own === undefined || own.ceiling !== undefined ? last : own };
 });
 
+/**
+ * A key a caller gave: a blank one names nothing, so it is left out rather than shared by every
+ * dispatch (or steer) whose key came out empty, as an `Idempotency-Key` header with no value does.
+ */
+const keyOf = (key: string | undefined): string | undefined =>
+  key === undefined || key.trim() === "" ? undefined : key;
+
 /** The options as given, without those that say `undefined`: one of those is left out. */
 const defined = (options: DispatchOptions): DispatchOptions => ({
-  ...definedOf({ ...options }),
+  ...definedOf({
+    ...options,
+    idempotencyKey: keyOf(options.idempotencyKey),
+    supersede: keyOf(options.supersede),
+  }),
   message: options.message,
 });
 
@@ -1688,7 +1700,7 @@ export const steer = Effect.fnUntraced(function* (
   const steer = yield* Steers.ask(rt.store, run, {
     input: { kind: "steer", text, ...(attachments.length === 0 ? {} : { attachments }) },
     by: options.actor ?? rt.config.actor,
-    idempotencyKey: options.idempotencyKey,
+    idempotencyKey: keyOf(options.idempotencyKey),
     queue: options.queue,
   });
   if (steer.status === "accepted" || steer.status === "cancelled") {

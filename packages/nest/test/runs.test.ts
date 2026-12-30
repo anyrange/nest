@@ -204,6 +204,19 @@ describe("a worker and its clients on one store", () => {
     }).pipe(Effect.provide(on(database, { role: "worker" })));
   });
 
+  it.live("a blank idempotency key is no key: each dispatch with one runs", () => {
+    const database = fresh();
+    return Effect.gen(function* () {
+      const first = yield* Nest.dispatch("echo", { message: "one", idempotencyKey: "" });
+      yield* first.await;
+      const second = yield* Nest.dispatch("echo", { message: "two", idempotencyKey: " " });
+      assert.notStrictEqual(second.id, first.id);
+      assert.strictEqual((yield* second.await).text, "two");
+      const [row] = yield* (yield* Nest.Nest).runs.list({ thread: first.thread });
+      assert.isUndefined(row?.idempotencyKey);
+    }).pipe(Effect.provide(on(database, { role: "worker" })));
+  });
+
   it.live("a client answers a request, and cancels a run, running or queued", () => {
     const database = fresh();
     return Effect.gen(function* () {

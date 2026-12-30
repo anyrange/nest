@@ -796,6 +796,9 @@ await nest.dispatch(triage, { key: GitHub.key(issue), message, idempotencyKey: d
 - With `idempotency: "retry"` (the default), a run that failed, was cancelled or was interrupted
   frees its key, so a retry runs again. With `"once"`, the key's run is returned whatever it ended
   in: a message is answered at most once. Give the run `onInterrupted: "report"` as well.
+- A blank key (`""`, an `Idempotency-Key` header with no value) is no key: the dispatch runs as
+  one without it, rather than every blank-keyed dispatch getting the first one's run. So is a
+  blank `supersede`.
 - A steer has a key of its own, [per run](#steering).
 
 ## Storage, workers and clients
