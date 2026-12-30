@@ -1,5 +1,42 @@
 # @anyrange/nest
 
+## 0.22.0
+
+### Minor Changes
+
+- 4ab7f59: Worktrees an agent can start work in, and that give their disk space back:
+
+  - `worktree({ setup, copy, teardown })`: a command run in a new worktree before the agent starts in it (`pnpm install`), files git ignores copied to it (`.env`), and a command run before it goes. `createNest({ worktrees: { defaults } })` says them for every worktree. A setup is skipped where an agent with less than `full` access may have committed what is there.
+  - `branch` names the branch to work on, or is a function that names a new one; `fetch` starts from what the remote has; `sparse` checks out a part.
+  - Submodules are checked out (`submodules: "none"` leaves them out).
+  - `nest.workspaces.clean({ idle, archived, merged })`, `POST /workspaces/clean` and `nest workspace clean` remove the worktrees no one needs, and `worktrees: { cleanup }` does it every hour. None in use or with work that would be lost goes, and the thread's next run has its own made again.
+  - An agent with the `delegation` toolkit may move its own thread to a worktree (`move_to_worktree`).
+  - `nest run` takes `--branch`, `--base` and `--fetch`.
+
+- 7502a10: Tools reach each provider's agent as they were meant to:
+
+  - A tool takes a `timeout` (`defineTool`, `Tool.make`, a toolkit's tools): a call over it is stopped and the agent is told so. Claude Code no longer gives up on a tool after a minute.
+  - Below `full` access, a Codex session no longer gets the machine user's own MCP servers, apps and plugins, which run outside its sandbox. A `CODEX_CONFIG` in the provider's `env` can leave one on.
+  - Antigravity's quoted keys in a tool's input (`"\"effort\""`) are read as the keys they are, so a `delegate` with model options works.
+
+- 91cf0fa: A run may be given a time to end by, and a kind of run a limit of its own:
+
+  - `timeout` on a dispatch and on `job.delegate` cancels a run that worked for longer, with the reason `timeout`. `wrapUp: { after, message }` tells its agent to hand in what it has before that. Time paused for a usage limit does not count.
+  - `concurrency: { render: 4 }` on `createNest` limits how many runs of a kind work at once, beside `maxConcurrentRuns`; a preset or a dispatch says `concurrency: "render"`. One over it stays queued and takes none of the other places.
+
+### Patch Changes
+
+- a790277: An ACP agent that takes no MCP servers from its client now fails with a message that says so (`<agent> failed: it takes no MCP servers from its client, and Nest's tools reach it by one.`) instead of a bare `<agent> failed.`. The agent's own words stay in the cause.
+- 463d55a: A blank `idempotencyKey` (or `supersede`), such as an `Idempotency-Key` header with no value, is now no key: each dispatch or steer with one runs, instead of all of them getting the first one's run.
+- b2b7fbc: One stored row that does not decode no longer stops the worker for good. A damaged row is left out of lists and logged once by its id, a run that it belongs to is left as it is, and every other run goes on.
+- 4601048: Jobs and the runs they start:
+
+  - A job is no longer suspended between two quick steps while another branch waits: the code's time to go on is counted from the last step that ended.
+  - A run a job stopped waiting for (in a `Promise.race`, or beside a branch that failed) is cancelled once the job has ended, with the reason `parent_ended`, instead of going on.
+  - The error of a failed `job.delegate` has the run (`error.run`) and that run's own error (`error.error`, as `nest.runs` has it), or why the dispatch was refused, after a restart too.
+
+- ae010f3: A run whose directory no longer exists fails with a `WorkspaceError` (`no_directory`) that names the directory, before any model is tried. It was tried on each model and said only that the harness failed.
+
 ## 0.21.0
 
 ### Minor Changes
