@@ -449,7 +449,10 @@ export const childrenInput = (
 /** The runs of these ids, as the transaction has them. */
 export const runsIn = (tx: Store.Tx, ids: ReadonlyArray<string>) =>
   Effect.map(
-    Effect.forEach(ids, (id) => tx.runs.get(id)),
+    Effect.forEach(ids, (id) =>
+      // One that cannot be read is as one that is gone: whoever waits for the others is not held up.
+      tx.runs.get(id).pipe(Effect.catchIf(Store.isDamaged, () => Effect.succeedNone)),
+    ),
     (found) => found.flatMap((run) => (Option.isSome(run) ? [run.value] : [])),
   );
 
