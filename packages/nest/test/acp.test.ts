@@ -1091,6 +1091,60 @@ describe("what an adapter runs on", () => {
       }).pipe(Effect.scoped),
     );
 
+    it.effect("a batch either way is taken message by message, its requests answered in one", () =>
+      Effect.gen(function* () {
+        // Holds the first request, then answers both at once in a batch, with a batch of its own
+        // requests and a notification, and says what came back on stderr.
+        const BATCH = `
+          const held = [];
+          require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+            const message = JSON.parse(line);
+            if (Array.isArray(message)) {
+              console.error(JSON.stringify(message));
+              return;
+            }
+            held.push(message.id);
+            if (held.length < 2) return;
+            console.log(JSON.stringify([
+              { jsonrpc: "2.0", id: held[0], result: "first" },
+              { jsonrpc: "2.0", id: held[1], error: { code: -32602, message: "second" } },
+              { jsonrpc: "2.0", method: "note", params: 1 },
+              { jsonrpc: "2.0", id: "a", method: "ask", params: "a" },
+              { jsonrpc: "2.0", id: "b", method: "ask", params: "b" },
+            ]));
+          });
+        `;
+        const notes: Array<unknown> = [];
+        const peer = yield* JsonRpc.connect({
+          label: "batch",
+          command: process.execPath,
+          args: ["-e", BATCH],
+          env: {},
+          onRequest: (_method, params) =>
+            params === "a"
+              ? Effect.succeed("A")
+              : Effect.fail(new JsonRpc.RpcError({ code: -32_000, text: "B" })),
+          onNotification: (_method, params) => Effect.sync(() => void notes.push(params)),
+        });
+        const [first, second] = yield* Effect.all(
+          [peer.request("one", {}), Effect.flip(peer.request("two", {}))],
+          { concurrency: "unbounded" },
+        );
+        assert.strictEqual(first, "first");
+        assert.deepInclude(second, { _tag: "RpcError", code: -32_602, text: "second" });
+        let answered = "";
+        while (!answered.includes("]")) {
+          yield* Effect.sleep("10 millis");
+          answered = yield* peer.stderr;
+        }
+        assert.deepStrictEqual(JSON.parse(answered.trim()), [
+          { jsonrpc: "2.0", id: "a", result: "A" },
+          { jsonrpc: "2.0", id: "b", error: { code: -32_000, message: "B" } },
+        ]);
+        assert.deepStrictEqual(notes, [1]);
+      }).pipe(Effect.scoped),
+    );
+
     it.effect("the script with Codex's launch arguments is made again, or says why not", () =>
       Effect.gen(function* () {
         const { program, ensure } = yield* LaunchArgs.wrapper("/bin/codex", ["-c", "a=b"]);

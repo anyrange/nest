@@ -53,6 +53,14 @@ const failureOf = (error: unknown): RpcError => {
   });
 };
 
+/** What Nest answers a request of the peer with. */
+interface Response {
+  readonly jsonrpc: "2.0";
+  readonly id: number | string;
+  readonly result?: unknown;
+  readonly error?: { readonly code: number; readonly message: string; readonly data?: unknown };
+}
+
 export interface Peer {
   readonly request: (
     method: string,
@@ -79,46 +87,77 @@ export const connect = Effect.fnUntraced(function* (
   // Set once the process is up; requests from the peer cannot arrive before.
   let lines: JsonLines.JsonLines | undefined;
 
-  const answer = (id: number | string, method: string, params: unknown) =>
+  /** The response to a request from the peer, an error object if it failed. */
+  const respond = (id: number | string, method: string, params: unknown): Effect.Effect<Response> =>
     options.onRequest(method, params).pipe(
-      Effect.map((result) => ({ jsonrpc: "2.0", id, result })),
+      Effect.map((result): Response => ({ jsonrpc: "2.0", id, result })),
       Effect.catch((error) =>
-        Effect.succeed({
+        Effect.succeed<Response>({
           jsonrpc: "2.0",
           id,
           error: { code: error.code, message: error.text, data: error.data },
         }),
       ),
-      Effect.flatMap((response) => lines?.send(response) ?? Effect.void),
-      Effect.ignore,
     );
 
-  const onRecord = Effect.fnUntraced(function* (record: unknown) {
+  const send = (record: unknown) => (lines?.send(record) ?? Effect.void).pipe(Effect.ignore);
+
+  /**
+   * Takes one message: a notification or a response now, and a request as the effect of its
+   * response, which the caller runs and sends.
+   */
+  const onMessage = Effect.fnUntraced(function* (record: unknown) {
     const decoded = decodeMessage(record);
     if (decoded._tag === "None") {
-      return;
+      return undefined;
     }
     const message = decoded.value;
     const id = message.id;
     if (Predicate.isNotNullish(message.method)) {
       if (id === undefined || id === null) {
         yield* options.onNotification(message.method, message.params);
-        return;
+        return undefined;
       }
-      yield* Effect.forkIn(answer(id, message.method, message.params), scope);
-      return;
+      return respond(id, message.method, message.params);
     }
     if (id === undefined || id === null) {
-      return;
+      return undefined;
     }
     const waiting = pending.get(String(id));
     if (waiting === undefined) {
-      return;
+      return undefined;
     }
     pending.delete(String(id));
     yield* Predicate.isNotNullish(message.error)
       ? Deferred.fail(waiting, failureOf(message.error))
       : Deferred.succeed(waiting, message.result ?? null);
+    return undefined;
+  });
+
+  const onRecord = Effect.fnUntraced(function* (record: unknown) {
+    if (!Array.isArray(record)) {
+      const response = yield* onMessage(record);
+      if (response !== undefined) {
+        yield* Effect.forkIn(Effect.flatMap(response, send), scope);
+      }
+      return;
+    }
+    // A batch, which JSON-RPC allows either way: each message in it is taken as one alone would
+    // be (a response in it ends its request, which would otherwise wait for the process to end),
+    // and its requests are answered together, in one array.
+    const responses: Array<Effect.Effect<Response>> = [];
+    for (const entry of record) {
+      const response = yield* onMessage(entry);
+      if (response !== undefined) {
+        responses.push(response);
+      }
+    }
+    if (responses.length > 0) {
+      yield* Effect.forkIn(
+        Effect.flatMap(Effect.all(responses, { concurrency: "unbounded" }), send),
+        scope,
+      );
+    }
   });
 
   const process = yield* JsonLines.spawn({ ...options, onRecord });
