@@ -246,6 +246,11 @@ describe("a new worktree", () => {
             workspace: Workspace.worktree({ branch: ({ slug }) => `fix/${slug}` }),
           }),
           Preset.make({
+            name: "team",
+            access: "workspace",
+            workspace: Workspace.worktree({ branch: ({ slug }) => `team/${slug}` }),
+          }),
+          Preset.make({
             name: "bad",
             access: "workspace",
             workspace: Workspace.worktree({ branch: async () => "no good.." }),
@@ -265,6 +270,17 @@ describe("a new worktree", () => {
         const named = { title: "Fix the parser!", message: branch };
         assert.strictEqual((yield* Nest.run("namer", named)).text, "fix/fix-the-parser");
         assert.strictEqual((yield* Nest.run("namer", named)).text, "fix/fix-the-parser-2");
+        // A name one differs from only in case, or that has a branch under it, is taken, packed
+        // or not; one under a branch cannot be made, and is the default instead.
+        git(repo, "branch", "fix/Cased");
+        git(repo, "branch", "fix/tree/leaf");
+        git(repo, "pack-refs", "--all");
+        const titled = (preset: string, title: string) =>
+          Nest.run(preset, { title, message: branch });
+        assert.strictEqual((yield* titled("namer", "cased")).text, "fix/cased-2");
+        assert.strictEqual((yield* titled("namer", "tree")).text, "fix/tree-2");
+        git(repo, "branch", "team");
+        assert.match((yield* titled("team", "anything")).text, /^nest\/thread-/);
         assert.match((yield* Nest.run("bad", named)).text, /^nest\/thread-/);
         const refused = yield* Effect.flip(Nest.run({ ...at("-x"), message: "true" }));
         assert.deepInclude(refused, { reason: "invalid_ref" });

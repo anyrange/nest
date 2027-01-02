@@ -1478,6 +1478,29 @@ describe("acp harness, beyond a turn", () => {
         }).pipe(Effect.scoped),
       );
 
+      it.effect("a choice an older MCP server titles in enumNames shows the titles", () =>
+        Effect.gen(function* () {
+          const asked: Array<QuestionRequest> = [];
+          const session = yield* (yield* fake()).open(
+            sessionOptions({
+              ask: (request) =>
+                Effect.sync(() => {
+                  asked.push(request);
+                  return { answers: { size: "Large" } };
+                }),
+            }),
+          );
+          assert.deepStrictEqual(
+            json((yield* reply(session, "legacy-choice")).text.slice("answered: ".length)),
+            { action: "accept", content: { size: "l" } },
+          );
+          assert.deepStrictEqual(asked[0]?.questions[0]?.options, [
+            { id: "s", label: "Small" },
+            { id: "l", label: "Large" },
+          ]);
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("an integer field takes only a whole number a JSON number keeps exactly", () =>
         Effect.gen(function* () {
           const answering = (answers: Record<string, string>) =>

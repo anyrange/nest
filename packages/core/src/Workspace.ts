@@ -729,6 +729,9 @@ const mirroredRef = (ref: string): string | undefined => {
   return undefined;
 };
 
+/** A branch's name as compared for a new one's: refs may be files on a disk that ignores case. */
+const branchKey = (branch: string) => branch.toLowerCase();
+
 export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const fs = yield* FileSystem.FileSystem;
@@ -1189,16 +1192,42 @@ export const makeWorktrees: Effect.Effect<Worktrees, never, Services> = Effect.g
     const isThere = (name: string) => resolves(id, repo, `refs/heads/${name}`);
     if (typeof options.branch === "function" && about !== undefined) {
       const name = yield* namedBy(id, repo, options.branch, about);
-      if (name !== undefined) {
-        return yield* exclusively(repo)(
-          Effect.gen(function* () {
-            let free = name;
-            for (let suffix = 2; yield* isThere(free); suffix++) {
-              free = `${name}-${suffix}`;
-            }
-            return yield* make(free, baseCommit);
-          }),
-        );
+      const made =
+        name === undefined
+          ? undefined
+          : yield* exclusively(repo)(
+              Effect.gen(function* () {
+                // Compared without case: where refs are files on a disk that ignores it (macOS),
+                // `Fix` is `fix`. A branch's name may not be a folder of another's, nor have one.
+                const branches = (yield* git(id, repo, [
+                  "for-each-ref",
+                  "--format=%(refname:strip=2)",
+                  "refs/heads/",
+                ]))
+                  .split("\n")
+                  .filter((branch) => branch !== "")
+                  .map(branchKey);
+                const under = branches.find((branch) => branchKey(name).startsWith(`${branch}/`));
+                if (under !== undefined) {
+                  yield* Effect.logWarning(
+                    `Nest: the branch of ${id} could not be ${name}, under the branch ${under}, so it is nest/${id}.`,
+                  );
+                  return undefined;
+                }
+                const taken = (branch: string) =>
+                  branches.some(
+                    (other) =>
+                      other === branchKey(branch) || other.startsWith(`${branchKey(branch)}/`),
+                  );
+                let free = name;
+                for (let suffix = 2; taken(free) || (yield* isThere(free)); suffix++) {
+                  free = `${name}-${suffix}`;
+                }
+                return yield* make(free, baseCommit);
+              }),
+            );
+      if (made !== undefined) {
+        return made;
       }
     }
     const asked = typeof options.branch === "string" ? options.branch : undefined;

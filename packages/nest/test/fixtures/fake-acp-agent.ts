@@ -868,6 +868,24 @@ acp
       return { stopReason: "end_turn" };
     }
 
+    // Asks a choice as older MCP servers do: the values in `enum`, their titles in `enumNames`.
+    if (command === "legacy-choice") {
+      const answer = await context.client.request(acp.methods.client.elicitation.create, {
+        sessionId,
+        mode: "form",
+        message: "Which size?",
+        requestedSchema: {
+          type: "object",
+          properties: {
+            size: { type: "string", enum: ["s", "l"], enumNames: ["Small", "Large"] },
+          },
+        },
+      } as acp.CreateElicitationRequest);
+      await say(`answered: ${JSON.stringify(answer)}`);
+
+      return { stopReason: "end_turn" };
+    }
+
     // Asks for numbers: two integers and a decimal.
     if (command === "numbers") {
       const answer = await context.client.request(acp.methods.client.elicitation.create, {
