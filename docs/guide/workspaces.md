@@ -110,8 +110,9 @@ worktree({
   is never deleted with the worktree.
 - `branch: ({ slug }) => \`agent/${slug}\``names a new branch, from the thread's`title`, its `slug`
   (`fix-the-parser`), its `thread`, `project`and`id`, and the run's `message`. It may be async, and
-  ask a model. A name that is taken gets a number after it; where the function fails, the branch is
-  `nest/<id>`.
+  ask a model. A name that is taken (by a branch that differs only in case too, or that has branches
+  under it) gets a number after it; where the function fails, or the name is under a branch git has
+  (`agent/x`beside a branch`agent`), the branch is `nest/<id>`.
 - An agent may rename its branch, or change to another: a worktree made again is on the one it was
   left on.
 
