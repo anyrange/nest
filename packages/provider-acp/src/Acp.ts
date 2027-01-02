@@ -483,6 +483,8 @@ const Values = Schema.Struct({
   oneOf: Schema.optional(Schema.Unknown),
   anyOf: Schema.optional(Schema.Unknown),
   enum: Schema.optional(Schema.Unknown),
+  /** The titles of `enum`'s values, in its order, as older MCP servers give them. */
+  enumNames: Schema.optional(Schema.Unknown),
 });
 const Field = Schema.Struct({
   ...Values.fields,
@@ -1190,7 +1192,16 @@ const choicesOf = (values: typeof Values.Type): ReadonlyArray<QuestionOption> =>
         label: value.title ?? value.const,
         ...(Predicate.isNullish(value.description) ? {} : { description: value.description }),
       }))
-    : each(decodeString, values.enum).map((value) => ({ id: value, label: value }));
+    : (Array.isArray(values.enum) ? values.enum : []).flatMap((value: unknown, index) => {
+        if (typeof value !== "string") {
+          return [];
+        }
+        // Its title, where an older MCP server lists the titles beside the values.
+        const title: unknown = Array.isArray(values.enumNames)
+          ? values.enumNames[index]
+          : undefined;
+        return [{ id: value, label: typeof title === "string" && title !== "" ? title : value }];
+      });
 };
 
 const YES_NO: ReadonlyArray<QuestionOption> = [
